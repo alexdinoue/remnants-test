@@ -1,0 +1,6 @@
+{
+  "name": "Remnants",
+  "description": "Core rules engine foundation, multi-tab spreadsheet importer, and local hotseat test harness for the asymmetrical card game Remnants.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
