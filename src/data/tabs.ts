@@ -4,8 +4,7 @@ import {
   type CardNormalizationDiagnostic,
   type Delimiter,
 } from './csvParser';
-import { CARD_LIST_SEED_CSV } from './raw/cardListCsv';
-import { WELCOME_TAB_CSV } from './raw/welcomeCsv';
+import seedTabsRaw from './raw/seedTabs.json';
 import type { CardDefinition } from '../engine/types';
 
 export const CANONICAL_TAB_NAMES = [
@@ -62,83 +61,41 @@ export interface WelcomeOverviewContent {
   whyPlayPoints: Array<{ title: string; description: string }>;
 }
 
+const SEED_TABS_MAP = seedTabsRaw as Record<RemnantsTabName, TabDatasetEntry>;
+
 export function createSeedDataset(): RemnantsDataset {
   const tabs = {} as Record<RemnantsTabName, TabDatasetEntry>;
-  const nowIso = '2026-12-04T00:00:00.000Z';
 
   for (const name of CANONICAL_TAB_NAMES) {
-    tabs[name] = {
-      name,
-      status: 'awaiting',
-      source: null,
-      delimiter: null,
-      headers: [],
-      rows: [],
-      updatedAt: null,
-    };
+    const seedEntry = SEED_TABS_MAP[name];
+    if (seedEntry && Array.isArray(seedEntry.headers) && Array.isArray(seedEntry.rows)) {
+      tabs[name] = {
+        name,
+        status: 'loaded',
+        source: 'seed',
+        delimiter: seedEntry.delimiter ?? ',',
+        headers: [...seedEntry.headers],
+        rows: seedEntry.rows.map((r) => [...r]),
+        updatedAt: seedEntry.updatedAt ?? '2026-12-04T00:00:00.000Z',
+      };
+    } else {
+      tabs[name] = {
+        name,
+        status: 'awaiting',
+        source: null,
+        delimiter: null,
+        headers: [],
+        rows: [],
+        updatedAt: null,
+      };
+    }
   }
 
-  // 1. Load attached Welcome to Remnants tab
-  const parsedWelcome = parseDelimitedText(WELCOME_TAB_CSV, ',');
-  tabs['Welcome to Remnants'] = {
-    name: 'Welcome to Remnants',
-    status: 'loaded',
-    source: 'seed',
-    delimiter: parsedWelcome.delimiter,
-    headers: parsedWelcome.headers,
-    rows: parsedWelcome.rows,
-    updatedAt: nowIso,
-  };
-
-  // 2. Load user-supplied full Card List tab
-  const parsedCards = parseDelimitedText(CARD_LIST_SEED_CSV, ',');
-  tabs['Card List'] = {
-    name: 'Card List',
-    status: 'loaded',
-    source: 'seed',
-    delimiter: parsedCards.delimiter,
-    headers: parsedCards.headers,
-    rows: parsedCards.rows,
-    updatedAt: nowIso,
-  };
-
-  const normalized = normalizeCardList(parsedCards.headers, parsedCards.rows, 'seed');
-
-  // 3. Derive Faction Rules & Faction Keywords tabs automatically from the Rules rows embedded in Card List!
-  const ruleRows = normalized.rulesCards
-    .filter((c) => c.name.toLowerCase().includes('rules'))
-    .map((c) => [c.id, c.faction, c.name, c.effects]);
-
-  if (ruleRows.length > 0) {
-    tabs['Faction Rules'] = {
-      name: 'Faction Rules',
-      status: 'loaded',
-      source: 'derived',
-      delimiter: ',',
-      headers: ['id', 'faction', 'name', 'rules_text'],
-      rows: ruleRows,
-      updatedAt: nowIso,
-    };
-  }
-
-  const keywordRows = normalized.rulesCards
-    .filter((c) => c.name.toLowerCase().includes('keywords'))
-    .map((c) => [c.id, c.faction, c.name, c.effects]);
-
-  if (keywordRows.length > 0) {
-    tabs['Faction Keywords'] = {
-      name: 'Faction Keywords',
-      status: 'loaded',
-      source: 'derived',
-      delimiter: ',',
-      headers: ['id', 'faction', 'name', 'keywords_text'],
-      rows: keywordRows,
-      updatedAt: nowIso,
-    };
-  }
+  const cardTab = tabs['Card List'];
+  const normalized = normalizeCardList(cardTab.headers, cardTab.rows, 'seed');
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     projectName: 'Remnants',
     tabs,
     cards: normalized.cards,

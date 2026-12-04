@@ -7,30 +7,34 @@ interface ArchitectureViewProps {
   onOpenHarness: () => void;
 }
 
-const DISCUSSION_TOPICS = [
+const ROADMAP_MILESTONES = [
   {
     number: '01',
-    title: 'Remaining Rules Tabs to Prioritize',
-    question:
-      'We now have your full Card List plus all 8 Faction Rules and Keywords cards. Uploading "General Turn Order", "Battle Order", "Reply and SPD", and "Deck Rules" next will let us lock down exact timing edge cases (e.g. OPT tracking, damage step triggers, and hand size limits).',
+    status: 'Completed',
+    title: 'Strict Match & Phase State Machine + 19-Tab Seed',
+    details:
+      'All 19 canonical spreadsheet tabs and 270 playable cards are baked into the repo seed. Pure engine enforces 40-card decks (max 4 copies, Leading Loyalty, Zal declaration), 10 starting HP, GS opening hands & Mulligan, Turn 1 battle restriction, exact S/D/G/C/R/E timing, Step 30 hand-limit discard prompts, immediate attacker exhaustion, 0 ATK attacks, initiator-first Reply priority, and OPT faction rules.',
   },
   {
     number: '02',
-    title: 'Card Effect Scripting Strategy',
-    question:
-      'Across 240+ playable cards, ~70% share structured grammar like "(Play):", "G/R (Exh):", "S (Auto):", "Drain X", "Bury X", "Age", and "Consume X". Should we build a hybrid effect engine (automated hooks for common verbs + interactive Tabletop-style prompt choices for complex cards) or script one faction completely first (e.g. Kingdom vs. Arena)?',
+    status: 'Next Up',
+    title: 'Event & Prompt Effect Engine (Declarative Verbs)',
+    details:
+      'Introduce a typed EffectOp / Prompt queue for recurring Remnants verbs—Damage, Heal/Gain, Draw, Discard, Bury, Drain, Obliterate, Store/Discharge, Absorb, Age/Revert, Exhaust—so cards trigger automatically on (Play), (Auto), (Use), (Exh), and (Hand) without hardcoding UI dialogs.',
   },
   {
     number: '03',
-    title: 'GitHub Repo & Asset Pipeline',
-    question:
-      'Your Card List CSV references local Windows paths for faction SVGs and card PNGs. For a clean GitHub repo, we can normalize those to repo-relative asset paths (e.g., assets/cards/SR001.png) and store the Export Repo JSON output as data/remnants-dataset.json.',
+    status: 'Planned',
+    title: 'Vertical Slice Playable Matchup (e.g. Kingdom vs. Arena)',
+    details:
+      'Script 100% of two complete factions (~60 cards) to prove full end-to-end card-effect automation, Shelter/Pay/Headline/Sideline interactions, and real strategic playtesting before scaling to the remaining 5 factions and Zal.',
   },
   {
     number: '04',
-    title: 'Desktop Packaging Timing (Tauri vs. Electron)',
-    question:
-      'The rules engine and CSV/JSON data pipeline have zero browser or React imports. Once local hotseat matches feel solid in the browser, wrapping this exact Vite build in Tauri (lightweight ~10MB installer) or Electron gives you a native Windows/macOS/Linux desktop build with zero engine rewrites.',
+    status: 'Planned',
+    title: 'GitHub Repo Sync & Desktop Packaging (Tauri / Electron)',
+    details:
+      'Because the data pipeline and rules engine carry zero DOM or React imports, this exact Vite bundle can be packaged as a native Windows/macOS/Linux desktop app via Tauri or wired to a multiplayer WebSocket server with zero engine rewrites.',
   },
 ];
 
@@ -39,13 +43,14 @@ export function ArchitectureView({
   onOpenTabInImporter,
   onOpenHarness,
 }: ArchitectureViewProps) {
-  const highPriorityTabs: RemnantsTabName[] = [
+  const loadedCount = CANONICAL_TAB_NAMES.filter((t) => dataset.tabs[t].status === 'loaded').length;
+  const coreRuleTabs: RemnantsTabName[] = [
+    'Game Always General Rules',
+    'General Game Order',
     'General Turn Order',
     'Battle Order',
     'Reply and SPD',
     'Deck Rules',
-    'General Keywords',
-    'Faction Systems',
   ];
 
   return (
@@ -54,10 +59,10 @@ export function ArchitectureView({
       <section className="flex flex-wrap items-end justify-between gap-4 border-b border-[#334155] pb-5">
         <div className="space-y-2">
           <p className="text-sm text-[#94A3B8]">
-            System Blueprint · Web-First Core · Desktop-Ready Boundary
+            System Blueprint · {loadedCount}/{CANONICAL_TAB_NAMES.length} Tabs Baked In · Desktop-Ready Engine Boundary
           </p>
           <h1 className="text-3xl font-bold text-[#F8FAFC]">
-            Engine Architecture &amp; Next-Step Dialogue
+            Engine Architecture &amp; Build Roadmap
           </h1>
         </div>
         <button
@@ -65,7 +70,7 @@ export function ArchitectureView({
           onClick={onOpenHarness}
           className="rounded-md bg-[#D97706] px-4 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
         >
-          Test in Rules Harness
+          Play Match in Harness
         </button>
       </section>
 
@@ -78,28 +83,28 @@ export function ArchitectureView({
           <div className="rounded-lg border border-[#334155] bg-[#1E293B] p-6 space-y-2">
             <p className="font-mono text-xs text-[#D97706]">Layer 01 · Pure Data Pipeline</p>
             <h3 className="text-base font-semibold text-[#F8FAFC]">
-              Spreadsheet Ingestion &amp; Normalization
+              19-Tab Seed &amp; Card Normalizer
             </h3>
             <p className="text-sm leading-relaxed text-[#CBD5E1]">
-              RFC-4180 CSV/TSV parser and Card List normalizer with zero DOM dependencies. Converts Google Sheets exports into typed CardDefinition records, validates Chronites linked_card_id pairs, and exports a deterministic JSON snapshot for GitHub version control.
+              All 19 Remnants spreadsheet tabs are bundled in version-controlled JSON with zero DOM dependencies. Supports live CSV/TSV overrides, Chronites linked_card_id validation, and deterministic Repo JSON export.
             </p>
           </div>
           <div className="rounded-lg border border-[#334155] bg-[#1E293B] p-6 space-y-2">
             <p className="font-mono text-xs text-[#D97706]">Layer 02 · Headless Rules Engine</p>
             <h3 className="text-base font-semibold text-[#F8FAFC]">
-              Immutable State Reducer &amp; Faction Hooks
+              Strict Match State Machine &amp; Deck Validator
             </h3>
             <p className="text-sm leading-relaxed text-[#CBD5E1]">
-              Pure dispatch(state, action) reducer verified by fast Node unit tests. Enforces the 4-point Loyalty cap, Zal Tax T, 5×2 spatial protection, Speed Floor Reply Chain (LIFO), DUR ticking, and composable faction hooks (Kingdom LV, Arena caps/Crowd, Chronites Age/Revert).
+              Pure reducer &amp; deck validator verified by automated Node tests. Drives Pre-Game, Mulligan, deterministic shuffles, exact S/D/G/C/R/E phases, Battle Order, Speed Floor LIFO Replies, Step 30 hand limits, and OPT faction rules.
             </p>
           </div>
           <div className="rounded-lg border border-[#334155] bg-[#1E293B] p-6 space-y-2">
             <p className="font-mono text-xs text-[#D97706]">Layer 03 · Interchangeable Shell</p>
             <h3 className="text-base font-semibold text-[#F8FAFC]">
-              Web Prototype Today → Desktop Later
+              Hotseat Web Workbench → Desktop Wrapper
             </h3>
             <p className="text-sm leading-relaxed text-[#CBD5E1]">
-              React renders state snapshots and dispatches typed MatchActions. Keeping all rules out of UI components means this exact bundle can be wrapped in Tauri or Electron for desktop—or hooked into a multiplayer WebSocket server—without rewriting rules logic.
+              React renders state snapshots and dispatches typed MatchActions across Match Mode and Sandbox Mode. Keeping all rules out of UI components enables Tauri/Electron packaging or multiplayer sync with zero engine rewrites.
             </p>
           </div>
         </div>
@@ -122,8 +127,8 @@ export function ArchitectureView({
               <tr className="border-b border-[#334155] text-xs text-[#94A3B8]">
                 <th className="px-4 py-3 font-medium">Faction</th>
                 <th className="px-4 py-3 font-medium">Resource System</th>
-                <th className="px-4 py-3 font-medium">Active Foundation Hooks</th>
-                <th className="px-4 py-3 font-medium">Next Rules to Implement</th>
+                <th className="px-4 py-3 font-medium">Active Engine Hooks</th>
+                <th className="px-4 py-3 font-medium">Next Milestone Hooks</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#334155]">
@@ -159,17 +164,17 @@ export function ArchitectureView({
         </div>
       </section>
 
-      {/* High-Priority Missing Tabs + Open Design Dialogue */}
+      {/* Core Rules Tabs + Phased Roadmap */}
       <section className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         <div className="lg:col-span-5 space-y-4">
           <h2 className="text-xl font-semibold text-[#F8FAFC]">
-            Recommended Next Tabs to Import
+            Core Ruleset Tabs Driving the Engine
           </h2>
           <p className="text-sm text-[#94A3B8]">
-            Out of {CANONICAL_TAB_NAMES.length} total tabs, these six define the universal turn, battle, and keyword rules needed before full card automation.
+            All {loadedCount} of {CANONICAL_TAB_NAMES.length} tabs are loaded. Inspect or replace any tab live in the Data Importer.
           </p>
           <div className="divide-y divide-[#334155] rounded-lg border border-[#334155] bg-[#1E293B]">
-            {highPriorityTabs.map((tab) => {
+            {coreRuleTabs.map((tab) => {
               const loaded = dataset.tabs[tab].status === 'loaded';
               return (
                 <div key={tab} className="flex items-center justify-between gap-4 px-4 py-3">
@@ -184,7 +189,7 @@ export function ArchitectureView({
                     onClick={() => onOpenTabInImporter(tab)}
                     className="text-xs font-medium text-[#D97706] hover:text-[#F59E0B] hover:underline whitespace-nowrap cursor-pointer"
                   >
-                    {loaded ? 'Inspect' : 'Import'}
+                    Inspect
                   </button>
                 </div>
               );
@@ -194,18 +199,31 @@ export function ArchitectureView({
 
         <div className="lg:col-span-7 space-y-4">
           <h2 className="text-xl font-semibold text-[#F8FAFC]">
-            Open Decisions for Our Next Discussion
+            Four-Step Build Roadmap
           </h2>
           <div className="space-y-3">
-            {DISCUSSION_TOPICS.map((topic) => (
+            {ROADMAP_MILESTONES.map((step) => (
               <div
-                key={topic.number}
+                key={step.number}
                 className="rounded-lg border border-[#334155] bg-[#1E293B] p-5 space-y-1.5"
               >
-                <h3 className="text-sm font-semibold text-[#F8FAFC]">
-                  {topic.number}. {topic.title}
-                </h3>
-                <p className="text-sm leading-relaxed text-[#CBD5E1]">{topic.question}</p>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#F8FAFC]">
+                    {step.number}. {step.title}
+                  </h3>
+                  <span
+                    className={`font-mono text-xs font-medium ${
+                      step.status === 'Completed'
+                        ? 'text-[#16A34A]'
+                        : step.status === 'Next Up'
+                          ? 'text-[#D97706]'
+                          : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    {step.status}
+                  </span>
+                </div>
+                <p className="text-sm leading-relaxed text-[#CBD5E1]">{step.details}</p>
               </div>
             ))}
           </div>

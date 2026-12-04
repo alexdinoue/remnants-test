@@ -8,6 +8,7 @@ import type {
   LoyaltyAllocation,
   LoyaltyValidationResult,
   NonZalFactionId,
+  ParsedCardCost,
   PlayerState,
 } from './types';
 
@@ -26,6 +27,26 @@ export const ALL_FACTIONS: FactionId[] = [...NON_ZAL_FACTIONS, 'Zal'];
 export const MAX_LOYALTY_POINTS = 4;
 export const DEFAULT_SLOTS_PER_ROW = 5;
 
+/** Official faction colors from the Style Standards spreadsheet tab */
+export const FACTION_COLORS: Record<FactionId, string> = {
+  Sorcerers: '#920E1B',
+  Kingdom: '#7A6867',
+  Machines: '#10423A',
+  'Gene Hunters': '#92388A',
+  Reanimators: '#663416',
+  Arena: '#D3411E',
+  Chronites: '#3A101E',
+  Zal: '#E2E8F0',
+};
+
+/** Official loyalty tier colors from the Style Standards spreadsheet tab */
+export const LOYALTY_TIER_COLORS: Record<number, string> = {
+  1: '#58B336',
+  2: '#F3E60F',
+  3: '#EA541B',
+  4: '#E1081D',
+};
+
 export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
   Kingdom: {
     id: 'Kingdom',
@@ -34,11 +55,13 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     summary:
       'Cards cost no mana but require global LV. Playing a card at or above current LV automatically levels you up at End phase.',
     implementedHooks: [
-      'GS: Initialize LV to 1',
+      'GS (Auto): Set LV to 1',
+      'L4 S (Auto): Draw 1 at Start phase',
+      'L2 S (Use): +1 LV, skipping draws & battles this turn',
       'Play gate: Block Kingdom cards with LV > current LV',
-      'End phase: Auto-increment LV when qualifying card was played',
+      'E (Auto) & E (Use): Auto-level or discard LV >= current LV to level up',
     ],
-    pendingRulesTabs: ['General Turn Order', 'Battle Order', 'Faction Rules (Shelter/Pay automation)'],
+    pendingRulesTabs: ['Card-specific Shelter & Pay trigger scripting (Milestone #2)'],
   },
   Sorcerers: {
     id: 'Sorcerers',
@@ -47,11 +70,11 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     summary:
       'Flip cards facedown into MP to fuel Drain spells and massive constructs. Spells reactivate when MP is attached.',
     implementedHooks: [
-      'Loyalty LR validation (0–4)',
-      'MP resource pool tracking in hotseat harness',
-      'Card Back MP token recognition',
+      'Loyalty LR validation (0–4) & MP cost verification',
+      'L3 D (Auto): Draw 1 less card & natural discard reshuffle disabled',
+      'Repliable spell SPD & Reply Chain verification',
     ],
-    pendingRulesTabs: ['Faction Systems (Attachment & Drain stack)', 'General Keywords (Obliterate)'],
+    pendingRulesTabs: ['Attachment / Drain / Obliterate effect handlers (Milestone #2)'],
   },
   Machines: {
     id: 'Machines',
@@ -60,11 +83,12 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     summary:
       'Accumulate permanent Material while juggling Power that clears each Start phase unless held in Store buildings. Drones bypass Front slot limits.',
     implementedHooks: [
-      'L1 GS: Initialize Material to 2',
-      'Start phase: Clear unstored Power hook',
-      'Dual M / P resource counters',
+      'L1 GS (Auto): Gain 2 Material',
+      'S (Auto): Destroy all unstored Power; S (Use): +1 Material & +4 Power',
+      'L3 D (Auto): Draw +1 card; L3 E (Auto): Hand limit reduced to 5',
+      'L4 Deck-Reshuffle (OPT): Draw 4 on discard reshuffle',
     ],
-    pendingRulesTabs: ['Faction Systems (Store capacity & Discharge)', 'Faction Keywords (Initialize)'],
+    pendingRulesTabs: ['Store capacity, Discharge & Drone token creation (Milestone #2)'],
   },
   Reanimators: {
     id: 'Reanimators',
@@ -73,10 +97,11 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     summary:
       'Treat the discard pile as an active zone. Bury cards to summon 1-HP specialists, scaling hand-play caps per 8 cards in discard.',
     implementedHooks: [
-      'Discard pile tracking on destruction and DUR expiration',
-      'Dynamic Reanimator hand-play allowance readout (2 + floor(discard / 8))',
+      'Enforced Reanimator hand-play cap (2 + floor(discard / 8) per turn)',
+      'Ordered Discard pile (newest top, oldest bottom) & automatic deck reshuffle',
+      'L2 Turn 1 start-of-turn discard reminder/hook',
     ],
-    pendingRulesTabs: ['Deck Rules (Discard reshuffle)', 'Faction Keywords (Living / Return / Reanimate)'],
+    pendingRulesTabs: ['Living, Bury, Return & Reanimate card scripting (Milestone #2)'],
   },
   Arena: {
     id: 'Arena',
@@ -86,10 +111,11 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
       'Restricted active Front fighter cap (1 at L1–L2, 3 at L3–L4). Destroying enemy units earns Cheers; losing your own earns Boos.',
     implementedHooks: [
       'Board topology hook: Enforces 1 active Arena Front cap (L1–L2) or 3 cap (L3–L4)',
-      'Combat/destruction hook: Auto-grants Cheer on enemy destruction, Boo on own destruction',
-      'End phase: Clears unused Cheers & Boos',
+      'L2 unexhausted entry & L3 D (Auto) +1 Draw',
+      'G/R (Use): Convert 2 Boos ↔ 1 Cheer (L2 Repeatable 1)',
+      'Combat/destruction hook: Cheer on enemy kill, Boo on own loss; E (Auto) clears unused',
     ],
-    pendingRulesTabs: ['Faction Keywords (Headline / Sideline / Crowd Member batch Replies)'],
+    pendingRulesTabs: ['Headline / Sideline / Crowd Member batch Replies (Milestone #2)'],
   },
   'Gene Hunters': {
     id: 'Gene Hunters',
@@ -101,7 +127,7 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
       'Any-region placement support for HySpell & HyBuilding cards',
       'Loyalty LR validation and Husk token catalog entry',
     ],
-    pendingRulesTabs: ['Faction Systems (Absorb stacks, Gene inheritance & Consume)'],
+    pendingRulesTabs: ['Absorb stacks, Gene inheritance & Consume scripting (Milestone #2)'],
   },
   Chronites: {
     id: 'Chronites',
@@ -110,11 +136,12 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     summary:
       'Front/Back rows become Future/Past. At 0 DUR, Chronites flip to their linked reverse card (Age: Past→Future, Revert: Future→Past) instead of dying.',
     implementedHooks: [
-      'Board topology hook: Renames Front/Back rows to Future/Past',
-      'L4 SPD floor hook: Enforces minimum 1 SPD on Chronites cards',
-      'DUR = 0 hook: Automatically Ages/Reverts via linked_card_id across Past & Future rows',
+      'Board topology hook: Renames Front/Back rows to Future/Past & paired deck validation',
+      'L2 D (Auto): +1 Draw & resolve 0 DUR flips at Draw phase instead of End phase',
+      'L4: Minimum 1 SPD & 0 DUR cards protected during opponent End phases',
+      '0 DUR Age/Revert flip via linked_card_id across Past & Future rows',
     ],
-    pendingRulesTabs: ['Faction Keywords (Herald & L2 D-phase DUR check)'],
+    pendingRulesTabs: ['Herald & L4 GS set-aside CN scripting (Milestone #2)'],
   },
   Zal: {
     id: 'Zal',
@@ -123,10 +150,11 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     summary:
       'Not counted as a faction and carries no Loyalty Restriction. Tax costs (T-1, T, T+1, T+2) scale with how many factions you declare.',
     implementedHooks: [
-      'Loyalty validator: Zal cards require 0 LR and do not count toward declared factions',
-      'Live Tax (T) evaluator computing exact discard costs from declared Loyalty',
+      'Deck declaration flag (usesZal) & L4 GS (Auto) -1 starting draw',
+      'Loyalty validator: 0 LR and excluded from declared-faction count',
+      'Live Tax (T) evaluator & discard-to-pay verification',
     ],
-    pendingRulesTabs: ['General Keywords (Void Cards & Experiment token overlays)'],
+    pendingRulesTabs: ['Void Card & Experiment overlay token scripting (Milestone #2)'],
   },
 };
 
@@ -173,6 +201,32 @@ export function validateLoyalty(loyalty: LoyaltyAllocation): LoyaltyValidationRe
   };
 }
 
+export function normalizeLeadingOrder(
+  loyalty: LoyaltyAllocation,
+  preferredOrder?: NonZalFactionId[]
+): NonZalFactionId[] {
+  const declared = NON_ZAL_FACTIONS.filter((f) => (loyalty[f] ?? 0) > 0);
+  const rankMap = new Map<NonZalFactionId, number>();
+  (preferredOrder ?? []).forEach((f, idx) => rankMap.set(f, idx));
+
+  return [...declared].sort((a, b) => {
+    const diff = (loyalty[b] ?? 0) - (loyalty[a] ?? 0);
+    if (diff !== 0) return diff;
+    const ra = rankMap.has(a) ? rankMap.get(a)! : 99;
+    const rb = rankMap.has(b) ? rankMap.get(b)! : 99;
+    if (ra !== rb) return ra - rb;
+    return NON_ZAL_FACTIONS.indexOf(a) - NON_ZAL_FACTIONS.indexOf(b);
+  });
+}
+
+export function getLeadingLoyalty(
+  loyalty: LoyaltyAllocation,
+  leadingOrder?: NonZalFactionId[]
+): NonZalFactionId | null {
+  const ordered = normalizeLeadingOrder(loyalty, leadingOrder);
+  return ordered[0] ?? null;
+}
+
 export function computeZalTaxCost(costText: string, declaredFactionCount: number): number | null {
   const trimmed = costText.trim().toUpperCase();
   const match = /^T(?:\s*([+-])\s*(\d+))?$/.exec(trimmed);
@@ -180,13 +234,84 @@ export function computeZalTaxCost(costText: string, declaredFactionCount: number
   const sign = match[1];
   const offset = match[2] ? parseInt(match[2], 10) : 0;
   const raw =
-    sign === '+' ? declaredFactionCount + offset : sign === '-' ? declaredFactionCount - offset : declaredFactionCount;
+    sign === '+'
+      ? declaredFactionCount + offset
+      : sign === '-'
+        ? declaredFactionCount - offset
+        : declaredFactionCount;
   return Math.max(0, raw);
 }
 
 export function parseKingdomLevelCost(costText: string): number | null {
   const match = /^LV(\d+)$/i.exec(costText.trim());
   return match ? parseInt(match[1], 10) : null;
+}
+
+export function parseCardCost(
+  card: CardDefinition,
+  declaredFactionCount: number
+): ParsedCardCost {
+  const raw = card.cost.trim();
+  const res: ParsedCardCost = {
+    kingdomLv: null,
+    machineMaterial: 0,
+    machinePower: 0,
+    arenaCheers: 0,
+    arenaBoos: 0,
+    sorcererMp: 0,
+    chroniteCn: 0,
+    reanimatorBury: 0,
+    geneAbsorb: 0,
+    zalTax: null,
+  };
+
+  if (!raw || raw === '0') return res;
+
+  res.kingdomLv = parseKingdomLevelCost(raw);
+  res.zalTax = computeZalTaxCost(raw, declaredFactionCount);
+
+  const mMatch = /(\d+)\s*M\b/i.exec(raw);
+  if (mMatch) res.machineMaterial = parseInt(mMatch[1], 10);
+
+  const pMatch = /(\d+)\s*P\b/i.exec(raw);
+  if (pMatch) res.machinePower = parseInt(pMatch[1], 10);
+
+  const mpMatch = /(\d+)\s*MP\b/i.exec(raw);
+  if (mpMatch) res.sorcererMp = parseInt(mpMatch[1], 10);
+
+  const cMatch = /(\d+)\s*C\b/i.exec(raw);
+  if (cMatch) res.arenaCheers = parseInt(cMatch[1], 10);
+
+  const bArenaMatch = /(\d+)\s*B\b/i.exec(raw);
+  if (bArenaMatch) res.arenaBoos = parseInt(bArenaMatch[1], 10);
+
+  const cnMatch = /(\d+)\s*CN\b/i.exec(raw);
+  if (cnMatch) res.chroniteCn = parseInt(cnMatch[1], 10);
+
+  const buryMatch = /\bB(\d+)\b/i.exec(raw);
+  if (buryMatch) res.reanimatorBury = parseInt(buryMatch[1], 10);
+
+  const absMatch = /\bA(\d+)\b/i.exec(raw);
+  if (absMatch) res.geneAbsorb = parseInt(absMatch[1], 10);
+
+  return res;
+}
+
+export function isCardRepliable(card: CardDefinition): boolean {
+  return /\(Re\)|\bRepliable\b/i.test(card.effects);
+}
+
+export function isCardUnique(card: CardDefinition): boolean {
+  return /\bUnique\b/i.test(card.type);
+}
+
+export function getReanimatorHandPlayLimit(player: PlayerState): number {
+  return 2 + Math.floor(player.discard.length / 8);
+}
+
+export function getEndPhaseHandLimit(player: PlayerState): number {
+  // Machines [L3] E (Auto): Discard 2 more below the hand limit (7 - 2 = 5)
+  return (player.loyalty.Machines ?? 0) >= 3 ? 5 : 7;
 }
 
 export function getBoardTopology(loyalty: LoyaltyAllocation): BoardTopology {
@@ -205,13 +330,20 @@ export function getBoardTopology(loyalty: LoyaltyAllocation): BoardTopology {
 
   if (isChronites) {
     notes.push('Chronites active: Back is Past, Front is Future. 0 DUR triggers Age/Revert.');
+    if (loyalty.Chronites >= 2) {
+      notes.push('Chronites L2+: May play Future faces from hand; 0 DUR flips occur in Draw phase.');
+    }
     if (loyalty.Chronites >= 4) {
-      notes.push('Chronites L4: All Chronites cards have a minimum SPD of 1.');
+      notes.push('Chronites L4: Minimum 1 SPD & 0 DUR cards protected during opponent End phases.');
     }
   }
 
   if ((loyalty.Kingdom ?? 0) > 0) {
     notes.push('Kingdom active: Global LV gates Kingdom cards (auto-levels at End phase).');
+  }
+
+  if ((loyalty.Machines ?? 0) >= 3) {
+    notes.push('Machines L3+: Draw +1 in D phase, End phase hand limit is 5.');
   }
 
   return {
@@ -251,7 +383,7 @@ export function validateCardPlay(
   player: PlayerState,
   row: BoardRow,
   slotIndex: number,
-  options?: { bypassCostChecks?: boolean }
+  options?: { bypassCostChecks?: boolean; fromHand?: boolean }
 ): CardLegalityResult {
   if (card.layout === 'Rules') {
     return { legal: false, reason: 'Rules reference cards cannot be played onto the board.' };
@@ -283,6 +415,19 @@ export function validateCardPlay(
     return { legal: false, reason: `Slot ${slotIndex + 1} is already occupied.` };
   }
 
+  // Unique card check (General Keywords #66): exact same name per player
+  if (isCardUnique(card)) {
+    const hasDuplicateUnique = [...player.frontSlots, ...player.backSlots].some(
+      (slot) => slot !== null && slot.card.name === card.name
+    );
+    if (hasDuplicateUnique) {
+      return {
+        legal: false,
+        reason: `Unique rule: ${player.name} already controls an active "${card.name}".`,
+      };
+    }
+  }
+
   const topology = getBoardTopology(player.loyalty);
   if (row === 'front' && card.faction === 'Arena' && topology.arenaFrontCap !== null) {
     const activeArenaFrontCount = player.frontSlots.filter(
@@ -296,12 +441,63 @@ export function validateCardPlay(
     }
   }
 
-  if (!options?.bypassCostChecks && card.faction === 'Kingdom') {
-    const requiredLv = parseKingdomLevelCost(card.cost);
-    if (requiredLv !== null && requiredLv > player.resources.kingdomLv) {
+  if (options?.fromHand && card.faction === 'Reanimators') {
+    const cap = getReanimatorHandPlayLimit(player);
+    if (player.reanimatorHandPlaysThisTurn >= cap) {
       return {
         legal: false,
-        reason: `Requires Kingdom LV ${requiredLv} (current LV: ${player.resources.kingdomLv}).`,
+        reason: `Reanimators hand-play cap reached (${player.reanimatorHandPlaysThisTurn}/${cap} this turn).`,
+      };
+    }
+  }
+
+  if (!options?.bypassCostChecks) {
+    const loyaltyInfo = validateLoyalty(player.loyalty);
+    const parsedCost = parseCardCost(card, loyaltyInfo.zalTax);
+
+    if (card.faction === 'Kingdom' && parsedCost.kingdomLv !== null) {
+      if (parsedCost.kingdomLv > player.resources.kingdomLv) {
+        return {
+          legal: false,
+          reason: `Requires Kingdom LV ${parsedCost.kingdomLv} (current LV: ${player.resources.kingdomLv}).`,
+        };
+      }
+    }
+
+    if (card.faction === 'Machines') {
+      if (parsedCost.machineMaterial > player.resources.machineMaterial) {
+        return {
+          legal: false,
+          reason: `Requires ${parsedCost.machineMaterial}M (have ${player.resources.machineMaterial}M).`,
+        };
+      }
+      if (parsedCost.machinePower > player.resources.machinePower) {
+        return {
+          legal: false,
+          reason: `Requires ${parsedCost.machinePower}P (have ${player.resources.machinePower}P).`,
+        };
+      }
+    }
+
+    if (card.faction === 'Arena') {
+      if (parsedCost.arenaCheers > player.resources.arenaCheers) {
+        return {
+          legal: false,
+          reason: `Requires ${parsedCost.arenaCheers}C (have ${player.resources.arenaCheers}C).`,
+        };
+      }
+      if (parsedCost.arenaBoos > player.resources.arenaBoos) {
+        return {
+          legal: false,
+          reason: `Requires ${parsedCost.arenaBoos}B (have ${player.resources.arenaBoos}B).`,
+        };
+      }
+    }
+
+    if (card.faction === 'Sorcerers' && parsedCost.sorcererMp > player.resources.sorcererMp) {
+      return {
+        legal: false,
+        reason: `Requires ${parsedCost.sorcererMp}MP (have ${player.resources.sorcererMp}MP).`,
       };
     }
   }

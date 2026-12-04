@@ -1,11 +1,17 @@
 import { useMemo, useState } from 'react';
-import { RotateCcw, Search, Swords, Undo2 } from 'lucide-react';
+import { RotateCcw, Search, Swords, Trophy, Undo2, Zap } from 'lucide-react';
+import { createStarterDecks } from '../engine/decks';
 import {
   ALL_FACTIONS,
+  FACTION_COLORS,
   NON_ZAL_FACTIONS,
   computeZalTaxCost,
   getBoardTopology,
   getEffectiveSpd,
+  getEndPhaseHandLimit,
+  getLeadingLoyalty,
+  getReanimatorHandPlayLimit,
+  isCardRepliable,
   isRowAllowedForCard,
   parseKingdomLevelCost,
   validateLoyalty,
@@ -23,20 +29,34 @@ import type {
   BoardCardInstance,
   BoardRow,
   CardDefinition,
+  DeckList,
   FactionId,
+  FactionRuleActionId,
   MatchAction,
   MatchState,
   PlayerId,
 } from '../engine/types';
 import type { RemnantsDataset } from '../data/tabs';
+import { DeckSetupPanel } from './DeckSetupPanel';
+import { HandZone } from './HandZone';
 
 interface RulesHarnessViewProps {
   dataset: RemnantsDataset;
 }
 
 export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
-  const [match, setMatch] = useState<MatchState>(() => createInitialMatchState());
+  const [match, setMatch] = useState<MatchState>(() =>
+    createInitialMatchState(undefined, undefined, 'MATCH')
+  );
+  // Sandbox card spawner selection
   const [selectedCardToPlay, setSelectedCardToPlay] = useState<CardDefinition | null>(null);
+  // Match mode hand card selection
+  const [selectedHandCard, setSelectedHandCard] = useState<{
+    player: PlayerId;
+    handIndex: number;
+  } | null>(null);
+  const [playFutureSide, setPlayFutureSide] = useState(false);
+
   const [selectedBoardInstId, setSelectedBoardInstId] = useState<string | null>(null);
   const [attackingInstId, setAttackingInstId] = useState<string | null>(null);
   const [editingLoyaltyFor, setEditingLoyaltyFor] = useState<PlayerId | null>(null);
@@ -49,6 +69,11 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
     [dataset.cards]
   );
 
+  const starterDecks = useMemo(
+    () => createStarterDecks(dataset.playableCards),
+    [dataset.playableCards]
+  );
+
   const dispatch = (action: MatchAction) => {
     setMatch((prev) => dispatchMatchAction(prev, action, cardCatalog));
   };
@@ -56,7 +81,34 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
   const actingPlayerId: PlayerId = match.priorityPlayer;
   const actingPlayer = match.players[actingPlayerId];
 
-  // Combine playable cards + playable-stat Card Backs (Drone, Husk, Crowd Member)
+  // Resolve the currently selected hand card definition (accounting for Chronites L2+ Future toggle)
+  const resolvedSelectedHandDef: CardDefinition | null = useMemo(() => {
+    if (!selectedHandCard) return null;
+    const hand = match.players[selectedHandCard.player].hand;
+    const base = hand[selectedHandCard.handIndex];
+    if (!base) return null;
+    if (
+      playFutureSide &&
+      (match.players[selectedHandCard.player].loyalty.Chronites ?? 0) >= 2 &&
+      base.faction === 'Chronites' &&
+      base.linkedCardId &&
+      cardCatalog.has(base.linkedCardId)
+    ) {
+      return cardCatalog.get(base.linkedCardId)!;
+    }
+    return base;
+  }, [selectedHandCard, match.players, playFutureSide, cardCatalog]);
+
+  const activePlacementCard: CardDefinition | null =
+    match.mode === 'MATCH' ? resolvedSelectedHandDef : selectedCardToPlay;
+  const activePlacementOwner: PlayerId | null =
+    match.mode === 'MATCH'
+      ? selectedHandCard?.player ?? null
+      : selectedCardToPlay
+        ? actingPlayerId
+        : null;
+
+  // Sandbox spawner list
   const spawnableCards = useMemo(() => {
     const tokenBacks = dataset.backCards.filter(
       (c) => c.layout === 'Back Stats' || c.layout === 'Back Text'
@@ -77,7 +129,6 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
       );
     }
 
-    // Prioritize cards legal for the acting player's declared Loyalty first
     return list.sort((a, b) => {
       const aLegal =
         a.faction === 'Zal' || (a.loyaltyLevel ?? 0) <= (actingPlayer.loyalty[a.faction] ?? 0);
@@ -92,6 +143,24 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
     () => (selectedBoardInstId ? findBoardInstance(match, selectedBoardInstId) : null),
     [match, selectedBoardInstId]
   );
+
+  const clearSelections = () => {
+    setSelectedCardToPlay(null);
+    setSelectedHandCard(null);
+    setPlayFutureSide(false);
+    setSelectedBoardInstId(null);
+    setAttackingInstId(null);
+  };
+
+  const handleStartMatch = (
+    p1Deck: DeckList,
+    p2Deck: DeckList,
+    firstPlayer: PlayerId,
+    seed: number
+  ) => {
+    clearSelections();
+    dispatch({ type: 'START_MATCH', p1Deck, p2Deck, firstPlayer, seed });
+  };
 
   const getCardQuickStatus = (card: CardDefinition): { ok: boolean; label: string } => {
     if (card.faction !== 'Zal') {
@@ -112,7 +181,10 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
     if (!spdCheck.legal) {
       return { ok: false, label: `SPD ${spd} < Floor ${match.replyChain.speedFloor}` };
     }
-    return { ok: true, label: match.replyChain.active ? `Legal Reply (SPD ${spd})` : `Legal (SPD ${spd})` };
+    return {
+      ok: true,
+      label: match.replyChain.active ? `Legal Reply (SPD ${spd})` : `Legal (SPD ${spd})`,
+    };
   };
 
   const handleSlotClick = (
@@ -121,7 +193,7 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
     slotIndex: number,
     existing: BoardCardInstance | null
   ) => {
-    // 1. If in Attack targeting mode, attempt to declare attack on this slot
+    // 1. Attack targeting mode
     if (attackingInstId) {
       if (existing) {
         dispatch({
@@ -136,8 +208,33 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
       return;
     }
 
-    // 2. If placing a selected card onto an empty slot of the acting player
-    if (selectedCardToPlay && owner === actingPlayerId && existing === null) {
+    // 2. Match Mode: place selected hand card onto own open slot
+    if (
+      match.mode === 'MATCH' &&
+      selectedHandCard &&
+      owner === selectedHandCard.player &&
+      existing === null
+    ) {
+      dispatch({
+        type: 'PLAY_FROM_HAND',
+        player: selectedHandCard.player,
+        handIndex: selectedHandCard.handIndex,
+        row,
+        slotIndex,
+        playFutureSide,
+      });
+      setSelectedHandCard(null);
+      setPlayFutureSide(false);
+      return;
+    }
+
+    // 3. Sandbox Mode: place spawner card onto acting player's open slot
+    if (
+      match.mode === 'SANDBOX' &&
+      selectedCardToPlay &&
+      owner === actingPlayerId &&
+      existing === null
+    ) {
       dispatch({
         type: 'PLAY_CARD',
         player: actingPlayerId,
@@ -150,46 +247,109 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
       return;
     }
 
-    // 3. Otherwise inspect the clicked board card
+    // 4. Inspect clicked board card
     if (existing) {
       setSelectedBoardInstId(existing.instanceId);
       setSelectedCardToPlay(null);
+      setSelectedHandCard(null);
+      setPlayFutureSide(false);
     } else {
       setSelectedBoardInstId(null);
     }
+  };
+
+  const getAvailableFactionRuleButtons = (
+    playerId: PlayerId
+  ): Array<{ ruleId: FactionRuleActionId; label: string; enabled: boolean }> => {
+    if (match.stage !== 'ACTIVE' || match.activePlayer !== playerId || match.replyChain.active) {
+      return [];
+    }
+    const p = match.players[playerId];
+    const buttons: Array<{ ruleId: FactionRuleActionId; label: string; enabled: boolean }> = [];
+
+    if (match.phase === 'S' && (p.loyalty.Machines ?? 0) >= 1) {
+      buttons.push({
+        ruleId: 'MACHINES_S_GENERATE',
+        label: 'S (Use): +1M / +4P',
+        enabled: (p.optUsed['MACHINES_S_GENERATE'] ?? 0) < 1,
+      });
+    }
+    if (match.phase === 'S' && (p.loyalty.Kingdom ?? 0) >= 2) {
+      buttons.push({
+        ruleId: 'KINGDOM_S_LEVEL_UP',
+        label: 'L2 S (Use): +1 LV (Skip Draw/Battle)',
+        enabled: (p.optUsed['KINGDOM_S_LEVEL_UP'] ?? 0) < 1,
+      });
+    }
+    if ((match.phase === 'G' || match.phase === 'R') && (p.loyalty.Arena ?? 0) >= 1) {
+      const maxUses = (p.loyalty.Arena ?? 0) >= 2 ? 2 : 1;
+      const used =
+        (p.optUsed['ARENA_GR_BOOS_TO_CHEER'] ?? 0) +
+        (p.optUsed['ARENA_GR_CHEERS_TO_BOO'] ?? 0);
+      buttons.push({
+        ruleId: 'ARENA_GR_BOOS_TO_CHEER',
+        label: 'G/R (Use): 2B → +1C',
+        enabled: used < maxUses && p.resources.arenaBoos >= 2,
+      });
+      buttons.push({
+        ruleId: 'ARENA_GR_CHEERS_TO_BOO',
+        label: 'G/R (Use): 2C → +1B',
+        enabled: used < maxUses && p.resources.arenaCheers >= 2,
+      });
+    }
+    if (match.phase === 'E' && (p.loyalty.Kingdom ?? 0) >= 1 && !p.kingdomLeveledThisTurn) {
+      const hasEligibleDiscard = p.hand.some(
+        (c) => c.faction === 'Kingdom' && (parseKingdomLevelCost(c.cost) ?? 0) >= p.resources.kingdomLv
+      );
+      buttons.push({
+        ruleId: 'KINGDOM_E_DISCARD_LEVEL',
+        label: `E (Use): Discard LV${p.resources.kingdomLv}+ → +1 LV`,
+        enabled: (p.optUsed['KINGDOM_E_DISCARD_LEVEL'] ?? 0) < 1 && hasEligibleDiscard,
+      });
+    }
+
+    return buttons;
   };
 
   const renderPlayerBoard = (playerId: PlayerId, flipRowOrder: boolean) => {
     const player = match.players[playerId];
     const loyaltyInfo = validateLoyalty(player.loyalty);
     const topology = getBoardTopology(player.loyalty);
+    const leadingFaction = getLeadingLoyalty(player.loyalty, player.leadingLoyaltyOrder);
+    const accentColor = leadingFaction ? FACTION_COLORS[leadingFaction] : '#64748B';
+
     const isPriority = match.priorityPlayer === playerId;
     const isActiveTurn = match.activePlayer === playerId;
     const isEditingLoyalty = editingLoyaltyFor === playerId;
+    const factionButtons = getAvailableFactionRuleButtons(playerId);
 
     const declaredSummary =
       loyaltyInfo.declaredFactions.length > 0
-        ? loyaltyInfo.declaredFactions.map((f) => `${f} L${player.loyalty[f]}`).join(' · ')
+        ? player.leadingLoyaltyOrder.map((f) => `${f} L${player.loyalty[f]}`).join(' · ')
         : 'Mono-Zal (0 declared)';
 
     const directAttackCheck = attackingInstId
       ? getAttackLegality(match, actingPlayerId, attackingInstId, playerId, null)
       : null;
 
-    const rowsToRender: Array<{ row: BoardRow; label: string; slots: Array<BoardCardInstance | null> }> =
-      flipRowOrder
-        ? [
-            { row: 'back', label: topology.backLabel, slots: player.backSlots },
-            { row: 'front', label: topology.frontLabel, slots: player.frontSlots },
-          ]
-        : [
-            { row: 'front', label: topology.frontLabel, slots: player.frontSlots },
-            { row: 'back', label: topology.backLabel, slots: player.backSlots },
-          ];
+    const rowsToRender: Array<{
+      row: BoardRow;
+      label: string;
+      slots: Array<BoardCardInstance | null>;
+    }> = flipRowOrder
+      ? [
+          { row: 'back', label: topology.backLabel, slots: player.backSlots },
+          { row: 'front', label: topology.frontLabel, slots: player.frontSlots },
+        ]
+      : [
+          { row: 'front', label: topology.frontLabel, slots: player.frontSlots },
+          { row: 'back', label: topology.backLabel, slots: player.backSlots },
+        ];
 
     return (
       <section
         aria-label={`${player.name} field`}
+        style={{ borderLeftWidth: '4px', borderLeftColor: accentColor }}
         className={`rounded-lg border p-3 space-y-2.5 transition-colors ${
           isPriority
             ? 'border-[#D97706] bg-[#1E293B]'
@@ -201,10 +361,33 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
           <div className="space-y-0.5">
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <h2 className="font-semibold text-[#F8FAFC]">{player.name}</h2>
+              {match.mode === 'MATCH' && (
+                <span className="text-xs text-[#94A3B8]">({player.deckName})</span>
+              )}
               <span aria-hidden="true" className="text-[#475569]">·</span>
               <span className="font-mono tabular-nums font-semibold text-[#F8FAFC]">
                 HP {player.life}
               </span>
+              {match.mode === 'SANDBOX' && (
+                <span className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Decrease HP for ${player.name}`}
+                    onClick={() => dispatch({ type: 'ADJUST_LIFE', player: playerId, delta: -1 })}
+                    className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[11px] text-[#CBD5E1] cursor-pointer"
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Increase HP for ${player.name}`}
+                    onClick={() => dispatch({ type: 'ADJUST_LIFE', player: playerId, delta: 1 })}
+                    className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[11px] text-[#CBD5E1] cursor-pointer"
+                  >
+                    +
+                  </button>
+                </span>
+              )}
               <span aria-hidden="true" className="text-[#475569]">·</span>
               <span className="text-xs text-[#94A3B8]">
                 {isActiveTurn ? 'Active Turn' : 'Opposing Turn'}
@@ -212,8 +395,23 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
               </span>
             </div>
             <p className="text-xs text-[#94A3B8]">
-              {declaredSummary} · Zal Tax <span className="font-mono tabular-nums text-[#CBD5E1]">T={loyaltyInfo.zalTax}</span> · Discard{' '}
-              <span className="font-mono tabular-nums text-[#CBD5E1]">{player.discard.length}</span>
+              {declaredSummary} · Zal Tax{' '}
+              <span className="font-mono tabular-nums text-[#CBD5E1]">T={loyaltyInfo.zalTax}</span>
+              {match.mode === 'MATCH' ? (
+                <>
+                  {' '}· Hand Limit{' '}
+                  <span className="font-mono tabular-nums text-[#CBD5E1]">
+                    {getEndPhaseHandLimit(player)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  {' '}· Discard{' '}
+                  <span className="font-mono tabular-nums text-[#CBD5E1]">
+                    {player.discard.length}
+                  </span>
+                </>
+              )}
             </p>
           </div>
 
@@ -239,114 +437,145 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
               >
                 {directAttackCheck?.legal
                   ? `Attack ${player.name} Directly`
-                  : `Direct Attack Protected`}
+                  : directAttackCheck?.reason?.includes('First-turn')
+                    ? 'Blocked (Turn 1 Rule)'
+                    : 'Direct Attack Protected'}
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setEditingLoyaltyFor(isEditingLoyalty ? null : playerId)}
-              aria-expanded={isEditingLoyalty}
-              className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:border-[#475569] hover:text-[#F8FAFC] whitespace-nowrap cursor-pointer"
-            >
-              {isEditingLoyalty ? 'Done Loyalty' : `Loyalty (${loyaltyInfo.totalPoints}/4)`}
-            </button>
+            {match.mode === 'SANDBOX' && (
+              <button
+                type="button"
+                onClick={() => setEditingLoyaltyFor(isEditingLoyalty ? null : playerId)}
+                aria-expanded={isEditingLoyalty}
+                className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:border-[#475569] hover:text-[#F8FAFC] whitespace-nowrap cursor-pointer"
+              >
+                {isEditingLoyalty ? 'Done Loyalty' : `Loyalty (${loyaltyInfo.totalPoints}/4)`}
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Active Faction Resource Bar */}
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-y border-[#334155] py-1.5 text-xs">
-          {player.loyalty.Kingdom > 0 && (
-            <div className="flex items-center gap-1.5">
-              <span className="text-[#94A3B8]">LV</span>
-              <button
-                type="button"
-                aria-label={`Decrease Kingdom LV for ${player.name}`}
-                onClick={() => dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'kingdomLv', delta: -1 })}
-                className="h-6 w-6 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] hover:border-[#475569] cursor-pointer"
-              >
-                -
-              </button>
-              <span className="w-5 text-center font-mono tabular-nums font-medium text-[#F8FAFC]">
-                {player.resources.kingdomLv}
-              </span>
-              <button
-                type="button"
-                aria-label={`Increase Kingdom LV for ${player.name}`}
-                onClick={() => dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'kingdomLv', delta: 1 })}
-                className="h-6 w-6 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] hover:border-[#475569] cursor-pointer"
-              >
-                +
-              </button>
-            </div>
-          )}
+        {/* Active Faction Resource Bar & Phase OPT Rule Triggers */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-y border-[#334155] py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {player.loyalty.Kingdom > 0 && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[#94A3B8]">LV</span>
+                {match.mode === 'SANDBOX' && (
+                  <button
+                    type="button"
+                    aria-label={`Decrease Kingdom LV for ${player.name}`}
+                    onClick={() =>
+                      dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'kingdomLv', delta: -1 })
+                    }
+                    className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
+                  >
+                    -
+                  </button>
+                )}
+                <span className="font-mono tabular-nums font-semibold text-[#F8FAFC]">
+                  {player.resources.kingdomLv}
+                </span>
+                {match.mode === 'SANDBOX' && (
+                  <button
+                    type="button"
+                    aria-label={`Increase Kingdom LV for ${player.name}`}
+                    onClick={() =>
+                      dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'kingdomLv', delta: 1 })
+                    }
+                    className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
+                  >
+                    +
+                  </button>
+                )}
+                {player.kingdomLeveledThisTurn && (
+                  <span className="text-[11px] text-[#16A34A]">(Leveled)</span>
+                )}
+              </div>
+            )}
 
-          {player.loyalty.Sorcerers > 0 && (
-            <div className="flex items-center gap-1.5">
-              <span className="text-[#94A3B8]">MP</span>
-              <button
-                type="button"
-                aria-label={`Decrease MP for ${player.name}`}
-                onClick={() => dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'sorcererMp', delta: -1 })}
-                className="h-6 w-6 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
-              >
-                -
-              </button>
-              <span className="w-5 text-center font-mono tabular-nums font-medium text-[#F8FAFC]">
-                {player.resources.sorcererMp}
-              </span>
-              <button
-                type="button"
-                aria-label={`Increase MP for ${player.name}`}
-                onClick={() => dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'sorcererMp', delta: 1 })}
-                className="h-6 w-6 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
-              >
-                +
-              </button>
-            </div>
-          )}
+            {player.loyalty.Sorcerers > 0 && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[#94A3B8]">MP</span>
+                <button
+                  type="button"
+                  aria-label={`Decrease MP for ${player.name}`}
+                  onClick={() =>
+                    dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'sorcererMp', delta: -1 })
+                  }
+                  className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
+                >
+                  -
+                </button>
+                <span className="font-mono tabular-nums font-semibold text-[#F8FAFC]">
+                  {player.resources.sorcererMp}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Increase MP for ${player.name}`}
+                  onClick={() =>
+                    dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'sorcererMp', delta: 1 })
+                  }
+                  className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            )}
 
-          {player.loyalty.Machines > 0 && (
-            <div className="flex items-center gap-3">
+            {player.loyalty.Machines > 0 && (
               <span className="font-mono tabular-nums text-[#CBD5E1]">
                 M: {player.resources.machineMaterial} · P: {player.resources.machinePower}
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'machineMaterial', delta: 1 });
-                  dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'machinePower', delta: 4 });
-                }}
-                className="text-[#D97706] hover:underline cursor-pointer"
-              >
-                +1M/+4P (S Use)
-              </button>
-            </div>
-          )}
+            )}
 
-          {player.loyalty.Arena > 0 && (
-            <div className="flex items-center gap-3 font-mono tabular-nums text-[#CBD5E1]">
-              <span>Cheers: {player.resources.arenaCheers}</span>
-              <span>Boos: {player.resources.arenaBoos}</span>
-              <span className="text-[#94A3B8]">
-                Arena Front Cap: {topology.arenaFrontCap}
+            {player.loyalty.Arena > 0 && (
+              <span className="font-mono tabular-nums text-[#CBD5E1]">
+                Cheers: {player.resources.arenaCheers} · Boos: {player.resources.arenaBoos} · Cap:{' '}
+                {topology.arenaFrontCap}
               </span>
+            )}
+
+            {player.loyalty.Reanimators > 0 && (
+              <span className="font-mono tabular-nums text-[#94A3B8]">
+                Reanimator Plays: {player.reanimatorHandPlaysThisTurn}/
+                {getReanimatorHandPlayLimit(player)}
+              </span>
+            )}
+
+            {player.loyalty.Chronites >= 4 && (
+              <span className="font-mono text-[#D97706]">Chronites L4: Min SPD 1</span>
+            )}
+          </div>
+
+          {/* Active Phase OPT Faction Rules */}
+          {factionButtons.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {factionButtons.map((btn) => (
+                <button
+                  key={btn.ruleId}
+                  type="button"
+                  disabled={!btn.enabled}
+                  onClick={() =>
+                    dispatch({
+                      type: 'ACTIVATE_FACTION_RULE',
+                      player: playerId,
+                      ruleId: btn.ruleId,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#D97706]/70 bg-[#D97706]/15 px-2.5 py-1 text-[11px] font-medium text-[#FDE68A] hover:bg-[#D97706]/25 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                >
+                  <Zap className="h-3 w-3" aria-hidden="true" />
+                  <span>{btn.label}</span>
+                </button>
+              ))}
             </div>
-          )}
-
-          {player.loyalty.Reanimators > 0 && (
-            <span className="font-mono tabular-nums text-[#94A3B8]">
-              Hand Plays/Turn: {2 + Math.floor(player.discard.length / 8)}
-            </span>
-          )}
-
-          {player.loyalty.Chronites >= 4 && (
-            <span className="font-mono text-[#D97706]">Chronites L4: Min SPD 1</span>
           )}
         </div>
 
-        {/* Inline 4-Point Loyalty Allocator */}
-        {isEditingLoyalty && (
+        {/* Inline 4-Point Loyalty Allocator (Sandbox Mode) */}
+        {match.mode === 'SANDBOX' && isEditingLoyalty && (
           <div className="rounded-md border border-[#334155] bg-[#0F172A] p-3 space-y-2.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-[#F8FAFC]">
@@ -422,8 +651,10 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
               <div className="grid grid-cols-5 gap-2">
                 {slots.map((inst, idx) => {
                   const isPlaceableTarget =
-                    selectedCardToPlay !== null &&
-                    ownerCanPlace(playerId, actingPlayerId, selectedCardToPlay, row, inst);
+                    activePlacementCard !== null &&
+                    activePlacementOwner === playerId &&
+                    inst === null &&
+                    isRowAllowedForCard(activePlacementCard, row);
 
                   const attackTargetCheck =
                     attackingInstId && inst
@@ -442,7 +673,7 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                       aria-label={`${player.name} ${label} Slot ${idx + 1} — ${
                         inst ? inst.card.name : 'Empty'
                       }`}
-                      className={`min-h-[72px] rounded-md border p-2 text-left transition-colors flex flex-col justify-between cursor-pointer ${
+                      className={`min-h-[60px] rounded-md border p-2 text-left transition-colors flex flex-col justify-between cursor-pointer ${
                         isSelected
                           ? 'border-[#D97706] bg-[#263347]'
                           : attackTargetCheck?.legal
@@ -493,463 +724,675 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
             </div>
           ))}
         </div>
+
+        {/* Player Hand Zone (Match Mode) */}
+        {match.mode === 'MATCH' && (
+          <HandZone
+            match={match}
+            playerId={playerId}
+            cardCatalog={cardCatalog}
+            selectedHandIndex={
+              selectedHandCard?.player === playerId ? selectedHandCard.handIndex : null
+            }
+            playFutureSide={selectedHandCard?.player === playerId ? playFutureSide : false}
+            onSelectHandCard={(pid, idx) => {
+              setPlayFutureSide(false);
+              setSelectedBoardInstId(null);
+              setAttackingInstId(null);
+              setSelectedHandCard(idx === null ? null : { player: pid, handIndex: idx });
+            }}
+            onToggleFutureSide={setPlayFutureSide}
+            onSubmitMulligan={(pid, indices) =>
+              dispatch({ type: 'SUBMIT_MULLIGAN', player: pid, handIndices: indices })
+            }
+            onResolveHandLimitDiscard={(pid, indices) =>
+              dispatch({ type: 'RESOLVE_HAND_LIMIT_DISCARD', player: pid, handIndices: indices })
+            }
+          />
+        )}
       </section>
     );
   };
 
   return (
     <div className="mx-auto max-w-[1440px] px-6 py-6 space-y-5">
-      {/* Turn / Phase / Harness Controls */}
+      {/* Top Mode Switcher + Turn / Phase Controls */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#334155] bg-[#1E293B] px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-4">
-          <div className="font-mono text-sm tabular-nums text-[#F8FAFC]">
-            Turn {match.turnNumber} · {match.players[match.activePlayer].name}
-          </div>
+          {/* Match vs Sandbox Mode Toggle */}
           <div
-            aria-label="Turn phases"
-            className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 font-mono text-xs"
+            role="group"
+            aria-label="Harness mode"
+            className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 text-xs"
           >
-            {PHASE_SEQUENCE.map((p) => (
-              <span
-                key={p}
-                className={`rounded px-2 py-0.5 ${
-                  match.phase === p
-                    ? 'bg-[#D97706] font-semibold text-[#0F172A]'
-                    : 'text-[#94A3B8]'
-                }`}
-                title={PHASE_LABELS[p]}
-              >
-                {p}
-              </span>
-            ))}
-          </div>
-          <span className="text-xs text-[#94A3B8]">{PHASE_LABELS[match.phase]}</span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => dispatch({ type: 'ADVANCE_PHASE' })}
-            className="rounded-md bg-[#D97706] px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
-          >
-            Advance Phase
-          </button>
-          <button
-            type="button"
-            onClick={() => dispatch({ type: 'TICK_DUR', player: actingPlayerId })}
-            className="rounded-md border border-[#334155] bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-[#F8FAFC] hover:border-[#475569] transition-colors whitespace-nowrap cursor-pointer"
-          >
-            Tick DUR ({actingPlayerId})
-          </button>
-          <button
-            type="button"
-            disabled={match.history.length === 0}
-            onClick={() => {
-              dispatch({ type: 'UNDO' });
-              setAttackingInstId(null);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:border-[#475569] disabled:opacity-40 whitespace-nowrap cursor-pointer"
-          >
-            <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Undo</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              dispatch({ type: 'RESET' });
-              setSelectedCardToPlay(null);
-              setSelectedBoardInstId(null);
-              setAttackingInstId(null);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] px-3 py-2 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reset Match</span>
-          </button>
-        </div>
-      </section>
-
-      {/* Active Reply Chain / Speed Floor Strip */}
-      <section
-        aria-label="Speed Floor Reply Chain"
-        className={`rounded-lg border px-5 py-3.5 transition-colors ${
-          match.replyChain.active
-            ? 'border-[#D97706] bg-[#D97706]/10'
-            : 'border-[#334155] bg-[#1E293B]'
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-0.5">
-            <div className="flex flex-wrap items-center gap-3 text-sm">
-              <span className="font-semibold text-[#F8FAFC]">
-                {match.replyChain.active ? 'Reply Chain Open' : 'Reply Chain Idle'}
-              </span>
-              <span aria-hidden="true" className="text-[#475569]">·</span>
-              <span className="font-mono tabular-nums text-[#D97706] font-semibold">
-                Speed Floor: SPD {match.replyChain.active ? match.replyChain.speedFloor : '—'}
-              </span>
-              <span aria-hidden="true" className="text-[#475569]">·</span>
-              <span className="text-xs text-[#CBD5E1]">
-                Priority: {match.players[match.priorityPlayer].name}
-              </span>
-            </div>
-            <p className="text-xs text-[#94A3B8]">
-              {match.replyChain.active
-                ? `Play a card with SPD >= ${match.replyChain.speedFloor} to Reply, or Pass Priority to resolve LIFO (${match.replyChain.passedBy.length}/2 passed).`
-                : 'Select a card from the spawner and click an open slot, or select a Front unit to declare an attack.'}
-            </p>
+            <button
+              type="button"
+              onClick={() => {
+                clearSelections();
+                dispatch({ type: 'SET_MODE', mode: 'MATCH' });
+              }}
+              className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                match.mode === 'MATCH'
+                  ? 'bg-[#D97706] text-[#0F172A]'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              Match Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearSelections();
+                dispatch({ type: 'SET_MODE', mode: 'SANDBOX' });
+              }}
+              className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                match.mode === 'SANDBOX'
+                  ? 'bg-[#D97706] text-[#0F172A]'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              Sandbox Mode
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            {match.replyChain.active && (
+          {match.stage !== 'PRE_GAME' && (
+            <>
+              <div className="font-mono text-sm tabular-nums text-[#F8FAFC]">
+                {match.stage === 'MULLIGAN'
+                  ? 'Game Start · Mulligan'
+                  : match.stage === 'GAME_OVER'
+                    ? `Game Over · ${match.winner} Wins`
+                    : `Turn ${match.turnNumber} · ${match.players[match.activePlayer].name}`}
+              </div>
+
+              {match.stage === 'ACTIVE' && (
+                <>
+                  <div
+                    aria-label="Turn phases"
+                    className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 font-mono text-xs"
+                  >
+                    {PHASE_SEQUENCE.map((p) => (
+                      <span
+                        key={p}
+                        className={`rounded px-2 py-0.5 ${
+                          match.phase === p
+                            ? 'bg-[#D97706] font-semibold text-[#0F172A]'
+                            : 'text-[#94A3B8]'
+                        }`}
+                        title={PHASE_LABELS[p]}
+                      >
+                        {p}
+                      </span>
+                    ))}
+                  </div>
+                  <span className="text-xs text-[#94A3B8]">{PHASE_LABELS[match.phase]}</span>
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        {match.stage !== 'PRE_GAME' && (
+          <div className="flex flex-wrap items-center gap-2">
+            {match.stage === 'ACTIVE' && (
               <button
                 type="button"
-                onClick={() => dispatch({ type: 'PASS_PRIORITY', player: match.priorityPlayer })}
-                className="rounded-md bg-[#D97706] px-4 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
+                disabled={match.replyChain.active || match.pendingPrompt !== null}
+                onClick={() => dispatch({ type: 'ADVANCE_PHASE' })}
+                className="rounded-md bg-[#D97706] px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
               >
-                Pass Priority ({match.priorityPlayer})
+                {match.phase === 'E' ? 'End Turn' : 'Advance Phase'}
               </button>
             )}
-          </div>
-        </div>
 
-        {match.replyChain.items.length > 0 && (
-          <ol className="mt-3 divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
-            {[...match.replyChain.items].reverse().map((item, revIdx) => {
-              const stackNum = match.replyChain.items.length - revIdx;
-              return (
-                <li
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-                >
-                  <span className="text-[#F8FAFC]">
-                    <span className="font-mono tabular-nums text-[#94A3B8] mr-2">
-                      #{stackNum} {revIdx === 0 ? '(Resolves Next)' : ''}
-                    </span>
-                    {item.kind === 'PLAY_CARD'
-                      ? `${item.actor} ${item.isReply ? 'Reply' : 'Play'}: ${item.card.name} → ${
-                          item.targetRow === 'front' ? 'Front' : 'Back'
-                        } Slot ${item.targetSlotIndex + 1}`
-                      : `${item.actor} Attack: ${item.attackerName} → ${item.targetName}`}
-                  </span>
-                  <span className="font-mono tabular-nums text-[#D97706]">SPD {item.spd}</span>
-                </li>
-              );
-            })}
-          </ol>
+            {match.mode === 'SANDBOX' && (
+              <button
+                type="button"
+                onClick={() => dispatch({ type: 'TICK_DUR', player: actingPlayerId })}
+                className="rounded-md border border-[#334155] bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-[#F8FAFC] hover:border-[#475569] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Tick DUR ({actingPlayerId})
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={match.history.length === 0}
+              onClick={() => {
+                dispatch({ type: 'UNDO' });
+                setAttackingInstId(null);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:border-[#475569] disabled:opacity-40 whitespace-nowrap cursor-pointer"
+            >
+              <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Undo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                clearSelections();
+                dispatch({ type: 'RESET', mode: match.mode });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] px-3 py-2 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{match.mode === 'MATCH' ? 'New Match Setup' : 'Reset Sandbox'}</span>
+            </button>
+          </div>
         )}
       </section>
 
-      {/* Engine Validation / Rule Feedback Banner */}
-      {match.lastError && (
-        <div
-          role="alert"
-          className="rounded-md border border-[#DC2626]/70 bg-[#DC2626]/10 px-4 py-2.5 text-sm text-[#FCA5A5]"
-        >
-          Rule Check: {match.lastError}
-        </div>
-      )}
-
-      {/* Main Tabletop & Spawner Grid */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-        {/* Left 8 Columns: Opposing P2 (top) and P1 (bottom) 5x2 Boards */}
-        <div className="lg:col-span-8 space-y-4">
-          {renderPlayerBoard('P2', true)}
-          {renderPlayerBoard('P1', false)}
-        </div>
-
-        {/* Right 4 Columns: Card Spawner, Board Card Inspector & Deterministic Event Log */}
-        <div className="lg:col-span-4 space-y-5">
-          {/* Inspected Board Card Actions */}
-          {inspectedBoardEntry && (
-            <section className="rounded-lg border border-[#D97706]/70 bg-[#1E293B] p-4 space-y-3">
-              <div className="flex items-start justify-between gap-2">
+      {/* Pre-Game Deck Setup Screen (Match Mode) */}
+      {match.mode === 'MATCH' && match.stage === 'PRE_GAME' ? (
+        <DeckSetupPanel
+          starterDecks={starterDecks}
+          cardCatalog={cardCatalog}
+          onStartMatch={handleStartMatch}
+          onSwitchToSandbox={() => {
+            clearSelections();
+            dispatch({ type: 'SET_MODE', mode: 'SANDBOX' });
+          }}
+        />
+      ) : (
+        <>
+          {/* Game Over Banner */}
+          {match.stage === 'GAME_OVER' && match.winner && (
+            <section
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#16A34A] bg-[#16A34A]/15 px-5 py-4"
+            >
+              <div className="flex items-center gap-3">
+                <Trophy className="h-6 w-6 text-[#86EFAC] shrink-0" aria-hidden="true" />
                 <div>
-                  <p className="font-mono text-xs text-[#94A3B8]">
-                    {inspectedBoardEntry.playerId} · {inspectedBoardEntry.row === 'front' ? 'Front' : 'Back'} Slot{' '}
-                    {inspectedBoardEntry.slotIndex + 1} · {inspectedBoardEntry.instance.card.id}
-                  </p>
-                  <h3 className="text-base font-semibold text-[#F8FAFC]">
-                    {inspectedBoardEntry.instance.card.name}
-                  </h3>
+                  <h2 className="text-base font-bold text-[#F8FAFC]">
+                    {match.players[match.winner].name} Wins the Match!
+                  </h2>
+                  <p className="text-xs text-[#CBD5E1]">{match.winReason}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedBoardInstId(null);
-                    setAttackingInstId(null);
-                  }}
-                  className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                >
-                  Close
-                </button>
               </div>
-              <p className="font-mono text-xs tabular-nums text-[#CBD5E1]">
-                ATK {inspectedBoardEntry.instance.currentAtk ?? '—'} · HP{' '}
-                {inspectedBoardEntry.instance.currentHp ?? '—'} · SPD{' '}
-                {getEffectiveSpd(
-                  inspectedBoardEntry.instance.card,
-                  match.players[inspectedBoardEntry.playerId].loyalty
-                )}{' '}
-                · DUR {inspectedBoardEntry.instance.currentDur ?? '—'} ·{' '}
-                {inspectedBoardEntry.instance.exhausted ? 'Exhausted' : 'Ready'}
-              </p>
-              {inspectedBoardEntry.instance.card.effects && (
-                <p className="whitespace-pre-wrap rounded border border-[#334155] bg-[#0F172A] p-2.5 text-xs leading-relaxed text-[#CBD5E1]">
-                  {inspectedBoardEntry.instance.card.effects}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                {inspectedBoardEntry.playerId === actingPlayerId && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAttackingInstId(
-                        attackingInstId === inspectedBoardEntry.instance.instanceId
-                          ? null
-                          : inspectedBoardEntry.instance.instanceId
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#D97706] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
-                  >
-                    <Swords className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {attackingInstId === inspectedBoardEntry.instance.instanceId
-                        ? 'Cancel Attack'
-                        : 'Declare Attack'}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    dispatch({
-                      type: 'TOGGLE_EXHAUST',
-                      player: inspectedBoardEntry.playerId,
-                      row: inspectedBoardEntry.row,
-                      slotIndex: inspectedBoardEntry.slotIndex,
-                    })
-                  }
-                  className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs text-[#CBD5E1] hover:border-[#475569] cursor-pointer"
-                >
-                  {inspectedBoardEntry.instance.exhausted ? 'Unexhaust' : 'Exhaust'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    dispatch({
-                      type: 'REMOVE_BOARD_CARD',
-                      player: inspectedBoardEntry.playerId,
-                      row: inspectedBoardEntry.row,
-                      slotIndex: inspectedBoardEntry.slotIndex,
-                    });
-                    setSelectedBoardInstId(null);
-                    setAttackingInstId(null);
-                  }}
-                  className="rounded-md border border-[#DC2626]/50 px-3 py-1.5 text-xs text-[#FCA5A5] hover:bg-[#DC2626]/15 cursor-pointer"
-                >
-                  Destroy
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  clearSelections();
+                  dispatch({ type: 'RESET', mode: match.mode });
+                }}
+                className="rounded-md bg-[#D97706] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
+              >
+                Return to Match Setup
+              </button>
             </section>
           )}
 
-          {/* Card Spawner */}
-          <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-[#F8FAFC]">Card Spawner</h2>
-              <div className="flex items-center gap-1 rounded border border-[#334155] bg-[#0F172A] p-0.5 text-xs">
-                {(['P1', 'P2'] as PlayerId[]).map((pid) => (
-                  <button
-                    key={pid}
-                    type="button"
-                    onClick={() => {
-                      dispatch({ type: 'SET_PRIORITY_PLAYER', player: pid });
-                      setSelectedCardToPlay(null);
-                      setAttackingInstId(null);
-                    }}
-                    className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
-                      actingPlayerId === pid
-                        ? 'bg-[#D97706] text-[#0F172A]'
-                        : 'text-[#94A3B8] hover:text-[#F8FAFC]'
-                    }`}
-                  >
-                    Act as {pid}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label htmlFor="spawner-faction" className="sr-only">
-                  Spawner faction filter
-                </label>
-                <select
-                  id="spawner-faction"
-                  value={spawnerFaction}
-                  onChange={(e) => setSpawnerFaction(e.target.value as FactionId | 'All')}
-                  className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-2.5 py-2 text-xs text-[#F8FAFC]"
-                >
-                  <option value="All">All Factions</option>
-                  {ALL_FACTIONS.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#94A3B8]"
-                  aria-hidden="true"
-                />
-                <label htmlFor="spawner-search" className="sr-only">
-                  Search spawner cards
-                </label>
-                <input
-                  id="spawner-search"
-                  type="search"
-                  value={spawnerSearch}
-                  onChange={(e) => setSpawnerSearch(e.target.value)}
-                  placeholder="Filter cards..."
-                  className="w-full rounded-md border border-[#334155] bg-[#0F172A] py-2 pl-8 pr-2.5 text-xs text-[#F8FAFC] placeholder:text-[#64748B]"
-                />
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-[#94A3B8] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={bypassCostChecks}
-                onChange={(e) => setBypassCostChecks(e.target.checked)}
-                className="rounded border-[#334155] bg-[#0F172A] accent-[#D97706]"
-              />
-              <span>Bypass Kingdom LV gate in sandbox</span>
-            </label>
-
-            {selectedCardToPlay && (
-              <div className="rounded-md border border-[#D97706] bg-[#0F172A] p-3 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#F8FAFC]">
-                    Selected: {selectedCardToPlay.name} ({selectedCardToPlay.id})
+          {/* Game Start Mulligan Banner (keeps Mulligan action visible above the fold) */}
+          {match.stage === 'MULLIGAN' && (
+            <section
+              aria-label="Game Start Mulligan"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#D97706] bg-[#D97706]/10 px-5 py-3.5"
+            >
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="font-semibold text-[#F8FAFC]">
+                    Game Start (GS) · Mulligan — {match.players[match.priorityPlayer].name}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCardToPlay(null)}
-                    className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                  >
-                    Cancel
-                  </button>
+                  <span aria-hidden="true" className="text-[#475569]">·</span>
+                  <span className="font-mono text-xs tabular-nums text-[#D97706]">
+                    Hand: {match.players[match.priorityPlayer].hand.length} cards
+                  </span>
                 </div>
-                <p className="text-xs text-[#D97706]">
-                  Click any highlighted open {selectedCardToPlay.region} slot on {actingPlayer.name}&apos;s board to play.
+                <p className="text-xs text-[#CBD5E1]">
+                  Click cards in {match.players[match.priorityPlayer].name}&apos;s hand below to shuffle back &amp; redraw, or keep the current opening hand.
                 </p>
-                {selectedCardToPlay.effects && (
-                  <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-[#CBD5E1] pt-1 border-t border-[#334155]">
-                    {selectedCardToPlay.effects}
-                  </p>
-                )}
               </div>
-            )}
+              <button
+                type="button"
+                onClick={() =>
+                  dispatch({
+                    type: 'SUBMIT_MULLIGAN',
+                    player: match.priorityPlayer,
+                    handIndices: [],
+                  })
+                }
+                className="rounded-md bg-[#D97706] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Keep Opening Hand ({match.priorityPlayer})
+              </button>
+            </section>
+          )}
 
-            <div className="max-h-72 overflow-y-auto divide-y divide-[#334155] rounded-md border border-[#334155] bg-[#0F172A]">
-              {spawnableCards.slice(0, 60).map((card) => {
-                const status = getCardQuickStatus(card);
-                const isSelected = selectedCardToPlay?.id === card.id;
-                const zalTaxVal =
-                  card.faction === 'Zal'
-                    ? computeZalTaxCost(card.cost, validateLoyalty(actingPlayer.loyalty).zalTax)
-                    : null;
-
-                return (
-                  <button
-                    key={`${card.id}-${card.num}`}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCardToPlay(isSelected ? null : card);
-                      setSelectedBoardInstId(null);
-                      setAttackingInstId(null);
-                    }}
-                    className={`w-full px-3 py-2 text-left transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#263347]'
-                        : 'hover:bg-[#1E293B]'
-                    }`}
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-xs font-medium text-[#F8FAFC]">
-                        {card.name}
-                      </span>
-                      <span className="font-mono text-[11px] tabular-nums text-[#D97706] shrink-0">
-                        {card.cost || '0'}
-                        {zalTaxVal !== null ? ` (=${zalTaxVal})` : ''}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-                      <span className="text-[#94A3B8] truncate">
-                        {card.faction} · {card.region} · LR {card.loyaltyLevel ?? 0} ·{' '}
-                        {card.atk ?? '—'}/{card.hp ?? '—'} · S{getEffectiveSpd(card, actingPlayer.loyalty)}
-                        {card.dur !== null ? ` · D${card.dur}` : ''}
-                      </span>
-                      <span className={status.ok ? 'text-[#16A34A] shrink-0' : 'text-[#94A3B8] shrink-0'}>
-                        {status.ok ? 'Legal' : status.label}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Deterministic Action Log */}
-          <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-[#F8FAFC]">Deterministic Event Log</h2>
-              <span className="font-mono text-xs tabular-nums text-[#94A3B8]">
-                {match.actionLog.length} events
-              </span>
-            </div>
-            <ol className="max-h-56 overflow-y-auto divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
-              {match.actionLog.map((evt) => (
-                <li key={evt.id} className="px-3 py-2 space-y-0.5">
-                  <div className="flex items-center justify-between font-mono text-[11px] tabular-nums text-[#94A3B8]">
-                    <span>
-                      #{evt.id} · T{evt.turn} {evt.phase} · {evt.actor}
+          {/* Active Reply Chain / Speed Floor Strip */}
+          {match.stage === 'ACTIVE' && (
+            <section
+              aria-label="Speed Floor Reply Chain"
+              className={`rounded-lg border px-5 py-3.5 transition-colors ${
+                match.replyChain.active
+                  ? 'border-[#D97706] bg-[#D97706]/10'
+                  : 'border-[#334155] bg-[#1E293B]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-3 text-sm">
+                    <span className="font-semibold text-[#F8FAFC]">
+                      {match.replyChain.active ? 'Reply Chain Open' : 'Reply Chain Idle'}
                     </span>
-                    <span
-                      className={
-                        evt.kind === 'ERROR'
-                          ? 'text-[#DC2626]'
-                          : evt.kind === 'REPLY' || evt.kind === 'COMBAT'
-                            ? 'text-[#D97706]'
-                            : evt.kind === 'RESOLVE'
-                              ? 'text-[#16A34A]'
-                              : 'text-[#94A3B8]'
-                      }
-                    >
-                      {evt.kind}
+                    <span aria-hidden="true" className="text-[#475569]">·</span>
+                    <span className="font-mono tabular-nums text-[#D97706] font-semibold">
+                      Speed Floor: SPD {match.replyChain.active ? match.replyChain.speedFloor : '—'}
+                    </span>
+                    <span aria-hidden="true" className="text-[#475569]">·</span>
+                    <span className="text-xs text-[#CBD5E1]">
+                      Priority: {match.players[match.priorityPlayer].name}
                     </span>
                   </div>
-                  <p className="text-[#CBD5E1] leading-snug">{evt.message}</p>
-                </li>
-              ))}
-            </ol>
-          </section>
-        </div>
-      </div>
+                  <p className="text-xs text-[#94A3B8]">
+                    {match.replyChain.active
+                      ? `${match.players[match.priorityPlayer].name} may play a Repliable card with SPD >= ${match.replyChain.speedFloor} or Pass Priority to resolve LIFO (${match.replyChain.passedBy.length}/2 consecutive passes).`
+                      : match.mode === 'MATCH'
+                        ? match.phase === 'G' || match.phase === 'R'
+                          ? `${match.players[match.activePlayer].name}: select a card from hand and click an open slot, or Advance Phase.`
+                          : match.phase === 'C'
+                            ? `${match.players[match.activePlayer].name}: click a ready Front unit to declare an attack, or Advance Phase.`
+                            : `Activate any ${match.phase} (Use) faction rule above or click Advance Phase.`
+                        : 'Select a card from the spawner and click an open slot, or select a Front unit to declare an attack.'}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {match.replyChain.active && (
+                    <button
+                      type="button"
+                      onClick={() => dispatch({ type: 'PASS_PRIORITY', player: match.priorityPlayer })}
+                      className="rounded-md bg-[#D97706] px-4 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      Pass Priority ({match.priorityPlayer})
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {match.replyChain.items.length > 0 && (
+                <ol className="mt-3 divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
+                  {[...match.replyChain.items].reverse().map((item, revIdx) => {
+                    const stackNum = match.replyChain.items.length - revIdx;
+                    return (
+                      <li
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <span className="text-[#F8FAFC]">
+                          <span className="font-mono tabular-nums text-[#94A3B8] mr-2">
+                            #{stackNum} {revIdx === 0 ? '(Resolves Next)' : ''}
+                          </span>
+                          {item.kind === 'PLAY_CARD'
+                            ? `${item.actor} ${item.isReply ? 'Reply' : 'Play'}: ${item.card.name} → ${
+                                item.targetRow === 'front' ? 'Front' : 'Back'
+                              } Slot ${item.targetSlotIndex + 1}`
+                            : item.kind === 'DECLARE_ATTACK'
+                              ? `${item.actor} Attack: ${item.attackerName} → ${item.targetName}`
+                              : `${item.actor} Rule: ${item.label}`}
+                        </span>
+                        <span className="font-mono tabular-nums text-[#D97706]">SPD {item.spd}</span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </section>
+          )}
+
+          {/* Engine Validation / Rule Feedback Banner */}
+          {match.lastError && (
+            <div
+              role="alert"
+              className="rounded-md border border-[#DC2626]/70 bg-[#DC2626]/10 px-4 py-2.5 text-sm text-[#FCA5A5]"
+            >
+              Rule Check: {match.lastError}
+            </div>
+          )}
+
+          {/* Main Tabletop & Right Inspector/Log/Spawner Grid */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+            {/* Left 8 Columns: Opposing P2 (top) and P1 (bottom) 5x2 Boards + Hands */}
+            <div className="lg:col-span-8 space-y-4">
+              {renderPlayerBoard('P2', true)}
+              {renderPlayerBoard('P1', false)}
+            </div>
+
+            {/* Right 4 Columns: Card Inspector, Sandbox Spawner (if Sandbox), & Event Log */}
+            <div className="lg:col-span-4 space-y-5">
+              {/* Selected Hand Card Preview (Match Mode) */}
+              {match.mode === 'MATCH' && resolvedSelectedHandDef && selectedHandCard && (
+                <section className="rounded-lg border border-[#D97706]/70 bg-[#1E293B] p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs text-[#94A3B8]">
+                        {selectedHandCard.player} Hand · {resolvedSelectedHandDef.id} ·{' '}
+                        {resolvedSelectedHandDef.faction} L{resolvedSelectedHandDef.loyaltyLevel ?? 0}
+                      </p>
+                      <h3 className="text-base font-semibold text-[#F8FAFC]">
+                        {resolvedSelectedHandDef.name}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedHandCard(null);
+                        setPlayFutureSide(false);
+                      }}
+                      className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <p className="font-mono text-xs tabular-nums text-[#CBD5E1]">
+                    Cost {resolvedSelectedHandDef.cost || '0'} · {resolvedSelectedHandDef.region} ·{' '}
+                    ATK {resolvedSelectedHandDef.atk ?? '—'} / HP {resolvedSelectedHandDef.hp ?? '—'} ·{' '}
+                    SPD {getEffectiveSpd(resolvedSelectedHandDef, match.players[selectedHandCard.player].loyalty)} ·{' '}
+                    DUR {resolvedSelectedHandDef.dur ?? '—'}
+                    {isCardRepliable(resolvedSelectedHandDef) ? ' · Repliable' : ''}
+                  </p>
+                  {resolvedSelectedHandDef.effects && (
+                    <p className="whitespace-pre-wrap rounded border border-[#334155] bg-[#0F172A] p-2.5 text-xs leading-relaxed text-[#CBD5E1]">
+                      {resolvedSelectedHandDef.effects}
+                    </p>
+                  )}
+                  <p className="text-xs text-[#D97706]">
+                    Click an open highlighted {resolvedSelectedHandDef.region} slot on{' '}
+                    {match.players[selectedHandCard.player].name}&apos;s board to play.
+                  </p>
+                </section>
+              )}
+
+              {/* Inspected Board Card Actions */}
+              {inspectedBoardEntry && (
+                <section className="rounded-lg border border-[#D97706]/70 bg-[#1E293B] p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs text-[#94A3B8]">
+                        {inspectedBoardEntry.playerId} ·{' '}
+                        {inspectedBoardEntry.row === 'front' ? 'Front' : 'Back'} Slot{' '}
+                        {inspectedBoardEntry.slotIndex + 1} · {inspectedBoardEntry.instance.card.id}
+                      </p>
+                      <h3 className="text-base font-semibold text-[#F8FAFC]">
+                        {inspectedBoardEntry.instance.card.name}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBoardInstId(null);
+                        setAttackingInstId(null);
+                      }}
+                      className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <p className="font-mono text-xs tabular-nums text-[#CBD5E1]">
+                    ATK {inspectedBoardEntry.instance.currentAtk ?? '—'} · HP{' '}
+                    {inspectedBoardEntry.instance.currentHp ?? '—'} · SPD{' '}
+                    {getEffectiveSpd(
+                      inspectedBoardEntry.instance.card,
+                      match.players[inspectedBoardEntry.playerId].loyalty
+                    )}{' '}
+                    · DUR {inspectedBoardEntry.instance.currentDur ?? '—'} ·{' '}
+                    {inspectedBoardEntry.instance.exhausted ? 'Exhausted' : 'Ready'}
+                  </p>
+                  {inspectedBoardEntry.instance.card.effects && (
+                    <p className="whitespace-pre-wrap rounded border border-[#334155] bg-[#0F172A] p-2.5 text-xs leading-relaxed text-[#CBD5E1]">
+                      {inspectedBoardEntry.instance.card.effects}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {inspectedBoardEntry.playerId === actingPlayerId && match.stage === 'ACTIVE' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttackingInstId(
+                            attackingInstId === inspectedBoardEntry.instance.instanceId
+                              ? null
+                              : inspectedBoardEntry.instance.instanceId
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[#D97706] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
+                      >
+                        <Swords className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {attackingInstId === inspectedBoardEntry.instance.instanceId
+                            ? 'Cancel Attack'
+                            : 'Declare Attack'}
+                        </span>
+                      </button>
+                    )}
+
+                    {match.mode === 'SANDBOX' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatch({
+                              type: 'TOGGLE_EXHAUST',
+                              player: inspectedBoardEntry.playerId,
+                              row: inspectedBoardEntry.row,
+                              slotIndex: inspectedBoardEntry.slotIndex,
+                            })
+                          }
+                          className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs text-[#CBD5E1] hover:border-[#475569] cursor-pointer"
+                        >
+                          {inspectedBoardEntry.instance.exhausted ? 'Unexhaust' : 'Exhaust'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            dispatch({
+                              type: 'REMOVE_BOARD_CARD',
+                              player: inspectedBoardEntry.playerId,
+                              row: inspectedBoardEntry.row,
+                              slotIndex: inspectedBoardEntry.slotIndex,
+                            });
+                            setSelectedBoardInstId(null);
+                            setAttackingInstId(null);
+                          }}
+                          className="rounded-md border border-[#DC2626]/50 px-3 py-1.5 text-xs text-[#FCA5A5] hover:bg-[#DC2626]/15 cursor-pointer"
+                        >
+                          Destroy
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {/* Card Spawner Panel (Sandbox Mode Only) */}
+              {match.mode === 'SANDBOX' && (
+                <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-[#F8FAFC]">
+                      Card Spawner ({actingPlayer.name})
+                    </h2>
+                    <div className="flex items-center gap-1 rounded border border-[#334155] bg-[#0F172A] p-0.5 text-xs">
+                      {(['P1', 'P2'] as PlayerId[]).map((pid) => (
+                        <button
+                          key={pid}
+                          type="button"
+                          onClick={() => {
+                            dispatch({ type: 'SET_PRIORITY_PLAYER', player: pid });
+                            setSelectedCardToPlay(null);
+                            setAttackingInstId(null);
+                          }}
+                          className={`rounded px-2 py-0.5 font-mono cursor-pointer ${
+                            actingPlayerId === pid
+                              ? 'bg-[#D97706] font-semibold text-[#0F172A]'
+                              : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+                          }`}
+                        >
+                          {pid}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#94A3B8]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={spawnerSearch}
+                        onChange={(e) => setSpawnerSearch(e.target.value)}
+                        placeholder="Search 270 cards by name, ID, cost..."
+                        aria-label="Search playable cards"
+                        className="w-full rounded-md border border-[#334155] bg-[#0F172A] py-1.5 pl-8 pr-3 text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#D97706] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <select
+                        aria-label="Filter spawner by faction"
+                        value={spawnerFaction}
+                        onChange={(e) => setSpawnerFaction(e.target.value as FactionId | 'All')}
+                        className="rounded-md border border-[#334155] bg-[#0F172A] px-2.5 py-1 text-xs text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
+                      >
+                        <option value="All">All Factions ({dataset.playableCards.length})</option>
+                        {ALL_FACTIONS.map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                      </select>
+
+                      <label className="flex items-center gap-1.5 text-[#94A3B8] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={bypassCostChecks}
+                          onChange={(e) => setBypassCostChecks(e.target.checked)}
+                          className="accent-[#D97706]"
+                        />
+                        <span>Bypass LV/Cost gate</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {selectedCardToPlay && (
+                    <div className="rounded-md border border-[#D97706] bg-[#D97706]/10 p-2.5 text-xs space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#F8FAFC]">
+                          Placing: {selectedCardToPlay.name} ({selectedCardToPlay.id})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCardToPlay(null)}
+                          className="text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      <p className="text-[#CBD5E1]">
+                        Click any highlighted {selectedCardToPlay.region} slot on {actingPlayer.name}&apos;s board.
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="max-h-72 overflow-y-auto divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A]">
+                    {spawnableCards.slice(0, 60).map((card) => {
+                      const status = getCardQuickStatus(card);
+                      const isSelected = selectedCardToPlay?.id === card.id;
+                      const zalTaxResolved =
+                        card.faction === 'Zal'
+                          ? computeZalTaxCost(card.cost, validateLoyalty(actingPlayer.loyalty).zalTax)
+                          : null;
+
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCardToPlay(isSelected ? null : card);
+                            setSelectedBoardInstId(null);
+                            setAttackingInstId(null);
+                          }}
+                          className={`w-full px-3 py-2 text-left transition-colors cursor-pointer ${
+                            isSelected ? 'bg-[#D97706]/20' : 'hover:bg-[#1E293B]'
+                          }`}
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="truncate text-xs font-medium text-[#F8FAFC]">
+                              {card.name}{' '}
+                              <span className="font-mono text-[11px] text-[#94A3B8]">
+                                ({card.id})
+                              </span>
+                            </span>
+                            <span
+                              className={`font-mono text-[11px] shrink-0 ${
+                                status.ok ? 'text-[#16A34A]' : 'text-[#94A3B8]'
+                              }`}
+                            >
+                              {status.label}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#94A3B8]">
+                            <span>
+                              {card.faction} {card.loyaltyLevel !== null ? `L${card.loyaltyLevel}` : 'Zal'} ·{' '}
+                              {card.region} · {card.cost || '0'}
+                              {zalTaxResolved !== null ? ` (=${zalTaxResolved})` : ''}
+                            </span>
+                            <span>
+                              {card.atk !== null || card.hp !== null
+                                ? `${card.atk ?? '—'}/${card.hp ?? '—'}`
+                                : card.type}
+                              {card.dur !== null ? ` · D${card.dur}` : ''}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Deterministic Engine Event Log */}
+              <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-[#F8FAFC]">Engine Event Log</h2>
+                  <span className="font-mono text-xs tabular-nums text-[#94A3B8]">
+                    {match.actionLog.length} events
+                  </span>
+                </div>
+                <ol className="max-h-72 overflow-y-auto divide-y divide-[#334155]/60 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
+                  {match.actionLog.map((ev) => (
+                    <li key={ev.id} className="px-3 py-2 space-y-0.5">
+                      <div className="flex items-center justify-between font-mono text-[11px] text-[#94A3B8]">
+                        <span>
+                          T{ev.turn}·{ev.phase} · {ev.actor}
+                        </span>
+                        <span
+                          className={
+                            ev.kind === 'ERROR'
+                              ? 'text-[#FCA5A5]'
+                              : ev.kind === 'COMBAT'
+                                ? 'text-[#F87171]'
+                                : ev.kind === 'REPLY' || ev.kind === 'RESOLVE'
+                                  ? 'text-[#D97706]'
+                                  : ev.kind === 'DUR'
+                                    ? 'text-[#38BDF8]'
+                                    : 'text-[#94A3B8]'
+                          }
+                        >
+                          {ev.kind}
+                        </span>
+                      </div>
+                      <p className="leading-snug text-[#CBD5E1]">{ev.message}</p>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
-}
-
-function ownerCanPlace(
-  boardOwner: PlayerId,
-  actingPlayer: PlayerId,
-  card: CardDefinition,
-  row: BoardRow,
-  existing: BoardCardInstance | null
-): boolean {
-  if (boardOwner !== actingPlayer) return false;
-  if (existing !== null) return false;
-  return isRowAllowedForCard(card, row);
 }

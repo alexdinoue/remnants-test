@@ -63,7 +63,11 @@ export function OverviewView({
               onClick={() => onOpenTabInImporter('General Turn Order')}
               className="inline-flex items-center gap-2 rounded-md border border-[#334155] bg-[#1E293B] px-5 py-2.5 text-sm font-medium text-[#F8FAFC] hover:border-[#475569] hover:bg-[#263347] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span>Import Remaining Tabs</span>
+              <span>
+                {loadedCount === CANONICAL_TAB_NAMES.length
+                  ? `Inspect Data Table (${loadedCount}/${CANONICAL_TAB_NAMES.length})`
+                  : 'Import Remaining Tabs'}
+              </span>
             </button>
           </div>
         </div>
@@ -223,7 +227,7 @@ export function OverviewView({
                     </td>
                     <td className="px-4 py-2.5 text-xs text-[#94A3B8]">
                       {entry.source === 'seed'
-                        ? 'Attached file'
+                        ? 'Baked in repo'
                         : entry.source === 'derived'
                           ? 'Derived from Card List'
                           : entry.source === 'imported'

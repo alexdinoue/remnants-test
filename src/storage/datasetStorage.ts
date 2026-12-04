@@ -5,7 +5,7 @@ import {
   type RemnantsDataset,
 } from '../data/tabs';
 
-const STORAGE_KEY = 'remnants_workbench_dataset_v1';
+const STORAGE_KEY = 'remnants_workbench_dataset_v2';
 
 export function loadPersistedDataset(): RemnantsDataset {
   try {
