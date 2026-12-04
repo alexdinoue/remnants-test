@@ -116,13 +116,27 @@ test('Reply Chain gives initiator first priority (GA #13), enforces Speed Floor,
   assert.equal(state.priorityPlayer, 'P2');
 
   // Both players pass consecutively -> resolves LIFO (Counter -> Looper -> Fireball)
+  // Now that Counter (KG003) has a real (Re, Play) cancel effect, resolution pauses on Counter's CHOOSE_TARGETS prompt!
   state = dispatchMatchAction(state, { type: 'PASS_PRIORITY', player: 'P2' }, catalog);
   assert.equal(state.replyChain.active, true);
   state = dispatchMatchAction(state, { type: 'PASS_PRIORITY', player: 'P1' }, catalog);
   assert.equal(state.replyChain.active, false);
-
   assert.equal(state.players.P1.backSlots[1]?.card.id, 'KG003');
-  assert.equal(state.players.P2.backSlots[0]?.card.id, 'CN027');
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(state.pendingPrompt?.player, 'P1');
+
+  // P1 chooses to cancel P2's Chronite Looper (CN027) on the stack!
+  const looperCand = state.pendingPrompt!.candidates.find((c) => c.label.includes('Chronite Looper'));
+  assert.ok(looperCand, 'Counter should offer Chronite Looper on the resolution stack');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [looperCand.id] },
+    catalog
+  );
+
+  // Looper was destroyed before entering the board; Fireball resolved onto P1 Back Slot 0 and opened its damage prompt!
+  assert.equal(state.players.P2.backSlots[0], null, 'Countered Looper must not enter board');
+  assert.equal(state.players.P2.discard.some((c) => c.id === 'CN027'), true);
   assert.equal(state.players.P1.backSlots[0]?.card.id, 'KG006');
 });
 
@@ -363,6 +377,79 @@ test('Faction Rule OPT actions: Machines S (Use) +1M/+4P and Kingdom L2 S (Use) 
   // Second activation same turn blocked by OPT
   state = dispatchMatchAction(state, { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'MACHINES_S_GENERATE' }, catalog);
   assert.ok(state.lastError?.includes('OPT'));
+});
+
+test('Kingdom double-level rule: L2 S (Use) +1 LV does NOT block E (Auto) +1 LV when playing a card >= new LV, while E (Use) stays blocked', () => {
+  const p1Deck = starterDecks.find((d) => d.id === 'starter-kingdom-l4')!;
+  const p2Deck = starterDecks.find((d) => d.id === 'starter-arena-l4')!;
+
+  let state = createInitialMatchState(p1Deck.loyalty, p2Deck.loyalty, 'MATCH');
+  state = dispatchMatchAction(state, { type: 'START_MATCH', p1Deck, p2Deck, firstPlayer: 'P1', seed: 77 }, catalog);
+  state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P1', handIndices: [] }, catalog);
+  state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] }, catalog);
+
+  assert.equal(state.phase, 'S');
+  assert.equal(state.players.P1.resources.kingdomLv, 1);
+
+  // Activate Kingdom L2 S (Use): +1 LV (1 -> 2), skips Draw & Combat this turn
+  state = dispatchMatchAction(state, { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'KINGDOM_S_LEVEL_UP' }, catalog);
+  state = passBoth(state);
+  assert.equal(state.players.P1.resources.kingdomLv, 2);
+  assert.equal(state.players.P1.kingdomLeveledThisTurn, true);
+
+  // Advance S -> D (Kingdom S (Use) skips Draw in D, so hand count stays unchanged!) -> G
+  const handBeforeD = state.players.P1.hand.length;
+  state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+  assert.equal(state.phase, 'D');
+  assert.equal(state.players.P1.hand.length, handBeforeD, 'Kingdom S (Use) skipped Draw phase draw');
+
+  state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+  assert.equal(state.phase, 'G');
+
+  // Put an LV 2 Kingdom card (KG026 Crossbowman) into P1's hand and play it during G
+  state = {
+    ...state,
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        hand: [cardById('KG026'), cardById('KG008')],
+      },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0 },
+    catalog
+  );
+  state = passBoth(state);
+  assert.equal(state.players.P1.playedMaxKingdomLvThisTurn, 2);
+
+  // Advance G -> C -> R -> E
+  state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+  assert.equal(state.phase, 'C');
+  state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+  assert.equal(state.phase, 'R');
+  state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+  assert.equal(state.phase, 'E');
+
+  // Kingdom E (Auto) MUST fire and raise LV from 2 -> 3 despite S (Use) earlier!
+  assert.equal(
+    state.players.P1.resources.kingdomLv,
+    3,
+    'Kingdom S (Use) + playing >= LV card must allow double level-up via E (Auto)'
+  );
+
+  // Meanwhile, Kingdom E (Use) Discard-to-level MUST still be blocked because player already leveled this turn
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'KINGDOM_E_DISCARD_LEVEL', discardHandIndex: 0 },
+    catalog
+  );
+  assert.ok(
+    state.lastError?.includes('already increased your Kingdom LV'),
+    'E (Use) remains blocked after leveling'
+  );
 });
 
 test('Arena L1 Front cap enforces 1 active fighter and Crowd hooks award Cheers/Boos', () => {

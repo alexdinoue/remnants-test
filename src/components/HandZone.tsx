@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getCardScript } from '../engine/effects';
 import {
   FACTION_COLORS,
   getEffectiveSpd,
@@ -39,9 +40,12 @@ export function HandZone({
 
   const isMulliganTurn =
     match.stage === 'MULLIGAN' && match.priorityPlayer === playerId && !player.mulliganDone;
-  const isDiscardPrompt =
+  const discardPrompt =
     match.pendingPrompt?.kind === 'DISCARD_TO_HAND_LIMIT' &&
-    match.pendingPrompt.player === playerId;
+    match.pendingPrompt.player === playerId
+      ? match.pendingPrompt
+      : null;
+  const isDiscardPrompt = discardPrompt !== null;
 
   // Clear local multi-select indices when stage/prompt changes
   useEffect(() => {
@@ -128,21 +132,21 @@ export function HandZone({
           </div>
         )}
 
-        {isDiscardPrompt && match.pendingPrompt && (
+        {discardPrompt && (
           <div className="flex items-center gap-2">
             <span className="text-[#D97706] font-medium">
-              Select {match.pendingPrompt.requiredCount} card{match.pendingPrompt.requiredCount > 1 ? 's' : ''} to discard (limit {match.pendingPrompt.handLimit})
+              Select {discardPrompt.requiredCount} card{discardPrompt.requiredCount > 1 ? 's' : ''} to discard (limit {discardPrompt.handLimit})
             </span>
             <button
               type="button"
-              disabled={discardSelected.length !== match.pendingPrompt.requiredCount}
+              disabled={discardSelected.length !== discardPrompt.requiredCount}
               onClick={() => {
                 onResolveHandLimitDiscard(playerId, discardSelected);
                 setDiscardSelected([]);
               }}
               className="rounded-md bg-[#D97706] px-3 py-1 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
-              Discard {discardSelected.length}/{match.pendingPrompt.requiredCount} &amp; End Turn
+              Discard {discardSelected.length}/{discardPrompt.requiredCount} &amp; End Turn
             </button>
           </div>
         )}
@@ -175,6 +179,7 @@ export function HandZone({
             const isSelectedMulligan = isMulliganTurn && mulliganSelected.includes(idx);
             const isSelectedDiscard = isDiscardPrompt && discardSelected.includes(idx);
             const repliable = isCardRepliable(card);
+            const scripted = getCardScript(card.id) !== null;
             const effectiveSpd = getEffectiveSpd(card, player.loyalty);
             const accent = FACTION_COLORS[card.faction] ?? '#64748B';
 
@@ -183,9 +188,9 @@ export function HandZone({
                 setMulliganSelected((prev) => toggleIndex(prev, idx));
                 return;
               }
-              if (isDiscardPrompt && match.pendingPrompt) {
+              if (discardPrompt) {
                 setDiscardSelected((prev) =>
-                  toggleIndex(prev, idx, match.pendingPrompt!.requiredCount)
+                  toggleIndex(prev, idx, discardPrompt.requiredCount)
                 );
                 return;
               }
@@ -221,6 +226,7 @@ export function HandZone({
                   <p className="truncate font-mono text-[10px] text-[#94A3B8]">
                     {card.id} · {card.region}
                     {repliable ? ' · (Re)' : ''}
+                    {scripted ? ' · FX' : ''}
                   </p>
                 </div>
 

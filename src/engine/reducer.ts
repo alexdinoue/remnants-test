@@ -1,5 +1,12 @@
 import { shuffleCards } from './decks';
 import {
+  collectTargetCandidates,
+  describeEffectOp,
+  getBoardAbilitiesForCard,
+  getCardScript,
+  getHandAbilitiesForCard,
+} from './effects';
+import {
   DEFAULT_SLOTS_PER_ROW,
   createEmptyLoyalty,
   getEffectiveSpd,
@@ -17,6 +24,8 @@ import type {
   BoardRow,
   CardDefinition,
   DeckList,
+  EffectContext,
+  EffectOp,
   EngineEvent,
   FactionRuleActionId,
   LoyaltyAllocation,
@@ -26,7 +35,9 @@ import type {
   PlayerId,
   PlayerResources,
   PlayerState,
+  PromptCandidate,
   StackItem,
+  TargetRef,
   TurnPhase,
 } from './types';
 
@@ -142,6 +153,7 @@ function markPlayerDefeated(
     winner,
     winReason: reason,
     pendingPrompt: null,
+    resolutionQueue: [],
     replyChain: {
       active: false,
       speedFloor: 0,
@@ -190,6 +202,7 @@ export function createInitialMatchState(
       items: [],
       passedBy: [],
     },
+    resolutionQueue: [],
     pendingPrompt: null,
     actionLog: [],
     lastError: null,
@@ -227,6 +240,72 @@ export function findBoardInstance(
   return null;
 }
 
+function updateBoardInstance(
+  state: MatchState,
+  instanceId: string,
+  updater: (inst: BoardCardInstance) => BoardCardInstance
+): MatchState {
+  const found = findBoardInstance(state, instanceId);
+  if (!found) return state;
+  const p = state.players[found.playerId];
+  const slots = found.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
+  slots[found.slotIndex] = updater(found.instance);
+  return {
+    ...state,
+    players: {
+      ...state.players,
+      [found.playerId]: {
+        ...p,
+        frontSlots: found.row === 'front' ? slots : p.frontSlots,
+        backSlots: found.row === 'back' ? slots : p.backSlots,
+      },
+    },
+  };
+}
+
+function revertTemporaryModifiers(
+  state: MatchState,
+  phaseBoundary: TurnPhase | 'END_OF_TURN'
+): MatchState {
+  let next = state;
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = next.players[pid];
+    let changed = false;
+    const mapRow = (slots: Array<BoardCardInstance | null>) =>
+      slots.map((inst) => {
+        if (!inst?.tempAtkRestore) return inst;
+        if (
+          phaseBoundary === 'END_OF_TURN' ||
+          inst.tempAtkRestore.untilPhase === phaseBoundary
+        ) {
+          changed = true;
+          return {
+            ...inst,
+            currentAtk: inst.tempAtkRestore.prevAtk,
+            tempAtkRestore: null,
+          };
+        }
+        return inst;
+      });
+    const nextFront = mapRow(p.frontSlots);
+    const nextBack = mapRow(p.backSlots);
+    if (changed) {
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [pid]: {
+            ...p,
+            frontSlots: nextFront,
+            backSlots: nextBack,
+          },
+        },
+      };
+    }
+  }
+  return next;
+}
+
 export function canReplyWithSpeed(
   state: MatchState,
   spd: number
@@ -259,7 +338,6 @@ export function drawCardsForPlayer(
     const player = next.players[playerId];
 
     if (player.deck.length === 0) {
-      // Sorcerers [L3]: Your discard can't be shuffled into your deck naturally
       if ((player.loyalty.Sorcerers ?? 0) >= 3) {
         return markPlayerDefeated(
           next,
@@ -411,7 +489,6 @@ export function getAttackLegality(
   if (foundAttacker.instance.exhausted) {
     return { legal: false, reason: `${foundAttacker.instance.card.name} is exhausted.` };
   }
-  // General Keywords #15 & #40: Requires an ATK stat (any ATK value, even 0!)
   if (foundAttacker.instance.currentAtk === null) {
     return {
       legal: false,
@@ -429,19 +506,14 @@ export function getAttackLegality(
 
   const defender = state.players[targetPlayer];
   const hasBlockingFront = defender.frontSlots.some(
-    (slot) => slot !== null && slot.card.id !== 'ZL015' // Zal Cell explicitly doesn't block attacks
+    (slot) => slot !== null && slot.card.id !== 'ZL015'
   );
 
   if (targetInstanceId === null) {
     if (targetPlayer === actor) {
       return { legal: false, reason: 'You cannot directly attack yourself.' };
     }
-    // General Game Order Step 15: First player cannot battle opponent players on their first turn
-    if (
-      state.mode === 'MATCH' &&
-      state.turnNumber === 1 &&
-      actor === state.firstPlayer
-    ) {
+    if (state.mode === 'MATCH' && state.turnNumber === 1 && actor === state.firstPlayer) {
       return {
         legal: false,
         reason: 'First-turn rule: the player who goes first cannot battle opponent players on Turn 1.',
@@ -549,7 +621,6 @@ function destroyBoardCard(
   if (!inst) return state;
 
   slots[slotIndex] = null;
-  // Chronites cards revert to Past face when entering discard (per Chronites Rules)
   let next: MatchState = {
     ...state,
     players: {
@@ -568,12 +639,557 @@ function destroyBoardCard(
   return next;
 }
 
+/* ============================================================================
+ * Step #2: Continuation-Passing EffectOp Executor & Prompt Queue
+ * ========================================================================== */
+
+function applyTargetedEffectOp(
+  state: MatchState,
+  op: EffectOp,
+  refs: TargetRef[],
+  context: EffectContext
+): MatchState {
+  let next = state;
+
+  switch (op.op) {
+    case 'DEAL_DAMAGE': {
+      for (const ref of refs) {
+        if (next.stage === 'GAME_OVER') break;
+        if (ref.kind === 'PLAYER') {
+          const targetP = next.players[ref.playerId];
+          const newLife = Math.max(0, targetP.life - op.amount);
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [ref.playerId]: { ...targetP, life: newLife },
+            },
+          };
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name} dealt ${op.amount} damage to ${targetP.name} (HP: ${targetP.life} → ${newLife}).`
+          );
+          if (newLife <= 0) {
+            next = markPlayerDefeated(
+              next,
+              ref.playerId,
+              `${targetP.name}'s HP reached 0 from ${context.sourceCard.name}.`
+            );
+          }
+        } else if (ref.kind === 'BOARD_CARD') {
+          const found = findBoardInstance(next, ref.instanceId);
+          if (!found) continue;
+          const hpBefore = found.instance.currentHp ?? 1;
+          const hpAfter = hpBefore - op.amount;
+          next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+            ...inst,
+            currentHp: hpAfter,
+          }));
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name} dealt ${op.amount} damage to ${found.instance.card.name} (${hpBefore}→${Math.max(0, hpAfter)} HP).`
+          );
+          if (hpAfter <= 0) {
+            next = destroyBoardCard(
+              next,
+              found.playerId,
+              found.row,
+              found.slotIndex,
+              context.actor,
+              `0 HP from ${context.sourceCard.name}`
+            );
+          }
+        }
+      }
+      return next;
+    }
+
+    case 'EXHAUST_TARGET': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({ ...inst, exhausted: true }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} exhausted ${found.instance.card.name}.`
+        );
+      }
+      return next;
+    }
+
+    case 'UNEXHAUST_TARGET': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({ ...inst, exhausted: false }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} unexhausted ${found.instance.card.name}.`
+        );
+      }
+      return next;
+    }
+
+    case 'HEAL_TARGET_FULL': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found || found.instance.currentHp === null) continue;
+        const maxHp = found.instance.maxHp ?? found.instance.card.hp ?? found.instance.currentHp;
+        const healed = Math.max(0, maxHp - found.instance.currentHp);
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          currentHp: maxHp,
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} healed ${found.instance.card.name} for ${healed} HP (now ${maxHp} HP).`
+        );
+      }
+      return next;
+    }
+
+    case 'GAIN_TARGET_HP': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found || found.instance.currentHp === null) continue;
+        const newHp = found.instance.currentHp + op.amount;
+        const newMax = Math.max(found.instance.maxHp ?? newHp, newHp);
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          currentHp: newHp,
+          maxHp: newMax,
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} raised ${found.instance.card.name}'s HP by +${op.amount} (now ${newHp} HP).`
+        );
+      }
+      return next;
+    }
+
+    case 'MODIFY_DUR': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found || found.instance.currentDur === null) continue;
+        const before = found.instance.currentDur;
+        const after = Math.max(0, before + op.delta);
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          currentDur: after,
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} changed ${found.instance.card.name}'s DUR (${before} → ${after}).`
+        );
+      }
+      return next;
+    }
+
+    case 'DESTROY_TARGET': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        next = destroyBoardCard(
+          next,
+          found.playerId,
+          found.row,
+          found.slotIndex,
+          context.actor,
+          `destroyed by ${context.sourceCard.name}`
+        );
+      }
+      return next;
+    }
+
+    case 'CANCEL_STACK_PLAY': {
+      for (const ref of refs) {
+        if (ref.kind !== 'STACK_ITEM') continue;
+        const idx = next.resolutionQueue.findIndex((it) => it.id === ref.stackItemId);
+        if (idx === -1) continue;
+        const canceled = next.resolutionQueue[idx];
+        const remainingQueue = next.resolutionQueue.filter((_, i) => i !== idx);
+        next = { ...next, resolutionQueue: remainingQueue };
+        if (canceled.kind === 'PLAY_CARD') {
+          const owner = next.players[canceled.actor];
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [canceled.actor]: {
+                ...owner,
+                discard: [canceled.card, ...owner.discard],
+              },
+            },
+          };
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name} canceled ${canceled.card.name} on the Reply Chain → sent to Discard!`
+          );
+        }
+      }
+      return next;
+    }
+
+    case 'SEARCH_DECK_TO_HAND': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'DECK_INDEX') return next;
+      const actor = next.players[context.actor];
+      if (ref.index < 0 || ref.index >= actor.deck.length) return next;
+      const picked = actor.deck[ref.index];
+      const remainingDeck = actor.deck.filter((_, i) => i !== ref.index);
+      const { shuffled, nextSeed } = shuffleCards(remainingDeck, next.rngSeed);
+      next = {
+        ...next,
+        rngSeed: nextSeed,
+        players: {
+          ...next.players,
+          [context.actor]: {
+            ...actor,
+            deck: shuffled,
+            hand: [...actor.hand, picked],
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: searched Deck for ${picked.name} → added to Hand & shuffled Deck.`
+      );
+    }
+
+    default:
+      return next;
+  }
+}
+
+function runEffectOps(
+  state: MatchState,
+  ops: EffectOp[],
+  context: EffectContext,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  let next = state;
+
+  for (let i = 0; i < ops.length; i++) {
+    if (next.stage === 'GAME_OVER') return next;
+    const op = ops[i];
+    const remainingOps = ops.slice(i + 1);
+
+    switch (op.op) {
+      case 'UNEXHAUST_SELF': {
+        if (context.sourceInstanceId) {
+          next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+            ...inst,
+            exhausted: false,
+          }));
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name} (Play): entered play unexhausted.`
+          );
+        }
+        break;
+      }
+
+      case 'GAIN_SELF_HP': {
+        if (context.sourceInstanceId) {
+          const found = findBoardInstance(next, context.sourceInstanceId);
+          if (found && found.instance.currentHp !== null) {
+            const newHp = found.instance.currentHp + op.amount;
+            const newMax = Math.max(found.instance.maxHp ?? newHp, newHp);
+            next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+              ...inst,
+              currentHp: newHp,
+              maxHp: newMax,
+            }));
+            next = pushEvent(
+              next,
+              context.actor,
+              'EFFECT',
+              `${context.sourceCard.name} gained +${op.amount} HP (now ${newHp} HP).`
+            );
+          }
+        }
+        break;
+      }
+
+      case 'GAIN_PLAYER_HP': {
+        const pid = op.target === 'actor' ? context.actor : otherPlayer(context.actor);
+        const targetP = next.players[pid];
+        const newLife = targetP.life + op.amount;
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [pid]: {
+              ...targetP,
+              life: newLife,
+              maxLife: Math.max(targetP.maxLife, newLife),
+            },
+          },
+        };
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} raised ${targetP.name}'s HP by +${op.amount} (${targetP.life} → ${newLife}).`
+        );
+        break;
+      }
+
+      case 'SET_SELF_ATK_TEMP': {
+        if (context.sourceInstanceId) {
+          const found = findBoardInstance(next, context.sourceInstanceId);
+          if (found) {
+            const prevAtk = found.instance.tempAtkRestore
+              ? found.instance.tempAtkRestore.prevAtk
+              : found.instance.currentAtk;
+            next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+              ...inst,
+              currentAtk: op.value,
+              tempAtkRestore: { prevAtk, untilPhase: op.untilPhase },
+            }));
+            next = pushEvent(
+              next,
+              context.actor,
+              'EFFECT',
+              `${context.sourceCard.name} temporarily set ATK to ${op.value} (until ${op.untilPhase === 'END_OF_TURN' ? 'End of Turn' : PHASE_LABELS[op.untilPhase]}).`
+            );
+          }
+        }
+        break;
+      }
+
+      case 'DRAW_CARDS': {
+        if (op.ifSelfHpAtLeast !== undefined && context.sourceInstanceId) {
+          const found = findBoardInstance(next, context.sourceInstanceId);
+          if (!found || (found.instance.currentHp ?? 0) < op.ifSelfHpAtLeast) {
+            break;
+          }
+        }
+        const pid = op.target === 'actor' ? context.actor : otherPlayer(context.actor);
+        next = drawCardsForPlayer(next, pid, op.count, context.sourceCard.name);
+        break;
+      }
+
+      case 'ADJUST_RESOURCE': {
+        const actor = next.players[context.actor];
+        const minVal = op.key === 'kingdomLv' ? 1 : 0;
+        const nextVal = Math.max(minVal, actor.resources[op.key] + op.delta);
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [context.actor]: {
+              ...actor,
+              kingdomLeveledThisTurn:
+                op.key === 'kingdomLv' && op.delta > 0 ? true : actor.kingdomLeveledThisTurn,
+              resources: {
+                ...actor.resources,
+                [op.key]: nextVal,
+              },
+            },
+          },
+        };
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: ${op.key} ${op.delta >= 0 ? `+${op.delta}` : op.delta} (now ${nextVal}).`
+        );
+        break;
+      }
+
+      case 'RETURN_BOTTOM_DISCARD_TO_HAND': {
+        const actor = next.players[context.actor];
+        if (actor.discard.length > 0) {
+          const bottomCard = actor.discard[actor.discard.length - 1];
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [context.actor]: {
+                ...actor,
+                discard: actor.discard.slice(0, -1),
+                hand: [...actor.hand, bottomCard],
+              },
+            },
+          };
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name}: returned bottom Discard card (${bottomCard.name}) to Hand.`
+          );
+        }
+        break;
+      }
+
+      case 'CHOOSE_ONE': {
+        return {
+          ...next,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: context.actor,
+            title: op.promptTitle,
+            description: `Choose one effect for ${context.sourceCard.name}.`,
+            options: op.options,
+            remainingOps,
+            context,
+          },
+        };
+      }
+
+      case 'SEARCH_DECK_TO_HAND': {
+        const actor = next.players[context.actor];
+        const kw = op.typeKeyword.toLowerCase();
+        const candidates: PromptCandidate[] = [];
+        actor.deck.forEach((card, index) => {
+          if (card.type.toLowerCase().includes(kw)) {
+            candidates.push({
+              id: `deck:${index}`,
+              label: `${card.name} (${card.id})`,
+              sublabel: `${card.type} · Cost ${card.cost || '0'} · ${card.region}`,
+              ref: { kind: 'DECK_INDEX', index },
+            });
+          }
+        });
+        if (candidates.length === 0) {
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name}: no ${op.typeKeyword} cards found in Deck.`
+          );
+          break;
+        }
+        const meta = describeEffectOp(op, context.sourceCard.name);
+        return {
+          ...next,
+          pendingPrompt: {
+            kind: 'CHOOSE_TARGETS',
+            player: context.actor,
+            title: meta.title,
+            description: meta.description,
+            minTargets: 1,
+            maxTargets: 1,
+            candidates,
+            activeOp: op,
+            remainingOps,
+            context,
+          },
+        };
+      }
+
+      case 'DEAL_DAMAGE':
+      case 'EXHAUST_TARGET':
+      case 'UNEXHAUST_TARGET':
+      case 'HEAL_TARGET_FULL':
+      case 'GAIN_TARGET_HP':
+      case 'MODIFY_DUR':
+      case 'DESTROY_TARGET':
+      case 'CANCEL_STACK_PLAY': {
+        const filter =
+          op.op === 'CANCEL_STACK_PLAY'
+            ? op.spellsOnly
+              ? 'STACK_SPELL_PLAY'
+              : 'STACK_CARD_PLAY'
+            : op.filter;
+
+        const candidates = collectTargetCandidates(next, filter, context, {
+          maxHp: op.op === 'DESTROY_TARGET' ? op.maxHp : undefined,
+          requireDurStat: op.op === 'MODIFY_DUR',
+        });
+
+        if (candidates.length === 0) {
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name}: no legal targets available — effect skipped.`
+          );
+          break;
+        }
+
+        const requestedMax =
+          op.op === 'DEAL_DAMAGE' || op.op === 'EXHAUST_TARGET' || op.op === 'DESTROY_TARGET'
+            ? op.maxTargets ?? 1
+            : 1;
+        const maxTargets = Math.min(requestedMax, candidates.length);
+        const meta = describeEffectOp(op, context.sourceCard.name);
+
+        return {
+          ...next,
+          pendingPrompt: {
+            kind: 'CHOOSE_TARGETS',
+            player: context.actor,
+            title: meta.title,
+            description: meta.description,
+            minTargets: 1,
+            maxTargets,
+            candidates,
+            activeOp: op,
+            remainingOps,
+            context,
+          },
+        };
+      }
+    }
+  }
+
+  // All ops finished without pausing -> continue draining any remaining Reply Chain items!
+  return drainResolutionQueue(next, cardCatalog);
+}
+
 function resolveSingleStackItem(
   state: MatchState,
   item: StackItem,
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
   if (state.stage === 'GAME_OVER') return state;
+
+  if (item.kind === 'ACTIVATE_CARD_EFFECT') {
+    const next = pushEvent(
+      state,
+      item.actor,
+      'RESOLVE',
+      `Resolving ${item.sourceCard.name} — ${item.label}.`
+    );
+    return runEffectOps(
+      next,
+      item.ops,
+      {
+        actor: item.actor,
+        sourceCard: item.sourceCard,
+        sourceInstanceId: item.sourceInstanceId,
+      },
+      cardCatalog
+    );
+  }
 
   if (item.kind === 'ACTIVATE_FACTION_RULE') {
     const actor = state.players[item.actor];
@@ -724,9 +1340,11 @@ function resolveSingleStackItem(
       slotIndex: item.targetSlotIndex,
       currentAtk: item.card.atk,
       currentHp: item.card.hp,
+      maxHp: item.card.hp,
       currentDur: item.card.dur,
       exhausted: item.card.type.toLowerCase().includes('minion') ? !arenaL2Unexhausted : false,
       flippedFromId: null,
+      tempAtkRestore: null,
     };
 
     targetSlots[item.targetSlotIndex] = instance;
@@ -759,11 +1377,25 @@ function resolveSingleStackItem(
       `Resolved ${item.card.name} (SPD ${item.spd}) into ${actorState.name} ${rowLabel} Slot ${item.targetSlotIndex + 1}.`
     );
 
-    void cardCatalog;
+    // Step #2: Fire declarative (Play) EffectOps if registered for this card!
+    const script = getCardScript(item.card);
+    if (script?.onPlay && script.onPlay.length > 0) {
+      next = runEffectOps(
+        next,
+        script.onPlay,
+        {
+          actor: item.actor,
+          sourceCard: item.card,
+          sourceInstanceId: instance.instanceId,
+        },
+        cardCatalog
+      );
+    }
+
     return next;
   }
 
-  // DECLARE_ATTACK resolution (Battle Order Steps 3–8; attacker was ALREADY exhausted at Step 1!)
+  // DECLARE_ATTACK resolution (Battle Order Steps 3–8)
   const foundAttacker = findBoardInstance(state, item.attackerInstanceId);
   if (!foundAttacker) {
     return pushEvent(
@@ -834,52 +1466,16 @@ function resolveSingleStackItem(
   const attackerHpAfter =
     attackerHpBefore !== null ? attackerHpBefore - targetCounterAtk : null;
 
-  // Simultaneous damage exchange (Battle Order Steps 4–6)
-  const defPlayer = next.players[foundTarget.playerId];
-  const defSlots =
-    foundTarget.row === 'front' ? [...defPlayer.frontSlots] : [...defPlayer.backSlots];
-  defSlots[foundTarget.slotIndex] = {
-    ...targetInst,
+  next = updateBoardInstance(next, foundTarget.instance.instanceId, (inst) => ({
+    ...inst,
     currentHp: targetHpAfter,
-  };
-  next = {
-    ...next,
-    players: {
-      ...next.players,
-      [foundTarget.playerId]: {
-        ...defPlayer,
-        frontSlots: foundTarget.row === 'front' ? defSlots : defPlayer.frontSlots,
-        backSlots: foundTarget.row === 'back' ? defSlots : defPlayer.backSlots,
-      },
-    },
-  };
+  }));
 
   if (targetCounterAtk > 0 && attackerHpAfter !== null) {
-    const updatedActor = next.players[item.actor];
-    const updatedSlots =
-      foundAttacker.row === 'front'
-        ? [...updatedActor.frontSlots]
-        : [...updatedActor.backSlots];
-    const currentAttacker = updatedSlots[foundAttacker.slotIndex];
-    if (currentAttacker) {
-      updatedSlots[foundAttacker.slotIndex] = {
-        ...currentAttacker,
-        currentHp: attackerHpAfter,
-      };
-      next = {
-        ...next,
-        players: {
-          ...next.players,
-          [item.actor]: {
-            ...updatedActor,
-            frontSlots:
-              foundAttacker.row === 'front' ? updatedSlots : updatedActor.frontSlots,
-            backSlots:
-              foundAttacker.row === 'back' ? updatedSlots : updatedActor.backSlots,
-          },
-        },
-      };
-    }
+    next = updateBoardInstance(next, foundAttacker.instance.instanceId, (inst) => ({
+      ...inst,
+      currentHp: attackerHpAfter,
+    }));
   }
 
   next = pushEvent(
@@ -891,7 +1487,6 @@ function resolveSingleStackItem(
     }).`
   );
 
-  // GA #19: Check 0 HP destruction simultaneously AFTER damage step
   if (targetHpAfter <= 0) {
     next = destroyBoardCard(
       next,
@@ -916,6 +1511,23 @@ function resolveSingleStackItem(
   return next;
 }
 
+function drainResolutionQueue(
+  state: MatchState,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  let next = state;
+  while (
+    next.resolutionQueue.length > 0 &&
+    !next.pendingPrompt &&
+    next.stage !== 'GAME_OVER'
+  ) {
+    const [head, ...rest] = next.resolutionQueue;
+    next = { ...next, resolutionQueue: rest };
+    next = resolveSingleStackItem(next, head, cardCatalog);
+  }
+  return next;
+}
+
 export function resolveReplyChain(
   state: MatchState,
   cardCatalog?: Map<string, CardDefinition>
@@ -924,7 +1536,6 @@ export function resolveReplyChain(
     return state;
   }
 
-  // LIFO resolution: top of stack resolves first
   const stackTopDown = [...state.replyChain.items].reverse();
   let next: MatchState = {
     ...state,
@@ -934,6 +1545,7 @@ export function resolveReplyChain(
       items: [],
       passedBy: [],
     },
+    resolutionQueue: stackTopDown,
     priorityPlayer: state.activePlayer,
   };
 
@@ -944,18 +1556,9 @@ export function resolveReplyChain(
     `Both players passed consecutively — resolving ${stackTopDown.length} item${stackTopDown.length > 1 ? 's' : ''} in LIFO order.`
   );
 
-  for (const item of stackTopDown) {
-    if (next.stage === 'GAME_OVER') break;
-    next = resolveSingleStackItem(next, item, cardCatalog);
-  }
-
-  return next;
+  return drainResolutionQueue(next, cardCatalog);
 }
 
-/**
- * General Turn Order Step 2 (Start Phase): Reduce DUR stats on Active Player's controlled cards by 1.
- * Does NOT destroy 0 DUR cards yet (that occurs at End phase Step 31, or Draw phase for Chronites L2+).
- */
 export function decrementDurForPlayer(
   state: MatchState,
   targetPlayerId: PlayerId
@@ -995,10 +1598,6 @@ export function decrementDurForPlayer(
   );
 }
 
-/**
- * Resolves all 0 DUR cards on targetPlayerId's board (End phase Step 31, or Draw phase for Chronites L2+).
- * Chronites cards Age (Past -> Future) or Revert (Future -> Past) instead of being destroyed.
- */
 export function resolveZeroDurForPlayer(
   state: MatchState,
   targetPlayerId: PlayerId,
@@ -1074,9 +1673,11 @@ export function resolveZeroDurForPlayer(
           slotIndex: openIdx,
           currentAtk: flippedDef.atk,
           currentHp: flippedDef.hp,
+          maxHp: flippedDef.hp,
           currentDur: flippedDef.dur,
           exhausted: false,
           flippedFromId: current.card.id,
+          tempAtkRestore: null,
         };
         destSlots[openIdx] = flippedInstance;
 
@@ -1124,9 +1725,6 @@ export function resolveZeroDurForPlayer(
   return next;
 }
 
-/**
- * Convenience helper (used by Sandbox manual "Tick DUR" button): decrements DUR by 1 AND immediately resolves 0 DUR.
- */
 export function tickDurationForPlayer(
   state: MatchState,
   targetPlayerId: PlayerId,
@@ -1148,10 +1746,38 @@ export function tickDurationForPlayer(
   return resolveZeroDurForPlayer(afterDecrement, targetPlayerId, cardCatalog);
 }
 
+function runBoardPhaseAutoEffects(
+  state: MatchState,
+  playerId: PlayerId,
+  phase: 'S' | 'D' | 'E',
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  let next = state;
+  const p = next.players[playerId];
+  const instances = [...p.frontSlots, ...p.backSlots].filter(
+    (inst): inst is BoardCardInstance => inst !== null
+  );
+  for (const inst of instances) {
+    if (next.stage === 'GAME_OVER' || next.pendingPrompt) break;
+    const script = getCardScript(inst.card);
+    const autoOps = script?.phaseAuto?.[phase];
+    if (autoOps && autoOps.length > 0) {
+      next = runEffectOps(
+        next,
+        autoOps,
+        { actor: playerId, sourceCard: inst.card, sourceInstanceId: inst.instanceId },
+        cardCatalog
+      );
+    }
+  }
+  return next;
+}
+
 function enterStartPhase(
   state: MatchState,
   nextActive: PlayerId,
-  nextTurn: number
+  nextTurn: number,
+  cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
   const incoming = state.players[nextActive];
   const prevActive = otherPlayer(nextActive);
@@ -1192,7 +1818,6 @@ function enterStartPhase(
     },
   };
 
-  // Step 2: Reduce DUR by 1 on Active Player's controlled cards (unexhaust already applied)
   next = decrementDurForPlayer(next, nextActive);
 
   next = pushEvent(
@@ -1204,13 +1829,10 @@ function enterStartPhase(
     }`
   );
 
-  // Step 3: S (Auto) hooks
   if (next.mode === 'MATCH') {
-    // Kingdom [L4] S (Auto): Draw 1
     if ((next.players[nextActive].loyalty.Kingdom ?? 0) >= 4) {
       next = drawCardsForPlayer(next, nextActive, 1, 'Kingdom L4 S (Auto)');
     }
-    // Reanimators [L2] GS/Turn 1 S (Auto): Discard 1 from hand on first turn of the game
     if (
       nextTurn === 1 &&
       (next.players[nextActive].loyalty.Reanimators ?? 0) >= 2 &&
@@ -1236,6 +1858,8 @@ function enterStartPhase(
         `Reanimators L2 Turn 1 (Auto): ${p.name} discarded ${discarded.name} to Discard.`
       );
     }
+    // Fire board cards' S (Auto) triggers
+    next = runBoardPhaseAutoEffects(next, nextActive, 'S', cardCatalog);
   }
 
   return next;
@@ -1245,12 +1869,10 @@ function finalizeEndPhaseAndStartNextTurn(
   state: MatchState,
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
-  let next = state;
+  let next = revertTemporaryModifiers(state, 'END_OF_TURN');
   const active = next.activePlayer;
   const opp = otherPlayer(active);
 
-  // Step 31: Destroy / flip all 0 DUR cards still on the field (both players!)
-  // Chronites L4 protects a player's 0 DUR cards during OTHER players' turns.
   next = resolveZeroDurForPlayer(next, active, cardCatalog);
   if ((next.players[opp].loyalty.Chronites ?? 0) < 4) {
     next = resolveZeroDurForPlayer(next, opp, cardCatalog);
@@ -1270,7 +1892,7 @@ function finalizeEndPhaseAndStartNextTurn(
 
   const nextActive = opp;
   const nextTurn = nextActive === next.firstPlayer ? next.turnNumber + 1 : next.turnNumber;
-  return enterStartPhase(next, nextActive, nextTurn);
+  return enterStartPhase(next, nextActive, nextTurn, cardCatalog);
 }
 
 function buildDeckCards(
@@ -1293,9 +1915,6 @@ function pushStackItem(
   newSpeedFloor: number
 ): MatchState {
   const wasActive = state.replyChain.active;
-  // GA #13 & General Keywords #54:
-  // - Initiator of a new Reply Opportunity gets first priority to Reply to their own action.
-  // - Reply and SPD #2: Adding a Reply passes priority to the other player (1 card/effect per pass).
   const nextPriority = wasActive ? otherPlayer(actor) : actor;
 
   return {
@@ -1390,6 +2009,7 @@ export function dispatchMatchAction(
           items: [],
           passedBy: [],
         },
+        resolutionQueue: [],
         pendingPrompt: null,
         actionLog: [],
         lastError: null,
@@ -1405,7 +2025,6 @@ export function dispatchMatchAction(
         `Game Start (GS): Both players set to ${STARTING_PLAYER_LIFE} HP. ${next.players[firstPlayer].name} goes first.`
       );
 
-      // GS (Auto) opening hand draws in turn order (Zal + L4 draws 1 less per ZLR01)
       const order: PlayerId[] = [firstPlayer, otherPlayer(firstPlayer)];
       for (const pid of order) {
         const p = next.players[pid];
@@ -1511,12 +2130,11 @@ export function dispatchMatchAction(
         );
       }
 
-      // Both players finished mulligan -> begin Turn 1 Start phase!
       next = {
         ...next,
         stage: 'ACTIVE',
       };
-      return enterStartPhase(next, next.firstPlayer, 1);
+      return enterStartPhase(next, next.firstPlayer, 1, cardCatalog);
     }
 
     case 'SET_PRIORITY_PLAYER': {
@@ -1719,6 +2337,10 @@ export function dispatchMatchAction(
         const msg = 'Match is already over. Start a new match or Undo.';
         return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
       }
+      if (state.pendingPrompt) {
+        const msg = 'Resolve the pending effect prompt first.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
       const actorState = state.players[action.player];
       const cardLegality = validateCardPlay(
         action.card,
@@ -1800,7 +2422,6 @@ export function dispatchMatchAction(
       const handCard = actorState.hand[action.handIndex];
       let cardToPlay = handCard;
 
-      // Chronites L2+: May treat Chronites card as Future face when playing
       if (action.playFutureSide) {
         if ((actorState.loyalty.Chronites ?? 0) < 2) {
           const msg = 'Chronites L2+ is required to play the Future side of a card from hand.';
@@ -1867,7 +2488,6 @@ export function dispatchMatchAction(
         return pushEvent({ ...state, lastError: reason }, action.player, 'ERROR', reason);
       }
 
-      // Compute & validate resource + discard costs
       const loyaltyInfo = validateLoyalty(actorState.loyalty);
       const parsedCost = parseCardCost(cardToPlay, loyaltyInfo.zalTax);
 
@@ -1900,12 +2520,10 @@ export function dispatchMatchAction(
             const msg = `${cardToPlay.name} requires discarding ${requiredHandDiscards} card${requiredHandDiscards > 1 ? 's' : ''} from hand (only ${availableOtherIndices.length} other card${availableOtherIndices.length === 1 ? '' : 's'} available).`;
             return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
           }
-          // Default to rightmost other cards in hand when caller omits explicit indices
           discardIndices = availableOtherIndices.slice(-requiredHandDiscards);
         }
       }
 
-      // Remove played card + cost discards from hand
       const removeSet = new Set<number>([action.handIndex, ...discardIndices]);
       const nextHand = actorState.hand.filter((_, idx) => !removeSet.has(idx));
       const costDiscardedCards = discardIndices.map((idx) => actorState.hand[idx]);
@@ -1967,6 +2585,305 @@ export function dispatchMatchAction(
       );
     }
 
+    case 'ACTIVATE_BOARD_ABILITY': {
+      if (state.stage !== 'ACTIVE') {
+        const msg = 'Card abilities can only be activated during an active match.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+      if (state.pendingPrompt) {
+        const msg = 'Resolve the pending prompt before activating card abilities.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      const found = findBoardInstance(state, action.instanceId);
+      if (!found || found.playerId !== action.player) {
+        const msg = 'You can only activate abilities on cards you control.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      const abilities = getBoardAbilitiesForCard(found.instance.card);
+      const ability = abilities.find((a) => a.abilityId === action.abilityId);
+      if (!ability) {
+        const msg = `Ability "${action.abilityId}" not found on ${found.instance.card.name}.`;
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      const isReply = state.replyChain.active;
+      if (isReply) {
+        if (action.player !== state.priorityPlayer) {
+          const msg = `Priority belongs to ${state.players[state.priorityPlayer].name}.`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+        if (!ability.repliable) {
+          const msg = `${found.instance.card.name} (${ability.label}) is not Repliable.`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+      } else if (state.mode === 'MATCH') {
+        if (action.player !== state.activePlayer && !ability.repliable) {
+          const msg = 'Non-Repliable abilities can only be activated during your own turn.';
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+        if (!ability.allowedPhases.includes(state.phase)) {
+          const msg = `${ability.label} is only legal during phase(s): ${ability.allowedPhases.join('/')}.`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+      }
+
+      const actor = state.players[action.player];
+      const spd = getEffectiveSpd(found.instance.card, actor.loyalty);
+      const speedCheck = canReplyWithSpeed(state, spd);
+      if (!speedCheck.legal) {
+        const msg = speedCheck.reason ?? 'Speed Floor violation.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      if (ability.activationType === 'EXH' && found.instance.exhausted) {
+        const msg = `${found.instance.card.name} is already exhausted.`;
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      const optKey = `ability:${found.instance.instanceId}:${ability.abilityId}`;
+      if (ability.opt && (actor.optUsed[optKey] ?? 0) >= 1) {
+        const msg = `${found.instance.card.name} (${ability.label}) is Once Per Turn (OPT).`;
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      let next: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        lastError: null,
+      };
+
+      if (ability.activationType === 'EXH') {
+        next = updateBoardInstance(next, found.instance.instanceId, (inst) => ({
+          ...inst,
+          exhausted: true,
+        }));
+      }
+
+      if (ability.opt) {
+        const latestActor = next.players[action.player];
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [action.player]: {
+              ...latestActor,
+              optUsed: { ...latestActor.optUsed, [optKey]: 1 },
+            },
+          },
+        };
+      }
+
+      const newFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
+      const stackItem: StackItem = {
+        kind: 'ACTIVATE_CARD_EFFECT',
+        id: `stack-${state.nextEventSeq}`,
+        actor: action.player,
+        sourceCard: found.instance.card,
+        sourceInstanceId: found.instance.instanceId,
+        abilityId: ability.abilityId,
+        label: ability.label,
+        spd,
+        ops: ability.ops,
+      };
+
+      next = pushStackItem(next, action.player, stackItem, newFloor);
+      return pushEvent(
+        next,
+        action.player,
+        isReply ? 'REPLY' : 'PLAY',
+        `${actor.name} activated ${found.instance.card.name} — ${ability.label} (SPD ${spd}, Speed Floor ${newFloor}).`
+      );
+    }
+
+    case 'ACTIVATE_HAND_ABILITY': {
+      if (state.stage !== 'ACTIVE') {
+        const msg = 'Hand abilities can only be activated during an active match.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+      if (state.pendingPrompt) {
+        const msg = 'Resolve the pending prompt before activating hand abilities.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      const actor = state.players[action.player];
+      if (action.handIndex < 0 || action.handIndex >= actor.hand.length) {
+        const msg = 'Selected card is no longer in hand.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      const card = actor.hand[action.handIndex];
+      const abilities = getHandAbilitiesForCard(card);
+      const ability = abilities.find((a) => a.abilityId === action.abilityId);
+      if (!ability) {
+        const msg = `Hand ability "${action.abilityId}" not found on ${card.name}.`;
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      // Loyalty check for hand card activation
+      if (card.faction !== 'Zal') {
+        const declared = actor.loyalty[card.faction] ?? 0;
+        const req = card.loyaltyLevel ?? 0;
+        if (req > declared) {
+          const msg = `Requires ${card.faction} Loyalty ${req} (declared: ${declared}).`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+      }
+
+      const isReply = state.replyChain.active;
+      if (isReply) {
+        if (action.player !== state.priorityPlayer) {
+          const msg = `Priority belongs to ${state.players[state.priorityPlayer].name}.`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+        if (!ability.repliable) {
+          const msg = `${card.name} (${ability.label}) is not Repliable.`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+      } else if (state.mode === 'MATCH') {
+        if (action.player !== state.activePlayer && !ability.repliable) {
+          const msg = `${card.name} (${ability.label}) requires your turn.`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+        if (!ability.allowedPhases.includes(state.phase)) {
+          const msg = `${ability.label} is only legal during phase(s): ${ability.allowedPhases.join('/')}.`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+      }
+
+      const spd = getEffectiveSpd(card, actor.loyalty);
+      const speedCheck = canReplyWithSpeed(state, spd);
+      if (!speedCheck.legal) {
+        const msg = speedCheck.reason ?? 'Speed Floor violation.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      const nextHand = actor.hand.filter((_, i) => i !== action.handIndex);
+      let nextDiscard = actor.discard;
+      let nextOblivion = actor.oblivion;
+      let nextDeck = actor.deck;
+
+      if (ability.handCost === 'DISCARD_SELF') {
+        nextDiscard = [card, ...actor.discard];
+      } else if (ability.handCost === 'OBLITERATE_SELF') {
+        nextOblivion = [card, ...actor.oblivion];
+      } else if (ability.handCost === 'OBLITERATE_SELF_AND_MILL_1') {
+        if (actor.deck.length === 0) {
+          const msg = `${card.name} requires obliterating the top card of your deck, but your deck is empty.`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+        const [topCard, ...restDeck] = actor.deck;
+        nextDeck = restDeck;
+        nextOblivion = [topCard, card, ...actor.oblivion];
+      }
+
+      const newFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
+      const stackItem: StackItem = {
+        kind: 'ACTIVATE_CARD_EFFECT',
+        id: `stack-${state.nextEventSeq}`,
+        actor: action.player,
+        sourceCard: card,
+        sourceInstanceId: null,
+        abilityId: ability.abilityId,
+        label: ability.label,
+        spd,
+        ops: ability.ops,
+      };
+
+      const withCostPaid: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        players: {
+          ...state.players,
+          [action.player]: {
+            ...actor,
+            hand: nextHand,
+            deck: nextDeck,
+            discard: nextDiscard,
+            oblivion: nextOblivion,
+          },
+        },
+      };
+
+      const next = pushStackItem(withCostPaid, action.player, stackItem, newFloor);
+      return pushEvent(
+        next,
+        action.player,
+        isReply ? 'REPLY' : 'PLAY',
+        `${actor.name} activated ${card.name} from hand — ${ability.label} (SPD ${spd}, Speed Floor ${newFloor}).`
+      );
+    }
+
+    case 'RESOLVE_EFFECT_PROMPT': {
+      const prompt = state.pendingPrompt;
+      if (!prompt || prompt.kind === 'DISCARD_TO_HAND_LIMIT') {
+        const msg = 'No card effect prompt is currently active.';
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+      if (action.player !== prompt.player) {
+        const msg = `Waiting on ${state.players[prompt.player].name} to respond to the effect prompt.`;
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      if (prompt.kind === 'CHOOSE_OPTION') {
+        const idx = action.selectedOptionIndex ?? -1;
+        if (idx < 0 || idx >= prompt.options.length) {
+          const msg = 'Select a valid option.';
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+        const chosen = prompt.options[idx];
+        const cleared: MatchState = {
+          ...state,
+          history: snapshotHistory(state),
+          lastError: null,
+          pendingPrompt: null,
+        };
+        const logged = pushEvent(
+          cleared,
+          action.player,
+          'EFFECT',
+          `${prompt.context.sourceCard.name}: chose "${chosen.label}".`
+        );
+        return runEffectOps(
+          logged,
+          [...chosen.ops, ...prompt.remainingOps],
+          prompt.context,
+          cardCatalog
+        );
+      }
+
+      // CHOOSE_TARGETS
+      const ids = Array.from(new Set(action.selectedTargetIds ?? []));
+      if (ids.length < prompt.minTargets || ids.length > prompt.maxTargets) {
+        const msg =
+          prompt.minTargets === prompt.maxTargets
+            ? `Select exactly ${prompt.minTargets} target${prompt.minTargets > 1 ? 's' : ''}.`
+            : `Select between ${prompt.minTargets} and ${prompt.maxTargets} targets.`;
+        return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+      }
+
+      const candidateMap = new Map(prompt.candidates.map((c) => [c.id, c]));
+      const refs: TargetRef[] = [];
+      for (const id of ids) {
+        const cand = candidateMap.get(id);
+        if (!cand) {
+          const msg = `Invalid target selection "${id}".`;
+          return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+        }
+        refs.push(cand.ref);
+      }
+
+      const cleared: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        lastError: null,
+        pendingPrompt: null,
+      };
+      const applied = applyTargetedEffectOp(cleared, prompt.activeOp, refs, prompt.context);
+      return runEffectOps(applied, prompt.remainingOps, prompt.context, cardCatalog);
+    }
+
     case 'DECLARE_ATTACK': {
       const legality = getAttackLegality(
         state,
@@ -1997,7 +2914,6 @@ export function dispatchMatchAction(
         ? Math.max(state.replyChain.speedFloor, spd)
         : spd;
 
-      // Battle Order Step 1: IMMEDIATELY exhaust the attacker upon declaring battle!
       const actorState = state.players[action.player];
       const actorSlots =
         foundAttacker.row === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
@@ -2058,7 +2974,7 @@ export function dispatchMatchAction(
 
       const actor = state.players[action.player];
       const usedCount = actor.optUsed[action.ruleId] ?? 0;
-      let nextActor = { ...actor };
+      const nextActor = { ...actor };
       let label = '';
 
       switch (action.ruleId) {
@@ -2249,7 +3165,7 @@ export function dispatchMatchAction(
     }
 
     case 'PASS_PRIORITY': {
-      if (state.stage !== 'ACTIVE') return state;
+      if (state.stage !== 'ACTIVE' || state.pendingPrompt) return state;
       if (!state.replyChain.active) {
         const nextPriority = otherPlayer(action.player);
         return pushEvent(
@@ -2315,7 +3231,7 @@ export function dispatchMatchAction(
         return pushEvent({ ...state, lastError: msg }, 'SYSTEM', 'ERROR', msg);
       }
       if (state.pendingPrompt) {
-        const msg = 'Resolve the pending hand-limit discard before advancing.';
+        const msg = 'Resolve the pending prompt before advancing.';
         return pushEvent({ ...state, lastError: msg }, 'SYSTEM', 'ERROR', msg);
       }
       if (state.replyChain.active) {
@@ -2334,6 +3250,7 @@ export function dispatchMatchAction(
 
       if (!isEndingTurn) {
         const nextPhase = PHASE_SEQUENCE[currentIdx + 1];
+        next = revertTemporaryModifiers(next, nextPhase);
         next = { ...next, phase: nextPhase, priorityPlayer: state.activePlayer };
         next = pushEvent(
           next,
@@ -2372,18 +3289,25 @@ export function dispatchMatchAction(
             }
           }
 
-          // Chronites [L2] D (Auto): Attempt to discard/flip all 0 DUR cards now instead of End phase
-          if (next.stage !== 'GAME_OVER' && (next.players[state.activePlayer].loyalty.Chronites ?? 0) >= 2) {
+          if (
+            next.stage !== 'GAME_OVER' &&
+            (next.players[state.activePlayer].loyalty.Chronites ?? 0) >= 2
+          ) {
             next = resolveZeroDurForPlayer(next, state.activePlayer, cardCatalog);
+          }
+
+          // Fire board cards' D (Auto) triggers (e.g. Wealth)
+          if (next.stage !== 'GAME_OVER') {
+            next = runBoardPhaseAutoEffects(next, state.activePlayer, 'D', cardCatalog);
           }
         }
 
-        // End phase (E) entry hooks: Step 27 E (Auto) — Kingdom auto-level + Arena clear Cheers/Boos
+        // End phase (E) entry hooks: Step 27 E (Auto)
         if (nextPhase === 'E') {
           const ap = next.players[state.activePlayer];
+          // Kingdom E (Auto): Level up if played card >= current LV (stacks with S Use double-level!)
           if (
             (ap.loyalty.Kingdom ?? 0) >= 1 &&
-            !ap.kingdomLeveledThisTurn &&
             ap.playedMaxKingdomLvThisTurn >= ap.resources.kingdomLv
           ) {
             const newLv = ap.resources.kingdomLv + 1;
@@ -2431,6 +3355,11 @@ export function dispatchMatchAction(
               'INFO',
               `Arena E (Auto): Cleared unused Cheers & Boos for ${apLatest.name}.`
             );
+          }
+
+          // Fire board cards' E (Auto) triggers (e.g. Farmstead, Elder Chronite)
+          if (next.stage !== 'GAME_OVER') {
+            next = runBoardPhaseAutoEffects(next, state.activePlayer, 'E', cardCatalog);
           }
         }
 

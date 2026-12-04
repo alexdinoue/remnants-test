@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react';
-import { RotateCcw, Search, Swords, Trophy, Undo2, Zap } from 'lucide-react';
+import { RotateCcw, Search, Sparkles, Swords, Trophy, Undo2, Zap } from 'lucide-react';
 import { createStarterDecks } from '../engine/decks';
+import {
+  getBoardAbilitiesForCard,
+  getCardScript,
+  getHandAbilitiesForCard,
+} from '../engine/effects';
 import {
   ALL_FACTIONS,
   FACTION_COLORS,
@@ -38,6 +43,7 @@ import type {
 } from '../engine/types';
 import type { RemnantsDataset } from '../data/tabs';
 import { DeckSetupPanel } from './DeckSetupPanel';
+import { EffectPromptPanel } from './EffectPromptPanel';
 import { HandZone } from './HandZone';
 
 interface RulesHarnessViewProps {
@@ -688,9 +694,19 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                       {inst ? (
                         <>
                           <div className="space-y-0.5">
-                            <p className="truncate text-xs font-semibold text-[#F8FAFC]">
-                              {inst.card.name}
-                            </p>
+                            <div className="flex items-center justify-between gap-1">
+                              <p className="truncate text-xs font-semibold text-[#F8FAFC]">
+                                {inst.card.name}
+                              </p>
+                              {getCardScript(inst.card.id) && (
+                                <span
+                                  title="Automated effect script active"
+                                  className="font-mono text-[10px] font-semibold text-[#C4B5FD] shrink-0"
+                                >
+                                  FX
+                                </span>
+                              )}
+                            </div>
                             <p className="truncate font-mono text-[11px] text-[#94A3B8]">
                               {inst.card.id}
                               {inst.card.linkedCardId ? `↔${inst.card.linkedCardId}` : ''} ·{' '}
@@ -1030,7 +1046,9 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                               } Slot ${item.targetSlotIndex + 1}`
                             : item.kind === 'DECLARE_ATTACK'
                               ? `${item.actor} Attack: ${item.attackerName} → ${item.targetName}`
-                              : `${item.actor} Rule: ${item.label}`}
+                              : item.kind === 'ACTIVATE_CARD_EFFECT'
+                                ? `${item.actor} Effect: ${item.sourceCard.name} — ${item.label}`
+                                : `${item.actor} Rule: ${item.label}`}
                         </span>
                         <span className="font-mono tabular-nums text-[#D97706]">SPD {item.spd}</span>
                       </li>
@@ -1040,6 +1058,17 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
               )}
             </section>
           )}
+
+          {/* Interactive Effect Target / Modal Choice Prompt */}
+          <EffectPromptPanel
+            match={match}
+            onResolveTargets={(player, selectedTargetIds) =>
+              dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedTargetIds })
+            }
+            onResolveOption={(player, selectedOptionIndex) =>
+              dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedOptionIndex })
+            }
+          />
 
           {/* Engine Validation / Rule Feedback Banner */}
           {match.lastError && (
@@ -1097,6 +1126,38 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                       {resolvedSelectedHandDef.effects}
                     </p>
                   )}
+
+                  {/* Activatable (Hand) Abilities */}
+                  {(() => {
+                    const handAbilities = getHandAbilitiesForCard(resolvedSelectedHandDef);
+                    if (handAbilities.length === 0 || match.stage !== 'ACTIVE') return null;
+                    return (
+                      <div className="space-y-1.5 pt-1">
+                        {handAbilities.map((ab) => (
+                          <button
+                            key={ab.abilityId}
+                            type="button"
+                            disabled={match.pendingPrompt !== null}
+                            onClick={() => {
+                              dispatch({
+                                type: 'ACTIVATE_HAND_ABILITY',
+                                player: selectedHandCard.player,
+                                handIndex: selectedHandCard.handIndex,
+                                abilityId: ab.abilityId,
+                              });
+                              setSelectedHandCard(null);
+                              setPlayFutureSide(false);
+                            }}
+                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#A78BFA]/70 bg-[#A78BFA]/15 px-3 py-1.5 text-xs font-medium text-[#EDE9FE] hover:bg-[#A78BFA]/25 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{ab.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
+
                   <p className="text-xs text-[#D97706]">
                     Click an open highlighted {resolvedSelectedHandDef.region} slot on{' '}
                     {match.players[selectedHandCard.player].name}&apos;s board to play.
@@ -1144,6 +1205,65 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                       {inspectedBoardEntry.instance.card.effects}
                     </p>
                   )}
+                  {/* Activatable Board Abilities ((Use) / (Exh)) */}
+                  {(() => {
+                    const boardAbilities = getBoardAbilitiesForCard(inspectedBoardEntry.instance.card);
+                    if (
+                      boardAbilities.length === 0 ||
+                      inspectedBoardEntry.playerId !== actingPlayerId ||
+                      match.stage !== 'ACTIVE'
+                    ) {
+                      return null;
+                    }
+                    const ownerPlayer = match.players[inspectedBoardEntry.playerId];
+                    return (
+                      <div className="space-y-1.5">
+                        {boardAbilities.map((ab) => {
+                          const optKey = `ability:${inspectedBoardEntry.instance.instanceId}:${ab.abilityId}`;
+                          const optSpent = Boolean(ab.opt && (ownerPlayer.optUsed[optKey] ?? 0) >= 1);
+                          const needsReady =
+                            ab.activationType === 'EXH' && inspectedBoardEntry.instance.exhausted;
+                          const phaseOk =
+                            match.mode === 'SANDBOX' ||
+                            ab.allowedPhases.length === 0 ||
+                            ab.allowedPhases.includes(match.phase);
+                          const disabled =
+                            match.pendingPrompt !== null || optSpent || needsReady || !phaseOk;
+                          return (
+                            <button
+                              key={ab.abilityId}
+                              type="button"
+                              disabled={disabled}
+                              onClick={() =>
+                                dispatch({
+                                  type: 'ACTIVATE_BOARD_ABILITY',
+                                  player: inspectedBoardEntry.playerId,
+                                  instanceId: inspectedBoardEntry.instance.instanceId,
+                                  abilityId: ab.abilityId,
+                                })
+                              }
+                              className="w-full inline-flex items-center justify-between gap-2 rounded-md border border-[#A78BFA]/70 bg-[#A78BFA]/15 px-3 py-1.5 text-xs font-medium text-[#EDE9FE] hover:bg-[#A78BFA]/25 disabled:opacity-40 cursor-pointer text-left"
+                            >
+                              <span className="inline-flex items-center gap-1.5 truncate">
+                                <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate">{ab.label}</span>
+                              </span>
+                              {optSpent ? (
+                                <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">OPT Used</span>
+                              ) : needsReady ? (
+                                <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">Exhausted</span>
+                              ) : !phaseOk ? (
+                                <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">
+                                  {ab.allowedPhases.join('/')} only
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex flex-wrap items-center gap-2">
                     {inspectedBoardEntry.playerId === actingPlayerId && match.stage === 'ACTIVE' && (
                       <button
@@ -1324,6 +1444,11 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                               <span className="font-mono text-[11px] text-[#94A3B8]">
                                 ({card.id})
                               </span>
+                              {getCardScript(card.id) && (
+                                <span className="ml-1.5 font-mono text-[10px] font-semibold text-[#C4B5FD]">
+                                  FX
+                                </span>
+                              )}
                             </span>
                             <span
                               className={`font-mono text-[11px] shrink-0 ${
@@ -1374,11 +1499,13 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                               ? 'text-[#FCA5A5]'
                               : ev.kind === 'COMBAT'
                                 ? 'text-[#F87171]'
-                                : ev.kind === 'REPLY' || ev.kind === 'RESOLVE'
-                                  ? 'text-[#D97706]'
-                                  : ev.kind === 'DUR'
-                                    ? 'text-[#38BDF8]'
-                                    : 'text-[#94A3B8]'
+                                : ev.kind === 'EFFECT'
+                                  ? 'text-[#C4B5FD]'
+                                  : ev.kind === 'REPLY' || ev.kind === 'RESOLVE'
+                                    ? 'text-[#D97706]'
+                                    : ev.kind === 'DUR'
+                                      ? 'text-[#38BDF8]'
+                                      : 'text-[#94A3B8]'
                           }
                         >
                           {ev.kind}

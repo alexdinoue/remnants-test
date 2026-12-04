@@ -1,3 +1,4 @@
+import { getScriptedCardCount } from '../engine/effects';
 import { ALL_FACTIONS, FACTION_DESCRIPTORS } from '../engine/factions';
 import { CANONICAL_TAB_NAMES, type RemnantsDataset, type RemnantsTabName } from '../data/tabs';
 
@@ -6,6 +7,8 @@ interface ArchitectureViewProps {
   onOpenTabInImporter: (tab: RemnantsTabName) => void;
   onOpenHarness: () => void;
 }
+
+const SCRIPTED_COUNT = getScriptedCardCount();
 
 const ROADMAP_MILESTONES = [
   {
@@ -17,14 +20,13 @@ const ROADMAP_MILESTONES = [
   },
   {
     number: '02',
-    status: 'Next Up',
+    status: 'Completed',
     title: 'Event & Prompt Effect Engine (Declarative Verbs)',
-    details:
-      'Introduce a typed EffectOp / Prompt queue for recurring Remnants verbs—Damage, Heal/Gain, Draw, Discard, Bury, Drain, Obliterate, Store/Discharge, Absorb, Age/Revert, Exhaust—so cards trigger automatically on (Play), (Auto), (Use), (Exh), and (Hand) without hardcoding UI dialogs.',
+    details: `Declarative EffectOp pipeline, continuation-passing resolutionQueue, and interactive CHOOSE_TARGETS / CHOOSE_OPTION prompts now automate ${SCRIPTED_COUNT} core Remnants cards across Kingdom, Chronites, Arena, and Sorcerers—covering (Play), Phase (Auto), Board (Use)/(Exh), (Hand) abilities, deck search, modal choices, temporary stat modifiers, and mid-stack Counter/Dispel cancellation.`,
   },
   {
     number: '03',
-    status: 'Planned',
+    status: 'Next Up',
     title: 'Vertical Slice Playable Matchup (e.g. Kingdom vs. Arena)',
     details:
       'Script 100% of two complete factions (~60 cards) to prove full end-to-end card-effect automation, Shelter/Pay/Headline/Sideline interactions, and real strategic playtesting before scaling to the remaining 5 factions and Zal.',

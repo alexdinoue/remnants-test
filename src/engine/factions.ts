@@ -298,7 +298,7 @@ export function parseCardCost(
 }
 
 export function isCardRepliable(card: CardDefinition): boolean {
-  return /\(Re\)|\bRepliable\b/i.test(card.effects);
+  return /\(Re[\s,)]|\bRepliable\b/i.test(card.effects);
 }
 
 export function isCardUnique(card: CardDefinition): boolean {
