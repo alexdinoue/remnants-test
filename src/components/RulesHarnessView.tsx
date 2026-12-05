@@ -1,18 +1,14 @@
 import { useMemo, useState } from 'react';
-import { RotateCcw, Search, Sparkles, Swords, Trophy, Undo2, Zap } from 'lucide-react';
-import { createStarterDecks } from '../engine/decks';
+import { Layers, RotateCcw, Sparkles, Swords, Trophy, Undo2, Zap } from 'lucide-react';
 import {
   getBoardAbilitiesForCard,
   getCardScript,
   getHandAbilitiesForCard,
 } from '../engine/effects';
 import {
-  ALL_FACTIONS,
   FACTION_COLORS,
   NON_ZAL_FACTIONS,
   computeEffectiveKingdomLvCost,
-  computeZalTaxCost,
-  getAvailableMpToSpend,
   getBoardTopology,
   getEffectiveSpd,
   getEndPhaseHandLimit,
@@ -28,22 +24,22 @@ import {
 import {
   PHASE_LABELS,
   PHASE_SEQUENCE,
-  canReplyWithSpeed,
   createInitialMatchState,
   dispatchMatchAction,
   findBoardInstance,
   getAttackLegality,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  getOblivionAbilitiesForCard,
   getShelterProvider,
   isBoardCardInactive,
+  isSlotLocked,
 } from '../engine/reducer';
 import type {
   BoardCardInstance,
   BoardRow,
   CardDefinition,
   DeckList,
-  FactionId,
   FactionRuleActionId,
   MatchAction,
   MatchState,
@@ -56,14 +52,28 @@ import { HandZone } from './HandZone';
 
 interface RulesHarnessViewProps {
   dataset: RemnantsDataset;
+  starterDecks: DeckList[];
+  customDecks: DeckList[];
+  selectedP1DeckId: string;
+  selectedP2DeckId: string;
+  onSelectP1DeckId: (deckId: string) => void;
+  onSelectP2DeckId: (deckId: string) => void;
+  onOpenDeckBuilder: (playerId: PlayerId | null, deckId?: string) => void;
 }
 
-export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
+export function RulesHarnessView({
+  dataset,
+  starterDecks,
+  customDecks,
+  selectedP1DeckId,
+  selectedP2DeckId,
+  onSelectP1DeckId,
+  onSelectP2DeckId,
+  onOpenDeckBuilder,
+}: RulesHarnessViewProps) {
   const [match, setMatch] = useState<MatchState>(() =>
     createInitialMatchState(undefined, undefined, 'MATCH')
   );
-  // Sandbox card spawner selection
-  const [selectedCardToPlay, setSelectedCardToPlay] = useState<CardDefinition | null>(null);
   // Match mode hand card selection
   const [selectedHandCard, setSelectedHandCard] = useState<{
     player: PlayerId;
@@ -74,18 +84,10 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
   const [selectedBoardInstId, setSelectedBoardInstId] = useState<string | null>(null);
   const [attackingInstId, setAttackingInstId] = useState<string | null>(null);
   const [editingLoyaltyFor, setEditingLoyaltyFor] = useState<PlayerId | null>(null);
-  const [spawnerFaction, setSpawnerFaction] = useState<FactionId | 'All'>('All');
-  const [spawnerSearch, setSpawnerSearch] = useState('');
-  const [bypassCostChecks, setBypassCostChecks] = useState(false);
 
   const cardCatalog = useMemo(
     () => new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c])),
     [dataset.cards]
-  );
-
-  const starterDecks = useMemo(
-    () => createStarterDecks(dataset.playableCards),
-    [dataset.playableCards]
   );
 
   const dispatch = (action: MatchAction) => {
@@ -118,51 +120,12 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
     selectedHandCard !== null &&
     Boolean(resolvedSelectedHandDef?.isMpCard);
 
-  const activePlacementCard: CardDefinition | null =
-    match.mode === 'MATCH'
-      ? isAttachingHandMp
-        ? null
-        : resolvedSelectedHandDef
-      : selectedCardToPlay;
-  const activePlacementOwner: PlayerId | null =
-    match.mode === 'MATCH'
-      ? isAttachingHandMp
-        ? null
-        : selectedHandCard?.player ?? null
-      : selectedCardToPlay
-        ? actingPlayerId
-        : null;
-
-  // Sandbox spawner list
-  const spawnableCards = useMemo(() => {
-    const tokenBacks = dataset.backCards.filter(
-      (c) => c.layout === 'Back Stats' || c.layout === 'Back Text'
-    );
-    let list = [...dataset.playableCards, ...tokenBacks];
-
-    if (spawnerFaction !== 'All') {
-      list = list.filter((c) => c.faction === spawnerFaction);
-    }
-    const q = spawnerSearch.trim().toLowerCase();
-    if (q) {
-      list = list.filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          c.id.toLowerCase().includes(q) ||
-          c.type.toLowerCase().includes(q) ||
-          c.cost.toLowerCase().includes(q)
-      );
-    }
-
-    return list.sort((a, b) => {
-      const aLegal =
-        a.faction === 'Zal' || (a.loyaltyLevel ?? 0) <= (actingPlayer.loyalty[a.faction] ?? 0);
-      const bLegal =
-        b.faction === 'Zal' || (b.loyaltyLevel ?? 0) <= (actingPlayer.loyalty[b.faction] ?? 0);
-      if (aLegal !== bLegal) return aLegal ? -1 : 1;
-      return a.id.localeCompare(b.id);
-    });
-  }, [dataset.playableCards, dataset.backCards, spawnerFaction, spawnerSearch, actingPlayer.loyalty]);
+  const activePlacementCard: CardDefinition | null = isAttachingHandMp
+    ? null
+    : resolvedSelectedHandDef;
+  const activePlacementOwner: PlayerId | null = isAttachingHandMp
+    ? null
+    : selectedHandCard?.player ?? null;
 
   const inspectedBoardEntry = useMemo(
     () => (selectedBoardInstId ? findBoardInstance(match, selectedBoardInstId) : null),
@@ -170,7 +133,6 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
   );
 
   const clearSelections = () => {
-    setSelectedCardToPlay(null);
     setSelectedHandCard(null);
     setPlayFutureSide(false);
     setSelectedBoardInstId(null);
@@ -185,31 +147,6 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
   ) => {
     clearSelections();
     dispatch({ type: 'START_MATCH', p1Deck, p2Deck, firstPlayer, seed });
-  };
-
-  const getCardQuickStatus = (card: CardDefinition): { ok: boolean; label: string } => {
-    if (card.faction !== 'Zal') {
-      const declared = actingPlayer.loyalty[card.faction] ?? 0;
-      const req = card.loyaltyLevel ?? 0;
-      if (req > declared) {
-        return { ok: false, label: `Needs ${card.faction} L${req}` };
-      }
-    }
-    if (!bypassCostChecks && card.faction === 'Kingdom') {
-      const lv = parseKingdomLevelCost(card.cost);
-      if (lv !== null && lv > actingPlayer.resources.kingdomLv) {
-        return { ok: false, label: `Needs LV ${lv}` };
-      }
-    }
-    const spd = getEffectiveSpd(card, actingPlayer.loyalty);
-    const spdCheck = canReplyWithSpeed(match, spd);
-    if (!spdCheck.legal) {
-      return { ok: false, label: `SPD ${spd} < Floor ${match.replyChain.speedFloor}` };
-    }
-    return {
-      ok: true,
-      label: match.replyChain.active ? `Legal Reply (SPD ${spd})` : `Legal (SPD ${spd})`,
-    };
   };
 
   const handleSlotClick = (
@@ -273,29 +210,9 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
       return;
     }
 
-    // 3. Sandbox Mode: place spawner card onto acting player's open slot
-    if (
-      match.mode === 'SANDBOX' &&
-      selectedCardToPlay &&
-      owner === actingPlayerId &&
-      existing === null
-    ) {
-      dispatch({
-        type: 'PLAY_CARD',
-        player: actingPlayerId,
-        card: selectedCardToPlay,
-        row,
-        slotIndex,
-        bypassCostChecks,
-      });
-      setSelectedCardToPlay(null);
-      return;
-    }
-
-    // 4. Inspect clicked board card
+    // 3. Inspect clicked board card
     if (existing) {
       setSelectedBoardInstId(existing.instanceId);
-      setSelectedCardToPlay(null);
       setSelectedHandCard(null);
       setPlayFutureSide(false);
     } else {
@@ -345,8 +262,8 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
     if ((match.phase === 'G' || match.phase === 'R') && (p.loyalty.Sorcerers ?? 0) >= 1) {
       buttons.push({
         ruleId: 'SORCERERS_GR_DISCARD_3MP_DRAW_1',
-        label: 'G/R (Use): 3 MP → Draw 1',
-        enabled: getAvailableMpToSpend(p) >= 3 && p.deck.length > 0,
+        label: 'G/R (Use): 3 Hand MP → Draw 1',
+        enabled: getHandMpCardsCount(p) + p.resources.sorcererMp >= 3 && p.deck.length > 0,
       });
     }
     if (match.phase === 'E' && (p.loyalty.Kingdom ?? 0) >= 1 && !p.kingdomLeveledThisTurn) {
@@ -623,6 +540,12 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
             {player.loyalty.Chronites >= 4 && (
               <span className="font-mono text-[#D97706]">Chronites L4: Min SPD 1</span>
             )}
+
+            {match.discardToOblivionAuras.some(
+              (a) => a.targetPlayer === 'ALL' || a.targetPlayer === playerId
+            ) && (
+              <span className="font-mono text-[#F472B6]">Void Anchor: Discard→Oblivion</span>
+            )}
           </div>
 
           {/* Active Phase OPT Faction Rules */}
@@ -726,7 +649,9 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
               </div>
               <div className="grid grid-cols-5 gap-2">
                 {slots.map((inst, idx) => {
+                  const slotLocked = isSlotLocked(match, playerId, row, idx);
                   const isPlaceableTarget =
+                    !slotLocked &&
                     activePlacementCard !== null &&
                     activePlacementOwner === playerId &&
                     inst === null &&
@@ -736,7 +661,8 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                     isAttachingHandMp &&
                     selectedHandCard?.player === playerId &&
                     inst !== null &&
-                    inst.card.faction === 'Sorcerers';
+                    inst.card.faction === 'Sorcerers' &&
+                    (match.mode === 'SANDBOX' || inst.attachedMp.length === 0);
 
                   const attackTargetCheck =
                     attackingInstId && inst
@@ -759,21 +685,23 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                       onClick={() => handleSlotClick(playerId, row, idx, inst)}
                       aria-label={`${player.name} ${label} Slot ${idx + 1} — ${
                         inst ? inst.card.name : 'Empty'
-                      }`}
+                      }${slotLocked ? ' (Locked)' : ''}`}
                       className={`min-h-[60px] rounded-md border p-2 text-left transition-colors flex flex-col justify-between cursor-pointer ${
                         isSelected
                           ? 'border-[#D97706] bg-[#263347]'
-                          : isAttachMpTarget
-                            ? 'border-[#A855F7] border-dashed bg-[#A855F7]/15 hover:bg-[#A855F7]/25'
-                            : attackTargetCheck?.legal
-                              ? 'border-[#DC2626] bg-[#DC2626]/15 hover:bg-[#DC2626]/25'
-                              : isPlaceableTarget
-                                ? 'border-[#D97706]/80 border-dashed bg-[#D97706]/10 hover:bg-[#D97706]/20'
-                                : inst
-                                  ? inactive
-                                    ? 'border-[#475569] bg-[#0F172A]/70 opacity-85 hover:border-[#64748B]'
-                                    : 'border-[#334155] bg-[#0F172A] hover:border-[#475569]'
-                                  : 'border-[#334155]/60 bg-[#0F172A]/45 hover:border-[#475569]'
+                          : slotLocked
+                            ? 'border-[#F43F5E]/70 bg-[#4C0519]/30 hover:border-[#FB7185]'
+                            : isAttachMpTarget
+                              ? 'border-[#A855F7] border-dashed bg-[#A855F7]/15 hover:bg-[#A855F7]/25'
+                              : attackTargetCheck?.legal
+                                ? 'border-[#DC2626] bg-[#DC2626]/15 hover:bg-[#DC2626]/25'
+                                : isPlaceableTarget
+                                  ? 'border-[#D97706]/80 border-dashed bg-[#D97706]/10 hover:bg-[#D97706]/20'
+                                  : inst
+                                    ? inactive
+                                      ? 'border-[#475569] bg-[#0F172A]/70 opacity-85 hover:border-[#64748B]'
+                                      : 'border-[#334155] bg-[#0F172A] hover:border-[#475569]'
+                                    : 'border-[#334155]/60 bg-[#0F172A]/45 hover:border-[#475569]'
                       }`}
                     >
                       {inst ? (
@@ -799,6 +727,10 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                               {inst.attachedMp.length > 0 ? ` · MP:${inst.attachedMp.length}` : ''}
                               {shelterProvider ? ' · Shlt' : ''}
                               {inst.shelteredIds.length > 0 ? ` · Sh:${inst.shelteredIds.length}` : ''}
+                              {inst.mimicOriginalCard ? ' · Mimic' : ''}
+                              {inst.banishedUnder.length > 0 ? ` · Ban:${inst.banishedUnder.length}` : ''}
+                              {inst.markedByInstanceIds.length > 0 ? ' · Mrk' : ''}
+                              {slotLocked || inst.lockedUntilStartOfPlayer ? ' · Lock' : ''}
                             </p>
                           </div>
                           <div className="flex items-center justify-between font-mono text-[11px] tabular-nums pt-1">
@@ -819,10 +751,15 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                         </>
                       ) : (
                         <div className="flex h-full flex-col justify-between text-[11px] text-[#64748B]">
-                          <span className="font-mono tabular-nums">Slot {idx + 1}</span>
-                          {isPlaceableTarget && (
+                          <span className="font-mono tabular-nums">
+                            Slot {idx + 1}
+                            {slotLocked ? ' · LOCK' : ''}
+                          </span>
+                          {slotLocked ? (
+                            <span className="font-mono text-[10px] text-[#FB7185]">Locked</span>
+                          ) : isPlaceableTarget ? (
                             <span className="font-medium text-[#D97706]">Place here</span>
-                          )}
+                          ) : null}
                         </div>
                       )}
                     </button>
@@ -832,6 +769,54 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
             </div>
           ))}
         </div>
+
+        {/* Oblivion (Obl) Activatable Abilities Strip */}
+        {match.stage === 'ACTIVE' &&
+          (() => {
+            const oblEntries = player.oblivion.flatMap((card, oblIdx) =>
+              getOblivionAbilitiesForCard(card).map((ab) => ({ card, oblIdx, ab }))
+            );
+            if (oblEntries.length === 0) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-2 border-t border-[#334155] pt-2 text-xs">
+                <span className="font-mono text-[11px] text-[#94A3B8]">
+                  Oblivion ({player.oblivion.length}):
+                </span>
+                {oblEntries.map(({ card, oblIdx, ab }) => {
+                  const phaseOk =
+                    match.mode === 'SANDBOX' ||
+                    ab.allowedPhases.length === 0 ||
+                    ab.allowedPhases.includes(match.phase);
+                  const turnOk =
+                    match.mode === 'SANDBOX' ||
+                    match.activePlayer === playerId ||
+                    Boolean(ab.repliable);
+                  const disabled = match.pendingPrompt !== null || !phaseOk || !turnOk;
+                  return (
+                    <button
+                      key={`${card.id}-${oblIdx}-${ab.abilityId}`}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() =>
+                        dispatch({
+                          type: 'ACTIVATE_OBLIVION_ABILITY',
+                          player: playerId,
+                          oblivionIndex: oblIdx,
+                          abilityId: ab.abilityId,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded border border-[#A78BFA]/70 bg-[#A78BFA]/15 px-2.5 py-1 text-[11px] font-medium text-[#EDE9FE] hover:bg-[#A78BFA]/25 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>
+                        {card.name} — {ab.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
         {/* Player Hand Zone (Match Mode) */}
         {match.mode === 'MATCH' && (
@@ -864,89 +849,53 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
 
   return (
     <div className="mx-auto max-w-[1440px] px-6 py-6 space-y-5">
-      {/* Top Mode Switcher + Global Match Controls */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#334155] bg-[#1E293B] px-5 py-3">
-        <div className="flex flex-wrap items-center gap-4">
-          {/* Match vs Sandbox Mode Toggle */}
-          <div
-            role="group"
-            aria-label="Harness mode"
-            className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 text-xs"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                clearSelections();
-                dispatch({ type: 'SET_MODE', mode: 'MATCH' });
-              }}
-              className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
-                match.mode === 'MATCH'
-                  ? 'bg-[#D97706] text-[#0F172A]'
-                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
-              }`}
-            >
-              Match Mode
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                clearSelections();
-                dispatch({ type: 'SET_MODE', mode: 'SANDBOX' });
-              }}
-              className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
-                match.mode === 'SANDBOX'
-                  ? 'bg-[#D97706] text-[#0F172A]'
-                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
-              }`}
-            >
-              Sandbox Mode
-            </button>
-          </div>
-
-          {match.stage !== 'PRE_GAME' && (
+      {/* Top Match Header Bar (when in active match) */}
+      {match.stage !== 'PRE_GAME' && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#334155] bg-[#1E293B] px-5 py-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-xs font-semibold text-[#F8FAFC]">Match Mode</span>
+            <span aria-hidden="true" className="text-[#475569]">·</span>
             <span className="font-mono text-xs text-[#94A3B8]">
               {match.players.P1.deckName} vs {match.players.P2.deckName}
             </span>
-          )}
-        </div>
+          </div>
 
-        {match.stage !== 'PRE_GAME' && (
           <div className="flex flex-wrap items-center gap-2">
-            {match.mode === 'SANDBOX' && (
-              <button
-                type="button"
-                onClick={() => dispatch({ type: 'TICK_DUR', player: actingPlayerId })}
-                className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] hover:border-[#475569] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Tick DUR ({actingPlayerId})
-              </button>
-            )}
-
+            <button
+              type="button"
+              onClick={() => onOpenDeckBuilder(null)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
+            >
+              <Layers className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
+              <span>Deck Builder</span>
+            </button>
             <button
               type="button"
               onClick={() => {
                 clearSelections();
-                dispatch({ type: 'RESET', mode: match.mode });
+                dispatch({ type: 'RESET', mode: 'MATCH' });
               }}
               className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] px-3 py-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{match.mode === 'MATCH' ? 'New Match Setup' : 'Reset Sandbox'}</span>
+              <span>New Match Setup</span>
             </button>
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* Pre-Game Deck Setup Screen (Match Mode) */}
-      {match.mode === 'MATCH' && match.stage === 'PRE_GAME' ? (
+      {match.stage === 'PRE_GAME' ? (
         <DeckSetupPanel
           starterDecks={starterDecks}
+          customDecks={customDecks}
+          selectedP1DeckId={selectedP1DeckId}
+          selectedP2DeckId={selectedP2DeckId}
+          onSelectP1DeckId={onSelectP1DeckId}
+          onSelectP2DeckId={onSelectP2DeckId}
           cardCatalog={cardCatalog}
           onStartMatch={handleStartMatch}
-          onSwitchToSandbox={() => {
-            clearSelections();
-            dispatch({ type: 'SET_MODE', mode: 'SANDBOX' });
-          }}
+          onEditInDeckBuilder={onOpenDeckBuilder}
         />
       ) : (
         <>
@@ -1422,13 +1371,42 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                       shelteredNames.length > 0 ||
                       inst.preventDamageCharges > 0 ||
                       inst.linkedTargetInstanceId ||
-                      inst.linkedTargetPlayerId) && (
+                      inst.linkedTargetPlayerId ||
+                      inst.mimicOriginalCard ||
+                      inst.banishedUnder.length > 0 ||
+                      inst.markedByInstanceIds.length > 0 ||
+                      inst.lockedUntilStartOfPlayer ||
+                      isSlotLocked(match, ownerId, inspectedBoardEntry.row, inspectedBoardEntry.slotIndex)) && (
                       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-[#94A3B8]">
                         {(inst.attachedMp.length > 0 || inst.card.faction === 'Sorcerers') && (
                           <span className="font-mono text-[#C084FC]">
                             Attached MP: {inst.attachedMp.length}
                           </span>
                         )}
+                        {inst.mimicOriginalCard && (
+                          <span className="text-[#F472B6]">
+                            Mimic (orig: {inst.mimicOriginalCard.name})
+                          </span>
+                        )}
+                        {inst.banishedUnder.length > 0 && (
+                          <span className="text-[#FBBF24]">
+                            Banished Under: {inst.banishedUnder.map((b) => b.card.name).join(', ')}
+                          </span>
+                        )}
+                        {inst.markedByInstanceIds.length > 0 && (
+                          <span className="text-[#FB7185]">Marked (Numb)</span>
+                        )}
+                        {inst.lockedUntilStartOfPlayer && (
+                          <span className="text-[#FB7185]">
+                            Exhaust-locked until {inst.lockedUntilStartOfPlayer} Start
+                          </span>
+                        )}
+                        {isSlotLocked(
+                          match,
+                          ownerId,
+                          inspectedBoardEntry.row,
+                          inspectedBoardEntry.slotIndex
+                        ) && <span className="text-[#FB7185]">Slot Locked (Lockdown)</span>}
                         {shelterProvider && (
                           <span className="text-[#38BDF8]">
                             Sheltered by {shelterProvider.card.name}
@@ -1475,17 +1453,23 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                       ) {
                         return null;
                       }
+                      const reserveHp = getManaBatteryReserveHp(ownerPlayer);
+                      const hasDrainAbility = boardAbilities.some((a) => a.minAttachedMp !== undefined);
                       return (
                         <div className="space-y-1.5">
+                          {hasDrainAbility && reserveHp > 0 && (
+                            <p className="text-[11px] font-mono text-[#38BDF8]">
+                              Mana Battery Reserve: +{reserveHp} HP usable for Drain
+                            </p>
+                          )}
                           {boardAbilities.map((ab) => {
                             const optKey = `ability:${inst.instanceId}:${ab.abilityId}`;
                             const optSpent = Boolean(ab.opt && (ownerPlayer.optUsed[optKey] ?? 0) >= 1);
                             const needsReady = ab.activationType === 'EXH' && inst.exhausted;
                             const needsMp =
                               ab.minAttachedMp !== undefined &&
-                              inst.attachedMp.length < ab.minAttachedMp;
+                              inst.attachedMp.length + reserveHp < ab.minAttachedMp;
                             const phaseOk =
-                              match.mode === 'SANDBOX' ||
                               ab.allowedPhases.length === 0 ||
                               ab.allowedPhases.includes(match.phase);
                             const disabled =
@@ -1535,6 +1519,32 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                         </div>
                       );
                     })()}
+
+                    {/* Sorcerers Batch Attach MP (for 0-MP Sorcerer cards in Match Mode) */}
+                    {canConvertFieldToMp &&
+                      inst.card.faction === 'Sorcerers' &&
+                      getHandMpCardsCount(ownerPlayer) > 0 &&
+                      (match.mode === 'SANDBOX' || inst.attachedMp.length === 0) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatch({
+                              type: 'OPEN_ATTACH_MP_PROMPT',
+                              player: ownerId,
+                              targetInstanceId: inst.instanceId,
+                            })
+                          }
+                          className="w-full inline-flex items-center justify-between gap-2 rounded-md border border-[#C084FC]/70 bg-[#C084FC]/15 px-3 py-1.5 text-xs font-medium text-[#F3E8FF] hover:bg-[#C084FC]/25 cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>G/R (Use): Attach MP from Hand (Batch)</span>
+                          </span>
+                          <span className="font-mono text-[10px] text-[#E9D5FF]">
+                            {getHandMpCardsCount(ownerPlayer)} MP in hand
+                          </span>
+                        </button>
+                      )}
 
                     {/* Sorcerers Field → MP Conversion */}
                     {canConvertFieldToMp && (
@@ -1624,160 +1634,6 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                   </section>
                 );
               })()}
-
-              {/* Card Spawner Panel (Sandbox Mode Only) */}
-              {match.mode === 'SANDBOX' && (
-                <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold text-[#F8FAFC]">
-                      Card Spawner ({actingPlayer.name})
-                    </h2>
-                    <div className="flex items-center gap-1 rounded border border-[#334155] bg-[#0F172A] p-0.5 text-xs">
-                      {(['P1', 'P2'] as PlayerId[]).map((pid) => (
-                        <button
-                          key={pid}
-                          type="button"
-                          onClick={() => {
-                            dispatch({ type: 'SET_PRIORITY_PLAYER', player: pid });
-                            setSelectedCardToPlay(null);
-                            setAttackingInstId(null);
-                          }}
-                          className={`rounded px-2 py-0.5 font-mono cursor-pointer ${
-                            actingPlayerId === pid
-                              ? 'bg-[#D97706] font-semibold text-[#0F172A]'
-                              : 'text-[#94A3B8] hover:text-[#F8FAFC]'
-                          }`}
-                        >
-                          {pid}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="relative">
-                      <Search
-                        className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#94A3B8]"
-                        aria-hidden="true"
-                      />
-                      <input
-                        type="search"
-                        value={spawnerSearch}
-                        onChange={(e) => setSpawnerSearch(e.target.value)}
-                        placeholder="Search 270 cards by name, ID, cost..."
-                        aria-label="Search playable cards"
-                        className="w-full rounded-md border border-[#334155] bg-[#0F172A] py-1.5 pl-8 pr-3 text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#D97706] focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <select
-                        aria-label="Filter spawner by faction"
-                        value={spawnerFaction}
-                        onChange={(e) => setSpawnerFaction(e.target.value as FactionId | 'All')}
-                        className="rounded-md border border-[#334155] bg-[#0F172A] px-2.5 py-1 text-xs text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
-                      >
-                        <option value="All">All Factions ({dataset.playableCards.length})</option>
-                        {ALL_FACTIONS.map((f) => (
-                          <option key={f} value={f}>
-                            {f}
-                          </option>
-                        ))}
-                      </select>
-
-                      <label className="flex items-center gap-1.5 text-[#94A3B8] cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={bypassCostChecks}
-                          onChange={(e) => setBypassCostChecks(e.target.checked)}
-                          className="accent-[#D97706]"
-                        />
-                        <span>Bypass LV/Cost gate</span>
-                      </label>
-                    </div>
-                  </div>
-
-                  {selectedCardToPlay && (
-                    <div className="rounded-md border border-[#D97706] bg-[#D97706]/10 p-2.5 text-xs space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[#F8FAFC]">
-                          Placing: {selectedCardToPlay.name} ({selectedCardToPlay.id})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCardToPlay(null)}
-                          className="text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                      <p className="text-[#CBD5E1]">
-                        Click any highlighted {selectedCardToPlay.region} slot on {actingPlayer.name}&apos;s board.
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="max-h-72 overflow-y-auto divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A]">
-                    {spawnableCards.slice(0, 60).map((card) => {
-                      const status = getCardQuickStatus(card);
-                      const isSelected = selectedCardToPlay?.id === card.id;
-                      const zalTaxResolved =
-                        card.faction === 'Zal'
-                          ? computeZalTaxCost(card.cost, validateLoyalty(actingPlayer.loyalty).zalTax)
-                          : null;
-
-                      return (
-                        <button
-                          key={card.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedCardToPlay(isSelected ? null : card);
-                            setSelectedBoardInstId(null);
-                            setAttackingInstId(null);
-                          }}
-                          className={`w-full px-3 py-2 text-left transition-colors cursor-pointer ${
-                            isSelected ? 'bg-[#D97706]/20' : 'hover:bg-[#1E293B]'
-                          }`}
-                        >
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="truncate text-xs font-medium text-[#F8FAFC]">
-                              {card.name}{' '}
-                              <span className="font-mono text-[11px] text-[#94A3B8]">
-                                ({card.id})
-                              </span>
-                              {getCardScript(card.id) && (
-                                <span className="ml-1.5 font-mono text-[10px] font-semibold text-[#C4B5FD]">
-                                  FX
-                                </span>
-                              )}
-                            </span>
-                            <span
-                              className={`font-mono text-[11px] shrink-0 ${
-                                status.ok ? 'text-[#16A34A]' : 'text-[#94A3B8]'
-                              }`}
-                            >
-                              {status.label}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#94A3B8]">
-                            <span>
-                              {card.faction} {card.loyaltyLevel !== null ? `L${card.loyaltyLevel}` : 'Zal'} ·{' '}
-                              {card.region} · {card.cost || '0'}
-                              {zalTaxResolved !== null ? ` (=${zalTaxResolved})` : ''}
-                            </span>
-                            <span>
-                              {card.atk !== null || card.hp !== null
-                                ? `${card.atk ?? '—'}/${card.hp ?? '—'}`
-                                : card.type}
-                              {card.dur !== null ? ` · D${card.dur}` : ''}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
 
               {/* Deterministic Engine Event Log */}
               <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-2.5">

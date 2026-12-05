@@ -222,6 +222,136 @@ function buildCurveDeckIds(
   return ids.slice(0, targetSize);
 }
 
+/**
+ * Builds a legal 40-card L4 deck containing at least 1 copy of every deck-eligible card
+ * in the chosen faction (all 30 for Kingdom/Sorcerers/etc.), topped up to 40 with low-cost curve cards.
+ */
+export function buildAllFactionCardsDeck(
+  faction: NonZalFactionId,
+  playableCards: CardDefinition[],
+  options?: { id?: string; name?: string; description?: string; targetSize?: number }
+): DeckList {
+  const targetSize = options?.targetSize ?? DEFAULT_DECK_SIZE;
+  const eligible = getDeckEligibleCards(playableCards).filter(
+    (c) => c.faction === faction && (c.loyaltyLevel ?? 0) <= 4
+  );
+  const loyalty = { ...createEmptyLoyalty(), [faction]: 4 };
+  const ids: string[] = [];
+  const counts = new Map<string, number>();
+
+  const sortedById = [...eligible].sort((a, b) => a.id.localeCompare(b.id));
+  for (const card of sortedById) {
+    if (ids.length >= targetSize) break;
+    ids.push(card.id);
+    counts.set(card.id, 1);
+  }
+
+  // Top up to 40 with lowest-cost early cards so opening hands play smoothly
+  const sortedByCost = [...eligible].sort((a, b) => {
+    const lvA = /^LV(\d+)$/i.exec(a.cost)?.[1];
+    const lvB = /^LV(\d+)$/i.exec(b.cost)?.[1];
+    if (lvA && lvB) return parseInt(lvA, 10) - parseInt(lvB, 10);
+    const numA = parseInt(a.cost.replace(/\D+/g, ''), 10) || 0;
+    const numB = parseInt(b.cost.replace(/\D+/g, ''), 10) || 0;
+    if (numA !== numB) return numA - numB;
+    return (a.loyaltyLevel ?? 0) - (b.loyaltyLevel ?? 0);
+  });
+
+  for (const card of sortedByCost) {
+    if (ids.length >= targetSize) break;
+    const current = counts.get(card.id) ?? 0;
+    if (current < MAX_COPIES_PER_CARD) {
+      ids.push(card.id);
+      counts.set(card.id, current + 1);
+    }
+  }
+
+  return {
+    id: options?.id ?? `all-30-${faction.toLowerCase().replace(/\s+/g, '-')}`,
+    name: options?.name ?? `${faction} — All ${sortedById.length} Cards (L4)`,
+    description:
+      options?.description ??
+      `Every single ${faction} card (1× of all ${sortedById.length}) plus ${Math.max(0, targetSize - sortedById.length)} early-curve extras for full Match Mode verification.`,
+    loyalty,
+    leadingOrder: normalizeLeadingOrder(loyalty),
+    usesZal: false,
+    cardIds: ids.slice(0, targetSize),
+  };
+}
+
+/**
+ * Returns cards legally playable under a deck's declared Loyalty and Zal settings.
+ */
+export function getLegalCardsForDeck(
+  deck: Pick<DeckList, 'loyalty' | 'usesZal'>,
+  playableCards: CardDefinition[]
+): CardDefinition[] {
+  return getDeckEligibleCards(playableCards).filter((card) => {
+    if (card.faction === 'Zal') return deck.usesZal;
+    const declared = deck.loyalty[card.faction] ?? 0;
+    return declared > 0 && (card.loyaltyLevel ?? 0) <= declared;
+  });
+}
+
+/**
+ * Tops up a deck to targetSize (default 40) using only legal cards for its declared Loyalty/Zal,
+ * ensuring every declared non-Zal faction gets at least 1 card first.
+ */
+export function autoFillDeckCards(
+  deck: DeckList,
+  playableCards: CardDefinition[],
+  targetSize: number = DEFAULT_DECK_SIZE
+): string[] {
+  const legalPool = getLegalCardsForDeck(deck, playableCards);
+  const nextIds = [...deck.cardIds];
+  if (nextIds.length >= targetSize || legalPool.length === 0) {
+    return nextIds.slice(0, targetSize);
+  }
+
+  const counts = new Map<string, number>();
+  for (const id of nextIds) {
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+
+  const addOne = (card: CardDefinition): boolean => {
+    if (nextIds.length >= targetSize) return false;
+    const c = counts.get(card.id) ?? 0;
+    if (c >= MAX_COPIES_PER_CARD) return false;
+    nextIds.push(card.id);
+    counts.set(card.id, c + 1);
+    return true;
+  };
+
+  // First guarantee at least 1 card for every declared non-Zal faction
+  for (const faction of NON_ZAL_FACTIONS) {
+    if ((deck.loyalty[faction] ?? 0) <= 0) continue;
+    const hasOne = nextIds.some((id) => legalPool.find((c) => c.id === id)?.faction === faction);
+    if (!hasOne) {
+      const candidate = legalPool.find((c) => c.faction === faction);
+      if (candidate) addOne(candidate);
+    }
+  }
+
+  const sorted = [...legalPool].sort((a, b) => {
+    const numA = parseInt(a.cost.replace(/\D+/g, ''), 10) || 0;
+    const numB = parseInt(b.cost.replace(/\D+/g, ''), 10) || 0;
+    if (numA !== numB) return numA - numB;
+    return (a.loyaltyLevel ?? 0) - (b.loyaltyLevel ?? 0);
+  });
+
+  // Add up to 2 copies of each card, then up to 4
+  for (const cap of [2, 3, MAX_COPIES_PER_CARD]) {
+    for (const card of sorted) {
+      if (nextIds.length >= targetSize) break;
+      while ((counts.get(card.id) ?? 0) < cap && nextIds.length < targetSize) {
+        if (!addOne(card)) break;
+      }
+    }
+  }
+
+  return nextIds.slice(0, targetSize);
+}
+
 export function createStarterDecks(playableCards: CardDefinition[]): DeckList[] {
   const eligible = getDeckEligibleCards(playableCards);
 
@@ -256,31 +386,51 @@ export function createStarterDecks(playableCards: CardDefinition[]): DeckList[] 
     });
   }
 
-  // 2. Pure Sorcerers L4 (Vertical Slice: Real MP flipping, Attach/Drain spells, Oblivion recursion)
+  // 2. Pure Sorcerers L4 (Vertical Slice: Real MP flipping, Mana Battery, Attach/Drain spells, Oblivion recursion)
   const sorcerersPool = byFaction('Sorcerers', 4);
   if (sorcerersPool.length >= 10) {
     const loyalty = { ...createEmptyLoyalty(), Sorcerers: 4 };
     decks.push({
       id: 'starter-sorcerers-l4',
       name: 'Pure Sorcerers (L4)',
-      description: 'Real facedown MP economy, spell attachment & Drain engines, (Hand) Repliable disruption, and L3 discard-to-MP.',
+      description: 'Real facedown MP economy, Mana Battery HP reserve, spell attachment & Drain engines, and (Hand) Repliable disruption.',
       loyalty,
       leadingOrder: normalizeLeadingOrder(loyalty),
       usesZal: false,
       cardIds: buildCurveDeckIds(sorcerersPool, DEFAULT_DECK_SIZE, [
         'SR001',
         'SR002',
+        'SR003',
         'SR004',
         'SR009',
         'SR013',
         'SR016',
         'SR018',
-        'SR022',
       ]),
     });
   }
 
-  // 3. Pure Chronites L4 (double-faced Past/Future engine)
+  // 3. Kingdom — All 30 Cards (L4) for full Match Mode verification
+  if (kingdomPool.length >= 10) {
+    decks.push(
+      buildAllFactionCardsDeck('Kingdom', playableCards, {
+        id: 'starter-kingdom-all30',
+        name: `Kingdom — All ${kingdomPool.length} Cards (L4)`,
+      })
+    );
+  }
+
+  // 4. Sorcerers — All 30 Cards (L4) for full Match Mode verification
+  if (sorcerersPool.length >= 10) {
+    decks.push(
+      buildAllFactionCardsDeck('Sorcerers', playableCards, {
+        id: 'starter-sorcerers-all30',
+        name: `Sorcerers — All ${sorcerersPool.length} Cards (L4)`,
+      })
+    );
+  }
+
+  // 5. Pure Chronites L4 (double-faced Past/Future engine)
   const chronitePool = byFaction('Chronites', 4);
   if (chronitePool.length >= 10) {
     const loyalty = { ...createEmptyLoyalty(), Chronites: 4 };
@@ -295,7 +445,7 @@ export function createStarterDecks(playableCards: CardDefinition[]): DeckList[] 
     });
   }
 
-  // 3. Pure Arena L4 (fast unexhausted fighters & Cheers/Boos)
+  // 6. Pure Arena L4 (fast unexhausted fighters & Cheers/Boos)
   const arenaPool = byFaction('Arena', 4);
   if (arenaPool.length >= 10) {
     const loyalty = { ...createEmptyLoyalty(), Arena: 4 };
@@ -310,7 +460,7 @@ export function createStarterDecks(playableCards: CardDefinition[]): DeckList[] 
     });
   }
 
-  // 4. Pure Machines L4 (Material + Power economy & Drones)
+  // 7. Pure Machines L4 (Material + Power economy & Drones)
   const machinesPool = byFaction('Machines', 4);
   if (machinesPool.length >= 10) {
     const loyalty = { ...createEmptyLoyalty(), Machines: 4 };
@@ -325,7 +475,7 @@ export function createStarterDecks(playableCards: CardDefinition[]): DeckList[] 
     });
   }
 
-  // 5. Hybrid Kingdom L2 / Sorcerers L2 + Zal (showcases Leading Loyalty, Tax T=2, and Repliable Spells!)
+  // 8. Hybrid Kingdom L2 / Sorcerers L2 + Zal (showcases Leading Loyalty, Tax T=2, and Repliable Spells!)
   const kgL2 = byFaction('Kingdom', 2);
   const srL2 = byFaction('Sorcerers', 2);
   if (kgL2.length >= 5 && srL2.length >= 5) {

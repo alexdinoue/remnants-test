@@ -1,6 +1,7 @@
 import {
   drawCardsForPlayer,
   findBoardInstance,
+  isSlotLocked,
   makeBoardInstance,
   markPlayerDefeated,
   otherPlayer,
@@ -12,6 +13,7 @@ import {
 import { getCardHooks } from './cards';
 import { drainAttachedMp as drainAttachedMpWithApi } from './costs';
 import type {
+  BoardCardInstance,
   BoardRow,
   DamageOptions,
   EngineOpsApi,
@@ -190,6 +192,36 @@ export function applyDamageToBoardCard(
 
   let next = state;
   const api = getEngineOpsApi();
+
+  // Pre-damage hook on the source board card (e.g. Deconstructor Drain 1 for +3 building DMG)
+  let workingAmount = amount;
+  if (options?.sourceInstanceId && !options.bypassDeconstructorPrompt) {
+    const srcFound = findBoardInstance(next, options.sourceInstanceId);
+    if (srcFound) {
+      const srcHooks = getCardHooks(srcFound.instance.card);
+      if (srcHooks?.onBeforeDealDamageToBoard) {
+        const pre = srcHooks.onBeforeDealDamageToBoard({
+          state: next,
+          self: srcFound.instance,
+          owner: srcFound.playerId,
+          target: found.instance,
+          amount: workingAmount,
+          sourceLabel,
+          actor,
+          options,
+          api,
+        });
+        next = pre.state;
+        if (pre.intercepted) {
+          return { state: next, destroyed: false, dealt: 0 };
+        }
+        if (pre.newAmount !== undefined) {
+          workingAmount = pre.newAmount;
+        }
+      }
+    }
+  }
+
   const targetOwnerState = next.players[found.playerId];
 
   // Damage redirection hook (e.g. Barrier protecting a board card)
@@ -204,9 +236,9 @@ export function applyDamageToBoardCard(
         next,
         found.playerId,
         'EFFECT',
-        `${redirector.card.name} redirected ${amount} damage from ${found.instance.card.name} onto itself!`
+        `${redirector.card.name} redirected ${workingAmount} damage from ${found.instance.card.name} onto itself!`
       );
-      return applyDamageToBoardCard(next, redirector.instanceId, amount, sourceLabel, actor, {
+      return applyDamageToBoardCard(next, redirector.instanceId, workingAmount, sourceLabel, actor, {
         ...options,
         bypassBarrier: true,
       });
@@ -223,7 +255,7 @@ export function applyDamageToBoardCard(
       next,
       found.playerId,
       'EFFECT',
-      `${found.instance.card.name} prevented ${amount} damage from ${sourceLabel}!`
+      `${found.instance.card.name} prevented ${workingAmount} damage from ${sourceLabel}!`
     );
     return { state: next, destroyed: false, dealt: 0 };
   }
@@ -234,18 +266,18 @@ export function applyDamageToBoardCard(
     ? targetHooks.getIncomingDamageReduction({ self: found.instance, options })
     : 0;
 
-  const actual = Math.max(0, amount - reduction);
+  const actual = Math.max(0, workingAmount - reduction);
   if (actual <= 0) {
     next = pushEvent(
       next,
       found.playerId,
       'EFFECT',
-      `${found.instance.card.name} reduced ${amount} damage from ${sourceLabel} to 0.`
+      `${found.instance.card.name} reduced ${workingAmount} damage from ${sourceLabel} to 0.`
     );
     return { state: next, destroyed: false, dealt: 0 };
   }
 
-  // Custom incoming damage interception hook (e.g. Immortal Construct drains MP instead of HP)
+  // Custom incoming damage interception hook (e.g. Immortal Construct, Puppeted Golem)
   if (targetHooks?.onIncomingDamage) {
     const intercepted = targetHooks.onIncomingDamage({
       state: next,
@@ -316,7 +348,8 @@ export function applyDamageToBoardCard(
         stillThere.row,
         stillThere.slotIndex,
         actor,
-        `0 HP from ${sourceLabel}`
+        `0 HP from ${sourceLabel}`,
+        { destroyerInstanceId: options?.sourceInstanceId }
       );
       const survived = findBoardInstance(next, targetInstanceId) !== null;
       if (!survived && options?.trackDestroySourceInstanceId) {
@@ -329,7 +362,82 @@ export function applyDamageToBoardCard(
     }
   }
 
+  // Check if any card's attached MP dropped to 0 and triggers an auto-refill hook (e.g. Starved Wraith)
+  next = checkAttachedMpEmptyHook(next, targetInstanceId);
   return { state: next, destroyed: false, dealt: actual };
+}
+
+/**
+ * Releases any cards banished underneath a board card (e.g. Enshroud) back to their
+ * original slot (or orphans to discard if the slot is occupied).
+ */
+export function releaseBanishedUnder(
+  state: MatchState,
+  sourceInst: BoardCardInstance,
+  reason: string
+): MatchState {
+  if (!sourceInst.banishedUnder || sourceInst.banishedUnder.length === 0) return state;
+  let next = state;
+  for (const entry of sourceInst.banishedUnder) {
+    const ownerState = next.players[entry.originalOwner];
+    const slots =
+      entry.originalRow === 'front' ? [...ownerState.frontSlots] : [...ownerState.backSlots];
+    if (slots[entry.originalSlotIndex] === null) {
+      const isMinion = entry.card.type.toLowerCase().includes('minion');
+      const returned = makeBoardInstance(
+        `inst-${next.nextInstanceSeq}`,
+        entry.card,
+        entry.originalOwner,
+        entry.originalRow,
+        entry.originalSlotIndex,
+        isMinion
+      );
+      slots[entry.originalSlotIndex] = returned;
+      next = {
+        ...next,
+        nextInstanceSeq: next.nextInstanceSeq + 1,
+        players: {
+          ...next.players,
+          [entry.originalOwner]: {
+            ...ownerState,
+            frontSlots: entry.originalRow === 'front' ? slots : ownerState.frontSlots,
+            backSlots: entry.originalRow === 'back' ? slots : ownerState.backSlots,
+          },
+        },
+      };
+      next = pushEvent(
+        next,
+        entry.originalOwner,
+        'EFFECT',
+        `${entry.card.name} returned from banishment (${reason}) into ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}.`
+      );
+    } else {
+      next = sendCardToDiscard(next, entry.originalOwner, entry.card);
+      next = pushEvent(
+        next,
+        entry.originalOwner,
+        'EFFECT',
+        `${entry.card.name} returned from banishment (${reason}) but its original slot was occupied → orphaned to Discard.`
+      );
+    }
+  }
+  return next;
+}
+
+/**
+ * Triggers a board card's `onAttachedMpEmpty` hook (e.g. Starved Wraith first time each turn at 0 MP).
+ */
+export function checkAttachedMpEmptyHook(state: MatchState, instanceId: string): MatchState {
+  const found = findBoardInstance(state, instanceId);
+  if (!found || found.instance.attachedMp.length > 0) return state;
+  const hook = getCardHooks(found.instance.card)?.onAttachedMpEmpty;
+  if (!hook) return state;
+  return hook({
+    state,
+    self: found.instance,
+    owner: found.playerId,
+    api: getEngineOpsApi(),
+  });
 }
 
 export function destroyBoardCard(
@@ -339,14 +447,46 @@ export function destroyBoardCard(
   slotIndex: number,
   destroyer: PlayerId | 'SYSTEM',
   reason: string,
-  options?: { bypassSave?: boolean }
+  options?: {
+    bypassSave?: boolean;
+    destroyerInstanceId?: string;
+    fromCardOrFactionEffect?: boolean;
+  }
 ): MatchState {
   const player = state.players[owner];
   const slots = row === 'front' ? [...player.frontSlots] : [...player.backSlots];
   const inst = slots[slotIndex];
   if (!inst) return state;
 
+  // Locked slot enforcement (Lockdown): cards cannot leave a marked slot via card or faction rule effects
+  if (options?.fromCardOrFactionEffect && isSlotLocked(state, owner, row, slotIndex)) {
+    return pushEvent(
+      state,
+      owner,
+      'EFFECT',
+      `Locked slot prevented ${inst.card.name} from leaving the field (${reason}).`
+    );
+  }
+
   const api = getEngineOpsApi();
+  // If mimicking another card, check the original card's onBeforeDestroy first (e.g. Mimic revert-to-Back!)
+  const mimicOrigHooks = inst.mimicOriginalCard ? getCardHooks(inst.mimicOriginalCard) : null;
+  if (mimicOrigHooks?.onBeforeDestroy) {
+    const mimicRes = mimicOrigHooks.onBeforeDestroy({
+      state,
+      self: inst,
+      owner,
+      destroyer,
+      reason,
+      bypassSave: options?.bypassSave,
+      api,
+    });
+    if (mimicRes.preventDestroy) {
+      return mimicRes.state;
+    }
+    state = mimicRes.state;
+  }
+
   const instHooks = getCardHooks(inst.card);
 
   // Pre-destroy survival/prevention hook (e.g. Immortal Construct drain-all-MP, Mercenary -2 LV prompt)
@@ -394,9 +534,13 @@ export function destroyBoardCard(
   for (const mp of inst.attachedMp) {
     next = sendCardToDiscard(next, owner, mp, { forceMp: true });
   }
-  next = sendCardToDiscard(next, owner, inst.card);
+  const cardToDiscard = inst.mimicOriginalCard ?? inst.card;
+  next = sendCardToDiscard(next, owner, cardToDiscard);
 
   next = pushEvent(next, owner, 'DUR', `${inst.card.name} destroyed (${reason}) → sent to Discard.`);
+
+  // Release any cards banished underneath this card
+  next = releaseBanishedUnder(next, inst, `${inst.card.name} left the field`);
 
   // Linked-target destroyed hooks (e.g. Repair auto-replays destroyed building)
   for (const watcher of linkedWatchers) {
@@ -433,8 +577,8 @@ export function destroyBoardCard(
     destroyer !== 'SYSTEM' &&
     destroyer !== owner &&
     row === 'back' &&
-    inst.card.faction === 'Sorcerers' &&
-    inst.card.type.toLowerCase().includes('spell') &&
+    cardToDiscard.faction === 'Sorcerers' &&
+    cardToDiscard.type.toLowerCase().includes('spell') &&
     (next.players[owner].loyalty.Sorcerers ?? 0) >= 4
   ) {
     next = drawCardsForPlayer(next, owner, 1, 'Sorcerers L4 Back spell destroyed');
@@ -455,6 +599,7 @@ export function destroyBoardCard(
           state: next,
           self: stillActive.instance,
           owner: destroyer,
+          destroyerInstanceId: options?.destroyerInstanceId,
           api,
         });
       }
@@ -471,23 +616,55 @@ export function obliterateBoardCard(
   row: BoardRow,
   slotIndex: number,
   destroyer: PlayerId | 'SYSTEM',
-  reason: string
+  reason: string,
+  options?: { bypassSave?: boolean; fromCardOrFactionEffect?: boolean }
 ): MatchState {
   const player = state.players[owner];
   const slots = row === 'front' ? [...player.frontSlots] : [...player.backSlots];
   const inst = slots[slotIndex];
   if (!inst) return state;
 
-  slots[slotIndex] = null;
+  if (options?.fromCardOrFactionEffect && isSlotLocked(state, owner, row, slotIndex)) {
+    return pushEvent(
+      state,
+      owner,
+      'EFFECT',
+      `Locked slot prevented ${inst.card.name} from being obliterated (${reason}).`
+    );
+  }
+
+  // Allow leaving-the-field prevention hooks (e.g. Mercenary -2 LV to prevent leaving the field)
+  const instHooks = getCardHooks(inst.card);
+  if (instHooks?.onBeforeDestroy) {
+    const res = instHooks.onBeforeDestroy({
+      state,
+      self: inst,
+      owner,
+      destroyer,
+      reason,
+      bypassSave: options?.bypassSave,
+      isObliterate: true,
+      api: getEngineOpsApi(),
+    });
+    if (res.preventDestroy) {
+      return res.state;
+    }
+    state = res.state;
+  }
+
+  const latestP = state.players[owner];
+  const latestSlots = row === 'front' ? [...latestP.frontSlots] : [...latestP.backSlots];
+  latestSlots[slotIndex] = null;
+  const cardToObl = inst.mimicOriginalCard ?? inst.card;
   let next: MatchState = {
     ...state,
     players: {
       ...state.players,
       [owner]: {
-        ...player,
-        frontSlots: row === 'front' ? slots : player.frontSlots,
-        backSlots: row === 'back' ? slots : player.backSlots,
-        oblivion: [{ ...inst.card, isMpCard: false }, ...player.oblivion],
+        ...latestP,
+        frontSlots: row === 'front' ? latestSlots : latestP.frontSlots,
+        backSlots: row === 'back' ? latestSlots : latestP.backSlots,
+        oblivion: [{ ...cardToObl, isMpCard: false }, ...latestP.oblivion],
       },
     },
   };
@@ -496,6 +673,7 @@ export function obliterateBoardCard(
   for (const mp of inst.attachedMp) {
     next = sendCardToDiscard(next, owner, mp, { forceMp: true });
   }
+  next = releaseBanishedUnder(next, inst, `${inst.card.name} obliterated`);
 
   next = pushEvent(
     next,
@@ -531,10 +709,21 @@ export function convertBoardCardToMp(
   const found = findBoardInstance(state, instanceId);
   if (!found || found.playerId !== owner) return state;
 
+  // Lockdown slot check: cards cannot leave a locked slot via card or faction rule effects
+  if (isSlotLocked(state, found.playerId, found.row, found.slotIndex)) {
+    return pushEvent(
+      state,
+      owner,
+      'EFFECT',
+      `Locked slot prevented ${found.instance.card.name} from being converted into MP.`
+    );
+  }
+
   const actor = state.players[owner];
   const slots = found.row === 'front' ? [...actor.frontSlots] : [...actor.backSlots];
   slots[found.slotIndex] = null;
   const optKey = 'SORCERERS_FIELD_TO_MP';
+  const cardAsMp = found.instance.mimicOriginalCard ?? found.instance.card;
 
   let next: MatchState = {
     ...state,
@@ -544,7 +733,7 @@ export function convertBoardCardToMp(
         ...actor,
         frontSlots: found.row === 'front' ? slots : actor.frontSlots,
         backSlots: found.row === 'back' ? slots : actor.backSlots,
-        hand: [...actor.hand, { ...found.instance.card, isMpCard: true }],
+        hand: [...actor.hand, { ...cardAsMp, isMpCard: true }],
         optUsed: options?.fromEffect
           ? actor.optUsed
           : { ...actor.optUsed, [optKey]: (actor.optUsed[optKey] ?? 0) + 1 },
@@ -556,6 +745,7 @@ export function convertBoardCardToMp(
   for (const mp of found.instance.attachedMp) {
     next = sendCardToDiscard(next, owner, mp, { forceMp: true });
   }
+  next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} turned into MP`);
 
   next = pushEvent(
     next,

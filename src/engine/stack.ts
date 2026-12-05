@@ -9,7 +9,7 @@ import {
 } from './board';
 import { getCardHooks, getCardScript } from './cards';
 import { resolveAttackStackItem } from './combat';
-import { getEngineOpsApi } from './damage';
+import { checkAttachedMpEmptyHook, getEngineOpsApi } from './damage';
 import { runEffectOps } from './effectRunner';
 import { parseKingdomLevelCost } from './factions';
 import type {
@@ -199,6 +199,47 @@ export function resolveSingleStackItem(
 
   if (item.kind === 'PLAY_CARD') {
     const actorState = state.players[item.actor];
+
+    // Keyword #66 (Unique): only one card with the exact same Unique name per player on field
+    if (item.card.type.toLowerCase().includes('unique')) {
+      const existingUnique = [...actorState.frontSlots, ...actorState.backSlots].find(
+        (b) => b !== null && b.card.name === item.card.name
+      );
+      if (existingUnique) {
+        return {
+          ...state,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: item.actor,
+            title: `Unique Card Conflict — ${item.card.name}`,
+            description: `You already control a Unique "${item.card.name}" on the field. Destroy the existing one to play the new copy, or destroy the newly played copy before its (Play) effects trigger.`,
+            options: [
+              {
+                label: `Destroy existing ${item.card.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & play new copy`,
+                ops: [
+                  {
+                    op: 'UNIQUE_DESTROY_EXISTING',
+                    existingInstanceId: existingUnique.instanceId,
+                    stackItem: item,
+                  },
+                ],
+              },
+              {
+                label: `Destroy newly played ${item.card.name} (keep existing)`,
+                ops: [{ op: 'UNIQUE_DESTROY_NEW', stackItem: item }],
+              },
+            ],
+            remainingOps: [],
+            context: {
+              actor: item.actor,
+              sourceCard: item.card,
+              sourceInstanceId: null,
+            },
+          },
+        };
+      }
+    }
+
     const targetSlots =
       item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
 
@@ -294,9 +335,12 @@ export function resolveSingleStackItem(
       }
     }
 
+    // Trigger onAttachedMpEmpty if newly played card starts with 0 attached MP (e.g. Starved Wraith)
+    next = checkAttachedMpEmptyHook(next, instance.instanceId);
+
     // Fire declarative (Play) EffectOps if registered for this card
     const script = getCardScript(item.card);
-    if (script?.onPlay && script.onPlay.length > 0) {
+    if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
       next = runEffectOps(
         next,
         script.onPlay,

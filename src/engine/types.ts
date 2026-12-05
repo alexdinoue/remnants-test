@@ -225,7 +225,12 @@ export type EffectOp =
   | { op: 'UNEXHAUST_TARGET'; filter: TargetFilter }
   | { op: 'DEAL_DAMAGE'; amount: number; filter: TargetFilter; maxTargets?: number }
   | { op: 'GAIN_SELF_HP'; amount: number }
-  | { op: 'HEAL_TARGET_FULL'; filter: TargetFilter; linkForReplayOnDestroy?: boolean }
+  | {
+      op: 'HEAL_TARGET_FULL';
+      filter: TargetFilter;
+      amount?: number;
+      linkForReplayOnDestroy?: boolean;
+    }
   | { op: 'GAIN_TARGET_HP'; amount: number; filter: TargetFilter }
   | { op: 'GAIN_PLAYER_HP'; amount: number; target: 'actor' | 'opponent' }
   | { op: 'MODIFY_DUR'; delta: number; filter: TargetFilter }
@@ -269,7 +274,7 @@ export type EffectOp =
   | { op: 'RETURN_OBLIVION_TO_DECK_TOP' }
   | { op: 'RETURN_OBLIVION_TO_HAND' }
   | { op: 'RETURN_DISCARD_TO_DECK_BOTTOM' }
-  | { op: 'MILL_TO_OBLIVION'; count: number }
+  | { op: 'MILL_TO_OBLIVION'; count: number; targetPlayer?: 'actor' | 'opponent' | 'choose' }
   | { op: 'OBLITERATE_HAND_CARD'; targetPlayer: 'actor' | 'opponent' | 'choose' }
   | { op: 'OBLITERATE_SELF_AND_DRAW'; count: number }
   | { op: 'REPLAY_OWN_BOARD_CARD'; skipPlayTrigger?: boolean }
@@ -321,7 +326,11 @@ export type EffectOp =
       actor: PlayerId;
       isBattleDamage?: boolean;
     }
-  | { op: 'MANA_LEECH_ATTACH_STOLEN'; stolenCard: CardDefinition; fromPlayer: PlayerId }
+  | {
+      op: 'MANA_LEECH_ATTACH_STOLEN';
+      stolenCards: CardDefinition[];
+      fromPlayer: PlayerId;
+    }
   | {
       op: 'NOBLE_REDIRECT_EFFECT';
       nobleInstanceId: string;
@@ -918,6 +927,40 @@ export type CostChoiceContinuation =
   | {
       kind: 'PLAY_FROM_HAND_MP';
       action: Extract<MatchAction, { type: 'PLAY_FROM_HAND' }>;
+    }
+  | {
+      kind: 'DRAIN_SOURCES';
+      sourceInstanceId: string;
+      amount: number;
+      thenOps: EffectOp[];
+      remainingOps: EffectOp[];
+      context: EffectContext;
+      mode?:
+        | { kind: 'STANDARD' }
+        | {
+            kind: 'LOCKDOWN_MARK_SLOT';
+            owner: PlayerId;
+            row: BoardRow;
+            slotIndex: number;
+            wasLastTurn: boolean;
+          }
+        | {
+            kind: 'DECONSTRUCTOR_BOOST';
+            targetInstanceId: string;
+            baseAmount: number;
+            bonusAmount: number;
+            sourceLabel: string;
+            actor: PlayerId;
+            isBattleDamage?: boolean;
+            isFrontSource?: boolean;
+          }
+        | { kind: 'NUMB_KEEP_EXHAUSTED'; targetInstanceId: string }
+        | {
+            kind: 'IMMORTAL_RETALIATE_DONE';
+            sourceLabel: string;
+            actor: PlayerId;
+            isBattleDamage?: boolean;
+          };
     };
 
 export interface LockedSlotMark {

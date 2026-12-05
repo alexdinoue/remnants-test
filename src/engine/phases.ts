@@ -3,14 +3,17 @@ import {
   PHASE_LABELS,
   PHASE_SEQUENCE,
   drawCardsForPlayer,
+  findBoardInstance,
   isBoardCardInactive,
   makeBoardInstance,
   otherPlayer,
   pushEvent,
   revertTemporaryModifiers,
+  sendCardToDiscard,
+  updateBoardInstance,
 } from './board';
-import { getCardScript } from './cards';
-import { destroyBoardCard } from './damage';
+import { getCardHooks, getCardScript } from './cards';
+import { checkAttachedMpEmptyHook, destroyBoardCard, getEngineOpsApi } from './damage';
 import { runEffectOps } from './effectRunner';
 import { getEndPhaseHandLimit } from './factions';
 import type {
@@ -337,7 +340,23 @@ export function enterStartPhase(
   const incoming = state.players[nextActive];
   const prevActive = otherPlayer(nextActive);
 
-  // Collect any minions locked exhausted by active cards
+  // Rotate Lockdown slot marks owned by nextActive into lastTurnLockedSlots
+  const expiringLocks = state.lockedSlots.filter((m) => m.controller === nextActive);
+  const remainingLocks = state.lockedSlots.filter((m) => m.controller !== nextActive);
+  const nextLastTurnLocks = [
+    ...state.lastTurnLockedSlots.filter((m) => m.controller !== nextActive),
+    ...expiringLocks,
+  ];
+
+  // Clear Numb-Hand locks that expire at nextActive's Start phase across BOTH boards
+  const clearHandLocksFor = (slots: Array<BoardCardInstance | null>) =>
+    slots.map((s) =>
+      s && s.lockedUntilStartOfPlayer === nextActive
+        ? { ...s, lockedUntilStartOfPlayer: null }
+        : s
+    );
+
+  // Collect any minions locked exhausted by active cards (Mudslide etc.)
   const lockedIds = new Set<string>();
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const p = state.players[pid];
@@ -348,10 +367,36 @@ export function enterStartPhase(
     }
   }
 
+  // Track cards marked by an active marker with onMarkedCardWouldUnexhaust (e.g. Numb)
+  const pendingMarkChecks: Array<{ targetId: string; markerId: string; markerOwner: PlayerId }> =
+    [];
+
   const unexhaust = (slots: Array<BoardCardInstance | null>) =>
-    slots.map((s) => {
-      if (!s) return null;
-      if (lockedIds.has(s.instanceId)) return s;
+    slots.map((raw) => {
+      if (!raw) return null;
+      const s =
+        raw.lockedUntilStartOfPlayer === nextActive
+          ? { ...raw, lockedUntilStartOfPlayer: null }
+          : raw;
+      if (!s.exhausted) return s;
+      if (lockedIds.has(s.instanceId) || s.lockedUntilStartOfPlayer !== null) return s;
+      // Check if an active board card marks this card with an unexhaust-intercept hook (e.g. Numb)
+      for (const markerId of s.markedByInstanceIds) {
+        const markerFound = findBoardInstance(state, markerId);
+        if (
+          markerFound &&
+          !isBoardCardInactive(markerFound.instance) &&
+          getCardHooks(markerFound.instance.card)?.onMarkedCardWouldUnexhaust
+        ) {
+          pendingMarkChecks.push({
+            targetId: s.instanceId,
+            markerId,
+            markerOwner: markerFound.playerId,
+          });
+          // Leave exhausted while prompt decides whether to Drain 3 to keep it exhausted
+          return s;
+        }
+      }
       return { ...s, exhausted: false };
     });
 
@@ -362,10 +407,14 @@ export function enterStartPhase(
     activePlayer: nextActive,
     priorityPlayer: nextActive,
     phase: 'S',
+    lockedSlots: remainingLocks,
+    lastTurnLockedSlots: nextLastTurnLocks,
     players: {
       ...state.players,
       [prevActive]: {
         ...state.players[prevActive],
+        frontSlots: clearHandLocksFor(state.players[prevActive].frontSlots),
+        backSlots: clearHandLocksFor(state.players[prevActive].backSlots),
         playedMaxKingdomLvThisTurn: 0,
         kingdomLeveledThisTurn: false,
         kingdomSkippedBattleAndDraw: false,
@@ -403,6 +452,16 @@ export function enterStartPhase(
     }${lockedIds.size > 0 ? ` (${lockedIds.size} locked exhausted)` : ''}`
   );
 
+  // Trigger any onAttachedMpEmpty hooks on active board cards (e.g. Starved Wraith)
+  for (const inst of [
+    ...next.players[nextActive].frontSlots,
+    ...next.players[nextActive].backSlots,
+  ]) {
+    if (inst) {
+      next = checkAttachedMpEmptyHook(next, inst.instanceId);
+    }
+  }
+
   if (next.mode === 'MATCH') {
     if ((next.players[nextActive].loyalty.Kingdom ?? 0) >= 4) {
       next = drawCardsForPlayer(next, nextActive, 1, 'Kingdom L4 S (Auto)');
@@ -433,6 +492,39 @@ export function enterStartPhase(
       );
     }
     next = runBoardPhaseAutoEffects(next, nextActive, 'S', cardCatalog);
+  }
+
+  // Resolve any marked-card unexhaust hooks (e.g. Numb Drain 3 to prevent unexhausting)
+  if (!next.pendingPrompt && pendingMarkChecks.length > 0) {
+    const api = getEngineOpsApi();
+    for (const check of pendingMarkChecks) {
+      const targetFound = findBoardInstance(next, check.targetId);
+      const markerFound = findBoardInstance(next, check.markerId);
+      if (!targetFound) continue;
+      if (!markerFound || isBoardCardInactive(markerFound.instance)) {
+        next = updateBoardInstance(next, check.targetId, (inst) => ({ ...inst, exhausted: false }));
+        continue;
+      }
+      const hook = getCardHooks(markerFound.instance.card)?.onMarkedCardWouldUnexhaust;
+      if (!hook) {
+        next = updateBoardInstance(next, check.targetId, (inst) => ({ ...inst, exhausted: false }));
+        continue;
+      }
+      const prompted = hook({
+        state: next,
+        self: markerFound.instance,
+        owner: markerFound.playerId,
+        markedTarget: targetFound.instance,
+        api,
+      });
+      if (prompted) {
+        next = prompted;
+        break;
+      } else {
+        // Marker couldn't pay Drain 3 — unexhaust the target normally
+        next = updateBoardInstance(next, check.targetId, (inst) => ({ ...inst, exhausted: false }));
+      }
+    }
   }
 
   return next;
@@ -556,6 +648,97 @@ export function advancePhase(
     }
 
     if (nextPhase === 'E') {
+      // Expire Void Anchor Discard-to-Oblivion auras scheduled to end at start of activePlayer's End phase
+      if (next.discardToOblivionAuras.some((a) => a.expiresOnEndOf === state.activePlayer)) {
+        next = {
+          ...next,
+          discardToOblivionAuras: next.discardToOblivionAuras.filter(
+            (a) => a.expiresOnEndOf !== state.activePlayer
+          ),
+        };
+        next = pushEvent(
+          next,
+          state.activePlayer,
+          'EFFECT',
+          `Discard-to-Oblivion aura expired at start of ${next.players[state.activePlayer].name}'s End phase.`
+        );
+      }
+
+      // Replay any cards banished under a card until start of next End phase (e.g. Enshroud)
+      for (const pid of ['P1', 'P2'] as PlayerId[]) {
+        const slotsAll = [...next.players[pid].frontSlots, ...next.players[pid].backSlots];
+        for (const holder of slotsAll) {
+          if (!holder || holder.banishedUnder.length === 0) continue;
+          const returning = holder.banishedUnder.filter((b) => b.returnAtNextEnd);
+          if (returning.length === 0) continue;
+          const staying = holder.banishedUnder.filter((b) => !b.returnAtNextEnd);
+          next = updateBoardInstance(next, holder.instanceId, (inst) => ({
+            ...inst,
+            banishedUnder: staying,
+          }));
+          for (const entry of returning) {
+            const ownerState = next.players[entry.originalOwner];
+            const rowSlots =
+              entry.originalRow === 'front'
+                ? [...ownerState.frontSlots]
+                : [...ownerState.backSlots];
+            if (rowSlots[entry.originalSlotIndex] === null) {
+              const isMinion = entry.card.type.toLowerCase().includes('minion');
+              const replayed = makeBoardInstance(
+                `inst-${next.nextInstanceSeq}`,
+                entry.card,
+                entry.originalOwner,
+                entry.originalRow,
+                entry.originalSlotIndex,
+                isMinion
+              );
+              rowSlots[entry.originalSlotIndex] = replayed;
+              next = {
+                ...next,
+                nextInstanceSeq: next.nextInstanceSeq + 1,
+                players: {
+                  ...next.players,
+                  [entry.originalOwner]: {
+                    ...ownerState,
+                    frontSlots:
+                      entry.originalRow === 'front' ? rowSlots : ownerState.frontSlots,
+                    backSlots: entry.originalRow === 'back' ? rowSlots : ownerState.backSlots,
+                  },
+                },
+              };
+              next = pushEvent(
+                next,
+                entry.originalOwner,
+                'EFFECT',
+                `Start of End phase: replayed banished ${entry.card.name} for free into ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}!`
+              );
+              next = checkAttachedMpEmptyHook(next, replayed.instanceId);
+              const script = getCardScript(entry.card);
+              if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
+                next = runEffectOps(
+                  next,
+                  script.onPlay,
+                  {
+                    actor: entry.originalOwner,
+                    sourceCard: entry.card,
+                    sourceInstanceId: replayed.instanceId,
+                  },
+                  cardCatalog
+                );
+              }
+            } else {
+              next = sendCardToDiscard(next, entry.originalOwner, entry.card);
+              next = pushEvent(
+                next,
+                entry.originalOwner,
+                'EFFECT',
+                `Start of End phase: ${entry.card.name} could not return to occupied ${entry.originalRow} Slot ${entry.originalSlotIndex + 1} → orphaned to Discard.`
+              );
+            }
+          }
+        }
+      }
+
       const ap = next.players[state.activePlayer];
       if (
         (ap.loyalty.Kingdom ?? 0) >= 1 &&

@@ -30,11 +30,19 @@ export function getScriptedCardCount(): number {
 export function getBoardAbilitiesForCard(card: CardDefinition): CardAbilityDefinition[] {
   const script = getCardScript(card);
   if (!script?.abilities) return [];
-  return script.abilities.filter((a) => a.activationType !== 'HAND');
+  return script.abilities.filter(
+    (a) => a.activationType === 'USE' || a.activationType === 'EXH'
+  );
 }
 
 export function getHandAbilitiesForCard(card: CardDefinition): CardAbilityDefinition[] {
   const script = getCardScript(card);
   if (!script?.abilities) return [];
   return script.abilities.filter((a) => a.activationType === 'HAND');
+}
+
+export function getOblivionAbilitiesForCard(card: CardDefinition): CardAbilityDefinition[] {
+  const script = getCardScript(card);
+  if (!script?.abilities) return [];
+  return script.abilities.filter((a) => a.activationType === 'OBL');
 }

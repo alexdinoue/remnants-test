@@ -10,14 +10,17 @@ import {
   getHandMpCardsCount,
   getManaBatteryReserveHp,
 } from './factions';
+import { getCardScript } from './effects';
 import {
   checkBeforeBecomeInactive,
   createInitialMatchState,
   dispatchMatchAction,
   getAttackLegality,
+  getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
+  isSlotLocked,
   makeBoardInstance,
 } from './reducer';
 import type { CardDefinition, MatchState, PlayerId } from './types';
@@ -806,6 +809,16 @@ test('Strict targeting & "-" vs "0" stats: Siphon cannot hit Players or "—" HP
     catalog
   );
 
+  // Because P1 controls both Siphon (3 attached MP) AND Mana Battery (4 HP), Drain 2 opens CHOOSE_COST_CARDS
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_COST_CARDS', 'Drain 2 prompts choosing Attached MP vs Mana Battery HP');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['drain-att:0', 'drain-att:1'] },
+    catalog
+  );
+  assert.equal(state.players.P1.backSlots[0]?.attachedMp.length, 1, 'Siphon drained 2 attached MP (3 -> 1)');
+  assert.equal(state.players.P1.frontSlots[0]?.currentHp, 4, 'Mana Battery kept full 4 HP');
+
   // Target prompt for Siphon damage must NOT include Players, Siphon itself, or Wealth (— HP)!
   assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
   const candIds = state.pendingPrompt.candidates.map((c) => c.id);
@@ -840,6 +853,13 @@ test('Strict targeting & "-" vs "0" stats: Siphon cannot hit Players or "—" HP
     catalog
   );
   state = passBoth(state);
+  // Enforcer has 1 attached MP + Mana Battery (4 HP) -> choose Drain source first
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_COST_CARDS', 'Enforcer Drain 1 prompts Attached MP vs Mana Battery HP');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['drain-att:0'] },
+    catalog
+  );
   assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
   const atkCandIds = state.pendingPrompt.candidates.map((c) => c.id);
   assert.equal(atkCandIds.includes('board:p1-battery'), true, '0 ATK is a real stat and can be targeted');
@@ -1078,5 +1098,1450 @@ test('Architecture Guardrail: Core engine modules contain zero hardcoded card ID
     );
   }
 });
+
+/* ============================================================================
+ * 5. Complete Kingdom & Sorcerers Coverage Guardrail + All Card/Rule Tests
+ * ========================================================================== */
+
+test('Coverage Guardrail: Every non-textless Kingdom (25) and Sorcerers (29) card is registered in CARD_EFFECT_REGISTRY', () => {
+  const isTextless = (card: CardDefinition) => {
+    const raw = (card.effects || '').trim();
+    return card.layout === 'Textless' || raw === '' || raw === '-' || raw === '—';
+  };
+
+  const kingdomNonTextless = seedDataset.playableCards.filter(
+    (c) => c.faction === 'Kingdom' && !isTextless(c)
+  );
+  const sorcerersNonTextless = seedDataset.playableCards.filter(
+    (c) => c.faction === 'Sorcerers' && !isTextless(c)
+  );
+
+  assert.equal(kingdomNonTextless.length, 25, 'Expected 25 non-textless Kingdom cards');
+  assert.equal(sorcerersNonTextless.length, 29, 'Expected 29 non-textless Sorcerers cards');
+
+  for (const card of [...kingdomNonTextless, ...sorcerersNonTextless]) {
+    const script = getCardScript(card.id);
+    assert.ok(script, `Missing CardScriptDefinition for ${card.id} (${card.name})`);
+  }
+});
+
+test('Kingdom fixes: KG001 Firestorm LV9 Pay 2 check, KG002 Barrier protects Player from non-DMG effects, KG016 Noble redirects effects & attacks, KG017 Mercenary survives Obliterate, Unique Rule (#66)', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    'SANDBOX'
+  );
+
+  // 1) KG001 Firestorm (Hand) Pay 2 requires LV 7 (9 - 2)
+  let s1: MatchState = {
+    ...base,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        resources: { ...base.players.P1.resources, kingdomLv: 6 },
+        hand: [cardById('KG001')],
+      },
+    },
+  };
+  s1 = dispatchMatchAction(
+    s1,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'kg001-hand-pay2-play' },
+    catalog
+  );
+  assert.equal(s1.players.P1.backSlots[0], null, 'Firestorm Pay 2 fails at LV 6 (requires LV 7)');
+  assert.match(s1.lastError ?? '', /LV 7/i);
+
+  s1 = {
+    ...s1,
+    lastError: null,
+    players: {
+      ...s1.players,
+      P1: {
+        ...s1.players.P1,
+        resources: { ...s1.players.P1.resources, kingdomLv: 7 },
+      },
+    },
+  };
+  s1 = dispatchMatchAction(
+    s1,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'kg001-hand-pay2-play' },
+    catalog
+  );
+  s1 = passBoth(s1);
+  assert.equal(s1.players.P1.backSlots[0]?.card.id, 'KG001', 'Firestorm Pay 2 succeeds at LV 7');
+  assert.equal(s1.players.P1.backSlots[0]?.firestormSelfFinalHit, true);
+
+  // 2) KG002 Barrier protects linked Player from opponent non-damage card effects (SR029 Mana Destruction)
+  let s2: MatchState = {
+    ...base,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, hand: [cardById('KG025')] },
+      P2: { ...base.players.P2, hand: [cardById('SR030')] },
+    },
+  };
+  s2 = placeSandboxCard(s2, 'P1', 'KG002', 'back', 0);
+  // Link Barrier to P1
+  assert.equal(s2.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s2 = dispatchMatchAction(
+    s2,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['player:P1'] },
+    catalog
+  );
+  assert.equal(s2.players.P1.backSlots[0]?.linkedTargetPlayerId, 'P1');
+
+  // P2 plays SR029 Mana Destruction (Play): tries to choose P1, should only see P2 as legal target
+  s2 = placeSandboxCard(s2, 'P2', 'SR029', 'back', 0);
+  assert.equal(s2.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  const sr29Candidates = s2.pendingPrompt.candidates.map((c) => c.id);
+  assert.ok(!sr29Candidates.includes('player:P1'), 'Barrier prevents P2 from targeting P1 with non-damage effect');
+  assert.ok(sr29Candidates.includes('player:P2'), 'P2 can still target themselves');
+
+  // 3) KG016 Noble redirects incoming effect (KG006 Fireball) AND incoming attack via -1 LV
+  const kgMirror = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+  let s3: MatchState = {
+    ...kgMirror,
+    phase: 'G',
+    players: {
+      ...kgMirror.players,
+      P1: { ...kgMirror.players.P1, resources: { ...kgMirror.players.P1.resources, kingdomLv: 5 } },
+    },
+  };
+  s3 = placeSandboxCard(s3, 'P1', 'KG016', 'front', 0);
+  s3 = placeSandboxCard(s3, 'P1', 'KG025', 'front', 1);
+  const nobleId = s3.players.P1.frontSlots[0]!.instanceId;
+  const maaId = s3.players.P1.frontSlots[1]!.instanceId;
+  const maaHpBefore = s3.players.P1.frontSlots[1]!.currentHp!;
+
+  // P2 plays Fireball targeting Noble
+  s3 = placeSandboxCard(s3, 'P2', 'KG006', 'back', 0);
+  assert.equal(s3.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s3 = dispatchMatchAction(
+    s3,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [`board:${nobleId}`] },
+    catalog
+  );
+  assert.equal(s3.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Noble intercepts incoming effect with redirect prompt');
+  // Choose option 0: Lower LV by 1 & Redirect
+  s3 = dispatchMatchAction(
+    s3,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(s3.players.P1.resources.kingdomLv, 4, 'Noble lowered Kingdom LV by 1');
+  assert.equal(s3.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Noble chooses new target for Fireball');
+  s3 = dispatchMatchAction(
+    s3,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${maaId}`] },
+    catalog
+  );
+  assert.equal(s3.players.P1.frontSlots[1]!.currentHp, maaHpBefore - 2, 'Redirected Fireball hit Man-At-Arms instead of Noble');
+  // Finish Fireball's second 1-DMG ping on P2
+  if (s3.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    s3 = dispatchMatchAction(
+      s3,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['player:P2'] },
+      catalog
+    );
+  }
+
+  // Test Noble attack redirect (Noble + Man-At-Arms in Front; Knight 2/4 attacks Noble -> Noble redirects to Man-At-Arms 2/3)
+  let s3b: MatchState = {
+    ...kgMirror,
+    turnNumber: 2,
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    phase: 'C',
+    players: {
+      ...kgMirror.players,
+      P1: { ...kgMirror.players.P1, resources: { ...kgMirror.players.P1.resources, kingdomLv: 5 } },
+    },
+  };
+  s3b = placeSandboxCard(s3b, 'P1', 'KG016', 'front', 0);
+  s3b = placeSandboxCard(s3b, 'P1', 'KG025', 'front', 1); // Man-At-Arms 2/3
+  s3b = placeSandboxCard(s3b, 'P2', 'KG021', 'front', 0); // Knight 2/4
+  s3b = dispatchMatchAction(s3b, { type: 'TOGGLE_EXHAUST', player: 'P2', row: 'front', slotIndex: 0 }, catalog);
+  const noble3b = s3b.players.P1.frontSlots[0]!.instanceId;
+  const maa3b = s3b.players.P1.frontSlots[1]!.instanceId;
+  const knight3b = s3b.players.P2.frontSlots[0]!.instanceId;
+  s3b = dispatchMatchAction(
+    s3b,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P2',
+      attackerInstanceId: knight3b,
+      targetPlayer: 'P1',
+      targetInstanceId: noble3b,
+    },
+    catalog
+  );
+  s3b = passBoth(s3b);
+  assert.equal(s3b.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Noble intercepts incoming attack');
+  s3b = dispatchMatchAction(
+    s3b,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(s3b.players.P1.resources.kingdomLv, 4);
+  assert.equal(s3b.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  // Redirect attack to Man-At-Arms instead of Noble (enqueues redirected attack on Reply Chain -> passBoth resolves it)
+  s3b = dispatchMatchAction(
+    s3b,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${maa3b}`] },
+    catalog
+  );
+  s3b = passBoth(s3b);
+  assert.equal(s3b.players.P1.frontSlots[0]?.currentHp, 4, 'Noble took 0 damage because attack was redirected');
+  assert.equal(s3b.players.P1.frontSlots[1]?.currentHp, 1, 'Man-At-Arms took the redirected 2-ATK hit from Knight (3 -> 1)');
+
+  // 4) KG017 Mercenary prompts -2 LV survival on Obliterate (SR014 Implode G/R Exh)
+  let s4: MatchState = {
+    ...base,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, resources: { ...base.players.P1.resources, kingdomLv: 5 } },
+    },
+  };
+  s4 = placeSandboxCard(s4, 'P1', 'KG017', 'front', 0);
+  s4 = placeSandboxCard(s4, 'P2', 'SR014', 'back', 0);
+  const mercId = s4.players.P1.frontSlots[0]!.instanceId;
+  const impId = s4.players.P2.backSlots[0]!.instanceId;
+  // Attach 5 MP to Implode
+  s4 = {
+    ...s4,
+    players: {
+      ...s4.players,
+      P2: {
+        ...s4.players.P2,
+        backSlots: s4.players.P2.backSlots.map((c) =>
+          c?.instanceId === impId
+            ? { ...c, attachedMp: Array.from({ length: 5 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
+            : c
+        ),
+      },
+    },
+  };
+  s4 = dispatchMatchAction(
+    s4,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P2', instanceId: impId, abilityId: 'sr014-exh-obliterate' },
+    catalog
+  );
+  s4 = passBoth(s4);
+  assert.equal(s4.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s4 = dispatchMatchAction(
+    s4,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [`board:${mercId}`] },
+    catalog
+  );
+  assert.equal(s4.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Mercenary prompts -2 LV survival on Obliterate');
+  s4 = dispatchMatchAction(
+    s4,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.ok(s4.players.P1.frontSlots[0], 'Mercenary survived Obliterate by paying 2 LV');
+  assert.equal(s4.players.P1.resources.kingdomLv, 3);
+
+  // 5) Unique Rule (Keyword #66): Playing a 2nd KG007 Wealth prompts destroy existing vs destroy new
+  let s5 = placeSandboxCard({ ...base, phase: 'G' }, 'P1', 'KG007', 'back', 0);
+  s5 = placeSandboxCard(s5, 'P1', 'KG007', 'back', 1);
+  assert.equal(s5.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Playing 2nd Unique Wealth triggers Unique Rule prompt');
+  assert.match(s5.pendingPrompt.title, /Unique Card Conflict/i);
+  // Option 0: Destroy Existing Wealth (keep new)
+  s5 = dispatchMatchAction(
+    s5,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(s5.players.P1.backSlots[0], null, 'Existing Wealth was destroyed');
+  assert.equal(s5.players.P1.backSlots[1]?.card.id, 'KG007', 'New Wealth remained on field');
+});
+
+test('Sorcerers Batch Attach MP, 0-MP Enforcement in MATCH mode, SR004 Regenerate partial heal, SR005 Mana Leech target choice, SR006 Conjure D (Obl)', () => {
+  // 1) Batch Attach MP & 0-MP Enforcement in MATCH mode
+  let m = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  m = {
+    ...m,
+    stage: 'ACTIVE',
+    phase: 'G',
+    players: {
+      ...m.players,
+      P1: {
+        ...m.players.P1,
+        hand: [
+          { ...cardById('SR030'), isMpCard: true },
+          { ...cardById('SR030'), isMpCard: true },
+          { ...cardById('SR030'), isMpCard: true },
+        ],
+        backSlots: [
+          makeBoardInstance('inst-siphon', cardById('SR002'), 'P1', 'back', 0, false),
+          null,
+          null,
+          null,
+        ],
+      },
+    },
+  };
+  // Open batch attach prompt on 0-MP Siphon
+  m = dispatchMatchAction(
+    m,
+    { type: 'OPEN_ATTACH_MP_PROMPT', player: 'P1', targetInstanceId: 'inst-siphon' },
+    catalog
+  );
+  assert.equal(m.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  m = dispatchMatchAction(
+    m,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['attach-mp:0', 'attach-mp:1'] },
+    catalog
+  );
+  assert.equal(m.players.P1.backSlots[0]?.attachedMp.length, 2, 'Batch attached 2 MP at once to 0-MP Siphon');
+
+  // Trying to attach again while it already has > 0 MP is rejected in MATCH mode
+  const blocked = dispatchMatchAction(
+    m,
+    { type: 'OPEN_ATTACH_MP_PROMPT', player: 'P1', targetInstanceId: 'inst-siphon' },
+    catalog
+  );
+  assert.match(blocked.lastError ?? '', /0-MP/i);
+
+  // 2) SR004 Regenerate G/R (Exh) partial heal capped at missing HP (X+1)
+  let s4 = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+  s4 = { ...s4, phase: 'G' };
+  s4 = placeSandboxCard(s4, 'P1', 'SR004', 'back', 0);
+  const regenId = s4.players.P1.backSlots[0]!.instanceId;
+  s4 = {
+    ...s4,
+    players: {
+      ...s4.players,
+      P1: {
+        ...s4.players.P1,
+        life: 5,
+        backSlots: s4.players.P1.backSlots.map((c) =>
+          c?.instanceId === regenId
+            ? { ...c, attachedMp: Array.from({ length: 3 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
+            : c
+        ),
+      },
+    },
+  };
+  s4 = dispatchMatchAction(
+    s4,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: regenId, abilityId: 'sr004-exh-heal' },
+    catalog
+  );
+  s4 = passBoth(s4);
+  assert.equal(s4.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  // Choose Drain 2 MP -> heal up to 3 missing HP (5 -> 8)
+  s4 = dispatchMatchAction(
+    s4,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 1 },
+    catalog
+  );
+  assert.equal(s4.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s4 = dispatchMatchAction(
+    s4,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['player:P1'] },
+    catalog
+  );
+  assert.equal(s4.players.P1.life, 8, 'Regenerate Drain 2 healed P1 by X+1 = 3 HP (5 -> 8)');
+
+  // 3) SR005 Mana Leech prompts choosing own field card when >1 card on board
+  let s5 = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+  s5 = { ...s5, turnNumber: 2, phase: 'C' };
+  s5 = placeSandboxCard(s5, 'P1', 'SR005', 'front', 0);
+  s5 = dispatchMatchAction(s5, { type: 'TOGGLE_EXHAUST', player: 'P1', row: 'front', slotIndex: 0 }, catalog);
+  s5 = placeSandboxCard(s5, 'P1', 'SR002', 'back', 0);
+  s5 = {
+    ...s5,
+    players: {
+      ...s5.players,
+      P2: { ...s5.players.P2, discard: [cardById('KG025')] },
+    },
+  };
+  const leechId = s5.players.P1.frontSlots[0]!.instanceId;
+  const siphonDestId = s5.players.P1.backSlots[0]!.instanceId;
+  s5 = dispatchMatchAction(
+    s5,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P1',
+      attackerInstanceId: leechId,
+      targetPlayer: 'P2',
+      targetInstanceId: null,
+    },
+    catalog
+  );
+  s5 = passBoth(s5);
+  assert.equal(s5.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Mana Leech prompts which own field card receives stolen MP');
+  s5 = dispatchMatchAction(
+    s5,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${siphonDestId}`] },
+    catalog
+  );
+  assert.equal(s5.players.P1.backSlots[0]?.attachedMp.length, 1, 'Siphon received the stolen MP from P2 discard');
+  assert.equal(s5.players.P2.discard.length, 0);
+
+  // 4) SR006 Conjure D (Obl): Skip to Regroup and replay free into Back
+  let s6 = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+  s6 = {
+    ...s6,
+    phase: 'D',
+    players: {
+      ...s6.players,
+      P1: { ...s6.players.P1, oblivion: [cardById('SR006')] },
+    },
+  };
+  s6 = dispatchMatchAction(
+    s6,
+    { type: 'ACTIVATE_OBLIVION_ABILITY', player: 'P1', oblivionIndex: 0, abilityId: 'sr006-obl-replay' },
+    catalog
+  );
+  s6 = passBoth(s6);
+  assert.equal(s6.phase, 'R', 'Conjure D (Obl) skipped straight to Regroup phase');
+  assert.equal(s6.players.P1.oblivion.length, 0, 'Conjure left Oblivion');
+  assert.equal(s6.players.P1.backSlots[0]?.card.id, 'SR006', 'Conjure replayed free into Back');
+});
+
+test('Sorcerers SR007 Immortal Construct retaliation & 0-MP Inactive non-blocking, SR008 Enforcer combat-end expiry, SR010 Mimic transform & revert, SR011 Whirling Golem burst, SR012 Starved Wraith 0-MP refill', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+
+  // 1) SR007 Immortal Construct retaliates X before Draining X, and 0-MP Inactive Construct doesn't block attacks
+  let s7: MatchState = { ...base, turnNumber: 2, phase: 'G' };
+  s7 = placeSandboxCard(s7, 'P1', 'SR007', 'front', 0);
+  s7 = placeSandboxCard(s7, 'P2', 'KG025', 'front', 0); // Man-At-Arms 2/3
+  s7 = dispatchMatchAction(s7, { type: 'TOGGLE_EXHAUST', player: 'P2', row: 'front', slotIndex: 0 }, catalog);
+  const icId = s7.players.P1.frontSlots[0]!.instanceId;
+  const maaId = s7.players.P2.frontSlots[0]!.instanceId;
+  // With 0 attached MP, Construct is Inactive -> P2 CAN attack P1 directly!
+  assert.equal(isBoardCardInactive(s7.players.P1.frontSlots[0]!), true);
+  const legInactive = getAttackLegality(
+    { ...s7, activePlayer: 'P2', priorityPlayer: 'P2', phase: 'C' },
+    'P2',
+    maaId,
+    'P1',
+    null
+  );
+  assert.equal(legInactive.legal, true, 'Inactive 0-MP Front card does not block attacks on Player (Keyword #36)');
+
+  // Attach 2 MP to Construct (now 3/3 active), then P2 Fireballs Construct for 2 DMG -> retaliates 2 DMG to MAA then Drains 2 MP
+  s7 = {
+    ...s7,
+    players: {
+      ...s7.players,
+      P1: {
+        ...s7.players.P1,
+        frontSlots: s7.players.P1.frontSlots.map((c) =>
+          c?.instanceId === icId
+            ? { ...c, attachedMp: [{ ...cardById('SR030'), isMpCard: true }, { ...cardById('SR030'), isMpCard: true }] }
+            : c
+        ),
+      },
+    },
+  };
+  s7 = placeSandboxCard(s7, 'P2', 'KG006', 'back', 0);
+  s7 = dispatchMatchAction(
+    s7,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [`board:${icId}`] },
+    catalog
+  );
+  assert.equal(s7.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Immortal Construct prompts retaliate target');
+  assert.match(s7.pendingPrompt.title, /Immortal Construct/i);
+  s7 = dispatchMatchAction(
+    s7,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${maaId}`] },
+    catalog
+  );
+  assert.equal(s7.players.P2.frontSlots[0]?.currentHp, 1, 'Immortal Construct dealt 2 retaliatory DMG to MAA (3 -> 1)');
+  assert.equal(s7.players.P1.frontSlots[0]?.attachedMp.length, 0, 'Immortal Construct then Drained 2 MP');
+
+  // 2) SR008 Enforcer -2 ATK expires upon exiting Combat to Regroup
+  let s8: MatchState = { ...base, phase: 'C' };
+  s8 = placeSandboxCard(s8, 'P1', 'SR008', 'front', 0);
+  s8 = placeSandboxCard(s8, 'P2', 'KG021', 'front', 0); // Knight 4/4
+  const enfId = s8.players.P1.frontSlots[0]!.instanceId;
+  const knId = s8.players.P2.frontSlots[0]!.instanceId;
+  s8 = {
+    ...s8,
+    players: {
+      ...s8.players,
+      P1: {
+        ...s8.players.P1,
+        frontSlots: s8.players.P1.frontSlots.map((c) =>
+          c?.instanceId === enfId ? { ...c, attachedMp: [{ ...cardById('SR030'), isMpCard: true }] } : c
+        ),
+      },
+    },
+  };
+  s8 = dispatchMatchAction(
+    s8,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: enfId, abilityId: 'sr008-c-weaken' },
+    catalog
+  );
+  s8 = passBoth(s8);
+  s8 = dispatchMatchAction(
+    s8,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${knId}`] },
+    catalog
+  );
+  assert.equal(getEffectiveBoardAtk(s8, 'P2', s8.players.P2.frontSlots[0]!), 0, 'Enforcer lowered Knight ATK 2 -> 0');
+  s8 = dispatchMatchAction(s8, { type: 'ADVANCE_PHASE' }, catalog); // C -> R
+  assert.equal(s8.phase, 'R');
+  assert.equal(getEffectiveBoardAtk(s8, 'P2', s8.players.P2.frontSlots[0]!), 2, 'Enforcer combat-only -2 ATK expired on Regroup');
+
+  // 3) SR010 Mimic copies Front card (attaching HP-1 MP), moves to Front, reverts to Back draining MP on destroy
+  let s10: MatchState = {
+    ...base,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        hand: [
+          { ...cardById('SR030'), isMpCard: true },
+          { ...cardById('SR030'), isMpCard: true },
+          { ...cardById('SR030'), isMpCard: true },
+        ],
+      },
+    },
+  };
+  s10 = placeSandboxCard(s10, 'P1', 'SR010', 'back', 0);
+  s10 = placeSandboxCard(s10, 'P2', 'KG025', 'front', 0); // Man-At-Arms 2/3 (HP=3 -> needs 2 MP)
+  const mimicId = s10.players.P1.backSlots[0]!.instanceId;
+  const targetFrontId = s10.players.P2.frontSlots[0]!.instanceId;
+  // Attach 1 MP to Mimic so the Sorcerers Spell is Active per SRR01 (1 existing + 2 attached = 3 total MP)
+  s10 = {
+    ...s10,
+    players: {
+      ...s10.players,
+      P1: {
+        ...s10.players.P1,
+        backSlots: s10.players.P1.backSlots.map((c) =>
+          c?.instanceId === mimicId ? { ...c, attachedMp: [{ ...cardById('SR030'), isMpCard: true }] } : c
+        ),
+      },
+    },
+  };
+  s10 = dispatchMatchAction(
+    s10,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: mimicId, abilityId: 'sr010-use-mimic' },
+    catalog
+  );
+  s10 = passBoth(s10);
+  // If only 1 Front card with HP exists, promptZoneSelection auto-selects it and opens CHOOSE_COST_CARDS directly
+  if (s10.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    s10 = dispatchMatchAction(
+      s10,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${targetFrontId}`] },
+      catalog
+    );
+  }
+  assert.equal(s10.pendingPrompt?.kind, 'CHOOSE_COST_CARDS', 'Mimic prompts attaching HP-1 = 2 MP');
+  s10 = dispatchMatchAction(
+    s10,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['mimic-mp:0', 'mimic-mp:1'] },
+    catalog
+  );
+  assert.equal(s10.players.P1.backSlots[0], null, 'Mimic left Back slot');
+  assert.equal(s10.players.P1.frontSlots[0]?.card.id, 'KG025', 'Mimic transformed into Man-At-Arms in Front');
+  assert.equal(s10.players.P1.frontSlots[0]?.mimicOriginalCard?.id, 'SR010');
+  assert.equal(s10.players.P1.frontSlots[0]?.attachedMp.length, 3);
+
+  // Destroy Mimic via P2 Kingdom KG006 Fireball (2 DMG + 1 DMG = 3 lethal DMG) -> Mimic drains attached MP and reverts to Back instead!
+  s10 = placeSandboxCard(s10, 'P2', 'KG006', 'back', 0);
+  s10 = dispatchMatchAction(
+    s10,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [`board:${mimicId}`] },
+    catalog
+  );
+  s10 = dispatchMatchAction(
+    s10,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [`board:${mimicId}`] },
+    catalog
+  );
+  assert.equal(s10.players.P1.frontSlots[0], null, 'Mimic left Front on destroy');
+  assert.equal(s10.players.P1.backSlots[0]?.card.id, 'SR010', 'Mimic reverted to SR010 in Back');
+  assert.equal(s10.players.P1.backSlots[0]?.attachedMp.length, 0, 'Mimic drained all attached MP on revert');
+
+  // 4) SR011 Whirling Golem attaches own field cards & bursts X*2 DMG on failed battle kill
+  let s11: MatchState = { ...base, turnNumber: 2, phase: 'G' };
+  s11 = placeSandboxCard(s11, 'P1', 'SR011', 'front', 0); // Whirling Golem (2/6)
+  s11 = dispatchMatchAction(s11, { type: 'TOGGLE_EXHAUST', player: 'P1', row: 'front', slotIndex: 0 }, catalog);
+  s11 = placeSandboxCard(s11, 'P1', 'SR030', 'front', 1);
+  s11 = placeSandboxCard(s11, 'P1', 'SR030', 'front', 2);
+  s11 = placeSandboxCard(s11, 'P2', 'KG009', 'front', 0); // Castle (HP 6, takes 1 less DMG)
+  const wgId = s11.players.P1.frontSlots[0]!.instanceId;
+  const es1 = s11.players.P1.frontSlots[1]!.instanceId;
+  const es2 = s11.players.P1.frontSlots[2]!.instanceId;
+  const castleId = s11.players.P2.frontSlots[0]!.instanceId;
+  const castleStartHp = s11.players.P2.frontSlots[0]!.currentHp!;
+  s11 = dispatchMatchAction(
+    s11,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: wgId, abilityId: 'sr011-use-attach' },
+    catalog
+  );
+  s11 = passBoth(s11);
+  s11 = dispatchMatchAction(
+    s11,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${es1}`, `board:${es2}`] },
+    catalog
+  );
+  assert.equal(s11.players.P1.frontSlots[0]?.attachedMp.length, 2, 'Whirling Golem attached 2 own field cards');
+
+  // Attack Castle in Combat: 1 ATK (-1 Castle) = 0 DMG (fails to destroy) -> Drains 2 attached cards for 2*2=4 (-1 Castle = 3) DMG -> Castle HP drops by 3!
+  s11 = { ...s11, phase: 'C' };
+  s11 = dispatchMatchAction(
+    s11,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P1',
+      attackerInstanceId: wgId,
+      targetPlayer: 'P2',
+      targetInstanceId: castleId,
+    },
+    catalog
+  );
+  s11 = passBoth(s11);
+  assert.equal(s11.players.P1.frontSlots[0]?.attachedMp.length, 0, 'Whirling Golem drained attached cards');
+  assert.equal(
+    s11.players.P2.frontSlots[0]?.currentHp,
+    castleStartHp - 3,
+    'Castle took 0 reduced battle DMG + 3 reduced whirlwind burst DMG'
+  );
+
+  // 5) SR012 Starved Wraith auto-attaches top of deck first time each turn it has 0 attached MP
+  let s12: MatchState = {
+    ...base,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, deck: [cardById('SR030'), cardById('SR030')] },
+    },
+  };
+  s12 = placeSandboxCard(s12, 'P1', 'SR012', 'front', 0);
+  // Placed with 0 attached MP -> onAttachedMpEmpty fires automatically!
+  assert.equal(s12.players.P1.frontSlots[0]?.attachedMp.length, 1, 'Starved Wraith auto-attached top deck card on 0 MP');
+  assert.equal(s12.players.P1.deck.length, 1);
+  assert.equal(s12.players.P1.frontSlots[0]?.autoRefilledEmptyMpThisTurn, true);
+});
+
+test('Sorcerers SR013 Numb (Hand lock & Exh mark/Drain 3), SR015 Lockdown (Drain 1 & Drain 4 repeat), SR016 Efficient Scholar self-destroy, SR017 Puppeted Golem, SR018 Deconstructor', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+
+  // 1) SR013 Numb (Hand) exhausts & locks until actor's next Start; G/R (Exh) marks & prompts Drain 3 on unexhaust
+  let s13: MatchState = {
+    ...base,
+    phase: 'G',
+    players: { ...base.players, P1: { ...base.players.P1, hand: [cardById('SR013')] } },
+  };
+  s13 = placeSandboxCard(s13, 'P2', 'KG021', 'front', 0);
+  s13 = placeSandboxCard(s13, 'P2', 'KG025', 'front', 1);
+  const knId = s13.players.P2.frontSlots[0]!.instanceId;
+  const maaId = s13.players.P2.frontSlots[1]!.instanceId;
+
+  // Hand ability locks Knight until P1's next Start
+  s13 = dispatchMatchAction(
+    s13,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'sr013-hand-numb' },
+    catalog
+  );
+  s13 = passBoth(s13);
+  s13 = dispatchMatchAction(
+    s13,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${knId}`] },
+    catalog
+  );
+  assert.equal(s13.players.P2.frontSlots[0]?.exhausted, true);
+  assert.equal(s13.players.P2.frontSlots[0]?.lockedUntilStartOfPlayer, 'P1');
+
+  // Board Numb marks Man-At-Arms
+  s13 = placeSandboxCard(s13, 'P1', 'SR013', 'back', 0);
+  const numbId = s13.players.P1.backSlots[0]!.instanceId;
+  s13 = {
+    ...s13,
+    players: {
+      ...s13.players,
+      P1: {
+        ...s13.players.P1,
+        backSlots: s13.players.P1.backSlots.map((c) =>
+          c?.instanceId === numbId
+            ? { ...c, attachedMp: Array.from({ length: 3 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
+            : c
+        ),
+      },
+    },
+  };
+  s13 = dispatchMatchAction(
+    s13,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: numbId, abilityId: 'sr013-exh-mark' },
+    catalog
+  );
+  s13 = passBoth(s13);
+  s13 = dispatchMatchAction(
+    s13,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${maaId}`] },
+    catalog
+  );
+  assert.ok(s13.players.P2.frontSlots[1]?.markedByInstanceIds.includes(numbId));
+
+  // Advance P1 -> E -> P2 Start: Knight stays exhausted (locked until P1's next Start), MAA triggers Numb Drain 3 prompt!
+  s13 = { ...s13, phase: 'E' };
+  s13 = dispatchMatchAction(s13, { type: 'ADVANCE_PHASE' }, catalog); // P1 E -> P2 S
+  assert.equal(s13.activePlayer, 'P2');
+  assert.equal(s13.phase, 'S');
+  assert.equal(s13.players.P2.frontSlots[0]?.exhausted, true, 'Hand-numbed Knight stays exhausted on P2 Start');
+  assert.equal(s13.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Marked MAA prompts Numb Drain 3 to keep exhausted');
+  s13 = dispatchMatchAction(
+    s13,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(s13.players.P2.frontSlots[1]?.exhausted, true, 'Numb Drained 3 MP to keep MAA exhausted');
+  assert.deepEqual(s13.players.P2.frontSlots[1]?.markedByInstanceIds, [], 'Numb reset all its marks');
+  assert.equal(s13.players.P1.backSlots[0]?.attachedMp.length, 0);
+
+  // 2) SR015 Lockdown: Drain 1 locks slot (blocks play/attack); repeating same slot next turn costs Drain 4
+  let s15: MatchState = { ...base, phase: 'G' };
+  s15 = placeSandboxCard(s15, 'P1', 'SR015', 'back', 0);
+  const lockId = s15.players.P1.backSlots[0]!.instanceId;
+  s15 = {
+    ...s15,
+    players: {
+      ...s15.players,
+      P1: {
+        ...s15.players.P1,
+        backSlots: s15.players.P1.backSlots.map((c) =>
+          c?.instanceId === lockId
+            ? { ...c, attachedMp: Array.from({ length: 5 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
+            : c
+        ),
+      },
+    },
+  };
+  s15 = dispatchMatchAction(
+    s15,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: lockId, abilityId: 'sr015-exh-lockdown' },
+    catalog
+  );
+  s15 = passBoth(s15);
+  assert.equal(s15.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s15 = dispatchMatchAction(
+    s15,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['slot:P2:front:0'] },
+    catalog
+  );
+  assert.equal(isSlotLocked(s15, 'P2', 'front', 0), true, 'P2 Front #1 is now locked');
+  assert.equal(s15.players.P1.backSlots[0]?.attachedMp.length, 4, 'First Lockdown drained 1 MP (5 -> 4)');
+  // Playing into locked slot is blocked
+  const playBlocked = dispatchMatchAction(
+    { ...s15, activePlayer: 'P2', priorityPlayer: 'P2' },
+    { type: 'PLAY_CARD', player: 'P2', card: cardById('KG025'), row: 'front', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  assert.match(playBlocked.lastError ?? '', /slot is locked/i);
+
+  // Advance to P1's next turn -> slot unlocks & moves to lastTurnLockedSlots -> locking same slot again drains 4 MP!
+  s15 = { ...s15, activePlayer: 'P2', priorityPlayer: 'P2', phase: 'E' };
+  s15 = dispatchMatchAction(s15, { type: 'ADVANCE_PHASE' }, catalog); // P2 E -> P1 S
+  assert.equal(isSlotLocked(s15, 'P2', 'front', 0), false, 'Lock expired on P1 Start');
+  s15 = { ...s15, phase: 'G' };
+  s15 = dispatchMatchAction(
+    s15,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: lockId, abilityId: 'sr015-exh-lockdown' },
+    catalog
+  );
+  s15 = passBoth(s15);
+  s15 = dispatchMatchAction(
+    s15,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['slot:P2:front:0'] },
+    catalog
+  );
+  assert.equal(isSlotLocked(s15, 'P2', 'front', 0), true);
+  assert.equal(s15.players.P1.backSlots[0]?.attachedMp.length, 0, 'Repeat Lockdown on same slot drained 4 MP (4 -> 0)');
+
+  // 3) SR016 Efficient Scholar only triggers MP recovery when IT destroys a card (not when another spell does)
+  let s16: MatchState = {
+    ...base,
+    turnNumber: 2,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        deck: [cardById('SR030'), cardById('SR030')],
+        discard: [{ ...cardById('SR030'), isMpCard: true }],
+      },
+    },
+  };
+  s16 = placeSandboxCard(s16, 'P1', 'SR016', 'front', 0); // Efficient Scholar (2/2)
+  s16 = dispatchMatchAction(s16, { type: 'TOGGLE_EXHAUST', player: 'P1', row: 'front', slotIndex: 0 }, catalog);
+  s16 = placeSandboxCard(s16, 'P2', 'KG030', 'front', 0); // Peasant 1/2
+  s16 = placeSandboxCard(s16, 'P2', 'KG030', 'front', 1); // Peasant 1/2
+  const schId = s16.players.P1.frontSlots[0]!.instanceId;
+  const peas1 = s16.players.P2.frontSlots[0]!.instanceId;
+  const peas2 = s16.players.P2.frontSlots[1]!.instanceId;
+  // Destroy peas1 via SR002 Siphon Drain 2 (2 DMG) -> Efficient Scholar should NOT recover MP
+  s16 = placeSandboxCard(s16, 'P1', 'SR014', 'back', 0);
+  // Actually use SR014 Implode (Hand) <= 3 HP to destroy peas1 without Scholar killing it
+  s16 = {
+    ...s16,
+    players: { ...s16.players, P1: { ...s16.players.P1, hand: [cardById('SR014')] } },
+  };
+  s16 = dispatchMatchAction(
+    s16,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'sr014-hand-implode' },
+    catalog
+  );
+  s16 = passBoth(s16);
+  s16 = dispatchMatchAction(
+    s16,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${peas1}`] },
+    catalog
+  );
+  assert.equal(s16.players.P1.discard.filter((c) => c.isMpCard).length, 1, 'Efficient Scholar did not trigger for Implode kill');
+  // Now Scholar attacks and destroys peas2 -> recovers MP from discard!
+  s16 = { ...s16, phase: 'C' };
+  s16 = dispatchMatchAction(
+    s16,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P1',
+      attackerInstanceId: schId,
+      targetPlayer: 'P2',
+      targetInstanceId: peas2,
+    },
+    catalog
+  );
+  s16 = passBoth(s16);
+  assert.equal(s16.players.P1.discard.filter((c) => c.isMpCard).length, 0, 'Efficient Scholar recovered MP on its own kill');
+  assert.equal(getHandMpCardsCount(s16.players.P1), 1);
+
+  // 4) SR017 Puppeted Golem OPT discards X cards to prevent X DMG & gain +(X+1) ATK until EOT
+  let s17: MatchState = {
+    ...base,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, hand: [cardById('SR030'), cardById('SR030'), cardById('SR030')] },
+    },
+  };
+  s17 = placeSandboxCard(s17, 'P1', 'SR017', 'front', 0); // Puppeted Golem (2/6)
+  const pgId = s17.players.P1.frontSlots[0]!.instanceId;
+  s17 = placeSandboxCard(s17, 'P2', 'KG006', 'back', 0); // 2 DMG to board card
+  s17 = dispatchMatchAction(
+    s17,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [`board:${pgId}`] },
+    catalog
+  );
+  assert.equal(s17.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Puppeted Golem prompts prevent damage');
+  s17 = dispatchMatchAction(
+    s17,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(s17.pendingPrompt?.kind, 'CHOOSE_COST_CARDS', 'Puppeted Golem prompts choosing 2 hand cards to discard');
+  s17 = dispatchMatchAction(
+    s17,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['puppet-hand:0', 'puppet-hand:1'] },
+    catalog
+  );
+  assert.equal(s17.players.P1.frontSlots[0]?.currentHp, 3, 'Puppeted Golem prevented 2 DMG (stayed at 3 HP)');
+  assert.equal(getEffectiveBoardAtk(s17, 'P1', s17.players.P1.frontSlots[0]!), 4, 'Puppeted Golem gained +(2+1) = +3 ATK (1 -> 4)');
+  assert.equal(s17.players.P1.frontSlots[0]?.damagePreventOptUsedThisTurn, true);
+
+  // 5) SR018 Deconstructor prompts Drain 1 for +3 DMG against Buildings
+  let s18: MatchState = { ...base, phase: 'G' };
+  s18 = placeSandboxCard(s18, 'P1', 'SR018', 'front', 0);
+  s18 = placeSandboxCard(s18, 'P2', 'KG009', 'front', 0); // Castle (Front Building, 6 HP, takes 1 less DMG)
+  const decId = s18.players.P1.frontSlots[0]!.instanceId;
+  const bldgId = s18.players.P2.frontSlots[0]!.instanceId;
+  const bldgStartHp = s18.players.P2.frontSlots[0]!.currentHp!;
+  s18 = {
+    ...s18,
+    players: {
+      ...s18.players,
+      P1: {
+        ...s18.players.P1,
+        frontSlots: s18.players.P1.frontSlots.map((c) =>
+          c?.instanceId === decId ? { ...c, attachedMp: [{ ...cardById('SR030'), isMpCard: true }] } : c
+        ),
+      },
+    },
+  };
+  s18 = dispatchMatchAction(
+    s18,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: decId, abilityId: 'sr018-use-ping' },
+    catalog
+  );
+  s18 = passBoth(s18);
+  s18 = dispatchMatchAction(
+    s18,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${bldgId}`] },
+    catalog
+  );
+  assert.equal(s18.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Deconstructor prompts Drain 1 for +3 DMG on Building');
+  s18 = dispatchMatchAction(
+    s18,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  // Castle takes 1 less DMG: (1 + 3) - 1 = 3 DMG!
+  assert.equal(s18.players.P2.frontSlots[0]?.currentHp, bldgStartHp - 3, 'Castle took (1 + 3 - 1) = 3 DMG');
+  assert.equal(s18.players.P1.frontSlots[0]?.attachedMp.length, 0);
+});
+
+test('Sorcerers SR019 Reset (Hand), SR022 Reckless Caster avg-cost obliterate, SR024 Sap Mana (Hand & Exh), SR025 Overload E (Obl), SR026 Void Anchor aura, SR027 Enshroud banish/replay, SR029 Mana Destruction choose player', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+
+  // 1) SR019 Reset (Hand) replays enemy board card without triggering (Play)
+  let s19: MatchState = {
+    ...base,
+    phase: 'G',
+    players: { ...base.players, P1: { ...base.players.P1, hand: [cardById('SR019')] } },
+  };
+  s19 = placeSandboxCard(s19, 'P2', 'KG021', 'front', 0); // Knight 4/4
+  const kn19 = s19.players.P2.frontSlots[0]!.instanceId;
+  // Damage Knight to 1 HP and exhaust it
+  s19 = {
+    ...s19,
+    players: {
+      ...s19.players,
+      P2: {
+        ...s19.players.P2,
+        frontSlots: s19.players.P2.frontSlots.map((c) =>
+          c?.instanceId === kn19 ? { ...c, currentHp: 1, exhausted: true } : c
+        ),
+      },
+    },
+  };
+  s19 = dispatchMatchAction(
+    s19,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'sr019-hand-reset-opp' },
+    catalog
+  );
+  s19 = passBoth(s19);
+  s19 = dispatchMatchAction(
+    s19,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${kn19}`] },
+    catalog
+  );
+  assert.equal(s19.players.P2.frontSlots[0]?.currentHp, 4, 'Reset replayed enemy Knight at full HP');
+  assert.equal(s19.players.P2.frontSlots[0]?.exhausted, true, 'Replayed card enters freshly exhausted');
+
+  // 2) SR022 Reckless Caster C (Use): obliterate X MP to obliterate field card with average cost <= X-1
+  assert.equal(getCardAverageCost(cardById('KG030')), 1, 'Peasant LV1 average cost is 1');
+  let s22: MatchState = {
+    ...base,
+    phase: 'C',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        hand: [{ ...cardById('SR030'), isMpCard: true }],
+        discard: [{ ...cardById('SR030'), isMpCard: true }],
+      },
+    },
+  };
+  s22 = placeSandboxCard(s22, 'P1', 'SR022', 'front', 0);
+  s22 = placeSandboxCard(s22, 'P2', 'KG030', 'front', 0); // Peasant LV1 (Avg cost 1 -> needs X >= 2 MP obliterated)
+  const rcId = s22.players.P1.frontSlots[0]!.instanceId;
+  const peas22 = s22.players.P2.frontSlots[0]!.instanceId;
+  s22 = dispatchMatchAction(
+    s22,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: rcId, abilityId: 'sr022-c-obliterate' },
+    catalog
+  );
+  s22 = passBoth(s22);
+  assert.equal(s22.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  s22 = dispatchMatchAction(
+    s22,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['mp-hand:0', 'mp-disc:0'] },
+    catalog
+  );
+  assert.equal(s22.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s22 = dispatchMatchAction(
+    s22,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${peas22}`] },
+    catalog
+  );
+  assert.equal(s22.players.P2.frontSlots[0], null, 'Reckless Caster obliterated Peasant (avg cost 1 <= 2-1)');
+  assert.equal(s22.players.P2.oblivion[0]?.id, 'KG030');
+  assert.equal(s22.players.P1.oblivion.length, 2, '2 MP were obliterated as cost');
+
+  // 3) SR024 Sap Mana (Hand) chooses own field card + attaches 2 enemy discard; G/R (Exh) steals chosen card from player's hand as MP
+  let s24: MatchState = {
+    ...base,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, hand: [cardById('SR024')] },
+      P2: { ...base.players.P2, discard: [cardById('KG025'), cardById('KG030')], hand: [cardById('KG021')] },
+    },
+  };
+  s24 = placeSandboxCard(s24, 'P1', 'SR002', 'back', 0);
+  s24 = placeSandboxCard(s24, 'P1', 'SR024', 'back', 1);
+  const siphon24 = s24.players.P1.backSlots[0]!.instanceId;
+  const sapBoardId = s24.players.P1.backSlots[1]!.instanceId;
+  s24 = dispatchMatchAction(
+    s24,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'sr024-hand-sap' },
+    catalog
+  );
+  s24 = passBoth(s24);
+  assert.equal(s24.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Sap Mana (Hand) picks 2 enemy discard cards');
+  s24 = dispatchMatchAction(
+    s24,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['disc:P2:0', 'disc:P2:1'] },
+    catalog
+  );
+  assert.equal(s24.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Sap Mana (Hand) picks own field card to attach to');
+  s24 = dispatchMatchAction(
+    s24,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${sapBoardId}`] },
+    catalog
+  );
+  assert.equal(s24.players.P1.backSlots[1]?.attachedMp.length, 2, 'Board Sap Mana received 2 MP from P2 discard');
+  // Now activate Sap Mana G/R (Exh) Drain 2 -> choose P2 -> P2 chooses Knight -> enters P1 hand as MP!
+  s24 = dispatchMatchAction(
+    s24,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: sapBoardId, abilityId: 'sr024-exh-steal-mp' },
+    catalog
+  );
+  s24 = passBoth(s24);
+  assert.equal(s24.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s24 = dispatchMatchAction(
+    s24,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['player:P2'] },
+    catalog
+  );
+  assert.equal(s24.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(s24.pendingPrompt.player, 'P2', 'Target player chooses which hand card to surrender');
+  s24 = dispatchMatchAction(
+    s24,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['hand:P2:0'] },
+    catalog
+  );
+  assert.equal(s24.players.P2.hand.length, 0);
+  assert.equal(getHandMpCardsCount(s24.players.P1), 1, 'P1 received stolen card as Hand MP');
+  assert.ok(siphon24);
+
+  // 4) SR025 Overload E (Obl): obliterate top deck & discard to return Overload to hand
+  let s25: MatchState = {
+    ...base,
+    phase: 'E',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        oblivion: [cardById('SR025')],
+        deck: [cardById('SR030')],
+        discard: [cardById('SR001')],
+        hand: [],
+      },
+    },
+  };
+  s25 = dispatchMatchAction(
+    s25,
+    { type: 'ACTIVATE_OBLIVION_ABILITY', player: 'P1', oblivionIndex: 0, abilityId: 'sr025-obl-return' },
+    catalog
+  );
+  s25 = passBoth(s25);
+  assert.equal(s25.players.P1.hand[0]?.id, 'SR025', 'Overload returned from Oblivion to Hand');
+  assert.equal(s25.players.P1.deck.length, 0);
+  assert.equal(s25.players.P1.discard.length, 0);
+  assert.equal(s25.players.P1.oblivion.length, 2, 'Top of deck & top of discard were obliterated');
+
+  // 5) SR026 Void Anchor E (Exh): Discard -> Oblivion aura until actor's next End
+  let s26: MatchState = { ...base, phase: 'E' };
+  s26 = placeSandboxCard(s26, 'P1', 'SR026', 'back', 0);
+  s26 = placeSandboxCard(s26, 'P2', 'KG030', 'front', 0);
+  const vaId = s26.players.P1.backSlots[0]!.instanceId;
+  const peas26 = s26.players.P2.frontSlots[0]!.instanceId;
+  s26 = {
+    ...s26,
+    players: {
+      ...s26.players,
+      P1: {
+        ...s26.players.P1,
+        backSlots: s26.players.P1.backSlots.map((c) =>
+          c?.instanceId === vaId
+            ? { ...c, attachedMp: Array.from({ length: 2 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
+            : c
+        ),
+      },
+    },
+  };
+  s26 = dispatchMatchAction(
+    s26,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: vaId, abilityId: 'sr026-e-void-aura' },
+    catalog
+  );
+  s26 = passBoth(s26);
+  assert.equal(s26.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  // Option 0: Drain 2 -> ALL discards become Oblivion until P1's next End
+  s26 = dispatchMatchAction(
+    s26,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(s26.discardToOblivionAuras.length, 1);
+  // Destroy P2 Peasant via REMOVE_BOARD_CARD -> should go to Oblivion instead of Discard!
+  s26 = dispatchMatchAction(
+    s26,
+    { type: 'REMOVE_BOARD_CARD', player: 'P2', row: 'front', slotIndex: 0 },
+    catalog
+  );
+  assert.equal(s26.players.P2.discard.length, 0, 'Void Anchor redirected destroyed card away from Discard');
+  assert.equal(s26.players.P2.oblivion[0]?.id, 'KG030', 'Destroyed Peasant went to Oblivion instead');
+  assert.ok(peas26);
+
+  // 6) SR027 Enshroud G (Exh): Banish board card under Enshroud, replay free at start of next End
+  let s27: MatchState = { ...base, phase: 'G' };
+  s27 = placeSandboxCard(s27, 'P1', 'SR027', 'back', 0);
+  s27 = placeSandboxCard(s27, 'P2', 'KG021', 'front', 0);
+  const ensId = s27.players.P1.backSlots[0]!.instanceId;
+  const kn27 = s27.players.P2.frontSlots[0]!.instanceId;
+  s27 = {
+    ...s27,
+    players: {
+      ...s27.players,
+      P1: {
+        ...s27.players.P1,
+        backSlots: s27.players.P1.backSlots.map((c) =>
+          c?.instanceId === ensId
+            ? { ...c, attachedMp: [{ ...cardById('SR030'), isMpCard: true }, { ...cardById('SR030'), isMpCard: true }] }
+            : c
+        ),
+      },
+    },
+  };
+  s27 = dispatchMatchAction(
+    s27,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: ensId, abilityId: 'sr027-g-banish' },
+    catalog
+  );
+  s27 = passBoth(s27);
+  s27 = dispatchMatchAction(
+    s27,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${kn27}`] },
+    catalog
+  );
+  assert.equal(s27.players.P2.frontSlots[0], null, 'Knight was banished off the board');
+  assert.equal(s27.players.P1.backSlots[0]?.banishedUnder.length, 1, 'Knight stored under Enshroud');
+  // Advance G -> C -> R -> E: Knight replays free at start of End phase!
+  s27 = { ...s27, phase: 'R' };
+  s27 = dispatchMatchAction(s27, { type: 'ADVANCE_PHASE' }, catalog); // R -> E
+  assert.equal(s27.phase, 'E');
+  assert.equal(s27.players.P1.backSlots[0]?.banishedUnder.length, 0);
+  assert.equal(s27.players.P2.frontSlots[0]?.card.id, 'KG021', 'Banished Knight replayed free at start of next End');
+
+  // 7) SR029 Mana Destruction G/R (Exh): Drain 4 -> choose target player -> obliterate top 5 of their deck
+  let s29: MatchState = {
+    ...base,
+    phase: 'G',
+    players: {
+      ...base.players,
+      P2: {
+        ...base.players.P2,
+        deck: Array.from({ length: 6 }, () => cardById('KG030')),
+      },
+    },
+  };
+  s29 = placeSandboxCard(s29, 'P1', 'SR029', 'back', 0);
+  // Skip (Play) if prompted
+  if (s29.pendingPrompt) {
+    s29 = dispatchMatchAction(s29, { type: 'CANCEL_COST_PROMPT', player: 'P1' }, catalog);
+  }
+  const mdId = s29.players.P1.backSlots[0]!.instanceId;
+  s29 = {
+    ...s29,
+    players: {
+      ...s29.players,
+      P1: {
+        ...s29.players.P1,
+        backSlots: s29.players.P1.backSlots.map((c) =>
+          c?.instanceId === mdId
+            ? { ...c, attachedMp: Array.from({ length: 4 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
+            : c
+        ),
+      },
+    },
+  };
+  s29 = dispatchMatchAction(
+    s29,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: mdId, abilityId: 'sr029-exh-mill5' },
+    catalog
+  );
+  s29 = passBoth(s29);
+  assert.equal(s29.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s29 = dispatchMatchAction(
+    s29,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['player:P2'] },
+    catalog
+  );
+  assert.equal(s29.players.P2.deck.length, 1, 'Mana Destruction milled 5 cards from chosen player P2 deck');
+  assert.equal(s29.players.P2.oblivion.length, 5, 'Milled cards went to P2 Oblivion');
+});
+
+test('SR003 Mana Battery (Auto): Match Mode MP payment (auto & interactive), Drain replacement keeping Spells Active, Regenerate healing, 0-HP destruction, and G/R 3-Hand-MP exclusion', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+
+  const battery = makeBoardInstance('p1-mb', cardById('SR003'), 'P1', 'front', 0, false); // 0/4
+  const siphon = makeBoardInstance('p1-siphon', cardById('SR002'), 'P1', 'back', 0, false, {
+    attachedMp: [{ ...cardById('SR030'), isMpCard: true }], // 1 attached MP (minimum to stay Active!)
+  });
+  const targetMaa = makeBoardInstance('p2-maa', cardById('KG025'), 'P2', 'front', 0, false); // 2/3
+
+  // 1) Playing a 2MP card with 0 Hand MP + single Mana Battery auto-spends 2 HP (4 -> 2) cleanly without redundant prompt
+  let s: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    turnNumber: 2,
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        hand: [cardById('SR008')], // Enforcer (2MP)
+        frontSlots: [battery, null, null, null, null],
+        backSlots: [siphon, null, null, null, null],
+      },
+      P2: {
+        ...base.players.P2,
+        frontSlots: [targetMaa, null, null, null, null],
+      },
+    },
+  };
+
+  s = dispatchMatchAction(
+    s,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1 },
+    catalog
+  );
+  assert.equal(s.pendingPrompt, null, 'Single Mana Battery with 0 Hand MP auto-pays without redundant prompt');
+  assert.equal(s.replyChain.items.length, 1, 'Enforcer queued on Reply Chain');
+  s = passBoth(s);
+  assert.equal(s.players.P1.frontSlots[1]?.card.id, 'SR008', 'Enforcer entered Front #2');
+  assert.equal(s.players.P1.frontSlots[0]?.currentHp, 2, 'Mana Battery lowered HP 4 -> 2 to pay 2MP');
+  assert.equal(s.players.P1.frontSlots[0]?.maxHp, 4, 'Mana Battery preserved maxHp 4');
+  assert.ok(
+    s.actionLog.some((entry) => entry.message.includes('Mana Battery (Auto): lowered HP 4')),
+    'Mana Battery HP-for-MP payment logged clearly'
+  );
+
+  // 2) Playing a 1MP card with BOTH 1 Hand MP and Mana Battery (2 HP) opens interactive CHOOSE_COST_CARDS
+  s = {
+    ...s,
+    players: {
+      ...s.players,
+      P1: {
+        ...s.players.P1,
+        hand: [cardById('SR005'), { ...cardById('SR001'), isMpCard: true }],
+      },
+    },
+  };
+  s = dispatchMatchAction(
+    s,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 2 },
+    catalog
+  );
+  assert.equal(s.pendingPrompt?.kind, 'CHOOSE_COST_CARDS', 'Hand MP + Mana Battery prompts player to choose MP source');
+  assert.ok(s.pendingPrompt.candidates.some((c) => c.id === 'mp-hand:1'), 'Hand MP is an option');
+  assert.ok(s.pendingPrompt.candidates.some((c) => c.id === 'mp-bat:p1-mb:1'), 'Mana Battery HP is an option');
+  // Choose Mana Battery HP instead of Hand MP
+  s = dispatchMatchAction(
+    s,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['mp-bat:p1-mb:1'] },
+    catalog
+  );
+  s = passBoth(s);
+  assert.equal(s.players.P1.frontSlots[2]?.card.id, 'SR005', 'Mana Leech entered Front #3');
+  assert.equal(s.players.P1.frontSlots[0]?.currentHp, 1, 'Mana Battery lowered HP 2 -> 1');
+  assert.equal(getHandMpCardsCount(s.players.P1), 1, 'Hand MP card was preserved');
+
+  // 3) SR004 Regenerate (Back Spell, sr004-exh-heal) heals Mana Battery's lowered HP back up toward maxHp 4 (1 -> 3)
+  const regen = makeBoardInstance('p1-regen', cardById('SR004'), 'P1', 'back', 1, false, {
+    attachedMp: [
+      { ...cardById('SR001'), isMpCard: true },
+      { ...cardById('SR030'), isMpCard: true },
+    ],
+  });
+  s = {
+    ...s,
+    players: {
+      ...s.players,
+      P1: {
+        ...s.players.P1,
+        backSlots: [s.players.P1.backSlots[0], regen, null, null, null],
+      },
+    },
+  };
+  s = dispatchMatchAction(
+    s,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-regen', abilityId: 'sr004-exh-heal' },
+    catalog
+  );
+  s = passBoth(s);
+  assert.equal(s.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Regenerate offers Drain 1..3 options');
+  // Choose Drain 1 -> Heal up to 2 missing HP
+  s = dispatchMatchAction(
+    s,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  // Drain source prompt (Regenerate has 2 attached MP + Mana Battery 1 HP): pick Regenerate's attached MP #1
+  assert.equal(s.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  s = dispatchMatchAction(
+    s,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['drain-att:0'] },
+    catalog
+  );
+  // Pick Mana Battery as heal target (if prompted)
+  if (s.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    s = dispatchMatchAction(
+      s,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:p1-mb'] },
+      catalog
+    );
+  }
+  assert.equal(s.players.P1.frontSlots[0]?.currentHp, 3, 'Regenerate healed Mana Battery HP 1 -> 3');
+
+  // 4) Draining 2 MP on Siphon (only 1 attached MP + 3 HP Mana Battery):
+  //    Player chooses 2 Mana Battery HP -> Siphon stays Active with 1 attached MP, Battery drops 3 -> 1 HP!
+  s = dispatchMatchAction(
+    s,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-siphon', abilityId: 'sr002-exh-siphon' },
+    catalog
+  );
+  s = passBoth(s);
+  assert.equal(s.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Siphon offers Drain 1 or Drain 2 (1 attached + 3 Battery = 4)');
+  s = dispatchMatchAction(
+    s,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 1 }, // Drain 2 MP
+    catalog
+  );
+  assert.equal(s.pendingPrompt?.kind, 'CHOOSE_COST_CARDS', 'Drain 2 prompts Attached MP vs Mana Battery HP');
+  s = dispatchMatchAction(
+    s,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['mp-bat:p1-mb:1', 'mp-bat:p1-mb:2'] },
+    catalog
+  );
+  assert.equal(s.players.P1.backSlots[0]?.attachedMp.length, 1, 'Siphon kept its 1 attached MP and stayed Active');
+  assert.equal(s.players.P1.frontSlots[0]?.currentHp, 1, 'Mana Battery lowered HP 3 -> 1 to cover Drain 2');
+  // Resolve Siphon damage target on P2 Man-At-Arms
+  assert.equal(s.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s = dispatchMatchAction(
+    s,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:p2-maa'] },
+    catalog
+  );
+  assert.equal(s.players.P2.frontSlots[0]?.currentHp, 1, 'Man-At-Arms took 2 DMG from Siphon');
+  // Resolve Siphon's 1-MP discard recovery prompt (Regenerate drained 1 MP to discard in step 3)
+  if (s.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    s = dispatchMatchAction(
+      s,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [s.pendingPrompt.candidates[0].id] },
+      catalog
+    );
+  }
+  assert.equal(s.pendingPrompt, null, 'Siphon finished cleanly with no pending prompt');
+
+  // 5) Spending Mana Battery's final 1 HP to pay a 1MP card destroys Mana Battery and sends it to Discard
+  s = {
+    ...s,
+    players: {
+      ...s.players,
+      P1: {
+        ...s.players.P1,
+        hand: [cardById('SR005')], // 0 Hand MP, 1 HP left on Mana Battery
+      },
+    },
+  };
+  s = dispatchMatchAction(
+    s,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 3 },
+    catalog
+  );
+  s = passBoth(s);
+  assert.equal(s.players.P1.frontSlots[0], null, 'Mana Battery was destroyed upon dropping to 0 HP');
+  assert.ok(
+    s.players.P1.discard.some((c) => c.id === 'SR003'),
+    'Depleted Mana Battery moved to P1 Discard'
+  );
+  assert.equal(s.players.P1.frontSlots[3]?.card.id, 'SR005', '1MP card still played cleanly');
+
+  // 6) SORCERERS_GR_DISCARD_3MP_DRAW_1 must NOT accept Mana Battery HP (requires 3 Hand MP)
+  const freshBattery = makeBoardInstance('p1-mb-2', cardById('SR003'), 'P1', 'front', 0, false);
+  let sDraw: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        deck: [cardById('SR001'), cardById('SR002')],
+        hand: [
+          { ...cardById('SR030'), isMpCard: true },
+          { ...cardById('SR030'), isMpCard: true },
+        ], // Only 2 Hand MP + 4 HP Mana Battery
+        frontSlots: [freshBattery, null, null, null, null],
+      },
+    },
+  };
+  sDraw = dispatchMatchAction(
+    sDraw,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'SORCERERS_GR_DISCARD_3MP_DRAW_1' },
+    catalog
+  );
+  assert.equal(sDraw.players.P1.hand.length, 2, 'G/R 3-Hand-MP -> Draw 1 rejected when only 2 Hand MP + Mana Battery');
+  assert.equal(sDraw.players.P1.frontSlots[0]?.currentHp, 4, 'Mana Battery HP untouched by G/R Hand MP discard rule');
+});
+
+
+
 
 

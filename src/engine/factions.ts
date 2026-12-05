@@ -498,18 +498,8 @@ export function validateCardPlay(
     return { legal: false, reason: `Slot ${slotIndex + 1} is already occupied.` };
   }
 
-  // Unique card check (General Keywords #66): exact same name per player
-  if (isCardUnique(card)) {
-    const hasDuplicateUnique = [...player.frontSlots, ...player.backSlots].some(
-      (slot) => slot !== null && slot.card.name === card.name
-    );
-    if (hasDuplicateUnique) {
-      return {
-        legal: false,
-        reason: `Unique rule: ${player.name} already controls an active "${card.name}".`,
-      };
-    }
-  }
+  // Note: Unique card conflicts (General Keywords #66) are resolved interactively on stack
+  // resolution (destroy existing copy to play the new one, or destroy newly played copy).
 
   const topology = getBoardTopology(player.loyalty);
   if (row === 'front' && card.faction === 'Arena' && topology.arenaFrontCap !== null) {

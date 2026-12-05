@@ -4,10 +4,14 @@ import { createSeedDataset } from '../data/tabs';
 import { createEmptyLoyalty, getLeadingLoyalty } from './factions';
 import {
   DEFAULT_DECK_SIZE,
+  autoFillDeckCards,
+  buildAllFactionCardsDeck,
   createStarterDecks,
+  getLegalCardsForDeck,
   shuffleCards,
   validateDeck,
 } from './decks';
+import { deserializeDeckFromJson, serializeDeckToJson } from '../storage/deckStorage';
 import type { CardDefinition, DeckList } from './types';
 
 const seedDataset = createSeedDataset();
@@ -15,7 +19,7 @@ const catalog = new Map<string, CardDefinition>(seedDataset.cards.map((c) => [c.
 
 test('All starter decks are valid 40-card Remnants decks with 0 errors', () => {
   const starters = createStarterDecks(seedDataset.playableCards);
-  assert.ok(starters.length >= 5, `Expected at least 5 starter decks, got ${starters.length}`);
+  assert.ok(starters.length >= 7, `Expected at least 7 starter decks (including All-30 presets), got ${starters.length}`);
 
   for (const deck of starters) {
     const result = validateDeck(deck, catalog);
@@ -27,6 +31,14 @@ test('All starter decks are valid 40-card Remnants decks with 0 errors', () => {
     assert.equal(result.cardCount, DEFAULT_DECK_SIZE);
     assert.equal(result.voidCardIds.length, 0);
   }
+
+  // Pure Sorcerers starter includes SR003 Mana Battery
+  const pureSorcerers = starters.find((d) => d.id === 'starter-sorcerers-l4');
+  assert.ok(pureSorcerers, 'Pure Sorcerers starter deck exists');
+  assert.ok(
+    pureSorcerers.cardIds.includes('SR003'),
+    'Pure Sorcerers starter deck includes SR003 Mana Battery'
+  );
 });
 
 test('Deck validator catches copy limits, deck size, LR Void Cards, Chronites Future faces, and missing declared factions', () => {
@@ -96,3 +108,61 @@ test('Leading Loyalty tie-breaker respects explicit leadingOrder & seeded shuffl
   assert.deepEqual(a.shuffled, b.shuffled);
   assert.equal(a.nextSeed, b.nextSeed);
 });
+
+test('buildAllFactionCardsDeck builds valid 40-card decks containing all 30 unique Kingdom and Sorcerers cards', () => {
+  const kingdomAll30 = buildAllFactionCardsDeck('Kingdom', seedDataset.playableCards);
+  const sorcerersAll30 = buildAllFactionCardsDeck('Sorcerers', seedDataset.playableCards);
+
+  const kgValidation = validateDeck(kingdomAll30, catalog);
+  assert.equal(kgValidation.valid, true, kgValidation.errors.join('; '));
+  assert.equal(kingdomAll30.cardIds.length, 40);
+  assert.equal(new Set(kingdomAll30.cardIds).size, 30, 'Contains all 30 unique Kingdom cards');
+
+  const srValidation = validateDeck(sorcerersAll30, catalog);
+  assert.equal(srValidation.valid, true, srValidation.errors.join('; '));
+  assert.equal(sorcerersAll30.cardIds.length, 40);
+  assert.equal(new Set(sorcerersAll30.cardIds).size, 30, 'Contains all 30 unique Sorcerers cards');
+  assert.ok(sorcerersAll30.cardIds.includes('SR003'), 'Includes SR003 Mana Battery');
+});
+
+test('getLegalCardsForDeck, autoFillDeckCards, and deck JSON serialization work for custom dual-faction decks', () => {
+  const dualDeck: DeckList = {
+    id: 'test-dual',
+    name: 'Kingdom / Sorcerers Test',
+    loyalty: { ...createEmptyLoyalty(), Kingdom: 2, Sorcerers: 2 },
+    leadingOrder: ['Sorcerers', 'Kingdom'],
+    usesZal: false,
+    cardIds: ['SR003', 'SR003'],
+  };
+
+  const legal = getLegalCardsForDeck(dualDeck, seedDataset.playableCards);
+  assert.ok(legal.length > 0);
+  assert.ok(
+    legal.every(
+      (c) => (c.faction === 'Kingdom' || c.faction === 'Sorcerers') && (c.loyaltyLevel ?? 0) <= 2
+    ),
+    'All legal cards match declared Kingdom L2 / Sorcerers L2'
+  );
+  assert.ok(!legal.some((c) => c.id === 'SR003'), 'SR003 is LR3 so excluded from Sorcerers L2');
+
+  const filled: DeckList = {
+    ...dualDeck,
+    cardIds: autoFillDeckCards({ ...dualDeck, cardIds: ['SR030', 'KG030'] }, seedDataset.playableCards),
+  };
+  const check = validateDeck(filled, catalog);
+  assert.equal(check.valid, true, check.errors.join('; '));
+  assert.equal(filled.cardIds.length, 40);
+
+  const json = serializeDeckToJson(filled);
+  const parsed = deserializeDeckFromJson(json);
+  assert.equal(parsed.error, null);
+  assert.ok(parsed.deck);
+  assert.equal(parsed.deck.name, filled.name);
+  assert.deepEqual(parsed.deck.cardIds, filled.cardIds);
+  assert.deepEqual(parsed.deck.leadingOrder, ['Sorcerers', 'Kingdom']);
+
+  const badJson = deserializeDeckFromJson('{not valid json');
+  assert.equal(badJson.deck, null);
+  assert.ok(badJson.error);
+});
+

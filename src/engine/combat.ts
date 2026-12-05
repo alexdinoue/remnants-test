@@ -5,6 +5,7 @@ import {
   getEffectiveBoardHp,
   getShelterProvider,
   isBoardCardInactive,
+  isSlotLocked,
   pushEvent,
 } from './board';
 import { getCardHooks } from './cards';
@@ -77,6 +78,12 @@ export function getAttackLegality(
       };
     }
   }
+  if (isSlotLocked(state, foundAttacker.playerId, foundAttacker.row, foundAttacker.slotIndex)) {
+    return {
+      legal: false,
+      reason: `${foundAttacker.instance.card.name} is in a Locked slot and cannot attack.`,
+    };
+  }
   if (isBoardCardInactive(foundAttacker.instance)) {
     return {
       legal: false,
@@ -110,9 +117,10 @@ export function getAttackLegality(
   }
 
   const defender = state.players[targetPlayer];
-  // Ruling #3: Front cards sheltered by a Back Shelter building or marked doesNotBlockFront do NOT block Back/Player
+  // Ruling #3 & Keyword #36: Inactive Front cards, Back-sheltered Front cards, and doesNotBlockFront cards do NOT block Back/Player
   const hasBlockingFront = defender.frontSlots.some((slot) => {
     if (!slot) return false;
+    if (isBoardCardInactive(slot)) return false;
     if (getCardHooks(slot.card)?.doesNotBlockFront) return false;
     const shelter = getShelterProvider(state, targetPlayer, slot.instanceId);
     if (shelter && shelter.row === 'back') return false;
@@ -144,6 +152,12 @@ export function getAttackLegality(
   }
   if (foundTarget.instance.instanceId === attackerInstanceId) {
     return { legal: false, reason: 'A card cannot attack itself.' };
+  }
+  if (isBoardCardInactive(foundTarget.instance)) {
+    return {
+      legal: false,
+      reason: `${foundTarget.instance.card.name} is Inactive and cannot be joined into battle.`,
+    };
   }
   // Kingdom Shelter: sheltered minions cannot be targeted in battle!
   const targetShelter = getShelterProvider(state, targetPlayer, targetInstanceId);
@@ -210,14 +224,26 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     const bonus = attackerHooks?.getAttackDamageBonus
       ? attackerHooks.getAttackDamageBonus({ self: attackerInst, target: null })
       : 0;
-    next = applyDamageToPlayer(
+    const playerDmg = applyDamageToPlayer(
       next,
       item.targetPlayer,
       baseAttackerAtk + bonus,
       attackerInst.card.name,
       item.actor,
       { isBattleDamage: true }
-    ).state;
+    );
+    next = playerDmg.state;
+    if (attackerHooks?.onBattleDamageDealt && playerDmg.dealt > 0) {
+      next = attackerHooks.onBattleDamageDealt({
+        state: next,
+        self: attackerInst,
+        attackerOwner: item.actor,
+        target: attackerInst,
+        targetOwner: item.targetPlayer,
+        dealt: playerDmg.dealt,
+        api,
+      });
+    }
     return next;
   }
 
@@ -253,6 +279,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
       isFrontSource: foundAttacker.row === 'front',
       isBattleDamage: true,
       allowTemporaryArenaHp: allowArenaFrontNoHp,
+      sourceInstanceId: attackerInst.instanceId,
     }
   );
   next = dmgToTarget.state;
@@ -264,7 +291,11 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
       targetCounterAtk,
       targetInst.card.name,
       foundTarget.playerId,
-      { isFrontSource: foundTarget.row === 'front', isBattleDamage: true }
+      {
+        isFrontSource: foundTarget.row === 'front',
+        isBattleDamage: true,
+        sourceInstanceId: targetInst.instanceId,
+      }
     ).state;
   }
 
@@ -325,6 +356,27 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
       targetOwner: foundTarget.playerId,
       api,
     });
+  }
+
+  // Failed-to-destroy battle hook (e.g. Whirling Golem C Auto: Drain all attached cards for X*2 DMG)
+  if (
+    attackerHooks?.onBattleFailedToDestroyTarget &&
+    !dmgToTarget.destroyed &&
+    findBoardInstance(next, targetInst.instanceId) &&
+    (targetInst.card.type.toLowerCase().includes('minion') ||
+      targetInst.card.type.toLowerCase().includes('building'))
+  ) {
+    const latestAttacker = findBoardInstance(next, attackerInst.instanceId);
+    if (latestAttacker) {
+      next = attackerHooks.onBattleFailedToDestroyTarget({
+        state: next,
+        self: latestAttacker.instance,
+        attackerOwner: item.actor,
+        target: findBoardInstance(next, targetInst.instanceId)!.instance,
+        targetOwner: foundTarget.playerId,
+        api,
+      });
+    }
   }
 
   // Deathtouch until EOT (e.g. Sapper demolition charge): destroy battle opponent and destroy self

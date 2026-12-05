@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Delimiter } from './data/csvParser';
 import {
   deserializeDatasetFromRepoJson,
@@ -6,15 +6,19 @@ import {
   type RemnantsDataset,
   type RemnantsTabName,
 } from './data/tabs';
+import { createStarterDecks } from './engine/decks';
+import type { DeckList, PlayerId } from './engine/types';
 import {
   clearPersistedDataset,
   downloadRepoJsonFile,
   loadPersistedDataset,
   savePersistedDataset,
 } from './storage/datasetStorage';
+import { loadCustomDecks, saveCustomDecks } from './storage/deckStorage';
 import { TopBar, type WorkspaceView } from './components/TopBar';
 import { OverviewView } from './components/OverviewView';
 import { DataImporterView } from './components/DataImporterView';
+import { DeckBuilderView } from './components/DeckBuilderView';
 import { RulesHarnessView } from './components/RulesHarnessView';
 import { ArchitectureView } from './components/ArchitectureView';
 
@@ -22,11 +26,25 @@ export default function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>('overview');
   const [selectedTab, setSelectedTab] = useState<RemnantsTabName>('Card List');
   const [dataset, setDataset] = useState<RemnantsDataset>(() => loadPersistedDataset());
+  const [customDecks, setCustomDecks] = useState<DeckList[]>(() => loadCustomDecks());
+  const [selectedP1DeckId, setSelectedP1DeckId] = useState<string>('starter-kingdom-l4');
+  const [selectedP2DeckId, setSelectedP2DeckId] = useState<string>('starter-sorcerers-l4');
+  const [deckBuilderInitialDeckId, setDeckBuilderInitialDeckId] = useState<string | null>(null);
+  const [deckBuilderAssignHint, setDeckBuilderAssignHint] = useState<PlayerId | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const starterDecks = useMemo(
+    () => createStarterDecks(dataset.playableCards),
+    [dataset.playableCards]
+  );
 
   useEffect(() => {
     savePersistedDataset(dataset);
   }, [dataset]);
+
+  useEffect(() => {
+    saveCustomDecks(customDecks);
+  }, [customDecks]);
 
   useEffect(() => {
     if (!notice) return;
@@ -66,11 +84,52 @@ export default function App() {
     setNotice('Exported remnants-dataset.json ready to commit to your GitHub repository.');
   };
 
+  const handleSaveCustomDeck = (deck: DeckList) => {
+    setCustomDecks((prev) => {
+      const exists = prev.some((d) => d.id === deck.id);
+      if (exists) {
+        return prev.map((d) => (d.id === deck.id ? deck : d));
+      }
+      return [deck, ...prev];
+    });
+  };
+
+  const handleDeleteCustomDeck = (deckId: string) => {
+    setCustomDecks((prev) => prev.filter((d) => d.id !== deckId));
+    if (selectedP1DeckId === deckId) {
+      setSelectedP1DeckId(starterDecks[0]?.id ?? 'starter-kingdom-l4');
+    }
+    if (selectedP2DeckId === deckId) {
+      setSelectedP2DeckId(starterDecks[1]?.id ?? starterDecks[0]?.id ?? 'starter-sorcerers-l4');
+    }
+  };
+
+  const handleEditDeckInBuilder = (playerId: PlayerId | null, deckId?: string) => {
+    setDeckBuilderInitialDeckId(deckId ?? null);
+    setDeckBuilderAssignHint(playerId);
+    setActiveView('deckbuilder');
+  };
+
+  const handleAssignDeckToMatch = (player: PlayerId, deck: DeckList) => {
+    if (player === 'P1') {
+      setSelectedP1DeckId(deck.id);
+    } else {
+      setSelectedP2DeckId(deck.id);
+    }
+    setActiveView('harness');
+    setNotice(`Assigned "${deck.name}" to ${player === 'P1' ? 'Player 1' : 'Player 2'} for Match Mode.`);
+  };
+
   return (
     <div className="min-h-screen bg-[#0F172A] text-[#F8FAFC] flex flex-col">
       <TopBar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={(view) => {
+          if (view === 'deckbuilder') {
+            setDeckBuilderAssignHint(null);
+          }
+          setActiveView(view);
+        }}
         onExportJson={handleExportJson}
       />
 
@@ -109,7 +168,32 @@ export default function App() {
           />
         )}
 
-        {activeView === 'harness' && <RulesHarnessView dataset={dataset} />}
+        {activeView === 'deckbuilder' && (
+          <DeckBuilderView
+            key={`${deckBuilderInitialDeckId ?? 'default'}-${deckBuilderAssignHint ?? 'none'}`}
+            dataset={dataset}
+            starterDecks={starterDecks}
+            customDecks={customDecks}
+            initialDeckId={deckBuilderInitialDeckId}
+            assignTargetHint={deckBuilderAssignHint}
+            onSaveCustomDeck={handleSaveCustomDeck}
+            onDeleteCustomDeck={handleDeleteCustomDeck}
+            onAssignDeckToMatch={handleAssignDeckToMatch}
+          />
+        )}
+
+        {activeView === 'harness' && (
+          <RulesHarnessView
+            dataset={dataset}
+            starterDecks={starterDecks}
+            customDecks={customDecks}
+            selectedP1DeckId={selectedP1DeckId}
+            selectedP2DeckId={selectedP2DeckId}
+            onSelectP1DeckId={setSelectedP1DeckId}
+            onSelectP2DeckId={setSelectedP2DeckId}
+            onOpenDeckBuilder={handleEditDeckInBuilder}
+          />
+        )}
 
         {activeView === 'architecture' && (
           <ArchitectureView

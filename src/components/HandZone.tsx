@@ -5,6 +5,7 @@ import {
   computeEffectiveKingdomLvCost,
   getEffectiveSpd,
   getHandMpCardsCount,
+  getManaBatteryReserveHp,
   isCardRepliable,
   parseKingdomLevelCost,
 } from '../engine/factions';
@@ -91,6 +92,7 @@ export function HandZone({
       : null;
 
   const handMpCount = getHandMpCardsCount(player);
+  const batteryReserveMp = getManaBatteryReserveHp(player);
 
   return (
     <div className="border-t border-[#334155] pt-2.5 space-y-2">
@@ -105,6 +107,14 @@ export function HandZone({
               <span className="text-[#C084FC]">
                 Hand MP <span className="font-mono tabular-nums font-semibold">{handMpCount}</span>
               </span>
+              {batteryReserveMp > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-[#475569]">·</span>
+                  <span className="text-[#38BDF8]">
+                    Battery MP <span className="font-mono tabular-nums font-semibold">{batteryReserveMp}</span>
+                  </span>
+                </>
+              )}
             </>
           )}
           <span aria-hidden="true" className="text-[#475569]">·</span>

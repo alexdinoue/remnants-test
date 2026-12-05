@@ -109,17 +109,65 @@ export function makeBoardInstance(
     flippedFromId: null,
     tempAtkRestore: null,
     tempAtkDeltaUntilEot: 0,
+    tempAtkDeltaUntilCombatEnd: 0,
     shelteredIds: [],
     attachedMp: [],
     linkedTargetInstanceId: null,
     linkedTargetPlayerId: null,
     lockedExhaustedIds: [],
+    lockedUntilStartOfPlayer: null,
+    markedByInstanceIds: [],
+    mimicOriginalCard: null,
+    banishedUnder: [],
+    autoRefilledEmptyMpThisTurn: false,
+    damagePreventOptUsedThisTurn: false,
     preventDamageCharges: 0,
     deathtouchUntilEot: false,
     firestormSelfFinalHit: false,
     firestormDestroysThisTurn: 0,
     ...extras,
   };
+}
+
+export function isSlotLocked(
+  state: MatchState,
+  owner: PlayerId,
+  row: BoardRow,
+  slotIndex: number
+): boolean {
+  return state.lockedSlots.some(
+    (m) => m.owner === owner && m.row === row && m.slotIndex === slotIndex
+  );
+}
+
+/**
+ * Computes canonical Average Cost per General Keywords #25:
+ * average of all simultaneous numeric costs on a card, rounded down.
+ */
+export function getCardAverageCost(card: CardDefinition, zalTax = 1): number {
+  const raw = (card.cost ?? '').trim().toUpperCase();
+  if (!raw || raw === '0' || raw === '-' || raw === '—') return 0;
+  const parts: number[] = [];
+  const tokens = raw.split(/[\s,+/]+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === 'T') {
+      parts.push(zalTax);
+      continue;
+    }
+    const tPlus = /^T\+(\d+)$/.exec(tok);
+    if (tPlus) {
+      parts.push(zalTax + Number(tPlus[1]));
+      continue;
+    }
+    const numMatch = /(\d+)/.exec(tok);
+    if (numMatch) {
+      parts.push(Number(numMatch[1]));
+    }
+  }
+  if (parts.length === 0) return 0;
+  const sum = parts.reduce((acc, n) => acc + n, 0);
+  return Math.floor(sum / parts.length);
 }
 
 /**
@@ -160,7 +208,7 @@ export function getEffectiveBoardAtk(
   const baseAtk = statsHook ? statsHook(inst).atk : inst.currentAtk;
   if (baseAtk === null) return null;
 
-  let atk = baseAtk + inst.tempAtkDeltaUntilEot;
+  let atk = baseAtk + inst.tempAtkDeltaUntilEot + inst.tempAtkDeltaUntilCombatEnd;
   const p = state.players[owner];
   for (const allySource of [...p.frontSlots, ...p.backSlots]) {
     if (!allySource || isBoardCardInactive(allySource)) continue;
@@ -316,6 +364,23 @@ export function sendCardToDiscard(
   options?: { forceMp?: boolean; forceRevert?: boolean }
 ): MatchState {
   const p = state.players[owner];
+  // Active Discard-to-Oblivion aura (e.g. Void Anchor E Exh): obliterate instead of entering discard!
+  const replacedByOblivion = state.discardToOblivionAuras.some(
+    (aura) => aura.targetPlayer === 'ALL' || aura.targetPlayer === owner
+  );
+  if (replacedByOblivion) {
+    const obliterated: CardDefinition = { ...card, isMpCard: false };
+    return {
+      ...state,
+      players: {
+        ...state.players,
+        [owner]: {
+          ...p,
+          oblivion: [obliterated, ...p.oblivion],
+        },
+      },
+    };
+  }
   const asMp = options?.forceRevert
     ? false
     : Boolean(options?.forceMp || card.isMpCard || (p.loyalty.Sorcerers ?? 0) >= 3);
@@ -464,10 +529,22 @@ export function revertTemporaryModifiers(
           };
         }
         if (
+          (phaseBoundary === 'R' || phaseBoundary === 'END_OF_TURN') &&
+          updated.tempAtkDeltaUntilCombatEnd !== 0
+        ) {
+          changed = true;
+          updated = {
+            ...updated,
+            tempAtkDeltaUntilCombatEnd: 0,
+          };
+        }
+        if (
           phaseBoundary === 'END_OF_TURN' &&
           (updated.tempAtkDeltaUntilEot !== 0 ||
             updated.deathtouchUntilEot ||
-            updated.firestormDestroysThisTurn > 0)
+            updated.firestormDestroysThisTurn > 0 ||
+            updated.autoRefilledEmptyMpThisTurn ||
+            updated.damagePreventOptUsedThisTurn)
         ) {
           changed = true;
           updated = {
@@ -475,6 +552,8 @@ export function revertTemporaryModifiers(
             tempAtkDeltaUntilEot: 0,
             deathtouchUntilEot: false,
             firestormDestroysThisTurn: 0,
+            autoRefilledEmptyMpThisTurn: false,
+            damagePreventOptUsedThisTurn: false,
           };
         }
         return updated;

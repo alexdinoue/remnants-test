@@ -25,7 +25,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           if (actor.backSlots.findIndex((s) => s === null) === -1) {
             return 'Firestorm (Hand) Pay 2 requires an open Back slot.';
           }
-          const effLv = Math.max(0, 5 - (2 + payDiscount));
+          const effLv = Math.max(0, 9 - (2 + payDiscount));
           if (effLv > actor.resources.kingdomLv) {
             return `Firestorm (Hand) Pay 2 requires Kingdom LV ${effLv} (current LV: ${actor.resources.kingdomLv}).`;
           }
@@ -91,10 +91,19 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           self.linkedTargetInstanceId === targetInstanceId && self.instanceId !== targetInstanceId
         );
       },
-      protectsTargetFromEffect: ({ self, targetOwner, targetInstanceId, context, isDamageEffect }) =>
-        !isDamageEffect &&
-        context.actor !== targetOwner &&
-        self.linkedTargetInstanceId === targetInstanceId,
+      protectsTargetFromEffect: ({
+        self,
+        targetOwner,
+        targetInstanceId,
+        context,
+        isDamageEffect,
+      }) => {
+        if (isDamageEffect || context.actor === targetOwner) return false;
+        if (targetInstanceId === null) {
+          return self.linkedTargetPlayerId === targetOwner;
+        }
+        return self.linkedTargetInstanceId === targetInstanceId;
+      },
     },
   },
 
@@ -396,6 +405,109 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         const t = targetCard.type.toLowerCase();
         return t.includes('minion') || t.includes('building') ? 2 : 0;
       },
+      onTargetedByEffect: ({
+        state,
+        self,
+        owner,
+        activeOp,
+        remainingOps,
+        originalContext,
+        hasOtherLegalTarget,
+      }) => {
+        const lv = state.players[owner].resources.kingdomLv;
+        if (lv <= 1 || !hasOtherLegalTarget || state.pendingPrompt) return null;
+        return {
+          ...state,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: owner,
+            title: 'Noble (Auto) — Redirect Effect?',
+            description: `${originalContext.sourceCard.name} targeted Noble. Lower your Kingdom LV by 1 (${lv} → ${lv - 1}) to redirect targeting to a different legal target?`,
+            options: [
+              {
+                label: `Lower LV by 1 (${lv} → ${lv - 1}) & Redirect ${originalContext.sourceCard.name}`,
+                ops: [
+                  {
+                    op: 'NOBLE_REDIRECT_EFFECT',
+                    nobleInstanceId: self.instanceId,
+                    activeOp,
+                    remainingOps,
+                    originalContext,
+                  },
+                ],
+              },
+              {
+                label: `Keep ${originalContext.sourceCard.name} targeting Noble`,
+                ops: [
+                  {
+                    op: 'NOBLE_ACCEPT_EFFECT',
+                    nobleInstanceId: self.instanceId,
+                    activeOp,
+                    remainingOps,
+                    originalContext,
+                  },
+                ],
+              },
+            ],
+            remainingOps: [],
+            context: {
+              actor: owner,
+              sourceCard: self.card,
+              sourceInstanceId: self.instanceId,
+            },
+          },
+        };
+      },
+      onTargetedByAttack: ({
+        state,
+        self,
+        owner,
+        attackerInstanceId,
+        attackerOwner,
+        hasOtherLegalTarget,
+      }) => {
+        const lv = state.players[owner].resources.kingdomLv;
+        if (lv <= 1 || !hasOtherLegalTarget || state.pendingPrompt) return null;
+        return {
+          ...state,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: owner,
+            title: 'Noble (Auto) — Redirect Attack?',
+            description: `Noble was targeted by an attack. Lower your Kingdom LV by 1 (${lv} → ${lv - 1}) to redirect the attack to a different legal target?`,
+            options: [
+              {
+                label: `Lower LV by 1 (${lv} → ${lv - 1}) & Redirect Attack`,
+                ops: [
+                  {
+                    op: 'NOBLE_REDIRECT_ATTACK',
+                    nobleInstanceId: self.instanceId,
+                    attackerInstanceId,
+                    attackerOwner,
+                  },
+                ],
+              },
+              {
+                label: 'Let attack target Noble',
+                ops: [
+                  {
+                    op: 'NOBLE_ACCEPT_ATTACK',
+                    nobleInstanceId: self.instanceId,
+                    attackerInstanceId,
+                    attackerOwner,
+                  },
+                ],
+              },
+            ],
+            remainingOps: [],
+            context: {
+              actor: owner,
+              sourceCard: self.card,
+              sourceInstanceId: self.instanceId,
+            },
+          },
+        };
+      },
     },
   },
 
@@ -404,7 +516,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
     // Mercenary: Passive (Hand) +1 Pay when using Pay; (Auto) pay -2 LV when LV > 2 to prevent leaving field
     hooks: {
       getHandPayBonus: ({ currentDiscount }) => (currentDiscount > 0 ? 1 : 0),
-      onBeforeDestroy: ({ state, self, owner, destroyer, reason, bypassSave }) => {
+      onBeforeDestroy: ({ state, self, owner, destroyer, reason, bypassSave, isObliterate }) => {
         const player = state.players[owner];
         if (
           bypassSave ||
@@ -414,6 +526,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         ) {
           return { state, preventDestroy: false };
         }
+        const verb = isObliterate ? 'obliterated' : 'destroyed';
         return {
           preventDestroy: true,
           state: {
@@ -421,16 +534,16 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
             pendingPrompt: {
               kind: 'CHOOSE_OPTION',
               player: owner,
-              title: 'Mercenary — Prevent Destruction?',
-              description: `Mercenary is about to be destroyed (${reason}). Lower your Kingdom LV by 2 (${player.resources.kingdomLv} → ${player.resources.kingdomLv - 2}) to keep Mercenary on the field?`,
+              title: 'Mercenary — Prevent Leaving Field?',
+              description: `Mercenary is about to be ${verb} (${reason}). Lower your Kingdom LV by 2 (${player.resources.kingdomLv} → ${player.resources.kingdomLv - 2}) to keep Mercenary on the field?`,
               options: [
                 {
                   label: `Lower LV by 2 (${player.resources.kingdomLv} → ${player.resources.kingdomLv - 2}) & Keep Mercenary`,
                   ops: [{ op: 'MERCENARY_SURVIVE' }],
                 },
                 {
-                  label: 'Let Mercenary be destroyed',
-                  ops: [{ op: 'MERCENARY_DIE', destroyer, reason }],
+                  label: `Let Mercenary be ${verb}`,
+                  ops: [{ op: 'MERCENARY_DIE', destroyer, reason, obliterate: Boolean(isObliterate) }],
                 },
               ],
               remainingOps: [],

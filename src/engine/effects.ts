@@ -1,4 +1,4 @@
-import { getEffectiveBoardAtk, getEffectiveBoardHp } from './board';
+import { getEffectiveBoardAtk, getEffectiveBoardHp, isBoardCardInactive } from './board';
 import { getCardHooks } from './cards';
 import type {
   EffectContext,
@@ -15,6 +15,7 @@ export {
   getCardHooks,
   getCardScript,
   getHandAbilitiesForCard,
+  getOblivionAbilitiesForCard,
   getScriptedCardCount,
 } from './cards';
 
@@ -81,6 +82,36 @@ export function isTargetProtectedFromEffect(
   return false;
 }
 
+/**
+ * Checks whether a Player is protected from an incoming non-damage opponent effect (e.g. Barrier).
+ */
+export function isPlayerProtectedFromEffect(
+  state: MatchState,
+  targetPlayerId: PlayerId,
+  context: EffectContext,
+  isDamageEffect: boolean
+): boolean {
+  const p = state.players[targetPlayerId];
+  for (const ally of [...p.frontSlots, ...p.backSlots]) {
+    if (!ally) continue;
+    const allyHooks = getCardHooks(ally.card);
+    if (
+      allyHooks?.protectsTargetFromEffect &&
+      allyHooks.protectsTargetFromEffect({
+        state,
+        self: ally,
+        targetOwner: targetPlayerId,
+        targetInstanceId: null,
+        context,
+        isDamageEffect,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function collectTargetCandidates(
   state: MatchState,
   filter: TargetFilter,
@@ -113,16 +144,25 @@ export function collectTargetCandidates(
     return candidates;
   }
 
-  // Player targets (only for ANY_TARGET)
-  if (filter === 'ANY_TARGET') {
+  // Player targets (ANY_TARGET or PLAYER_ONLY)
+  if (filter === 'ANY_TARGET' || filter === 'PLAYER_ONLY') {
     for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      if (
+        !options?.bypassProtection &&
+        isPlayerProtectedFromEffect(state, pid, context, Boolean(options?.isDamageEffect))
+      ) {
+        continue;
+      }
       const p = state.players[pid];
       candidates.push({
         id: `player:${pid}`,
         label: `${p.name} (Player)`,
-        sublabel: `HP ${p.life}`,
+        sublabel: `HP ${p.life} · Hand ${p.hand.length}`,
         ref: { kind: 'PLAYER', playerId: pid },
       });
+    }
+    if (filter === 'PLAYER_ONLY') {
+      return candidates;
     }
   }
 
@@ -136,6 +176,7 @@ export function collectTargetCandidates(
 
         if (
           (filter === 'OTHER_BOARD_CARD' ||
+            filter === 'OWN_OTHER_BOARD_CARD' ||
             filter === 'OTHER_MINION' ||
             filter === 'OWN_OTHER_MINION' ||
             filter === 'OTHER_SPELL') &&
@@ -148,14 +189,17 @@ export function collectTargetCandidates(
           (filter === 'OWN_MINION' ||
             filter === 'OWN_OTHER_MINION' ||
             filter === 'OWN_BUILDING' ||
-            filter === 'OWN_BOARD_CARD') &&
+            filter === 'OWN_BOARD_CARD' ||
+            filter === 'OWN_OTHER_BOARD_CARD') &&
           pid !== context.actor
         ) {
           continue;
         }
 
         if (
-          (filter === 'ENEMY_FRONT_CARD' || filter === 'ENEMY_MINION_OR_BUILDING') &&
+          (filter === 'ENEMY_FRONT_CARD' ||
+            filter === 'ENEMY_MINION_OR_BUILDING' ||
+            filter === 'OPPONENT_BOARD_CARD') &&
           pid === context.actor
         ) {
           continue;
@@ -176,7 +220,12 @@ export function collectTargetCandidates(
         ) {
           continue;
         }
-        if ((filter === 'FRONT_MINION' || filter === 'ENEMY_FRONT_CARD') && row !== 'front') {
+        if (
+          (filter === 'FRONT_MINION' ||
+            filter === 'ENEMY_FRONT_CARD' ||
+            filter === 'ANY_FRONT_WITH_HP') &&
+          row !== 'front'
+        ) {
           continue;
         }
         if (filter === 'ENEMY_MINION_OR_BUILDING' && !isMinion && !isBuilding) {
@@ -192,7 +241,19 @@ export function collectTargetCandidates(
         const effHp = getEffectiveBoardHp(inst);
         const effAtk = getEffectiveBoardAtk(state, pid, inst);
 
-        if (options?.requireHpStat && effHp === null) {
+        // Keyword #36: Inactive cards have disabled stats and cannot be targeted by stat-interacting effects
+        if (
+          isBoardCardInactive(inst) &&
+          (options?.requireHpStat ||
+            options?.requireAtkStat ||
+            options?.maxHp !== undefined ||
+            options?.requireDurStat ||
+            filter === 'ANY_FRONT_WITH_HP')
+        ) {
+          continue;
+        }
+
+        if ((options?.requireHpStat || filter === 'ANY_FRONT_WITH_HP') && effHp === null) {
           continue;
         }
         if (options?.requireAtkStat && effAtk === null) {
@@ -391,6 +452,54 @@ export function describeEffectOp(op: EffectOp, sourceName: string): { title: str
       return {
         title: `${sourceName} — Turn into Hand MP`,
         description: `Turn ${sourceName} into a facedown MP card in your hand.`,
+      };
+    case 'REPLAY_TARGET_BOARD_CARD':
+      return {
+        title: `${sourceName} — Replay Target Card`,
+        description: 'Choose a card on the field to replay for free.',
+      };
+    case 'ATTACH_OWN_BOARD_CARDS_TO_SELF':
+      return {
+        title: `${sourceName} — Attach Field Cards`,
+        description: `Choose up to ${op.maxTargets} other cards on your field to attach to ${sourceName}.`,
+      };
+    case 'MIMIC_CHOOSE_FRONT_CARD':
+      return {
+        title: `${sourceName} — Choose Front Card to Copy`,
+        description: 'Choose a card with HP in any Front row to copy (requires X-1 Hand MP).',
+      };
+    case 'LOCKDOWN_MARK_SLOT':
+      return {
+        title: `${sourceName} — Lock Board Slot`,
+        description: 'Choose any board slot to lock until the start of your next turn.',
+      };
+    case 'RECKLESS_CASTER_OBLITERATE':
+      return {
+        title: `${sourceName} — Obliterate by Average Cost`,
+        description: 'Choose X MP from your hand or discard to obliterate a field card with Average Cost <= X-1.',
+      };
+    case 'STEAL_HAND_CARD_AS_MP':
+      return {
+        title: `${sourceName} — Sap Mana`,
+        description: 'Choose a player to take a card of their choosing from their hand into your hand as MP.',
+      };
+    case 'VOID_ANCHOR_AURA':
+      return {
+        title: `${sourceName} — Void Anchor`,
+        description:
+          op.targetScope === 'ALL'
+            ? 'Until your next End phase, cards entering any discard are obliterated instead.'
+            : 'Choose which player’s discard will obliterate incoming cards until your next End phase.',
+      };
+    case 'BANISH_UNDER_SELF_UNTIL_END':
+      return {
+        title: `${sourceName} — Banish Card`,
+        description: 'Choose a card on the field to banish under this card until the start of the next End phase.',
+      };
+    case 'MANA_LEECH_ATTACH_STOLEN':
+      return {
+        title: `${sourceName} — Attach Stolen MP`,
+        description: `Choose a card on your field to attach ${op.stolenCards.map((c) => c.name).join(', ')} (as MP) to.`,
       };
     default:
       return {

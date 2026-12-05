@@ -5,6 +5,7 @@ import {
   drawCardsForPlayer,
   findBoardInstance,
   isBoardCardInactive,
+  isSlotLocked,
   markPlayerDefeated,
   otherPlayer,
   pushEvent,
@@ -12,7 +13,12 @@ import {
   snapshotHistory,
   updateBoardInstance,
 } from './board';
-import { getBoardAbilitiesForCard, getHandAbilitiesForCard } from './cards';
+import {
+  getBoardAbilitiesForCard,
+  getCardHooks,
+  getHandAbilitiesForCard,
+  getOblivionAbilitiesForCard,
+} from './cards';
 import { getAttackLegality } from './combat';
 import {
   applyNonHandMpSpend,
@@ -21,6 +27,7 @@ import {
   formatMpSpendNote,
   getReserveMpForPlayer,
   parseMpCostSourceIds,
+  shouldPromptMpPayment,
 } from './costs';
 import {
   convertBoardCardToMp,
@@ -28,7 +35,16 @@ import {
   getEngineOpsApi,
 } from './damage';
 import { shuffleCards } from './decks';
-import { applyTargetedEffectOp, runEffectOps } from './effectRunner';
+import {
+  applyTargetedEffectOp,
+  checkTargetInterceptHooks,
+  collectLegalAttackTargets,
+  completeDrainSourcesContinuation,
+  completeMimicTransform,
+  completePuppetedGolemDiscard,
+  completeRecklessCasterObliterate,
+  runEffectOps,
+} from './effectRunner';
 import {
   computePayDiscountForCard,
   createEmptyLoyalty,
@@ -79,13 +95,16 @@ export {
   STARTING_PLAYER_LIFE,
   drawCardsForPlayer,
   findBoardInstance,
+  getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   getShelterProvider,
   isBoardCardInactive,
+  isSlotLocked,
   makeBoardInstance,
   otherPlayer,
 } from './board';
+export { getOblivionAbilitiesForCard } from './cards';
 export { getAttackLegality } from './combat';
 export { checkBeforeBecomeInactive, convertBoardCardToMp } from './damage';
 export {
@@ -191,6 +210,9 @@ export function createInitialMatchState(
     },
     resolutionQueue: [],
     pendingPrompt: null,
+    lockedSlots: [],
+    lastTurnLockedSlots: [],
+    discardToOblivionAuras: [],
     actionLog: [],
     lastError: null,
     nextInstanceSeq: 1,
@@ -287,6 +309,9 @@ export function dispatchMatchAction(
         replyChain: { active: false, speedFloor: 0, items: [], passedBy: [] },
         resolutionQueue: [],
         pendingPrompt: null,
+        lockedSlots: [],
+        lastTurnLockedSlots: [],
+        discardToOblivionAuras: [],
         actionLog: [],
         lastError: null,
         nextInstanceSeq: 1,
@@ -557,6 +582,13 @@ export function dispatchMatchAction(
       if (state.pendingPrompt) {
         return failAction(state, action.player, 'Resolve the pending effect prompt first.');
       }
+      if (isSlotLocked(state, action.player, action.row, action.slotIndex)) {
+        return failAction(
+          state,
+          action.player,
+          `Cannot play into ${action.row} Slot ${action.slotIndex + 1} — slot is locked.`
+        );
+      }
       const actorState = state.players[action.player];
       const cardLegality = validateCardPlay(
         action.card,
@@ -677,6 +709,14 @@ export function dispatchMatchAction(
               : `${cardToPlay.name} can only be played during your Group (G) or Regroup (R) phase (requires Repliable/(Re) to play now).`
           );
         }
+      }
+
+      if (isSlotLocked(state, action.player, action.row, action.slotIndex)) {
+        return failAction(
+          state,
+          action.player,
+          `Cannot play into ${action.row} Slot ${action.slotIndex + 1} — slot is locked.`
+        );
       }
 
       const cardLegality = validateCardPlay(
@@ -867,7 +907,7 @@ export function dispatchMatchAction(
           mpHandIndices = parsedMp.handIndices;
           mpPoolCount = parsedMp.poolCount;
           mpReserveSpend = parsedMp.reserveSpend;
-        } else if (mpCandidates.length > reqSorcererMp) {
+        } else if (shouldPromptMpPayment(mpCandidates, reqSorcererMp)) {
           return {
             ...state,
             lastError: null,
@@ -893,7 +933,7 @@ export function dispatchMatchAction(
           };
         } else {
           const parsedMp = parseMpCostSourceIds(
-            mpCandidates.map((c) => c.id),
+            mpCandidates.slice(0, reqSorcererMp).map((c) => c.id),
             mpCandidates
           );
           mpHandIndices = parsedMp.handIndices;
@@ -1124,6 +1164,13 @@ export function dispatchMatchAction(
       if (targetFound.instance.card.faction !== 'Sorcerers') {
         return failAction(state, action.player, 'MP cards can only be attached to Sorcerer cards.');
       }
+      if (state.mode === 'MATCH' && targetFound.instance.attachedMp.length > 0) {
+        return failAction(
+          state,
+          action.player,
+          `Sorcerers G/R (Use): ${targetFound.instance.card.name} already has attached MP (use Batch Attach when attaching to a 0-MP Sorcerer card).`
+        );
+      }
       let next: MatchState = {
         ...state,
         history: snapshotHistory(state),
@@ -1146,6 +1193,126 @@ export function dispatchMatchAction(
         action.player,
         'EFFECT',
         `Sorcerers G/R (Use): attached 1 MP to ${updatedInst.card.name} (now ${updatedInst.attachedMp.length} MP attached).`
+      );
+    }
+
+    case 'OPEN_ATTACH_MP_PROMPT': {
+      if (state.stage !== 'ACTIVE' || state.pendingPrompt || state.replyChain.active) {
+        return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
+      }
+      const actor = state.players[action.player];
+      if ((actor.loyalty.Sorcerers ?? 0) < 1) {
+        return failAction(state, action.player, 'Requires Sorcerers Loyalty 1+ to attach MP cards.');
+      }
+      if (
+        state.mode === 'MATCH' &&
+        (action.player !== state.activePlayer || (state.phase !== 'G' && state.phase !== 'R'))
+      ) {
+        return failAction(
+          state,
+          action.player,
+          'Sorcerers G/R (Use): Attaching MP is only legal during your Group or Regroup phase.'
+        );
+      }
+      const targetFound = findBoardInstance(state, action.targetInstanceId);
+      if (!targetFound || targetFound.playerId !== action.player) {
+        return failAction(state, action.player, 'You can only attach MP to your own board cards.');
+      }
+      if (targetFound.instance.card.faction !== 'Sorcerers') {
+        return failAction(state, action.player, 'MP cards can only be attached to Sorcerer cards.');
+      }
+      if (state.mode === 'MATCH' && targetFound.instance.attachedMp.length > 0) {
+        return failAction(
+          state,
+          action.player,
+          `Sorcerers G/R (Use): ${targetFound.instance.card.name} already has attached MP (only 0-MP Sorcerer cards can receive attached MP).`
+        );
+      }
+      const mpIndices: number[] = [];
+      actor.hand.forEach((c, idx) => {
+        if (c.isMpCard) mpIndices.push(idx);
+      });
+      if (mpIndices.length === 0) {
+        return failAction(state, action.player, 'You have no MP cards in hand to attach.');
+      }
+      return {
+        ...state,
+        lastError: null,
+        pendingPrompt: {
+          kind: 'CHOOSE_COST_CARDS',
+          player: action.player,
+          title: `Attach MP to ${targetFound.instance.card.name}`,
+          description: `Select any number (1–${mpIndices.length}) of MP cards from your hand to attach to ${targetFound.instance.card.name} at once.`,
+          minTargets: 1,
+          maxTargets: mpIndices.length,
+          candidates: buildHandCostCandidates(actor, mpIndices, 'attach-mp'),
+          continuation: { kind: 'ATTACH_MP_BATCH', targetInstanceId: action.targetInstanceId },
+        },
+      };
+    }
+
+    case 'ATTACH_MP_BATCH': {
+      if (state.stage !== 'ACTIVE' || state.pendingPrompt || state.replyChain.active) {
+        return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
+      }
+      const actor = state.players[action.player];
+      if ((actor.loyalty.Sorcerers ?? 0) < 1) {
+        return failAction(state, action.player, 'Requires Sorcerers Loyalty 1+ to attach MP cards.');
+      }
+      if (
+        state.mode === 'MATCH' &&
+        (action.player !== state.activePlayer || (state.phase !== 'G' && state.phase !== 'R'))
+      ) {
+        return failAction(
+          state,
+          action.player,
+          'Sorcerers G/R (Use): Attaching MP is only legal during your Group or Regroup phase.'
+        );
+      }
+      const targetFound = findBoardInstance(state, action.targetInstanceId);
+      if (!targetFound || targetFound.playerId !== action.player) {
+        return failAction(state, action.player, 'You can only attach MP to your own board cards.');
+      }
+      if (targetFound.instance.card.faction !== 'Sorcerers') {
+        return failAction(state, action.player, 'MP cards can only be attached to Sorcerer cards.');
+      }
+      if (state.mode === 'MATCH' && targetFound.instance.attachedMp.length > 0) {
+        return failAction(
+          state,
+          action.player,
+          `Sorcerers G/R (Use): ${targetFound.instance.card.name} already has attached MP.`
+        );
+      }
+      const validIndices = Array.from(new Set(action.handIndices)).filter(
+        (idx) => idx >= 0 && idx < actor.hand.length && Boolean(actor.hand[idx].isMpCard)
+      );
+      if (validIndices.length === 0) {
+        return failAction(state, action.player, 'Select at least 1 MP card from hand to attach.');
+      }
+      const removeSet = new Set(validIndices);
+      const mpCards = validIndices.map((idx) => ({ ...actor.hand[idx], isMpCard: true }));
+      let next: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        lastError: null,
+        players: {
+          ...state.players,
+          [action.player]: {
+            ...actor,
+            hand: actor.hand.filter((_, i) => !removeSet.has(i)),
+          },
+        },
+      };
+      next = updateBoardInstance(next, targetFound.instance.instanceId, (inst) => ({
+        ...inst,
+        attachedMp: [...inst.attachedMp, ...mpCards],
+      }));
+      const updatedInst = findBoardInstance(next, targetFound.instance.instanceId)!.instance;
+      return pushEvent(
+        next,
+        action.player,
+        'EFFECT',
+        `Sorcerers G/R (Use): attached ${mpCards.length} MP to ${updatedInst.card.name} (now ${updatedInst.attachedMp.length} MP attached).`
       );
     }
 
@@ -1438,6 +1605,120 @@ export function dispatchMatchAction(
       );
     }
 
+    case 'ACTIVATE_OBLIVION_ABILITY': {
+      if (state.stage !== 'ACTIVE') {
+        return failAction(state, action.player, 'Oblivion abilities can only be activated during an active match.');
+      }
+      if (state.pendingPrompt) {
+        return failAction(state, action.player, 'Resolve the pending prompt before activating Oblivion abilities.');
+      }
+      const actor = state.players[action.player];
+      if (action.oblivionIndex < 0 || action.oblivionIndex >= actor.oblivion.length) {
+        return failAction(state, action.player, 'Selected card is no longer in Oblivion.');
+      }
+      const card = actor.oblivion[action.oblivionIndex];
+      const ability = getOblivionAbilitiesForCard(card).find((a) => a.abilityId === action.abilityId);
+      if (!ability) {
+        return failAction(state, action.player, `Oblivion ability "${action.abilityId}" not found on ${card.name}.`);
+      }
+      if (card.faction !== 'Zal') {
+        const declared = actor.loyalty[card.faction] ?? 0;
+        const req = card.loyaltyLevel ?? 0;
+        if (req > declared) {
+          return failAction(
+            state,
+            action.player,
+            `Requires ${card.faction} Loyalty ${req} (declared: ${declared}).`
+          );
+        }
+      }
+      if (ability.preValidate) {
+        const err = ability.preValidate({
+          state,
+          playerId: action.player,
+          card,
+          payDiscount: computePayDiscountForCard(actor, card),
+        });
+        if (err) return failAction(state, action.player, err);
+      }
+
+      const isReply = state.replyChain.active;
+      if (isReply) {
+        if (action.player !== state.priorityPlayer) {
+          return failAction(state, action.player, `Priority belongs to ${state.players[state.priorityPlayer].name}.`);
+        }
+        if (!ability.repliable) {
+          return failAction(state, action.player, `${card.name} (${ability.label}) is not Repliable.`);
+        }
+      } else if (state.mode === 'MATCH') {
+        if (action.player !== state.activePlayer && !ability.repliable) {
+          return failAction(state, action.player, `${card.name} (${ability.label}) requires your turn.`);
+        }
+        if (!ability.allowedPhases.includes(state.phase)) {
+          return failAction(
+            state,
+            action.player,
+            `${ability.label} is only legal during phase(s): ${ability.allowedPhases.join('/')}.`
+          );
+        }
+      }
+
+      const spd = getEffectiveSpd(card, actor.loyalty);
+      const speedCheck = canReplyWithSpeed(state, spd);
+      if (!speedCheck.legal) {
+        return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
+      }
+
+      const optKey = `obl:${card.id}:${ability.abilityId}`;
+      if (ability.opt && (actor.optUsed[optKey] ?? 0) >= 1) {
+        return failAction(state, action.player, `${card.name} (${ability.label}) is Once Per Turn (OPT).`);
+      }
+
+      const boundOps = ability.ops.map((op) => {
+        if (op.op === 'CONJURE_OBL_SKIP_TO_REGROUP_REPLAY') {
+          return { ...op, oblivionIndex: action.oblivionIndex };
+        }
+        if (op.op === 'OVERLOAD_OBL_RETURN_TO_HAND') {
+          return { ...op, oblivionIndex: action.oblivionIndex };
+        }
+        return op;
+      });
+
+      const newFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
+      const stackItem: StackItem = {
+        kind: 'ACTIVATE_CARD_EFFECT',
+        id: `stack-${state.nextEventSeq}`,
+        actor: action.player,
+        sourceCard: card,
+        sourceInstanceId: null,
+        abilityId: ability.abilityId,
+        label: ability.label,
+        spd,
+        ops: boundOps,
+      };
+
+      let workingState: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
+      if (ability.opt) {
+        workingState = {
+          ...workingState,
+          players: {
+            ...workingState.players,
+            [action.player]: {
+              ...actor,
+              optUsed: { ...actor.optUsed, [optKey]: 1 },
+            },
+          },
+        };
+      }
+      const next = pushStackItem(workingState, action.player, stackItem, newFloor);
+      return pushEvent(
+        next,
+        action.player,
+        isReply ? 'REPLY' : 'PLAY',
+        `${actor.name} activated ${card.name} from Oblivion — ${ability.label} (SPD ${spd}, Speed Floor ${newFloor}).`
+      );
+    }
+
     case 'CANCEL_COST_PROMPT': {
       const prompt = state.pendingPrompt;
       if (!prompt || prompt.kind !== 'CHOOSE_COST_CARDS') return state;
@@ -1597,6 +1878,76 @@ export function dispatchMatchAction(
             cardCatalog
           );
         }
+        if (cont.kind === 'DRAIN_SOURCES') {
+          const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
+          const afterDrain = completeDrainSourcesContinuation(
+            withHistory,
+            cont,
+            ids,
+            prompt.candidates,
+            cardCatalog
+          );
+          return afterDrain.pendingPrompt
+            ? afterDrain
+            : drainResolutionQueue(afterDrain, cardCatalog);
+        }
+        if (cont.kind === 'ATTACH_MP_BATCH') {
+          const indices = selectedCands
+            .map((c) => (c.ref.kind === 'HAND_INDEX' ? c.ref.index : -1))
+            .filter((i) => i >= 0);
+          return dispatchMatchAction(
+            cleared,
+            {
+              type: 'ATTACH_MP_BATCH',
+              player: action.player,
+              handIndices: indices,
+              targetInstanceId: cont.targetInstanceId,
+            },
+            cardCatalog
+          );
+        }
+        if (cont.kind === 'MIMIC_ATTACH_MP') {
+          const indices = selectedCands
+            .map((c) => (c.ref.kind === 'HAND_INDEX' ? c.ref.index : -1))
+            .filter((i) => i >= 0);
+          const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
+          const transformed = completeMimicTransform(
+            withHistory,
+            cont.sourceInstanceId,
+            cont.targetInstanceId,
+            indices
+          );
+          return transformed.pendingPrompt
+            ? transformed
+            : drainResolutionQueue(transformed, cardCatalog);
+        }
+        if (cont.kind === 'PUPPETED_DISCARD_X') {
+          const indices = selectedCands
+            .map((c) => (c.ref.kind === 'HAND_INDEX' ? c.ref.index : -1))
+            .filter((i) => i >= 0);
+          const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
+          const prevented = completePuppetedGolemDiscard(
+            withHistory,
+            cont.sourceInstanceId,
+            cont.amount,
+            cont.sourceLabel,
+            indices
+          );
+          return prevented.pendingPrompt
+            ? prevented
+            : drainResolutionQueue(prevented, cardCatalog);
+        }
+        if (cont.kind === 'RECKLESS_OBLITERATE_MP') {
+          const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
+          const nextAfterOb = completeRecklessCasterObliterate(
+            withHistory,
+            cont.sourceInstanceId,
+            selectedCands.map((c) => c.ref)
+          );
+          return nextAfterOb.pendingPrompt
+            ? nextAfterOb
+            : drainResolutionQueue(nextAfterOb, cardCatalog);
+        }
         return cleared;
       }
 
@@ -1653,6 +2004,18 @@ export function dispatchMatchAction(
         lastError: null,
         pendingPrompt: null,
       };
+      // Check onTargetedByEffect intercept hooks (e.g. Noble -1 LV redirect)
+      const intercepted = checkTargetInterceptHooks(
+        cleared,
+        prompt.activeOp,
+        refs,
+        prompt.remainingOps,
+        prompt.context,
+        prompt.candidates
+      );
+      if (intercepted) {
+        return intercepted;
+      }
       const applied = applyTargetedEffectOp(cleared, prompt.activeOp, refs, prompt.context, cardCatalog);
       if (applied.pendingPrompt) {
         if (prompt.remainingOps.length > 0) {
@@ -1695,6 +2058,31 @@ export function dispatchMatchAction(
       const speedCheck = canReplyWithSpeed(state, spd);
       if (!speedCheck.legal) {
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
+      }
+
+      // Check onTargetedByAttack hook on defender (e.g. Noble -1 LV redirect)
+      if (action.targetInstanceId !== null) {
+        const foundTarget = findBoardInstance(state, action.targetInstanceId);
+        if (foundTarget) {
+          const attackTargetHook = getCardHooks(foundTarget.instance.card)?.onTargetedByAttack;
+          if (attackTargetHook) {
+            const otherLegal = collectLegalAttackTargets(
+              state,
+              action.player,
+              action.attackerInstanceId,
+              action.targetInstanceId
+            );
+            const intercepted = attackTargetHook({
+              state: { ...state, history: snapshotHistory(state), lastError: null },
+              self: foundTarget.instance,
+              owner: foundTarget.playerId,
+              attackerInstanceId: action.attackerInstanceId,
+              attackerOwner: action.player,
+              hasOtherLegalTarget: otherLegal.length > 0,
+            });
+            if (intercepted) return intercepted;
+          }
+        }
       }
 
       const targetName =
@@ -1887,9 +2275,13 @@ export function dispatchMatchAction(
               'Sorcerers 3 MP → Draw 1 is OPT (becomes Repeatable at Sorcerers L3).'
             );
           }
-          const mpCandidates = collectMpCostCandidates(actor);
+          const mpCandidates = collectMpCostCandidates(actor, undefined, { includeReserve: false });
           if (mpCandidates.length < 3) {
-            return failAction(state, action.player, 'Requires 3 MP to discard and draw 1 card.');
+            return failAction(
+              state,
+              action.player,
+              'Requires 3 Hand MP cards to discard and draw 1 card.'
+            );
           }
           let chosenMpIds: string[];
           if (action.mpCostSources) {
@@ -1898,19 +2290,19 @@ export function dispatchMatchAction(
               return failAction(
                 state,
                 action.player,
-                'Select exactly 3 valid MP sources to discard and draw 1 card.'
+                'Select exactly 3 valid Hand MP cards to discard and draw 1 card.'
               );
             }
             chosenMpIds = action.mpCostSources;
-          } else if (mpCandidates.length > 3) {
+          } else if (shouldPromptMpPayment(mpCandidates, 3)) {
             return {
               ...state,
               lastError: null,
               pendingPrompt: {
                 kind: 'CHOOSE_COST_CARDS',
                 player: action.player,
-                title: 'Sorcerers G/R (Use) — Choose 3 MP to Discard & Draw 1',
-                description: 'Choose which 3 MP cards (or reserve MP) to discard to draw 1 card.',
+                title: 'Sorcerers G/R (Use) — Choose 3 Hand MP to Discard & Draw 1',
+                description: 'Choose which 3 Hand MP cards to discard to draw 1 card.',
                 minTargets: 3,
                 maxTargets: 3,
                 candidates: mpCandidates,
@@ -1918,7 +2310,7 @@ export function dispatchMatchAction(
               },
             };
           } else {
-            chosenMpIds = mpCandidates.map((c) => c.id);
+            chosenMpIds = mpCandidates.slice(0, 3).map((c) => c.id);
           }
 
           const parsedSpend = parseMpCostSourceIds(chosenMpIds, mpCandidates);

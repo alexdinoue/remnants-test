@@ -1,6 +1,6 @@
 import { Download } from 'lucide-react';
 
-export type WorkspaceView = 'overview' | 'importer' | 'harness' | 'architecture';
+export type WorkspaceView = 'overview' | 'importer' | 'deckbuilder' | 'harness' | 'architecture';
 
 interface TopBarProps {
   activeView: WorkspaceView;
@@ -11,6 +11,7 @@ interface TopBarProps {
 const NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
   { id: 'overview', label: 'Overview' },
   { id: 'importer', label: 'Data Importer' },
+  { id: 'deckbuilder', label: 'Deck Builder' },
   { id: 'harness', label: 'Rules Harness' },
   { id: 'architecture', label: 'Architecture' },
 ];

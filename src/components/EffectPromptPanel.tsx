@@ -138,16 +138,18 @@ export function EffectPromptPanel({
                   ? `Select ${minTargets} (${selectedIds.length}/${maxTargets})`
                   : `Select ${minTargets}–${maxTargets} (${selectedIds.length}/${maxTargets})`}
           </span>
-          {isCostPrompt && onCancelCostPrompt && (
-            <button
-              type="button"
-              onClick={() => onCancelCostPrompt(prompt.player)}
-              className="inline-flex items-center gap-1 rounded border border-[#475569] bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-            >
-              <X className="h-3 w-3" aria-hidden="true" />
-              <span>Cancel</span>
-            </button>
-          )}
+          {isCostPrompt &&
+            onCancelCostPrompt &&
+            prompt.continuation.kind !== 'PUPPETED_DISCARD_X' && (
+              <button
+                type="button"
+                onClick={() => onCancelCostPrompt(prompt.player)}
+                className="inline-flex items-center gap-1 rounded border border-[#475569] bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+                <span>Cancel</span>
+              </button>
+            )}
         </div>
       </div>
 

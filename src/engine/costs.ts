@@ -25,12 +25,14 @@ export function getReserveMpForPlayer(player: PlayerState): number {
 
 /**
  * Collects every individual selectable MP payment source (Hand facedown MP cards,
- * Sandbox pool MP points, and any board card reserve MP hooks) for interactive cost choice.
+ * Sandbox pool MP points, and optionally board card reserve MP hooks) for interactive cost choice.
  */
 export function collectMpCostCandidates(
   player: PlayerState,
-  excludeHandIndices?: Set<number>
+  excludeHandIndices?: Set<number>,
+  options?: { includeReserve?: boolean }
 ): PromptCandidate[] {
+  const includeReserve = options?.includeReserve ?? true;
   const candidates: PromptCandidate[] = [];
   player.hand.forEach((card, idx) => {
     if (card.isMpCard && !excludeHandIndices?.has(idx)) {
@@ -50,27 +52,50 @@ export function collectMpCostCandidates(
       ref: { kind: 'PLAYER', playerId: player.id },
     });
   }
-  for (const inst of [...player.frontSlots, ...player.backSlots]) {
-    if (!inst) continue;
-    const hooks = getCardHooks(inst.card);
-    const reserve = hooks?.getReserveMp ? Math.max(0, hooks.getReserveMp(inst)) : 0;
-    if (reserve <= 0) continue;
-    for (let n = 1; n <= reserve; n++) {
-      const display = hooks?.getReserveMpLabel
-        ? hooks.getReserveMpLabel(inst, n, reserve)
-        : {
-            label: `${inst.card.name} Reserve MP (${n}/${reserve})`,
-            sublabel: `${inst.row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1} · Spend 1 Reserve MP`,
-          };
-      candidates.push({
-        id: `mp-bat:${inst.instanceId}:${n}`,
-        label: display.label,
-        sublabel: display.sublabel,
-        ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
-      });
+  if (includeReserve) {
+    for (const inst of [...player.frontSlots, ...player.backSlots]) {
+      if (!inst) continue;
+      const hooks = getCardHooks(inst.card);
+      const reserve = hooks?.getReserveMp ? Math.max(0, hooks.getReserveMp(inst)) : 0;
+      if (reserve <= 0) continue;
+      for (let n = 1; n <= reserve; n++) {
+        const display = hooks?.getReserveMpLabel
+          ? hooks.getReserveMpLabel(inst, n, reserve)
+          : {
+              label: `${inst.card.name} Reserve MP (${n}/${reserve})`,
+              sublabel: `${inst.row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1} · Spend 1 Reserve MP`,
+            };
+        candidates.push({
+          id: `mp-bat:${inst.instanceId}:${n}`,
+          label: display.label,
+          sublabel: display.sublabel,
+          ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
+        });
+      }
     }
   }
   return candidates;
+}
+
+/**
+ * Returns true when the player actually has a meaningful choice among MP payment sources.
+ * Avoids forcing redundant selection when all candidates come from a single reserve-MP board card
+ * or solely from the generic Sandbox MP pool.
+ */
+export function shouldPromptMpPayment(candidates: PromptCandidate[], required: number): boolean {
+  if (candidates.length <= required) return false;
+  const hasHand = candidates.some((c) => c.id.startsWith('mp-hand:'));
+  if (hasHand) return true;
+  const hasPool = candidates.some((c) => c.id.startsWith('mp-pool:'));
+  const reserveInstIds = new Set<string>();
+  for (const c of candidates) {
+    if (c.id.startsWith('mp-bat:')) {
+      const rest = c.id.slice('mp-bat:'.length);
+      reserveInstIds.add(rest.slice(0, rest.lastIndexOf(':')));
+    }
+  }
+  if (hasPool && reserveInstIds.size > 0) return true;
+  return reserveInstIds.size > 1;
 }
 
 export function parseMpCostSourceIds(
@@ -182,6 +207,145 @@ export function buildHandCostCandidates(
       ref: { kind: 'HAND_INDEX', owner: player.id, index: idx },
     };
   });
+}
+
+/**
+ * Collects selectable Drain sources for a board card: its own attached MP cards plus
+ * any reserve-MP board cards controlled by its owner.
+ */
+export function collectDrainSourceCandidates(
+  state: MatchState,
+  sourceInstanceId: string,
+  required: number
+): {
+  candidates: PromptCandidate[];
+  totalAvailable: number;
+  attachedCount: number;
+  reserveCount: number;
+  needsChoice: boolean;
+} {
+  const found = findBoardInstance(state, sourceInstanceId);
+  if (!found) {
+    return { candidates: [], totalAvailable: 0, attachedCount: 0, reserveCount: 0, needsChoice: false };
+  }
+  const owner = state.players[found.playerId];
+  const candidates: PromptCandidate[] = [];
+
+  found.instance.attachedMp.forEach((mpCard, idx) => {
+    candidates.push({
+      id: `drain-att:${idx}`,
+      label: `Attached MP #${idx + 1} (${mpCard.name})`,
+      sublabel: `Attached to ${found.instance.card.name} · Drain to Discard`,
+      ref: { kind: 'BOARD_CARD', instanceId: sourceInstanceId },
+    });
+  });
+
+  let reserveCount = 0;
+  let reserveProviderCount = 0;
+  for (const inst of [...owner.frontSlots, ...owner.backSlots]) {
+    if (!inst) continue;
+    const hooks = getCardHooks(inst.card);
+    const reserve = hooks?.getReserveMp ? Math.max(0, hooks.getReserveMp(inst)) : 0;
+    if (reserve <= 0) continue;
+    reserveProviderCount += 1;
+    reserveCount += reserve;
+    for (let n = 1; n <= reserve; n++) {
+      const display = hooks?.getReserveMpLabel
+        ? hooks.getReserveMpLabel(inst, n, reserve)
+        : {
+            label: `${inst.card.name} Reserve MP (${n}/${reserve})`,
+            sublabel: `${inst.row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1} · Spend instead of Draining MP`,
+          };
+      candidates.push({
+        id: `mp-bat:${inst.instanceId}:${n}`,
+        label: display.label,
+        sublabel: display.sublabel,
+        ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
+      });
+    }
+  }
+
+  const attachedCount = found.instance.attachedMp.length;
+  const totalAvailable = attachedCount + reserveCount;
+  const needsChoice =
+    required > 0 &&
+    totalAvailable > required &&
+    reserveCount > 0 &&
+    (attachedCount > 0 || reserveProviderCount > 1);
+
+  return { candidates, totalAvailable, attachedCount, reserveCount, needsChoice };
+}
+
+/**
+ * Applies a player's explicit selection of attached MP and/or reserve MP units for a Drain cost.
+ */
+export function applyChosenDrainSources(
+  state: MatchState,
+  sourceInstanceId: string,
+  sourceIds: string[],
+  validCandidates: PromptCandidate[],
+  api: EngineOpsApi
+): { state: MatchState; drained: number; drainedAttached: number; drainedReserve: number } {
+  const found = findBoardInstance(state, sourceInstanceId);
+  if (!found) {
+    return { state, drained: 0, drainedAttached: 0, drainedReserve: 0 };
+  }
+  const validSet = new Set(validCandidates.map((c) => c.id));
+  const uniqueIds = Array.from(new Set(sourceIds)).filter((id) => validSet.has(id));
+
+  const attachedIndices = new Set<number>();
+  const reserveSpend = new Map<string, number>();
+
+  for (const id of uniqueIds) {
+    if (id.startsWith('drain-att:')) {
+      attachedIndices.add(Number(id.slice('drain-att:'.length)));
+    } else if (id.startsWith('mp-bat:')) {
+      const rest = id.slice('mp-bat:'.length);
+      const lastColon = rest.lastIndexOf(':');
+      const instId = rest.slice(0, lastColon);
+      reserveSpend.set(instId, (reserveSpend.get(instId) ?? 0) + 1);
+    }
+  }
+
+  let next = state;
+  let drainedAttached = 0;
+  if (attachedIndices.size > 0) {
+    const drainedCards = found.instance.attachedMp.filter((_, idx) => attachedIndices.has(idx));
+    const remainingAttached = found.instance.attachedMp.filter((_, idx) => !attachedIndices.has(idx));
+    drainedAttached = drainedCards.length;
+    next = updateBoardInstance(next, sourceInstanceId, (inst) => ({
+      ...inst,
+      attachedMp: remainingAttached,
+    }));
+    for (const c of drainedCards) {
+      next = sendCardToDiscard(next, found.playerId, c, { forceMp: true });
+    }
+  }
+
+  let drainedReserve = 0;
+  for (const [reserveId, takeReq] of reserveSpend.entries()) {
+    const rf = findBoardInstance(next, reserveId);
+    if (!rf) continue;
+    const spendHook = getCardHooks(rf.instance.card)?.spendReserveMp;
+    if (!spendHook) continue;
+    const spent = spendHook({
+      state: next,
+      self: rf.instance,
+      owner: rf.playerId,
+      amount: takeReq,
+      reason: `${rf.instance.card.name} reserve depleted for Drain`,
+      api,
+    });
+    next = spent.state;
+    drainedReserve += spent.spent;
+  }
+
+  return {
+    state: next,
+    drained: drainedAttached + drainedReserve,
+    drainedAttached,
+    drainedReserve,
+  };
 }
 
 /**
