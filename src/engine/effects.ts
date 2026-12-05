@@ -1,7 +1,6 @@
+import { getEffectiveBoardAtk, getEffectiveBoardHp } from './board';
+import { getCardHooks } from './cards';
 import type {
-  CardAbilityDefinition,
-  CardDefinition,
-  CardScriptDefinition,
   EffectContext,
   EffectOp,
   MatchState,
@@ -10,376 +9,90 @@ import type {
   TargetFilter,
 } from './types';
 
+export {
+  CARD_EFFECT_REGISTRY,
+  getBoardAbilitiesForCard,
+  getCardHooks,
+  getCardScript,
+  getHandAbilitiesForCard,
+  getScriptedCardCount,
+} from './cards';
+
 /**
- * Declarative Card Effect Registry (Milestone #2)
- * Maps canonical Card List IDs to pure EffectOp[] pipelines for (Play), Phase (Auto),
- * Board (Use)/(Exh), and (Hand) abilities.
+ * Checks whether a board card is immune or protected from an incoming card effect
+ * by querying each board card's self-contained protection hooks.
  */
-export const CARD_EFFECT_REGISTRY: Record<string, CardScriptDefinition> = {
-  // === KINGDOM ===
-  KG003: {
-    cardId: 'KG003',
-    // (Re, Play): Destroy a card being played
-    onPlay: [{ op: 'CANCEL_STACK_PLAY', spellsOnly: false }],
-  },
-  KG004: {
-    cardId: 'KG004',
-    // (Re, Play): Heal target building its missing HP. Repliable
-    onPlay: [{ op: 'HEAL_TARGET_FULL', filter: 'ANY_BUILDING' }],
-  },
-  KG005: {
-    cardId: 'KG005',
-    // (Re, Play): Target 2 minions and exhaust them
-    onPlay: [{ op: 'EXHAUST_TARGET', filter: 'ANY_MINION', maxTargets: 2 }],
-  },
-  KG006: {
-    cardId: 'KG006',
-    // G/R (Play): Deal 2 damage to a card, then 1 damage to a target
-    onPlay: [
-      { op: 'DEAL_DAMAGE', amount: 2, filter: 'ANY_BOARD_CARD', maxTargets: 1 },
-      { op: 'DEAL_DAMAGE', amount: 1, filter: 'ANY_TARGET', maxTargets: 1 },
-    ],
-  },
-  KG007: {
-    cardId: 'KG007',
-    // D (Auto): Draw 1 card; G/R (Hand): Discard this card to draw 1
-    phaseAuto: {
-      D: [{ op: 'DRAW_CARDS', count: 1, target: 'actor' }],
-    },
-    abilities: [
-      {
-        abilityId: 'kg007-hand-cycle',
-        label: 'G/R (Hand): Discard to Draw 1',
-        activationType: 'HAND',
-        allowedPhases: ['G', 'R'],
-        handCost: 'DISCARD_SELF',
-        ops: [{ op: 'DRAW_CARDS', count: 1, target: 'actor' }],
-      },
-    ],
-  },
-  KG008: {
-    cardId: 'KG008',
-    // G (Use): Put a building from your deck into your hand
-    abilities: [
-      {
-        abilityId: 'kg008-search-building',
-        label: 'G (Use): Search Deck for Building',
-        activationType: 'USE',
-        allowedPhases: ['G'],
-        opt: true,
-        ops: [{ op: 'SEARCH_DECK_TO_HAND', typeKeyword: 'Building' }],
-      },
-    ],
-  },
-  KG012: {
-    cardId: 'KG012',
-    // S (Auto): Draw 1 if HP >= 4; E (Auto): Draw 1; R (Exh): +1 Player HP or +2 Minion HP / Gain 1 HP
-    phaseAuto: {
-      S: [{ op: 'DRAW_CARDS', count: 1, target: 'actor', ifSelfHpAtLeast: 4 }],
-      E: [{ op: 'DRAW_CARDS', count: 1, target: 'actor' }],
-    },
-    abilities: [
-      {
-        abilityId: 'kg012-r-boost',
-        label: 'R (Exh): +1 Your HP or +2 Minion HP',
-        activationType: 'EXH',
-        allowedPhases: ['R'],
-        ops: [
-          {
-            op: 'CHOOSE_ONE',
-            promptTitle: 'Farmstead — Choose Boost',
-            options: [
-              {
-                label: 'Raise your HP by 1',
-                ops: [{ op: 'GAIN_PLAYER_HP', amount: 1, target: 'actor' }],
-              },
-              {
-                label: "Raise a minion's HP by 2",
-                ops: [{ op: 'GAIN_TARGET_HP', amount: 2, filter: 'ANY_MINION' }],
-              },
-            ],
-          },
-        ],
-      },
-      {
-        abilityId: 'kg012-r-grow',
-        label: 'R (Exh): Gain 1 HP (Self)',
-        activationType: 'EXH',
-        allowedPhases: ['R'],
-        ops: [{ op: 'GAIN_SELF_HP', amount: 1 }],
-      },
-    ],
-  },
-  KG016: {
-    cardId: 'KG016',
-    // S (Use): Raise your controller's LV by 2
-    abilities: [
-      {
-        abilityId: 'kg016-s-lv',
-        label: 'S (Use): Raise LV by 2',
-        activationType: 'USE',
-        allowedPhases: ['S'],
-        opt: true,
-        ops: [{ op: 'ADJUST_RESOURCE', key: 'kingdomLv', delta: 2 }],
-      },
-    ],
-  },
-  KG018: {
-    cardId: 'KG018',
-    // G/R (Exh): Deal 3 damage to a card
-    abilities: [
-      {
-        abilityId: 'kg018-exh-zap',
-        label: 'G/R (Exh): Deal 3 DMG to a card',
-        activationType: 'EXH',
-        allowedPhases: ['G', 'R'],
-        ops: [{ op: 'DEAL_DAMAGE', amount: 3, filter: 'ANY_BOARD_CARD', maxTargets: 1 }],
-      },
-    ],
-  },
-  KG020: {
-    cardId: 'KG020',
-    // (Play): Unexhaust this card; G/R (Exh): Draw 1 card
-    onPlay: [{ op: 'UNEXHAUST_SELF' }],
-    abilities: [
-      {
-        abilityId: 'kg020-exh-draw',
-        label: 'G/R (Exh): Draw 1 card',
-        activationType: 'EXH',
-        allowedPhases: ['G', 'R'],
-        ops: [{ op: 'DRAW_CARDS', count: 1, target: 'actor' }],
-      },
-    ],
-  },
-  KG022: {
-    cardId: 'KG022',
-    // G/R (Exh): Deal 1 damage to up to 3 minions in Front
-    abilities: [
-      {
-        abilityId: 'kg022-exh-aoe',
-        label: 'G/R (Exh): Deal 1 DMG to up to 3 Front minions',
-        activationType: 'EXH',
-        allowedPhases: ['G', 'R'],
-        ops: [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'FRONT_MINION', maxTargets: 3 }],
-      },
-    ],
-  },
-  KG024: {
-    cardId: 'KG024',
-    // C (Use): Unexhaust a different minion
-    abilities: [
-      {
-        abilityId: 'kg024-c-unexhaust',
-        label: 'C (Use): Unexhaust another minion',
-        activationType: 'USE',
-        allowedPhases: ['C'],
-        opt: true,
-        ops: [{ op: 'UNEXHAUST_TARGET', filter: 'OWN_OTHER_MINION' }],
-      },
-    ],
-  },
-  KG026: {
-    cardId: 'KG026',
-    // G/R (Use): Deal 2 damage to a minion
-    abilities: [
-      {
-        abilityId: 'kg026-use-bolt',
-        label: 'G/R (Use): Deal 2 DMG to a minion',
-        activationType: 'USE',
-        allowedPhases: ['G', 'R'],
-        opt: true,
-        ops: [{ op: 'DEAL_DAMAGE', amount: 2, filter: 'ANY_MINION', maxTargets: 1 }],
-      },
-    ],
-  },
-  KG028: {
-    cardId: 'KG028',
-    // (Play): Unexhaust this card; G/R (Exh): Deal 1 damage to a target
-    onPlay: [{ op: 'UNEXHAUST_SELF' }],
-    abilities: [
-      {
-        abilityId: 'kg028-exh-ping',
-        label: 'G/R (Exh): Deal 1 DMG to a target',
-        activationType: 'EXH',
-        allowedPhases: ['G', 'R'],
-        ops: [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'ANY_TARGET', maxTargets: 1 }],
-      },
-    ],
-  },
-  KG029: {
-    cardId: 'KG029',
-    // (Play): Adds 1 DUR to a spell
-    onPlay: [{ op: 'MODIFY_DUR', delta: 1, filter: 'ANY_SPELL' }],
-  },
+export function isTargetProtectedFromEffect(
+  state: MatchState,
+  targetOwner: PlayerId,
+  targetInstanceId: string,
+  context: EffectContext,
+  isDamageEffect: boolean
+): boolean {
+  const ownerState = state.players[targetOwner];
+  const allOwn = [...ownerState.frontSlots, ...ownerState.backSlots];
+  const targetInst = allOwn.find((c) => c?.instanceId === targetInstanceId);
+  if (!targetInst) return false;
 
-  // === CHRONITES ===
-  CN002: {
-    cardId: 'CN002',
-    // E (Auto): Draw 1 card
-    phaseAuto: {
-      E: [{ op: 'DRAW_CARDS', count: 1, target: 'actor' }],
-    },
-  },
-  CN003: {
-    cardId: 'CN003',
-    // (Play): Increase another card's DUR by 2
-    onPlay: [{ op: 'MODIFY_DUR', delta: 2, filter: 'OTHER_BOARD_CARD' }],
-  },
-  CN004: {
-    cardId: 'CN004',
-    // (Play): Reduce another card's DUR by 2
-    onPlay: [{ op: 'MODIFY_DUR', delta: -2, filter: 'OTHER_BOARD_CARD' }],
-  },
-  CN007: {
-    cardId: 'CN007',
-    // (Play): Unexhaust this card
-    onPlay: [{ op: 'UNEXHAUST_SELF' }],
-  },
-  CN008: {
-    cardId: 'CN008',
-    // (Play): Unexhaust this card
-    onPlay: [{ op: 'UNEXHAUST_SELF' }],
-  },
+  const targetHooks = getCardHooks(targetInst.card);
+  if (
+    targetHooks?.isImmuneToEffects &&
+    targetHooks.isImmuneToEffects({
+      state,
+      self: targetInst,
+      owner: targetOwner,
+      context,
+      isDamageEffect,
+    })
+  ) {
+    return true;
+  }
 
-  // === ARENA ===
-  AR002: {
-    cardId: 'AR002',
-    // C (Use): Temporarily set ATK to 0 until the next Regroup phase. Create 2 Boos
-    abilities: [
-      {
-        abilityId: 'ar002-c-showoff',
-        label: 'C (Use): Set ATK 0 until Regroup → +2 Boos',
-        activationType: 'USE',
-        allowedPhases: ['C'],
-        opt: true,
-        ops: [
-          { op: 'SET_SELF_ATK_TEMP', value: 0, untilPhase: 'R' },
-          { op: 'ADJUST_RESOURCE', key: 'arenaBoos', delta: 2 },
-        ],
-      },
-    ],
-  },
-  AR007: {
-    cardId: 'AR007',
-    // (Play): Gain a Cheer
-    onPlay: [{ op: 'ADJUST_RESOURCE', key: 'arenaCheers', delta: 1 }],
-  },
-  AR010: {
-    cardId: 'AR010',
-    // (Play): Gain a Boo
-    onPlay: [{ op: 'ADJUST_RESOURCE', key: 'arenaBoos', delta: 1 }],
-  },
-  AR012: {
-    cardId: 'AR012',
-    // (Play): Destroy up to 3 cards with 1 or less HP
-    onPlay: [{ op: 'DESTROY_TARGET', filter: 'ANY_BOARD_CARD', maxHp: 1, maxTargets: 3 }],
-  },
+  const sourceIsSpell = context.sourceCard.type.toLowerCase().includes('spell');
 
-  // === SORCERERS ===
-  SR004: {
-    cardId: 'SR004',
-    // (Hand): Obliterate this card to put the bottom card of your discard into your hand, and raise HP by 2. Repliable
-    abilities: [
-      {
-        abilityId: 'sr004-hand-regen',
-        label: '(Hand): Obliterate → Return Bottom Discard & +2 HP (Re)',
-        activationType: 'HAND',
-        allowedPhases: ['S', 'D', 'G', 'C', 'R', 'E'],
-        repliable: true,
-        handCost: 'OBLITERATE_SELF',
-        ops: [
-          { op: 'RETURN_BOTTOM_DISCARD_TO_HAND' },
-          { op: 'GAIN_PLAYER_HP', amount: 2, target: 'actor' },
-        ],
-      },
-    ],
-  },
-  SR009: {
-    cardId: 'SR009',
-    // (Hand): Obliterate this card and top card of deck to destroy a spell being played. Repliable
-    abilities: [
-      {
-        abilityId: 'sr009-hand-dispel',
-        label: '(Hand): Obliterate + Mill 1 → Cancel Spell (Re)',
-        activationType: 'HAND',
-        allowedPhases: ['S', 'D', 'G', 'C', 'R', 'E'],
-        repliable: true,
-        handCost: 'OBLITERATE_SELF_AND_MILL_1',
-        ops: [{ op: 'CANCEL_STACK_PLAY', spellsOnly: true }],
-      },
-    ],
-  },
-  SR013: {
-    cardId: 'SR013',
-    // (Hand): Obliterate this card to exhaust a card. Repliable
-    abilities: [
-      {
-        abilityId: 'sr013-hand-numb',
-        label: '(Hand): Obliterate → Exhaust a card (Re)',
-        activationType: 'HAND',
-        allowedPhases: ['S', 'D', 'G', 'C', 'R', 'E'],
-        repliable: true,
-        handCost: 'OBLITERATE_SELF',
-        ops: [{ op: 'EXHAUST_TARGET', filter: 'ANY_BOARD_CARD', maxTargets: 1 }],
-      },
-    ],
-  },
-  SR014: {
-    cardId: 'SR014',
-    // (Hand): Obliterate this card to destroy a card with 3 or less HP
-    abilities: [
-      {
-        abilityId: 'sr014-hand-implode',
-        label: '(Hand): Obliterate → Destroy card with <= 3 HP',
-        activationType: 'HAND',
-        allowedPhases: ['G', 'R'],
-        handCost: 'OBLITERATE_SELF',
-        ops: [{ op: 'DESTROY_TARGET', filter: 'ANY_BOARD_CARD', maxHp: 3, maxTargets: 1 }],
-      },
-    ],
-  },
-  SR018: {
-    cardId: 'SR018',
-    // G/R (Use): Deal 1 damage to a target
-    abilities: [
-      {
-        abilityId: 'sr018-use-ping',
-        label: 'G/R (Use): Deal 1 DMG to a target',
-        activationType: 'USE',
-        allowedPhases: ['G', 'R'],
-        opt: true,
-        ops: [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'ANY_TARGET', maxTargets: 1 }],
-      },
-    ],
-  },
-};
+  for (const ally of allOwn) {
+    if (!ally) continue;
+    const allyHooks = getCardHooks(ally.card);
+    if (!allyHooks) continue;
 
-export function getCardScript(card: CardDefinition | string): CardScriptDefinition | null {
-  const id = typeof card === 'string' ? card : card.id;
-  return CARD_EFFECT_REGISTRY[id] ?? null;
-}
+    if (
+      sourceIsSpell &&
+      allyHooks.protectsShelteredFromSpells &&
+      ally.shelteredIds.includes(targetInstanceId)
+    ) {
+      return true;
+    }
 
-export function getScriptedCardCount(): number {
-  return Object.keys(CARD_EFFECT_REGISTRY).length;
-}
+    if (
+      allyHooks.protectsTargetFromEffect &&
+      allyHooks.protectsTargetFromEffect({
+        state,
+        self: ally,
+        targetOwner,
+        targetInstanceId,
+        context,
+        isDamageEffect,
+      })
+    ) {
+      return true;
+    }
+  }
 
-export function getBoardAbilitiesForCard(card: CardDefinition): CardAbilityDefinition[] {
-  const script = getCardScript(card);
-  if (!script?.abilities) return [];
-  return script.abilities.filter((a) => a.activationType !== 'HAND');
-}
-
-export function getHandAbilitiesForCard(card: CardDefinition): CardAbilityDefinition[] {
-  const script = getCardScript(card);
-  if (!script?.abilities) return [];
-  return script.abilities.filter((a) => a.activationType === 'HAND');
+  return false;
 }
 
 export function collectTargetCandidates(
   state: MatchState,
   filter: TargetFilter,
   context: EffectContext,
-  options?: { maxHp?: number; requireDurStat?: boolean }
+  options?: {
+    maxHp?: number;
+    requireDurStat?: boolean;
+    requireHpStat?: boolean;
+    requireAtkStat?: boolean;
+    isDamageEffect?: boolean;
+    bypassProtection?: boolean;
+  }
 ): PromptCandidate[] {
   const candidates: PromptCandidate[] = [];
 
@@ -424,7 +137,8 @@ export function collectTargetCandidates(
         if (
           (filter === 'OTHER_BOARD_CARD' ||
             filter === 'OTHER_MINION' ||
-            filter === 'OWN_OTHER_MINION') &&
+            filter === 'OWN_OTHER_MINION' ||
+            filter === 'OTHER_SPELL') &&
           inst.instanceId === context.sourceInstanceId
         ) {
           continue;
@@ -433,8 +147,16 @@ export function collectTargetCandidates(
         if (
           (filter === 'OWN_MINION' ||
             filter === 'OWN_OTHER_MINION' ||
-            filter === 'OWN_BUILDING') &&
+            filter === 'OWN_BUILDING' ||
+            filter === 'OWN_BOARD_CARD') &&
           pid !== context.actor
+        ) {
+          continue;
+        }
+
+        if (
+          (filter === 'ENEMY_FRONT_CARD' || filter === 'ENEMY_MINION_OR_BUILDING') &&
+          pid === context.actor
         ) {
           continue;
         }
@@ -448,35 +170,60 @@ export function collectTargetCandidates(
           (filter === 'ANY_MINION' ||
             filter === 'OTHER_MINION' ||
             filter === 'OWN_MINION' ||
-            filter === 'OWN_OTHER_MINION') &&
+            filter === 'OWN_OTHER_MINION' ||
+            filter === 'FRONT_MINION') &&
           !isMinion
         ) {
           continue;
         }
-        if (filter === 'FRONT_MINION' && (!isMinion || row !== 'front')) continue;
-        if (filter === 'ANY_SPELL' && !isSpell) continue;
-        if ((filter === 'ANY_BUILDING' || filter === 'OWN_BUILDING') && !isBuilding) continue;
+        if ((filter === 'FRONT_MINION' || filter === 'ENEMY_FRONT_CARD') && row !== 'front') {
+          continue;
+        }
+        if (filter === 'ENEMY_MINION_OR_BUILDING' && !isMinion && !isBuilding) {
+          continue;
+        }
+        if ((filter === 'ANY_SPELL' || filter === 'OTHER_SPELL') && !isSpell) {
+          continue;
+        }
+        if ((filter === 'ANY_BUILDING' || filter === 'OWN_BUILDING') && !isBuilding) {
+          continue;
+        }
 
+        const effHp = getEffectiveBoardHp(inst);
+        const effAtk = getEffectiveBoardAtk(state, pid, inst);
+
+        if (options?.requireHpStat && effHp === null) {
+          continue;
+        }
+        if (options?.requireAtkStat && effAtk === null) {
+          continue;
+        }
         if (options?.maxHp !== undefined) {
-          if (inst.currentHp === null || inst.currentHp > options.maxHp) continue;
+          if (effHp === null || effHp > options.maxHp) continue;
         }
         if (options?.requireDurStat && inst.currentDur === null) {
           continue;
         }
-        if (filter === 'ANY_TARGET' && inst.currentHp === null) {
+        if (
+          !options?.bypassProtection &&
+          isTargetProtectedFromEffect(
+            state,
+            pid,
+            inst.instanceId,
+            context,
+            Boolean(options?.isDamageEffect)
+          )
+        ) {
           continue;
         }
 
         candidates.push({
-          id: `card:${inst.instanceId}`,
-          label: `${inst.card.name} (${pid})`,
-          sublabel: `${row === 'front' ? 'Front' : 'Back'} Slot ${inst.slotIndex + 1} · ${
-            inst.currentAtk !== null || inst.currentHp !== null
-              ? `${inst.currentAtk ?? '—'}/${inst.currentHp ?? '—'}`
-              : inst.card.type
-          }${inst.currentDur !== null ? ` · DUR ${inst.currentDur}` : ''}${
-            inst.exhausted ? ' · Exh' : ''
-          }`,
+          id: `board:${inst.instanceId}`,
+          label: `${inst.card.name} (${pid} ${row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1})`,
+          sublabel:
+            effHp !== null
+              ? `${effAtk ?? '—'}/${effHp} HP${inst.currentDur !== null ? ` · DUR ${inst.currentDur}` : ''}${inst.exhausted ? ' · Exh' : ''}`
+              : `${inst.card.type}${inst.currentDur !== null ? ` · DUR ${inst.currentDur}` : ''}${inst.exhausted ? ' · Exh' : ''}`,
           ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
         });
       }
@@ -491,51 +238,164 @@ export function describeEffectOp(op: EffectOp, sourceName: string): { title: str
     case 'DEAL_DAMAGE':
       return {
         title: `${sourceName} — Choose Damage Target`,
-        description: `Select up to ${op.maxTargets ?? 1} target${(op.maxTargets ?? 1) > 1 ? 's' : ''} to deal ${op.amount} damage.`,
+        description: `Deal ${op.amount} damage to ${op.maxTargets && op.maxTargets > 1 ? `up to ${op.maxTargets} targets` : '1 target'}.`,
       };
     case 'EXHAUST_TARGET':
       return {
         title: `${sourceName} — Exhaust Target`,
-        description: `Select up to ${op.maxTargets ?? 1} target${(op.maxTargets ?? 1) > 1 ? 's' : ''} to exhaust.`,
+        description: `Choose ${op.maxTargets && op.maxTargets > 1 ? `up to ${op.maxTargets} targets` : 'a target'} to exhaust${op.lockWhileActive ? ' and lock' : ''}.`,
       };
     case 'UNEXHAUST_TARGET':
       return {
         title: `${sourceName} — Unexhaust Target`,
-        description: 'Select a target to unexhaust.',
+        description: 'Choose a card to unexhaust.',
       };
     case 'HEAL_TARGET_FULL':
       return {
         title: `${sourceName} — Heal Target`,
-        description: 'Select a building to restore its missing HP.',
+        description: 'Choose a building to heal to full HP.',
       };
     case 'GAIN_TARGET_HP':
       return {
-        title: `${sourceName} — Raise Target HP`,
-        description: `Select a target to gain +${op.amount} HP.`,
+        title: `${sourceName} — Raise HP`,
+        description: `Choose a target to gain +${op.amount} HP.`,
       };
     case 'MODIFY_DUR':
       return {
         title: `${sourceName} — Modify DUR`,
-        description: `Select a card to ${op.delta >= 0 ? `add +${op.delta}` : `reduce ${Math.abs(op.delta)}`} DUR.`,
+        description: `Choose a card to ${op.delta >= 0 ? `add +${op.delta}` : `reduce by ${Math.abs(op.delta)}`} DUR.`,
+      };
+    case 'MODIFY_TARGET_ATK':
+      return {
+        title: `${sourceName} — Modify ATK`,
+        description: `Choose ${op.maxTargets && op.maxTargets > 1 ? `up to ${op.maxTargets} minions` : 'a target'} to change ATK by ${op.delta}.`,
       };
     case 'DESTROY_TARGET':
       return {
         title: `${sourceName} — Destroy Target`,
-        description: `Select up to ${op.maxTargets ?? 1} legal card${(op.maxTargets ?? 1) > 1 ? 's' : ''} to destroy.`,
+        description: `Choose ${op.maxTargets && op.maxTargets > 1 ? `up to ${op.maxTargets} cards` : 'a card'}${op.maxHp !== undefined ? ` with ${op.maxHp} or less HP` : ''} to destroy.`,
+      };
+    case 'OBLITERATE_TARGET':
+      return {
+        title: `${sourceName} — Obliterate Target`,
+        description: 'Choose an enemy minion or building to obliterate.',
       };
     case 'CANCEL_STACK_PLAY':
       return {
         title: `${sourceName} — Cancel Card Being Played`,
         description: op.spellsOnly
-          ? 'Select a Spell currently on the Reply Chain to destroy.'
-          : 'Select a card currently on the Reply Chain to destroy.',
+          ? 'Choose a Spell on the Reply Chain to destroy before it resolves.'
+          : 'Choose a card on the Reply Chain to destroy before it resolves.',
       };
     case 'SEARCH_DECK_TO_HAND':
       return {
         title: `${sourceName} — Search Deck`,
-        description: `Choose a ${op.typeKeyword} card from your deck to put into your hand.`,
+        description: `Choose a ${op.typeKeyword} card from your deck to add to your hand.`,
+      };
+    case 'SHELTER_TARGETS':
+      return {
+        title: `${sourceName} — Choose Shelter Targets`,
+        description: `Select up to ${op.maxTargets} of your minions to Shelter (protected from battle).`,
+      };
+    case 'LINK_PROTECT_TARGET':
+      return {
+        title: `${sourceName} — Choose Barrier Target`,
+        description: 'Choose a card or player to protect (damage redirects to Barrier; immune to opponent non-damage effects).',
+      };
+    case 'CHARGER_PLAY_ATTACK':
+      return {
+        title: `${sourceName} — (Play) Charge Attack`,
+        description: `Choose an enemy Front card to attack immediately with +${op.bonusDamage} bonus damage.`,
+      };
+    case 'FIRESTORM_BARRAGE':
+      return {
+        title: `${sourceName} — Firestorm Barrage`,
+        description: 'Choose up to 3 cards to deal 3, 2, then 1 damage in order.',
+      };
+    case 'GRANT_PAY':
+      return {
+        title: `${sourceName} — Pay ${op.amount}`,
+        description: `Reduce the cost of your next eligible card by ${op.amount}.`,
+      };
+    case 'GAIN_PLAYER_HP':
+      return {
+        title: `${sourceName} — Gain HP`,
+        description: `Raise HP by +${op.amount}.`,
+      };
+    case 'DRAW_CARDS':
+      return {
+        title: `${sourceName} — Draw`,
+        description: `Draw ${op.count} card${op.count === 1 ? '' : 's'}.`,
+      };
+    case 'DRAIN_EXACT':
+      return {
+        title: `${sourceName} — Drain ${op.amount}`,
+        description: `Drain ${op.amount} attached MP.`,
+      };
+    case 'DRAIN_UP_TO':
+      return {
+        title: `${sourceName} — Choose Drain Amount`,
+        description: `Drain 1 to ${op.maxDrain} attached MP.`,
+      };
+    case 'REPLAY_OWN_BOARD_CARD':
+      return {
+        title: `${sourceName} — Replay Own Card`,
+        description: 'Choose a card you control to replay for free.',
+      };
+    case 'REVERT_HAND_MP':
+      return {
+        title: `${sourceName} — Revert MP`,
+        description: 'Choose an MP card in your hand to revert back into its original card.',
+      };
+    case 'RECOVER_DISCARD_REVERT_TO_HAND':
+      return {
+        title: `${sourceName} — Recover & Revert`,
+        description: 'Choose a card in your discard to return to your hand reverted.',
+      };
+    case 'ATTACH_OPPONENT_DISCARD_AS_MP':
+      return {
+        title: `${sourceName} — Sap Mana`,
+        description: `Attach up to ${op.count} cards from your opponent's discard as MP to one of your board cards.`,
+      };
+    case 'OBLITERATE_ANY_DISCARD_CARD':
+      return {
+        title: `${sourceName} — Void Anchor`,
+        description: 'Choose a card in any discard pile to obliterate.',
+      };
+    case 'RETURN_OBLIVION_TO_DECK_TOP':
+      return {
+        title: `${sourceName} — Reconstitute (Hand)`,
+        description: 'Choose a card in your Oblivion to return to the top of your deck.',
+      };
+    case 'RETURN_OBLIVION_TO_HAND':
+      return {
+        title: `${sourceName} — Reconstitute (E Exh)`,
+        description: 'Choose a card in your Oblivion to return to your hand.',
+      };
+    case 'RETURN_DISCARD_TO_DECK_BOTTOM':
+      return {
+        title: `${sourceName} — Reconstitute (G/R Exh)`,
+        description: 'Choose a card in your discard to place on the bottom of your deck.',
+      };
+    case 'MILL_TO_OBLIVION':
+      return {
+        title: `${sourceName} — Mana Destruction`,
+        description: `Choose a player to obliterate the top ${op.count} cards of their deck.`,
+      };
+    case 'OBLITERATE_HAND_CARD':
+      return {
+        title: `${sourceName} — Obliterate Hand Card`,
+        description: 'Choose a card in hand to obliterate.',
+      };
+    case 'CONVERT_SELF_TO_MP':
+      return {
+        title: `${sourceName} — Turn into Hand MP`,
+        description: `Turn ${sourceName} into a facedown MP card in your hand.`,
       };
     default:
-      return { title: sourceName, description: 'Choose a target.' };
+      return {
+        title: sourceName,
+        description: 'Resolve card effect.',
+      };
   }
 }

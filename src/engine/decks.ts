@@ -232,22 +232,55 @@ export function createStarterDecks(playableCards: CardDefinition[]): DeckList[] 
 
   const decks: DeckList[] = [];
 
-  // 1. Pure Kingdom L4 (smooth LV1 -> LV4 curve + Repair Repliable spell)
+  // 1. Pure Kingdom L4 (Vertical Slice: Pay, Shelter, Keep, Barrier, Counter, Fireball, Repair)
   const kingdomPool = byFaction('Kingdom', 4);
   if (kingdomPool.length >= 10) {
     const loyalty = { ...createEmptyLoyalty(), Kingdom: 4 };
     decks.push({
       id: 'starter-kingdom-l4',
       name: 'Pure Kingdom (L4)',
-      description: 'LV1–LV4 fortified frontline curve with Repair (Repliable) and End-phase auto-leveling.',
+      description: 'Complete Kingdom roster showcasing LV ramp, Pay discounts, Shelter walls, Keep vanilla buffs, and Repliable spells.',
       loyalty,
       leadingOrder: normalizeLeadingOrder(loyalty),
       usesZal: false,
-      cardIds: buildCurveDeckIds(kingdomPool, DEFAULT_DECK_SIZE, ['KG004', 'KG019']),
+      cardIds: buildCurveDeckIds(kingdomPool, DEFAULT_DECK_SIZE, [
+        'KG028',
+        'KG015',
+        'KG029',
+        'KG007',
+        'KG006',
+        'KG011',
+        'KG004',
+        'KG019',
+      ]),
     });
   }
 
-  // 2. Pure Chronites L4 (double-faced Past/Future engine)
+  // 2. Pure Sorcerers L4 (Vertical Slice: Real MP flipping, Attach/Drain spells, Oblivion recursion)
+  const sorcerersPool = byFaction('Sorcerers', 4);
+  if (sorcerersPool.length >= 10) {
+    const loyalty = { ...createEmptyLoyalty(), Sorcerers: 4 };
+    decks.push({
+      id: 'starter-sorcerers-l4',
+      name: 'Pure Sorcerers (L4)',
+      description: 'Real facedown MP economy, spell attachment & Drain engines, (Hand) Repliable disruption, and L3 discard-to-MP.',
+      loyalty,
+      leadingOrder: normalizeLeadingOrder(loyalty),
+      usesZal: false,
+      cardIds: buildCurveDeckIds(sorcerersPool, DEFAULT_DECK_SIZE, [
+        'SR001',
+        'SR002',
+        'SR004',
+        'SR009',
+        'SR013',
+        'SR016',
+        'SR018',
+        'SR022',
+      ]),
+    });
+  }
+
+  // 3. Pure Chronites L4 (double-faced Past/Future engine)
   const chronitePool = byFaction('Chronites', 4);
   if (chronitePool.length >= 10) {
     const loyalty = { ...createEmptyLoyalty(), Chronites: 4 };

@@ -179,15 +179,15 @@ export function OverviewView({
         </div>
       </section>
 
-      {/* 19-Tab Spreadsheet Readiness Table */}
+      {/* Canonical Spreadsheet Readiness Table */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#334155] pb-3">
           <div>
             <h2 className="text-xl font-semibold text-[#F8FAFC]">
-              19-Tab Data Table Checklist
+              {CANONICAL_TAB_NAMES.length}-Tab Data Table Checklist
             </h2>
             <p className="mt-1 text-sm text-[#94A3B8]">
-              Select any tab to inspect loaded rows or paste/upload its CSV or TSV export.
+              Select any tab to inspect loaded rows or paste/upload its CSV or TSV export (Faction Rules &amp; Keywords live canonically inside Card List).
             </p>
           </div>
           <p className="font-mono text-xs tabular-nums text-[#94A3B8]">

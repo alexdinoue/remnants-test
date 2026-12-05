@@ -18,8 +18,6 @@ export const CANONICAL_TAB_NAMES = [
   'Core Concepts',
   'Invasion Mode',
   'General Keywords',
-  'Faction Keywords',
-  'Faction Rules',
   'Loyalty',
   'Card List',
   'Faction Briefs',

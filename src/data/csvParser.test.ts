@@ -27,9 +27,9 @@ test('RFC-4180 parser handles quoted multiline cells, escaped quotes, and TSV au
   assert.equal(norm.playableCards[0].spd, 1);
 });
 
-test('Seed dataset bakes all 19 canonical Remnants tabs and 270 playable cards with 0 errors', () => {
+test('Seed dataset bakes all 17 canonical Remnants tabs and 270 playable cards with 0 errors', () => {
   const dataset = createSeedDataset();
-  assert.equal(CANONICAL_TAB_NAMES.length, 19);
+  assert.equal(CANONICAL_TAB_NAMES.length, 17);
   assert.equal(dataset.schemaVersion, 2);
 
   for (const tabName of CANONICAL_TAB_NAMES) {

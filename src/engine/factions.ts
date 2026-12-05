@@ -1,3 +1,4 @@
+import { getCardHooks } from './cards';
 import type {
   BoardRow,
   BoardTopology,
@@ -9,6 +10,7 @@ import type {
   LoyaltyValidationResult,
   NonZalFactionId,
   ParsedCardCost,
+  PayTargetFilter,
   PlayerState,
 } from './types';
 
@@ -55,13 +57,13 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     summary:
       'Cards cost no mana but require global LV. Playing a card at or above current LV automatically levels you up at End phase.',
     implementedHooks: [
-      'GS (Auto): Set LV to 1',
-      'L4 S (Auto): Draw 1 at Start phase',
-      'L2 S (Use): +1 LV, skipping draws & battles this turn',
-      'Play gate: Block Kingdom cards with LV > current LV',
-      'E (Auto) & E (Use): Auto-level or discard LV >= current LV to level up',
+      'All 30/30 Kingdom cards active (25 scripted + 5 Keep-synergy vanilla)',
+      'Pay system: passive (Noble/Wizard), activatable (Wealth/Tax Collector), Mercenary +1, L2 cross-cost reduction',
+      'Shelter walls (Palisade/Stone Wall/Castle/Tower) + battle protection & retaliation',
+      'Barrier damage redirect, Repair auto-replay, Mudslide exhaust lock, Keep +2 ATK/draw, Sapper siege, Charger charge',
+      'GS LV=1, L4 S (Auto) draw, L2 S (Use) +1 LV, double-level via E (Auto), E (Use) discard-level',
     ],
-    pendingRulesTabs: ['Card-specific Shelter & Pay trigger scripting (Milestone #2)'],
+    pendingRulesTabs: ['Complete (ready for playtesting polish)'],
   },
   Sorcerers: {
     id: 'Sorcerers',
@@ -70,11 +72,13 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     summary:
       'Flip cards facedown into MP to fuel Drain spells and massive constructs. Spells reactivate when MP is attached.',
     implementedHooks: [
-      'Loyalty LR validation (0–4) & MP cost verification',
-      'L3 D (Auto): Draw 1 less card & natural discard reshuffle disabled',
-      'Repliable spell SPD & Reply Chain verification',
+      'Real facedown MP cards in Hand/Discard + G/R (Use) hand/field conversion & 3 MP → Draw 1',
+      'Attached MP stacks on board cards + Sorcerer Spells inactive at 0 MP',
+      'Drain X / Drain up to X + OB1 obliterate cost payment + L1 D (Auto) MP recovery',
+      'L3 discard-to-MP, -1 draw & no reshuffle + L4 opponent Back spell destruction draw',
+      '24 Sorcerer cards automated across Hand (Re) counters, Drain engines & Oblivion recursion',
     ],
-    pendingRulesTabs: ['Attachment / Drain / Obliterate effect handlers (Milestone #2)'],
+    pendingRulesTabs: ['Mimic/Lockdown/Puppeted Golem edge-case polish'],
   },
   Machines: {
     id: 'Machines',
@@ -305,6 +309,79 @@ export function isCardUnique(card: CardDefinition): boolean {
   return /\bUnique\b/i.test(card.type);
 }
 
+export function parseObliterateCost(cost: string): number {
+  const m = /\bOB(\d+)\b/i.exec(cost.trim());
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+export function doesCardMatchPayFilter(card: CardDefinition, filter: PayTargetFilter): boolean {
+  const typeLower = card.type.toLowerCase();
+  switch (filter) {
+    case 'ANY':
+      return true;
+    case 'MINION':
+      return typeLower.includes('minion');
+    case 'BUILDING':
+      return typeLower.includes('building');
+    case 'SPELL':
+      return typeLower.includes('spell');
+    case 'MINION_OR_BUILDING':
+      return typeLower.includes('minion') || typeLower.includes('building');
+  }
+}
+
+/**
+ * Computes total Kingdom Pay discount available for playing `card`, combining:
+ * - Passive board Pay hooks (e.g. minions/buildings or spells discounts)
+ * - Active (Use)/(Exh) Pay discount pending on the player
+ * - Hand Pay bonus hooks on the played card itself
+ */
+export function computePayDiscountForCard(player: PlayerState, card: CardDefinition): number {
+  let total = 0;
+  const allBoard = [...player.frontSlots, ...player.backSlots];
+  for (const inst of allBoard) {
+    if (!inst) continue;
+    const discountHook = getCardHooks(inst.card)?.getPassivePayDiscount;
+    if (discountHook) {
+      total += discountHook({ self: inst, targetCard: card });
+    }
+  }
+  if (player.activePayDiscount && doesCardMatchPayFilter(card, player.activePayDiscount.filter)) {
+    total += player.activePayDiscount.amount;
+  }
+  const handBonusHook = getCardHooks(card)?.getHandPayBonus;
+  if (handBonusHook) {
+    total += handBonusHook({ card, currentDiscount: total });
+  }
+  return total;
+}
+
+export function computeEffectiveKingdomLvCost(
+  player: PlayerState,
+  card: CardDefinition
+): number | null {
+  const baseLv = parseKingdomLevelCost(card.cost);
+  if (baseLv === null) return null;
+  const discount = computePayDiscountForCard(player, card);
+  return Math.max(0, baseLv - discount);
+}
+
+export function getHandMpCardsCount(player: PlayerState): number {
+  return player.hand.filter((c) => Boolean(c.isMpCard)).length;
+}
+
+export function getManaBatteryReserveHp(player: PlayerState): number {
+  return [...player.frontSlots, ...player.backSlots].reduce((sum, inst) => {
+    if (!inst) return sum;
+    const reserveHook = getCardHooks(inst.card)?.getReserveMp;
+    return reserveHook ? sum + Math.max(0, reserveHook(inst)) : sum;
+  }, 0);
+}
+
+export function getAvailableMpToSpend(player: PlayerState): number {
+  return getHandMpCardsCount(player) + player.resources.sorcererMp + getManaBatteryReserveHp(player);
+}
+
 export function getReanimatorHandPlayLimit(player: PlayerState): number {
   return 2 + Math.floor(player.discard.length / 8);
 }
@@ -385,6 +462,12 @@ export function validateCardPlay(
   slotIndex: number,
   options?: { bypassCostChecks?: boolean; fromHand?: boolean }
 ): CardLegalityResult {
+  if (card.isMpCard) {
+    return {
+      legal: false,
+      reason: 'Facedown MP cards cannot be played onto slots—spend them to pay MP costs or attach them to Sorcerer cards.',
+    };
+  }
   if (card.layout === 'Rules') {
     return { legal: false, reason: 'Rules reference cards cannot be played onto the board.' };
   }
@@ -454,51 +537,75 @@ export function validateCardPlay(
   if (!options?.bypassCostChecks) {
     const loyaltyInfo = validateLoyalty(player.loyalty);
     const parsedCost = parseCardCost(card, loyaltyInfo.zalTax);
+    const payDiscount = computePayDiscountForCard(player, card);
+    // Kingdom L2+: Pay also reduces all other cost types by the Pay amount!
+    const crossFactionPay = (player.loyalty.Kingdom ?? 0) >= 2 ? payDiscount : 0;
 
     if (card.faction === 'Kingdom' && parsedCost.kingdomLv !== null) {
-      if (parsedCost.kingdomLv > player.resources.kingdomLv) {
+      const effectiveLv = Math.max(0, parsedCost.kingdomLv - payDiscount);
+      if (effectiveLv > player.resources.kingdomLv) {
         return {
           legal: false,
-          reason: `Requires Kingdom LV ${parsedCost.kingdomLv} (current LV: ${player.resources.kingdomLv}).`,
+          reason: `Requires Kingdom LV ${effectiveLv}${
+            payDiscount > 0 ? ` (LV${parsedCost.kingdomLv} - Pay ${payDiscount})` : ''
+          } (current LV: ${player.resources.kingdomLv}).`,
         };
       }
     }
 
     if (card.faction === 'Machines') {
-      if (parsedCost.machineMaterial > player.resources.machineMaterial) {
+      const reqM = Math.max(0, parsedCost.machineMaterial - crossFactionPay);
+      const reqP = Math.max(0, parsedCost.machinePower - crossFactionPay);
+      if (reqM > player.resources.machineMaterial) {
         return {
           legal: false,
-          reason: `Requires ${parsedCost.machineMaterial}M (have ${player.resources.machineMaterial}M).`,
+          reason: `Requires ${reqM}M (have ${player.resources.machineMaterial}M).`,
         };
       }
-      if (parsedCost.machinePower > player.resources.machinePower) {
+      if (reqP > player.resources.machinePower) {
         return {
           legal: false,
-          reason: `Requires ${parsedCost.machinePower}P (have ${player.resources.machinePower}P).`,
+          reason: `Requires ${reqP}P (have ${player.resources.machinePower}P).`,
         };
       }
     }
 
     if (card.faction === 'Arena') {
-      if (parsedCost.arenaCheers > player.resources.arenaCheers) {
+      const reqC = Math.max(0, parsedCost.arenaCheers - crossFactionPay);
+      const reqB = Math.max(0, parsedCost.arenaBoos - crossFactionPay);
+      if (reqC > player.resources.arenaCheers) {
         return {
           legal: false,
-          reason: `Requires ${parsedCost.arenaCheers}C (have ${player.resources.arenaCheers}C).`,
+          reason: `Requires ${reqC}C (have ${player.resources.arenaCheers}C).`,
         };
       }
-      if (parsedCost.arenaBoos > player.resources.arenaBoos) {
+      if (reqB > player.resources.arenaBoos) {
         return {
           legal: false,
-          reason: `Requires ${parsedCost.arenaBoos}B (have ${player.resources.arenaBoos}B).`,
+          reason: `Requires ${reqB}B (have ${player.resources.arenaBoos}B).`,
         };
       }
     }
 
-    if (card.faction === 'Sorcerers' && parsedCost.sorcererMp > player.resources.sorcererMp) {
-      return {
-        legal: false,
-        reason: `Requires ${parsedCost.sorcererMp}MP (have ${player.resources.sorcererMp}MP).`,
-      };
+    if (card.faction === 'Sorcerers') {
+      const reqMp = Math.max(0, parsedCost.sorcererMp - crossFactionPay);
+      const availMp = getAvailableMpToSpend(player);
+      if (reqMp > availMp) {
+        return {
+          legal: false,
+          reason: `Requires ${reqMp}MP (have ${availMp}MP — flip a hand card into MP first).`,
+        };
+      }
+      const reqOb = Math.max(0, parseObliterateCost(card.cost) - crossFactionPay);
+      if (reqOb > 0 && options?.fromHand) {
+        // Need at least `reqOb` OTHER cards in hand to obliterate
+        if (player.hand.length - 1 < reqOb) {
+          return {
+            legal: false,
+            reason: `Requires obliterating ${reqOb} other card${reqOb > 1 ? 's' : ''} from hand (OB${reqOb}).`,
+          };
+        }
+      }
     }
   }
 

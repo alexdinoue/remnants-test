@@ -14,9 +14,9 @@ const ROADMAP_MILESTONES = [
   {
     number: '01',
     status: 'Completed',
-    title: 'Strict Match & Phase State Machine + 19-Tab Seed',
+    title: 'Strict Match & Phase State Machine + 17-Tab Seed',
     details:
-      'All 19 canonical spreadsheet tabs and 270 playable cards are baked into the repo seed. Pure engine enforces 40-card decks (max 4 copies, Leading Loyalty, Zal declaration), 10 starting HP, GS opening hands & Mulligan, Turn 1 battle restriction, exact S/D/G/C/R/E timing, Step 30 hand-limit discard prompts, immediate attacker exhaustion, 0 ATK attacks, initiator-first Reply priority, and OPT faction rules.',
+      'All 17 canonical spreadsheet tabs and 270 playable cards (plus 16 canonical Faction Rules & Keywords cards in Card List) are baked into the repo seed. Pure engine enforces 40-card decks (max 4 copies, Leading Loyalty, Zal declaration), 10 starting HP, GS opening hands & Mulligan, Turn 1 battle restriction, exact S/D/G/C/R/E timing, Step 30 hand-limit discard prompts, immediate attacker exhaustion, 0 ATK attacks, initiator-first Reply priority, and OPT faction rules.',
   },
   {
     number: '02',
@@ -26,17 +26,17 @@ const ROADMAP_MILESTONES = [
   },
   {
     number: '03',
-    status: 'Next Up',
-    title: 'Vertical Slice Playable Matchup (e.g. Kingdom vs. Arena)',
+    status: 'Completed',
+    title: 'Vertical Slice Playable Matchup (Kingdom vs. Sorcerers)',
     details:
-      'Script 100% of two complete factions (~60 cards) to prove full end-to-end card-effect automation, Shelter/Pay/Headline/Sideline interactions, and real strategic playtesting before scaling to the remaining 5 factions and Zal.',
+      'All 30 Kingdom cards (Pay discounts, Shelter, Tower immunity, Barrier redirect, Repair replay, Keep textless synergy, Firestorm barrage) and 24 Sorcerers cards (facedown MP conversion, Attach MP, Inactive Spells, Drain X, Mana Battery reserve, Starved Wraith Ruling #10, L1-L4 loyalty rules) are automated alongside strict Battle Order (- ATK / - HP) and all-6-phase (Auto) hooks.',
   },
   {
     number: '04',
-    status: 'Planned',
-    title: 'GitHub Repo Sync & Desktop Packaging (Tauri / Electron)',
+    status: 'Next Up',
+    title: 'Remaining Factions, Polish & Desktop Packaging (Tauri / Electron)',
     details:
-      'Because the data pipeline and rules engine carry zero DOM or React imports, this exact Vite bundle can be packaged as a native Windows/macOS/Linux desktop app via Tauri or wired to a multiplayer WebSocket server with zero engine rewrites.',
+      'Iterate on Kingdom and Sorcerers edge cases, expand automation to Chronites, Arena, Machines, Reanimators, Wilds, and Zal, and package the decoupled Vite bundle as a native desktop app via Tauri or connect multiplayer sync with zero engine rewrites.',
   },
 ];
 
@@ -85,10 +85,10 @@ export function ArchitectureView({
           <div className="rounded-lg border border-[#334155] bg-[#1E293B] p-6 space-y-2">
             <p className="font-mono text-xs text-[#D97706]">Layer 01 · Pure Data Pipeline</p>
             <h3 className="text-base font-semibold text-[#F8FAFC]">
-              19-Tab Seed &amp; Card Normalizer
+              17-Tab Seed &amp; Card Normalizer
             </h3>
             <p className="text-sm leading-relaxed text-[#CBD5E1]">
-              All 19 Remnants spreadsheet tabs are bundled in version-controlled JSON with zero DOM dependencies. Supports live CSV/TSV overrides, Chronites linked_card_id validation, and deterministic Repo JSON export.
+              All 17 active Remnants spreadsheet tabs are bundled in version-controlled JSON with zero DOM dependencies (outdated Faction Rules/Keywords tabs archived in favor of Card List rules cards). Supports live CSV/TSV overrides, Chronites linked_card_id validation, and deterministic Repo JSON export.
             </p>
           </div>
           <div className="rounded-lg border border-[#334155] bg-[#1E293B] p-6 space-y-2">

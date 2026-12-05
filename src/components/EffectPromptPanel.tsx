@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 import { describeEffectOp } from '../engine/effects';
 import type { MatchState, PlayerId } from '../engine/types';
 
@@ -7,18 +7,20 @@ interface EffectPromptPanelProps {
   match: MatchState;
   onResolveTargets: (player: PlayerId, selectedTargetIds: string[]) => void;
   onResolveOption: (player: PlayerId, selectedOptionIndex: number) => void;
+  onCancelCostPrompt?: (player: PlayerId) => void;
 }
 
 export function EffectPromptPanel({
   match,
   onResolveTargets,
   onResolveOption,
+  onCancelCostPrompt,
 }: EffectPromptPanelProps) {
   const prompt = match.pendingPrompt;
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const promptResetKey =
-    prompt && (prompt.kind === 'CHOOSE_TARGETS' || prompt.kind === 'CHOOSE_OPTION')
+    prompt && prompt.kind !== 'DISCARD_TO_HAND_LIMIT'
       ? `${prompt.kind}:${prompt.player}:${prompt.title}:${prompt.description}`
       : null;
 
@@ -26,7 +28,7 @@ export function EffectPromptPanel({
     setSelectedIds([]);
   }, [promptResetKey]);
 
-  if (!prompt || (prompt.kind !== 'CHOOSE_TARGETS' && prompt.kind !== 'CHOOSE_OPTION')) {
+  if (!prompt || prompt.kind === 'DISCARD_TO_HAND_LIMIT') {
     return null;
   }
 
@@ -72,8 +74,12 @@ export function EffectPromptPanel({
     );
   }
 
-  // CHOOSE_TARGETS
-  const isSingleImmediate = prompt.minTargets === 1 && prompt.maxTargets === 1;
+  // CHOOSE_TARGETS | SORCERERS_GS_CHOOSE_CARD | CHOOSE_COST_CARDS
+  const minTargets = prompt.kind === 'SORCERERS_GS_CHOOSE_CARD' ? 1 : prompt.minTargets;
+  const maxTargets = prompt.kind === 'SORCERERS_GS_CHOOSE_CARD' ? 1 : prompt.maxTargets;
+  const isSingleImmediate = minTargets === 1 && maxTargets === 1;
+  const isCostPrompt = prompt.kind === 'CHOOSE_COST_CARDS';
+  const isGsChoice = prompt.kind === 'SORCERERS_GS_CHOOSE_CARD';
 
   const toggleCandidate = (candId: string) => {
     if (isSingleImmediate) {
@@ -85,7 +91,7 @@ export function EffectPromptPanel({
       if (prev.includes(candId)) {
         return prev.filter((id) => id !== candId);
       }
-      if (prev.length >= prompt.maxTargets) {
+      if (prev.length >= maxTargets) {
         return prev;
       }
       return [...prev, candId];
@@ -93,32 +99,65 @@ export function EffectPromptPanel({
   };
 
   const canConfirmMulti =
-    selectedIds.length >= prompt.minTargets && selectedIds.length <= prompt.maxTargets;
+    selectedIds.length >= minTargets && selectedIds.length <= maxTargets;
+
+  const borderClasses = isCostPrompt
+    ? 'border-[#D97706] bg-[#451A03]/45'
+    : 'border-[#A78BFA] bg-[#1E1B4B]/55';
+  const accentText = isCostPrompt ? 'text-[#FCD34D]' : 'text-[#C4B5FD]';
 
   return (
     <section
       role="region"
-      aria-label="Effect Target Prompt"
-      className="rounded-lg border-2 border-[#A78BFA] bg-[#1E1B4B]/55 p-4 space-y-3"
+      aria-label={
+        isGsChoice
+          ? 'Sorcerers Starting Card Prompt'
+          : isCostPrompt
+            ? 'Cost Selection Prompt'
+            : 'Effect Target Prompt'
+      }
+      className={`rounded-lg border-2 p-4 space-y-3 ${borderClasses}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-[#C4B5FD] shrink-0" aria-hidden="true" />
+          <Sparkles className={`h-4 w-4 shrink-0 ${accentText}`} aria-hidden="true" />
           <h2 className="text-sm font-semibold text-[#F8FAFC]">{prompt.title}</h2>
         </div>
-        <span className="font-mono text-xs tabular-nums text-[#C4B5FD]">
-          {actingName} ({prompt.player}) ·{' '}
-          {isSingleImmediate
-            ? 'Select 1 Target'
-            : prompt.minTargets === 0
-              ? `Select up to ${prompt.maxTargets} (${selectedIds.length}/${prompt.maxTargets})`
-              : `Select ${prompt.minTargets}–${prompt.maxTargets} (${selectedIds.length}/${prompt.maxTargets})`}
-        </span>
+        <div className="flex items-center gap-3">
+          <span className={`font-mono text-xs tabular-nums ${accentText}`}>
+            {actingName} ({prompt.player}) ·{' '}
+            {isSingleImmediate
+              ? isGsChoice
+                ? 'Choose 1 Card'
+                : isCostPrompt
+                  ? 'Select 1 Card'
+                  : 'Select 1 Target'
+              : minTargets === 0
+                ? `Select up to ${maxTargets} (${selectedIds.length}/${maxTargets})`
+                : minTargets === maxTargets
+                  ? `Select ${minTargets} (${selectedIds.length}/${maxTargets})`
+                  : `Select ${minTargets}–${maxTargets} (${selectedIds.length}/${maxTargets})`}
+          </span>
+          {isCostPrompt && onCancelCostPrompt && (
+            <button
+              type="button"
+              onClick={() => onCancelCostPrompt(prompt.player)}
+              className="inline-flex items-center gap-1 rounded border border-[#475569] bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+              <span>Cancel</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <p className="text-xs text-[#CBD5E1]">{prompt.description}</p>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div
+        className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
+          isGsChoice ? 'max-h-[280px] overflow-y-auto pr-1' : ''
+        }`}
+      >
         {prompt.candidates.map((cand) => {
           const isPicked = selectedIds.includes(cand.id);
           return (
@@ -129,7 +168,9 @@ export function EffectPromptPanel({
               className={`rounded-md border px-3 py-2 text-left transition-colors cursor-pointer space-y-0.5 ${
                 isPicked
                   ? 'border-[#D97706] bg-[#D97706]/20 text-[#F8FAFC]'
-                  : 'border-[#A78BFA]/50 bg-[#0F172A] hover:border-[#C4B5FD] hover:bg-[#1E293B]'
+                  : isCostPrompt
+                    ? 'border-[#D97706]/50 bg-[#0F172A] hover:border-[#F59E0B] hover:bg-[#1E293B]'
+                    : 'border-[#A78BFA]/50 bg-[#0F172A] hover:border-[#C4B5FD] hover:bg-[#1E293B]'
               }`}
             >
               <p className="truncate text-xs font-semibold text-[#F8FAFC]">{cand.label}</p>
@@ -143,7 +184,7 @@ export function EffectPromptPanel({
 
       {!isSingleImmediate && (
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          {prompt.minTargets === 0 && (
+          {minTargets === 0 && (
             <button
               type="button"
               onClick={() => onResolveTargets(prompt.player, [])}
@@ -158,7 +199,10 @@ export function EffectPromptPanel({
             onClick={() => onResolveTargets(prompt.player, selectedIds)}
             className="rounded-md bg-[#D97706] px-4 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer"
           >
-            Confirm {selectedIds.length} Target{selectedIds.length === 1 ? '' : 's'}
+            Confirm {selectedIds.length}{' '}
+            {isCostPrompt
+              ? `Card${selectedIds.length === 1 ? '' : 's'}`
+              : `Target${selectedIds.length === 1 ? '' : 's'}`}
           </button>
         </div>
       )}

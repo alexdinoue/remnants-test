@@ -2,8 +2,11 @@ import { useEffect, useState } from 'react';
 import { getCardScript } from '../engine/effects';
 import {
   FACTION_COLORS,
+  computeEffectiveKingdomLvCost,
   getEffectiveSpd,
+  getHandMpCardsCount,
   isCardRepliable,
+  parseKingdomLevelCost,
 } from '../engine/factions';
 import type {
   CardDefinition,
@@ -76,6 +79,7 @@ export function HandZone({
 
   const canPlaySelectedAsFuture =
     selectedCard !== null &&
+    !selectedCard.isMpCard &&
     (player.loyalty.Chronites ?? 0) >= 2 &&
     selectedCard.faction === 'Chronites' &&
     selectedCard.linkedCardId !== null &&
@@ -86,6 +90,8 @@ export function HandZone({
       ? cardCatalog.get(selectedCard.linkedCardId) ?? null
       : null;
 
+  const handMpCount = getHandMpCardsCount(player);
+
   return (
     <div className="border-t border-[#334155] pt-2.5 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -93,6 +99,14 @@ export function HandZone({
           <span className="font-medium text-[#CBD5E1]">
             Hand (<span className="font-mono tabular-nums">{player.hand.length}</span>)
           </span>
+          {(player.loyalty.Sorcerers ?? 0) > 0 && (
+            <>
+              <span aria-hidden="true" className="text-[#475569]">·</span>
+              <span className="text-[#C084FC]">
+                Hand MP <span className="font-mono tabular-nums font-semibold">{handMpCount}</span>
+              </span>
+            </>
+          )}
           <span aria-hidden="true" className="text-[#475569]">·</span>
           <span className="text-[#94A3B8]">
             Deck <span className="font-mono tabular-nums text-[#CBD5E1]">{player.deck.length}</span>
@@ -178,10 +192,17 @@ export function HandZone({
             const isSelectedForPlay = selectedHandIndex === idx;
             const isSelectedMulligan = isMulliganTurn && mulliganSelected.includes(idx);
             const isSelectedDiscard = isDiscardPrompt && discardSelected.includes(idx);
-            const repliable = isCardRepliable(card);
-            const scripted = getCardScript(card.id) !== null;
+            const isMp = Boolean(card.isMpCard);
+            const repliable = !isMp && isCardRepliable(card);
+            const scripted = !isMp && getCardScript(card.id) !== null;
             const effectiveSpd = getEffectiveSpd(card, player.loyalty);
-            const accent = FACTION_COLORS[card.faction] ?? '#64748B';
+            const accent = isMp ? '#9333EA' : (FACTION_COLORS[card.faction] ?? '#64748B');
+
+            const baseKingdomLv = !isMp && card.faction === 'Kingdom' ? parseKingdomLevelCost(card.cost) : null;
+            const effKingdomLv =
+              baseKingdomLv !== null ? computeEffectiveKingdomLvCost(player, card) : null;
+            const hasPayDiscount =
+              baseKingdomLv !== null && effKingdomLv !== null && effKingdomLv < baseKingdomLv;
 
             const handleClick = () => {
               if (isMulliganTurn) {
@@ -201,46 +222,80 @@ export function HandZone({
 
             return (
               <button
-                key={`${card.id}-${idx}`}
+                key={`${card.id}-${idx}-${isMp ? 'mp' : 'face'}`}
                 type="button"
                 onClick={handleClick}
-                aria-label={`${player.name} hand card ${idx + 1}: ${card.name} (${card.cost || '0'})`}
+                aria-label={
+                  isMp
+                    ? `${player.name} hand card ${idx + 1}: Facedown MP (${card.name})`
+                    : `${player.name} hand card ${idx + 1}: ${card.name} (${card.cost || '0'})`
+                }
                 style={{ borderLeftWidth: '3px', borderLeftColor: accent }}
-                className={`min-w-[144px] max-w-[158px] shrink-0 rounded-md border p-2 text-left transition-colors flex flex-col justify-between gap-1 cursor-pointer ${
+                className={`min-w-[144px] max-w-[162px] shrink-0 rounded-md border p-2 text-left transition-colors flex flex-col justify-between gap-1 cursor-pointer ${
                   isSelectedMulligan || isSelectedDiscard
                     ? 'border-[#DC2626] bg-[#DC2626]/20'
                     : isSelectedForPlay
-                      ? 'border-[#D97706] bg-[#D97706]/15'
-                      : canInteractPlay || isMulliganTurn || isDiscardPrompt
-                        ? 'border-[#334155] bg-[#0F172A] hover:border-[#475569]'
-                        : 'border-[#334155]/60 bg-[#0F172A]/60 opacity-80'
+                      ? isMp
+                        ? 'border-[#A855F7] bg-[#A855F7]/20'
+                        : 'border-[#D97706] bg-[#D97706]/15'
+                      : isMp
+                        ? 'border-[#7E22CE]/70 bg-[#2E1065]/40 hover:border-[#A855F7]'
+                        : canInteractPlay || isMulliganTurn || isDiscardPrompt
+                          ? 'border-[#334155] bg-[#0F172A] hover:border-[#475569]'
+                          : 'border-[#334155]/60 bg-[#0F172A]/60 opacity-80'
                 }`}
               >
-                <div className="space-y-0.5">
-                  <div className="flex items-start justify-between gap-1">
-                    <p className="truncate text-xs font-semibold text-[#F8FAFC]">{card.name}</p>
-                    <span className="font-mono text-[10px] text-[#D97706] shrink-0">
-                      {card.cost || '0'}
-                    </span>
-                  </div>
-                  <p className="truncate font-mono text-[10px] text-[#94A3B8]">
-                    {card.id} · {card.region}
-                    {repliable ? ' · (Re)' : ''}
-                    {scripted ? ' · FX' : ''}
-                  </p>
-                </div>
+                {isMp ? (
+                  <>
+                    <div className="space-y-0.5">
+                      <div className="flex items-start justify-between gap-1">
+                        <p className="truncate text-xs font-semibold text-[#E9D5FF]">MP Card</p>
+                        <span className="font-mono text-[10px] font-semibold text-[#C084FC] shrink-0">
+                          MP
+                        </span>
+                      </div>
+                      <p className="truncate font-mono text-[10px] text-[#A78BFA]">
+                        Facedown ({card.name})
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between font-mono text-[10px] text-[#C4B5FD]">
+                      <span>Attach / Spend</span>
+                      <span>1 MP</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="space-y-0.5">
+                      <div className="flex items-start justify-between gap-1">
+                        <p className="truncate text-xs font-semibold text-[#F8FAFC]">{card.name}</p>
+                        <span
+                          className={`font-mono text-[10px] shrink-0 ${
+                            hasPayDiscount ? 'text-[#34D399] font-semibold' : 'text-[#D97706]'
+                          }`}
+                        >
+                          {hasPayDiscount ? `LV${baseKingdomLv}→${effKingdomLv}` : card.cost || '0'}
+                        </span>
+                      </div>
+                      <p className="truncate font-mono text-[10px] text-[#94A3B8]">
+                        {card.id} · {card.region}
+                        {repliable ? ' · (Re)' : ''}
+                        {scripted ? ' · FX' : ''}
+                      </p>
+                    </div>
 
-                <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-[#CBD5E1]">
-                  <span>
-                    {card.atk !== null || card.hp !== null
-                      ? `${card.atk ?? '—'}/${card.hp ?? '—'}`
-                      : card.type}
-                  </span>
-                  <span className="text-[#94A3B8]">
-                    S{effectiveSpd}
-                    {card.dur !== null ? `·D${card.dur}` : ''}
-                  </span>
-                </div>
+                    <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-[#CBD5E1]">
+                      <span>
+                        {card.atk !== null || card.hp !== null
+                          ? `${card.atk ?? '—'}/${card.hp ?? '—'}`
+                          : card.type}
+                      </span>
+                      <span className="text-[#94A3B8]">
+                        S{effectiveSpd}
+                        {card.dur !== null ? `·D${card.dur}` : ''}
+                      </span>
+                    </div>
+                  </>
+                )}
 
                 {(isSelectedMulligan || isSelectedDiscard) && (
                   <p className="text-[10px] font-semibold text-[#FCA5A5]">

@@ -1,0 +1,602 @@
+import {
+  drawCardsForPlayer,
+  findBoardInstance,
+  makeBoardInstance,
+  markPlayerDefeated,
+  otherPlayer,
+  pushEvent,
+  removeFromShelterLists,
+  sendCardToDiscard,
+  updateBoardInstance,
+} from './board';
+import { getCardHooks } from './cards';
+import { drainAttachedMp as drainAttachedMpWithApi } from './costs';
+import type {
+  BoardRow,
+  DamageOptions,
+  EngineOpsApi,
+  MatchState,
+  PlayerId,
+} from './types';
+
+let cachedOpsApi: EngineOpsApi | null = null;
+
+/**
+ * Shared EngineOpsApi passed into card hooks so card modules stay 100% pure
+ * and never need runtime imports from core engine files.
+ */
+export function getEngineOpsApi(): EngineOpsApi {
+  if (!cachedOpsApi) {
+    cachedOpsApi = {
+      otherPlayer,
+      pushEvent,
+      findBoardInstance,
+      updateBoardInstance,
+      makeBoardInstance,
+      drawCards: drawCardsForPlayer,
+      sendCardToDiscard,
+      drainAttachedMp: (state, sourceInstanceId, count) =>
+        drainAttachedMpWithApi(state, sourceInstanceId, count, getEngineOpsApi()),
+      dealDamageToPlayer: applyDamageToPlayer,
+      dealDamageToBoardCard: applyDamageToBoardCard,
+      destroyBoardCard,
+      convertBoardCardToMp,
+    };
+  }
+  return cachedOpsApi;
+}
+
+export function awardArenaCrowdOnDestruction(
+  state: MatchState,
+  destroyedOwner: PlayerId,
+  destroyer: PlayerId | 'SYSTEM'
+): MatchState {
+  let next = state;
+  const ownerPlayer = next.players[destroyedOwner];
+  if ((ownerPlayer.loyalty.Arena ?? 0) >= 1) {
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [destroyedOwner]: {
+          ...ownerPlayer,
+          resources: {
+            ...ownerPlayer.resources,
+            arenaBoos: ownerPlayer.resources.arenaBoos + 1,
+          },
+        },
+      },
+    };
+    next = pushEvent(
+      next,
+      destroyedOwner,
+      'INFO',
+      `Arena Crowd hook: ${ownerPlayer.name} gained +1 Boo from losing a unit.`
+    );
+  }
+
+  if (destroyer !== 'SYSTEM' && destroyer !== destroyedOwner) {
+    const killer = next.players[destroyer];
+    if ((killer.loyalty.Arena ?? 0) >= 1) {
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [destroyer]: {
+            ...killer,
+            resources: {
+              ...killer.resources,
+              arenaCheers: killer.resources.arenaCheers + 1,
+            },
+          },
+        },
+      };
+      next = pushEvent(
+        next,
+        destroyer,
+        'INFO',
+        `Arena Crowd hook: ${killer.name} gained +1 Cheer from destroying an enemy unit.`
+      );
+    }
+  }
+  return next;
+}
+
+export function applyDamageToPlayer(
+  state: MatchState,
+  targetPlayerId: PlayerId,
+  amount: number,
+  sourceLabel: string,
+  actor: PlayerId,
+  options?: { isBattleDamage?: boolean; bypassBarrier?: boolean }
+): { state: MatchState; dealt: number } {
+  if (amount <= 0 || state.stage === 'GAME_OVER') return { state, dealt: 0 };
+  const targetP = state.players[targetPlayerId];
+
+  // Prevent battle damage flag (e.g. Enshroud until next Start phase)
+  if (options?.isBattleDamage && targetP.preventBattleDamageUntilStart) {
+    const logged = pushEvent(
+      state,
+      targetPlayerId,
+      'EFFECT',
+      `Battle damage prevention blocked ${amount} battle damage to ${targetP.name} from ${sourceLabel}.`
+    );
+    return { state: logged, dealt: 0 };
+  }
+
+  // Damage redirection hook (e.g. Barrier protecting a player)
+  if (!options?.bypassBarrier) {
+    const redirector = [...targetP.frontSlots, ...targetP.backSlots].find((b) => {
+      if (!b) return false;
+      const hook = getCardHooks(b.card)?.redirectsDamageFor;
+      return hook ? hook({ self: b, targetPlayerId, targetInstanceId: null }) : false;
+    });
+    if (redirector) {
+      const redirected = pushEvent(
+        state,
+        targetPlayerId,
+        'EFFECT',
+        `${redirector.card.name} redirected ${amount} damage from ${targetP.name} onto itself!`
+      );
+      const res = applyDamageToBoardCard(
+        redirected,
+        redirector.instanceId,
+        amount,
+        sourceLabel,
+        actor,
+        { bypassBarrier: true }
+      );
+      return { state: res.state, dealt: 0 };
+    }
+  }
+
+  const newLife = Math.max(0, targetP.life - amount);
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [targetPlayerId]: { ...targetP, life: newLife },
+    },
+  };
+  next = pushEvent(
+    next,
+    actor,
+    options?.isBattleDamage ? 'COMBAT' : 'EFFECT',
+    `${sourceLabel} dealt ${amount} damage to ${targetP.name} (HP: ${targetP.life} → ${newLife}).`
+  );
+  if (newLife <= 0) {
+    next = markPlayerDefeated(
+      next,
+      targetPlayerId,
+      `${targetP.name}'s HP reached 0 from ${sourceLabel}.`
+    );
+  }
+  return { state: next, dealt: amount };
+}
+
+export function applyDamageToBoardCard(
+  state: MatchState,
+  targetInstanceId: string,
+  amount: number,
+  sourceLabel: string,
+  actor: PlayerId,
+  options?: DamageOptions
+): { state: MatchState; destroyed: boolean; dealt: number } {
+  if (amount <= 0 || state.stage === 'GAME_OVER') {
+    return { state, destroyed: false, dealt: 0 };
+  }
+  const found = findBoardInstance(state, targetInstanceId);
+  if (!found) return { state, destroyed: false, dealt: 0 };
+
+  let next = state;
+  const api = getEngineOpsApi();
+  const targetOwnerState = next.players[found.playerId];
+
+  // Damage redirection hook (e.g. Barrier protecting a board card)
+  if (!options?.bypassBarrier) {
+    const redirector = [...targetOwnerState.frontSlots, ...targetOwnerState.backSlots].find((b) => {
+      if (!b) return false;
+      const hook = getCardHooks(b.card)?.redirectsDamageFor;
+      return hook ? hook({ self: b, targetPlayerId: found.playerId, targetInstanceId }) : false;
+    });
+    if (redirector) {
+      next = pushEvent(
+        next,
+        found.playerId,
+        'EFFECT',
+        `${redirector.card.name} redirected ${amount} damage from ${found.instance.card.name} onto itself!`
+      );
+      return applyDamageToBoardCard(next, redirector.instanceId, amount, sourceLabel, actor, {
+        ...options,
+        bypassBarrier: true,
+      });
+    }
+  }
+
+  // Prevent-next-damage charges
+  if (found.instance.preventDamageCharges > 0) {
+    next = updateBoardInstance(next, targetInstanceId, (inst) => ({
+      ...inst,
+      preventDamageCharges: Math.max(0, inst.preventDamageCharges - 1),
+    }));
+    next = pushEvent(
+      next,
+      found.playerId,
+      'EFFECT',
+      `${found.instance.card.name} prevented ${amount} damage from ${sourceLabel}!`
+    );
+    return { state: next, destroyed: false, dealt: 0 };
+  }
+
+  // Passive incoming damage reduction hook
+  const targetHooks = getCardHooks(found.instance.card);
+  const reduction = targetHooks?.getIncomingDamageReduction
+    ? targetHooks.getIncomingDamageReduction({ self: found.instance, options })
+    : 0;
+
+  const actual = Math.max(0, amount - reduction);
+  if (actual <= 0) {
+    next = pushEvent(
+      next,
+      found.playerId,
+      'EFFECT',
+      `${found.instance.card.name} reduced ${amount} damage from ${sourceLabel} to 0.`
+    );
+    return { state: next, destroyed: false, dealt: 0 };
+  }
+
+  // Custom incoming damage interception hook (e.g. Immortal Construct drains MP instead of HP)
+  if (targetHooks?.onIncomingDamage) {
+    const intercepted = targetHooks.onIncomingDamage({
+      state: next,
+      self: found.instance,
+      owner: found.playerId,
+      amount: actual,
+      sourceLabel,
+      actor,
+      options,
+      api,
+    });
+    if (intercepted.handled) {
+      return {
+        state: intercepted.state,
+        destroyed: intercepted.destroyed,
+        dealt: intercepted.dealt,
+      };
+    }
+    next = intercepted.state;
+  }
+
+  // "-" (null) means NO HP stat — cannot take damage unless Arena L4 battle attack grants temporary 1 HP
+  if (found.instance.currentHp === null && !options?.allowTemporaryArenaHp) {
+    next = pushEvent(
+      next,
+      actor,
+      'EFFECT',
+      `${found.instance.card.name} has no HP stat (—) and cannot take damage from ${sourceLabel}.`
+    );
+    return { state: next, destroyed: false, dealt: 0 };
+  }
+
+  const hpBefore = found.instance.currentHp ?? 1;
+  let hpAfter = hpBefore - actual;
+
+  next = updateBoardInstance(next, targetInstanceId, (inst) => ({
+    ...inst,
+    currentHp: hpAfter,
+  }));
+
+  next = pushEvent(
+    next,
+    actor,
+    options?.isBattleDamage ? 'COMBAT' : 'EFFECT',
+    `${sourceLabel} dealt ${actual} damage to ${found.instance.card.name} (${hpBefore}→${Math.max(0, hpAfter)} HP).`
+  );
+
+  // Ruling #10: onAfterDamaged hook runs BEFORE the <= 0 destruction check
+  const latestAfterDmg = findBoardInstance(next, targetInstanceId);
+  if (latestAfterDmg && targetHooks?.onAfterDamaged) {
+    const post = targetHooks.onAfterDamaged({
+      state: next,
+      self: latestAfterDmg.instance,
+      owner: latestAfterDmg.playerId,
+      hpAfter,
+      api,
+    });
+    next = post.state;
+    hpAfter = post.hpAfter;
+  }
+
+  if (hpAfter <= 0) {
+    const stillThere = findBoardInstance(next, targetInstanceId);
+    if (stillThere) {
+      next = destroyBoardCard(
+        next,
+        stillThere.playerId,
+        stillThere.row,
+        stillThere.slotIndex,
+        actor,
+        `0 HP from ${sourceLabel}`
+      );
+      const survived = findBoardInstance(next, targetInstanceId) !== null;
+      if (!survived && options?.trackDestroySourceInstanceId) {
+        next = updateBoardInstance(next, options.trackDestroySourceInstanceId, (inst) => ({
+          ...inst,
+          firestormDestroysThisTurn: inst.firestormDestroysThisTurn + 1,
+        }));
+      }
+      return { state: next, destroyed: !survived, dealt: actual };
+    }
+  }
+
+  return { state: next, destroyed: false, dealt: actual };
+}
+
+export function destroyBoardCard(
+  state: MatchState,
+  owner: PlayerId,
+  row: BoardRow,
+  slotIndex: number,
+  destroyer: PlayerId | 'SYSTEM',
+  reason: string,
+  options?: { bypassSave?: boolean }
+): MatchState {
+  const player = state.players[owner];
+  const slots = row === 'front' ? [...player.frontSlots] : [...player.backSlots];
+  const inst = slots[slotIndex];
+  if (!inst) return state;
+
+  const api = getEngineOpsApi();
+  const instHooks = getCardHooks(inst.card);
+
+  // Pre-destroy survival/prevention hook (e.g. Immortal Construct drain-all-MP, Mercenary -2 LV prompt)
+  if (instHooks?.onBeforeDestroy) {
+    const res = instHooks.onBeforeDestroy({
+      state,
+      self: inst,
+      owner,
+      destroyer,
+      reason,
+      bypassSave: options?.bypassSave,
+      api,
+    });
+    if (res.preventDestroy) {
+      return res.state;
+    }
+    state = res.state;
+  }
+
+  // Capture any active linked watchers on owner's board BEFORE removing the destroyed card
+  const linkedWatchers = [...state.players[owner].frontSlots, ...state.players[owner].backSlots].filter(
+    (b) =>
+      b !== null &&
+      b.instanceId !== inst.instanceId &&
+      Boolean(getCardHooks(b.card)?.onLinkedTargetDestroyed)
+  );
+
+  const freshPlayer = state.players[owner];
+  const nextSlots = row === 'front' ? [...freshPlayer.frontSlots] : [...freshPlayer.backSlots];
+  nextSlots[slotIndex] = null;
+
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...freshPlayer,
+        frontSlots: row === 'front' ? nextSlots : freshPlayer.frontSlots,
+        backSlots: row === 'back' ? nextSlots : freshPlayer.backSlots,
+      },
+    },
+  };
+
+  next = removeFromShelterLists(next, owner, inst.instanceId);
+  for (const mp of inst.attachedMp) {
+    next = sendCardToDiscard(next, owner, mp, { forceMp: true });
+  }
+  next = sendCardToDiscard(next, owner, inst.card);
+
+  next = pushEvent(next, owner, 'DUR', `${inst.card.name} destroyed (${reason}) → sent to Discard.`);
+
+  // Linked-target destroyed hooks (e.g. Repair auto-replays destroyed building)
+  for (const watcher of linkedWatchers) {
+    const currentWatcher = findBoardInstance(next, watcher!.instanceId);
+    if (!currentWatcher) continue;
+    const hook = getCardHooks(currentWatcher.instance.card)?.onLinkedTargetDestroyed;
+    if (hook) {
+      next = hook({
+        state: next,
+        self: currentWatcher.instance,
+        owner,
+        destroyedInst: inst,
+        row,
+        slotIndex,
+        api,
+      });
+    }
+  }
+
+  // On-destroyed hook on the destroyed card itself (e.g. Assistant draws 1)
+  if (instHooks?.onDestroyed) {
+    next = instHooks.onDestroyed({
+      state: next,
+      self: inst,
+      owner,
+      destroyer,
+      reason,
+      api,
+    });
+  }
+
+  // Sorcerers [L4] (Auto): when opponent destroys your Back Sorcerer spell, draw 1!
+  if (
+    destroyer !== 'SYSTEM' &&
+    destroyer !== owner &&
+    row === 'back' &&
+    inst.card.faction === 'Sorcerers' &&
+    inst.card.type.toLowerCase().includes('spell') &&
+    (next.players[owner].loyalty.Sorcerers ?? 0) >= 4
+  ) {
+    next = drawCardsForPlayer(next, owner, 1, 'Sorcerers L4 Back spell destroyed');
+  }
+
+  // Destroyer's active board hooks for destroying a card (e.g. Efficient Scholar recovers 1 MP)
+  if (destroyer !== 'SYSTEM') {
+    const killerBoard = [
+      ...next.players[destroyer].frontSlots,
+      ...next.players[destroyer].backSlots,
+    ].filter((b) => b !== null && Boolean(getCardHooks(b.card)?.onOwnerDestroyedCard));
+    for (const watcher of killerBoard) {
+      const stillActive = findBoardInstance(next, watcher!.instanceId);
+      if (!stillActive) continue;
+      const hook = getCardHooks(stillActive.instance.card)?.onOwnerDestroyedCard;
+      if (hook) {
+        next = hook({
+          state: next,
+          self: stillActive.instance,
+          owner: destroyer,
+          api,
+        });
+      }
+    }
+  }
+
+  next = awardArenaCrowdOnDestruction(next, owner, destroyer);
+  return next;
+}
+
+export function obliterateBoardCard(
+  state: MatchState,
+  owner: PlayerId,
+  row: BoardRow,
+  slotIndex: number,
+  destroyer: PlayerId | 'SYSTEM',
+  reason: string
+): MatchState {
+  const player = state.players[owner];
+  const slots = row === 'front' ? [...player.frontSlots] : [...player.backSlots];
+  const inst = slots[slotIndex];
+  if (!inst) return state;
+
+  slots[slotIndex] = null;
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...player,
+        frontSlots: row === 'front' ? slots : player.frontSlots,
+        backSlots: row === 'back' ? slots : player.backSlots,
+        oblivion: [{ ...inst.card, isMpCard: false }, ...player.oblivion],
+      },
+    },
+  };
+
+  next = removeFromShelterLists(next, owner, inst.instanceId);
+  for (const mp of inst.attachedMp) {
+    next = sendCardToDiscard(next, owner, mp, { forceMp: true });
+  }
+
+  next = pushEvent(
+    next,
+    owner,
+    'EFFECT',
+    `${inst.card.name} obliterated (${reason}) → sent to Oblivion.`
+  );
+
+  // Sorcerers [L4] (Auto): when opponent obliterates your Back Sorcerer spell, draw 1!
+  if (
+    destroyer !== 'SYSTEM' &&
+    destroyer !== owner &&
+    row === 'back' &&
+    inst.card.faction === 'Sorcerers' &&
+    inst.card.type.toLowerCase().includes('spell') &&
+    (next.players[owner].loyalty.Sorcerers ?? 0) >= 4
+  ) {
+    next = drawCardsForPlayer(next, owner, 1, 'Sorcerers L4 Back spell obliterated');
+  }
+
+  return next;
+}
+
+/**
+ * Converts a board card into a facedown Hand MP card and invokes any onConvertedToMp card hook.
+ */
+export function convertBoardCardToMp(
+  state: MatchState,
+  owner: PlayerId,
+  instanceId: string,
+  options?: { fromEffect?: boolean }
+): MatchState {
+  const found = findBoardInstance(state, instanceId);
+  if (!found || found.playerId !== owner) return state;
+
+  const actor = state.players[owner];
+  const slots = found.row === 'front' ? [...actor.frontSlots] : [...actor.backSlots];
+  slots[found.slotIndex] = null;
+  const optKey = 'SORCERERS_FIELD_TO_MP';
+
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...actor,
+        frontSlots: found.row === 'front' ? slots : actor.frontSlots,
+        backSlots: found.row === 'back' ? slots : actor.backSlots,
+        hand: [...actor.hand, { ...found.instance.card, isMpCard: true }],
+        optUsed: options?.fromEffect
+          ? actor.optUsed
+          : { ...actor.optUsed, [optKey]: (actor.optUsed[optKey] ?? 0) + 1 },
+      },
+    },
+  };
+
+  next = removeFromShelterLists(next, owner, found.instance.instanceId);
+  for (const mp of found.instance.attachedMp) {
+    next = sendCardToDiscard(next, owner, mp, { forceMp: true });
+  }
+
+  next = pushEvent(
+    next,
+    owner,
+    'EFFECT',
+    options?.fromEffect
+      ? `${found.instance.card.name} was turned into Hand MP on the field.`
+      : `Sorcerers G/R (Use): ${actor.name} converted field card ${found.instance.card.name} into Hand MP (returned to hand).`
+  );
+
+  const convertHook = getCardHooks(found.instance.card)?.onConvertedToMp;
+  if (convertHook) {
+    next = convertHook({
+      state: next,
+      self: found.instance,
+      owner,
+      api: getEngineOpsApi(),
+    });
+  }
+
+  return next;
+}
+
+/**
+ * Invokes any card's `onBeforeBecomeInactive` hook right before it would become Inactive
+ * (for example, Assistant offering its controller the choice to turn into Hand MP first).
+ */
+export function checkBeforeBecomeInactive(
+  state: MatchState,
+  owner: PlayerId,
+  instanceId: string
+): MatchState {
+  const found = findBoardInstance(state, instanceId);
+  if (!found || found.playerId !== owner) return state;
+  const hook = getCardHooks(found.instance.card)?.onBeforeBecomeInactive;
+  if (!hook) return state;
+  const updated = hook({
+    state,
+    self: found.instance,
+    owner,
+    api: getEngineOpsApi(),
+  });
+  return updated ?? state;
+}

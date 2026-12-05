@@ -10,11 +10,15 @@ import {
   ALL_FACTIONS,
   FACTION_COLORS,
   NON_ZAL_FACTIONS,
+  computeEffectiveKingdomLvCost,
   computeZalTaxCost,
+  getAvailableMpToSpend,
   getBoardTopology,
   getEffectiveSpd,
   getEndPhaseHandLimit,
+  getHandMpCardsCount,
   getLeadingLoyalty,
+  getManaBatteryReserveHp,
   getReanimatorHandPlayLimit,
   isCardRepliable,
   isRowAllowedForCard,
@@ -29,6 +33,10 @@ import {
   dispatchMatchAction,
   findBoardInstance,
   getAttackLegality,
+  getEffectiveBoardAtk,
+  getEffectiveBoardHp,
+  getShelterProvider,
+  isBoardCardInactive,
 } from '../engine/reducer';
 import type {
   BoardCardInstance,
@@ -105,11 +113,22 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
     return base;
   }, [selectedHandCard, match.players, playFutureSide, cardCatalog]);
 
+  const isAttachingHandMp =
+    match.mode === 'MATCH' &&
+    selectedHandCard !== null &&
+    Boolean(resolvedSelectedHandDef?.isMpCard);
+
   const activePlacementCard: CardDefinition | null =
-    match.mode === 'MATCH' ? resolvedSelectedHandDef : selectedCardToPlay;
+    match.mode === 'MATCH'
+      ? isAttachingHandMp
+        ? null
+        : resolvedSelectedHandDef
+      : selectedCardToPlay;
   const activePlacementOwner: PlayerId | null =
     match.mode === 'MATCH'
-      ? selectedHandCard?.player ?? null
+      ? isAttachingHandMp
+        ? null
+        : selectedHandCard?.player ?? null
       : selectedCardToPlay
         ? actingPlayerId
         : null;
@@ -214,10 +233,30 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
       return;
     }
 
+    // 1.5. Match Mode: Attach selected facedown MP card to own Sorcerer board card
+    if (
+      isAttachingHandMp &&
+      selectedHandCard &&
+      owner === selectedHandCard.player &&
+      existing !== null &&
+      existing.card.faction === 'Sorcerers'
+    ) {
+      dispatch({
+        type: 'ATTACH_MP_TO_BOARD_CARD',
+        player: selectedHandCard.player,
+        handIndex: selectedHandCard.handIndex,
+        targetInstanceId: existing.instanceId,
+      });
+      setSelectedHandCard(null);
+      setPlayFutureSide(false);
+      return;
+    }
+
     // 2. Match Mode: place selected hand card onto own open slot
     if (
       match.mode === 'MATCH' &&
       selectedHandCard &&
+      !isAttachingHandMp &&
       owner === selectedHandCard.player &&
       existing === null
     ) {
@@ -303,9 +342,19 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
         enabled: used < maxUses && p.resources.arenaCheers >= 2,
       });
     }
+    if ((match.phase === 'G' || match.phase === 'R') && (p.loyalty.Sorcerers ?? 0) >= 1) {
+      buttons.push({
+        ruleId: 'SORCERERS_GR_DISCARD_3MP_DRAW_1',
+        label: 'G/R (Use): 3 MP → Draw 1',
+        enabled: getAvailableMpToSpend(p) >= 3 && p.deck.length > 0,
+      });
+    }
     if (match.phase === 'E' && (p.loyalty.Kingdom ?? 0) >= 1 && !p.kingdomLeveledThisTurn) {
       const hasEligibleDiscard = p.hand.some(
-        (c) => c.faction === 'Kingdom' && (parseKingdomLevelCost(c.cost) ?? 0) >= p.resources.kingdomLv
+        (c) =>
+          !c.isMpCard &&
+          c.faction === 'Kingdom' &&
+          (parseKingdomLevelCost(c.cost) ?? 0) >= p.resources.kingdomLv
       );
       buttons.push({
         ruleId: 'KINGDOM_E_DISCARD_LEVEL',
@@ -498,35 +547,56 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                 {player.kingdomLeveledThisTurn && (
                   <span className="text-[11px] text-[#16A34A]">(Leveled)</span>
                 )}
+                {player.activePayDiscount && (
+                  <span className="text-[11px] font-medium text-[#34D399]">
+                    · Pay -{player.activePayDiscount.amount} ({player.activePayDiscount.sourceName})
+                  </span>
+                )}
               </div>
             )}
 
             {player.loyalty.Sorcerers > 0 && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-[#94A3B8]">MP</span>
-                <button
-                  type="button"
-                  aria-label={`Decrease MP for ${player.name}`}
-                  onClick={() =>
-                    dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'sorcererMp', delta: -1 })
-                  }
-                  className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
-                >
-                  -
-                </button>
-                <span className="font-mono tabular-nums font-semibold text-[#F8FAFC]">
-                  {player.resources.sorcererMp}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono tabular-nums text-[#C084FC]">
+                  Hand MP: <span className="font-semibold text-[#E9D5FF]">{getHandMpCardsCount(player)}</span>
                 </span>
-                <button
-                  type="button"
-                  aria-label={`Increase MP for ${player.name}`}
-                  onClick={() =>
-                    dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'sorcererMp', delta: 1 })
-                  }
-                  className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
-                >
-                  +
-                </button>
+                {getManaBatteryReserveHp(player) > 0 && (
+                  <span className="font-mono tabular-nums text-[#94A3B8]">
+                    Battery: {getManaBatteryReserveHp(player)}
+                  </span>
+                )}
+                {(match.mode === 'SANDBOX' || player.resources.sorcererMp > 0) && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#94A3B8]">Pool</span>
+                    {match.mode === 'SANDBOX' && (
+                      <button
+                        type="button"
+                        aria-label={`Decrease MP for ${player.name}`}
+                        onClick={() =>
+                          dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'sorcererMp', delta: -1 })
+                        }
+                        className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
+                      >
+                        -
+                      </button>
+                    )}
+                    <span className="font-mono tabular-nums font-semibold text-[#F8FAFC]">
+                      {player.resources.sorcererMp}
+                    </span>
+                    {match.mode === 'SANDBOX' && (
+                      <button
+                        type="button"
+                        aria-label={`Increase MP for ${player.name}`}
+                        onClick={() =>
+                          dispatch({ type: 'ADJUST_RESOURCE', player: playerId, key: 'sorcererMp', delta: 1 })
+                        }
+                        className="h-5 w-5 rounded border border-[#334155] bg-[#0F172A] font-mono text-[#CBD5E1] cursor-pointer"
+                      >
+                        +
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -662,6 +732,12 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                     inst === null &&
                     isRowAllowedForCard(activePlacementCard, row);
 
+                  const isAttachMpTarget =
+                    isAttachingHandMp &&
+                    selectedHandCard?.player === playerId &&
+                    inst !== null &&
+                    inst.card.faction === 'Sorcerers';
+
                   const attackTargetCheck =
                     attackingInstId && inst
                       ? getAttackLegality(match, actingPlayerId, attackingInstId, playerId, inst.instanceId)
@@ -670,6 +746,11 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                   const isSelected =
                     (inst && inst.instanceId === selectedBoardInstId) ||
                     (inst && inst.instanceId === attackingInstId);
+
+                  const effAtk = inst ? getEffectiveBoardAtk(match, playerId, inst) : null;
+                  const effHp = inst ? getEffectiveBoardHp(inst) : null;
+                  const inactive = inst ? isBoardCardInactive(inst) : false;
+                  const shelterProvider = inst ? getShelterProvider(match, playerId, inst.instanceId) : null;
 
                   return (
                     <button
@@ -682,13 +763,17 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                       className={`min-h-[60px] rounded-md border p-2 text-left transition-colors flex flex-col justify-between cursor-pointer ${
                         isSelected
                           ? 'border-[#D97706] bg-[#263347]'
-                          : attackTargetCheck?.legal
-                            ? 'border-[#DC2626] bg-[#DC2626]/15 hover:bg-[#DC2626]/25'
-                            : isPlaceableTarget
-                              ? 'border-[#D97706]/80 border-dashed bg-[#D97706]/10 hover:bg-[#D97706]/20'
-                              : inst
-                                ? 'border-[#334155] bg-[#0F172A] hover:border-[#475569]'
-                                : 'border-[#334155]/60 bg-[#0F172A]/45 hover:border-[#475569]'
+                          : isAttachMpTarget
+                            ? 'border-[#A855F7] border-dashed bg-[#A855F7]/15 hover:bg-[#A855F7]/25'
+                            : attackTargetCheck?.legal
+                              ? 'border-[#DC2626] bg-[#DC2626]/15 hover:bg-[#DC2626]/25'
+                              : isPlaceableTarget
+                                ? 'border-[#D97706]/80 border-dashed bg-[#D97706]/10 hover:bg-[#D97706]/20'
+                                : inst
+                                  ? inactive
+                                    ? 'border-[#475569] bg-[#0F172A]/70 opacity-85 hover:border-[#64748B]'
+                                    : 'border-[#334155] bg-[#0F172A] hover:border-[#475569]'
+                                  : 'border-[#334155]/60 bg-[#0F172A]/45 hover:border-[#475569]'
                       }`}
                     >
                       {inst ? (
@@ -710,14 +795,21 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
                             <p className="truncate font-mono text-[11px] text-[#94A3B8]">
                               {inst.card.id}
                               {inst.card.linkedCardId ? `↔${inst.card.linkedCardId}` : ''} ·{' '}
-                              {inst.exhausted ? 'Exh' : 'Ready'}
+                              {inactive ? 'Inactive' : inst.exhausted ? 'Exh' : 'Ready'}
+                              {inst.attachedMp.length > 0 ? ` · MP:${inst.attachedMp.length}` : ''}
+                              {shelterProvider ? ' · Shlt' : ''}
+                              {inst.shelteredIds.length > 0 ? ` · Sh:${inst.shelteredIds.length}` : ''}
                             </p>
                           </div>
                           <div className="flex items-center justify-between font-mono text-[11px] tabular-nums pt-1">
                             <span className="text-[#CBD5E1]">
-                              {inst.currentAtk !== null || inst.currentHp !== null
-                                ? `${inst.currentAtk ?? '—'}/${inst.currentHp ?? '—'}`
-                                : inst.card.type}
+                              {isAttachMpTarget ? (
+                                <span className="font-sans font-medium text-[#E9D5FF]">Attach MP</span>
+                              ) : effAtk !== null || effHp !== null ? (
+                                `${effAtk ?? '—'}/${effHp ?? '—'}`
+                              ) : (
+                                inst.card.type
+                              )}
                             </span>
                             <span className="text-[#D97706]">
                               S{getEffectiveSpd(inst.card, player.loyalty)}
@@ -772,8 +864,8 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
 
   return (
     <div className="mx-auto max-w-[1440px] px-6 py-6 space-y-5">
-      {/* Top Mode Switcher + Turn / Phase Controls */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#334155] bg-[#1E293B] px-5 py-3.5">
+      {/* Top Mode Switcher + Global Match Controls */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#334155] bg-[#1E293B] px-5 py-3">
         <div className="flex flex-wrap items-center gap-4">
           {/* Match vs Sandbox Mode Toggle */}
           <div
@@ -812,60 +904,19 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
           </div>
 
           {match.stage !== 'PRE_GAME' && (
-            <>
-              <div className="font-mono text-sm tabular-nums text-[#F8FAFC]">
-                {match.stage === 'MULLIGAN'
-                  ? 'Game Start · Mulligan'
-                  : match.stage === 'GAME_OVER'
-                    ? `Game Over · ${match.winner} Wins`
-                    : `Turn ${match.turnNumber} · ${match.players[match.activePlayer].name}`}
-              </div>
-
-              {match.stage === 'ACTIVE' && (
-                <>
-                  <div
-                    aria-label="Turn phases"
-                    className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 font-mono text-xs"
-                  >
-                    {PHASE_SEQUENCE.map((p) => (
-                      <span
-                        key={p}
-                        className={`rounded px-2 py-0.5 ${
-                          match.phase === p
-                            ? 'bg-[#D97706] font-semibold text-[#0F172A]'
-                            : 'text-[#94A3B8]'
-                        }`}
-                        title={PHASE_LABELS[p]}
-                      >
-                        {p}
-                      </span>
-                    ))}
-                  </div>
-                  <span className="text-xs text-[#94A3B8]">{PHASE_LABELS[match.phase]}</span>
-                </>
-              )}
-            </>
+            <span className="font-mono text-xs text-[#94A3B8]">
+              {match.players.P1.deckName} vs {match.players.P2.deckName}
+            </span>
           )}
         </div>
 
         {match.stage !== 'PRE_GAME' && (
           <div className="flex flex-wrap items-center gap-2">
-            {match.stage === 'ACTIVE' && (
-              <button
-                type="button"
-                disabled={match.replyChain.active || match.pendingPrompt !== null}
-                onClick={() => dispatch({ type: 'ADVANCE_PHASE' })}
-                className="rounded-md bg-[#D97706] px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                {match.phase === 'E' ? 'End Turn' : 'Advance Phase'}
-              </button>
-            )}
-
             {match.mode === 'SANDBOX' && (
               <button
                 type="button"
                 onClick={() => dispatch({ type: 'TICK_DUR', player: actingPlayerId })}
-                className="rounded-md border border-[#334155] bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-[#F8FAFC] hover:border-[#475569] transition-colors whitespace-nowrap cursor-pointer"
+                className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#F8FAFC] hover:border-[#475569] transition-colors whitespace-nowrap cursor-pointer"
               >
                 Tick DUR ({actingPlayerId})
               </button>
@@ -873,24 +924,11 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
 
             <button
               type="button"
-              disabled={match.history.length === 0}
-              onClick={() => {
-                dispatch({ type: 'UNDO' });
-                setAttackingInstId(null);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:border-[#475569] disabled:opacity-40 whitespace-nowrap cursor-pointer"
-            >
-              <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Undo</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => {
                 clearSelections();
                 dispatch({ type: 'RESET', mode: match.mode });
               }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] px-3 py-2 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] px-3 py-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{match.mode === 'MATCH' ? 'New Match Setup' : 'Reset Sandbox'}</span>
@@ -912,417 +950,680 @@ export function RulesHarnessView({ dataset }: RulesHarnessViewProps) {
         />
       ) : (
         <>
-          {/* Game Over Banner */}
-          {match.stage === 'GAME_OVER' && match.winner && (
-            <section
-              role="status"
-              className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#16A34A] bg-[#16A34A]/15 px-5 py-4"
-            >
-              <div className="flex items-center gap-3">
-                <Trophy className="h-6 w-6 text-[#86EFAC] shrink-0" aria-hidden="true" />
-                <div>
-                  <h2 className="text-base font-bold text-[#F8FAFC]">
-                    {match.players[match.winner].name} Wins the Match!
-                  </h2>
-                  <p className="text-xs text-[#CBD5E1]">{match.winReason}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  clearSelections();
-                  dispatch({ type: 'RESET', mode: match.mode });
-                }}
-                className="rounded-md bg-[#D97706] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
-              >
-                Return to Match Setup
-              </button>
-            </section>
-          )}
-
-          {/* Game Start Mulligan Banner (keeps Mulligan action visible above the fold) */}
-          {match.stage === 'MULLIGAN' && (
-            <section
-              aria-label="Game Start Mulligan"
-              className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#D97706] bg-[#D97706]/10 px-5 py-3.5"
-            >
-              <div className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-semibold text-[#F8FAFC]">
-                    Game Start (GS) · Mulligan — {match.players[match.priorityPlayer].name}
-                  </span>
-                  <span aria-hidden="true" className="text-[#475569]">·</span>
-                  <span className="font-mono text-xs tabular-nums text-[#D97706]">
-                    Hand: {match.players[match.priorityPlayer].hand.length} cards
-                  </span>
-                </div>
-                <p className="text-xs text-[#CBD5E1]">
-                  Click cards in {match.players[match.priorityPlayer].name}&apos;s hand below to shuffle back &amp; redraw, or keep the current opening hand.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  dispatch({
-                    type: 'SUBMIT_MULLIGAN',
-                    player: match.priorityPlayer,
-                    handIndices: [],
-                  })
-                }
-                className="rounded-md bg-[#D97706] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Keep Opening Hand ({match.priorityPlayer})
-              </button>
-            </section>
-          )}
-
-          {/* Active Reply Chain / Speed Floor Strip */}
-          {match.stage === 'ACTIVE' && (
-            <section
-              aria-label="Speed Floor Reply Chain"
-              className={`rounded-lg border px-5 py-3.5 transition-colors ${
-                match.replyChain.active
-                  ? 'border-[#D97706] bg-[#D97706]/10'
-                  : 'border-[#334155] bg-[#1E293B]'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-3 text-sm">
-                    <span className="font-semibold text-[#F8FAFC]">
-                      {match.replyChain.active ? 'Reply Chain Open' : 'Reply Chain Idle'}
-                    </span>
-                    <span aria-hidden="true" className="text-[#475569]">·</span>
-                    <span className="font-mono tabular-nums text-[#D97706] font-semibold">
-                      Speed Floor: SPD {match.replyChain.active ? match.replyChain.speedFloor : '—'}
-                    </span>
-                    <span aria-hidden="true" className="text-[#475569]">·</span>
-                    <span className="text-xs text-[#CBD5E1]">
-                      Priority: {match.players[match.priorityPlayer].name}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#94A3B8]">
-                    {match.replyChain.active
-                      ? `${match.players[match.priorityPlayer].name} may play a Repliable card with SPD >= ${match.replyChain.speedFloor} or Pass Priority to resolve LIFO (${match.replyChain.passedBy.length}/2 consecutive passes).`
-                      : match.mode === 'MATCH'
-                        ? match.phase === 'G' || match.phase === 'R'
-                          ? `${match.players[match.activePlayer].name}: select a card from hand and click an open slot, or Advance Phase.`
-                          : match.phase === 'C'
-                            ? `${match.players[match.activePlayer].name}: click a ready Front unit to declare an attack, or Advance Phase.`
-                            : `Activate any ${match.phase} (Use) faction rule above or click Advance Phase.`
-                        : 'Select a card from the spawner and click an open slot, or select a Front unit to declare an attack.'}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {match.replyChain.active && (
-                    <button
-                      type="button"
-                      onClick={() => dispatch({ type: 'PASS_PRIORITY', player: match.priorityPlayer })}
-                      className="rounded-md bg-[#D97706] px-4 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      Pass Priority ({match.priorityPlayer})
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {match.replyChain.items.length > 0 && (
-                <ol className="mt-3 divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
-                  {[...match.replyChain.items].reverse().map((item, revIdx) => {
-                    const stackNum = match.replyChain.items.length - revIdx;
-                    return (
-                      <li
-                        key={item.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-                      >
-                        <span className="text-[#F8FAFC]">
-                          <span className="font-mono tabular-nums text-[#94A3B8] mr-2">
-                            #{stackNum} {revIdx === 0 ? '(Resolves Next)' : ''}
-                          </span>
-                          {item.kind === 'PLAY_CARD'
-                            ? `${item.actor} ${item.isReply ? 'Reply' : 'Play'}: ${item.card.name} → ${
-                                item.targetRow === 'front' ? 'Front' : 'Back'
-                              } Slot ${item.targetSlotIndex + 1}`
-                            : item.kind === 'DECLARE_ATTACK'
-                              ? `${item.actor} Attack: ${item.attackerName} → ${item.targetName}`
-                              : item.kind === 'ACTIVATE_CARD_EFFECT'
-                                ? `${item.actor} Effect: ${item.sourceCard.name} — ${item.label}`
-                                : `${item.actor} Rule: ${item.label}`}
-                        </span>
-                        <span className="font-mono tabular-nums text-[#D97706]">SPD {item.spd}</span>
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-            </section>
-          )}
-
-          {/* Interactive Effect Target / Modal Choice Prompt */}
-          <EffectPromptPanel
-            match={match}
-            onResolveTargets={(player, selectedTargetIds) =>
-              dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedTargetIds })
-            }
-            onResolveOption={(player, selectedOptionIndex) =>
-              dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedOptionIndex })
-            }
-          />
-
-          {/* Engine Validation / Rule Feedback Banner */}
-          {match.lastError && (
-            <div
-              role="alert"
-              className="rounded-md border border-[#DC2626]/70 bg-[#DC2626]/10 px-4 py-2.5 text-sm text-[#FCA5A5]"
-            >
-              Rule Check: {match.lastError}
-            </div>
-          )}
-
           {/* Main Tabletop & Right Inspector/Log/Spawner Grid */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-            {/* Left 8 Columns: Opposing P2 (top) and P1 (bottom) 5x2 Boards + Hands */}
-            <div className="lg:col-span-8 space-y-4">
+            {/* Left 8 Columns: P2 (top) -> Center Phase & Reply Chain Command Strip -> P1 (bottom) */}
+            <div className="lg:col-span-8 space-y-3">
               {renderPlayerBoard('P2', true)}
+
+              {/* Center Command Strip: Phase Advancing, Reply Chain, Prompts & Alerts (between P2 and P1) */}
+              <div className="space-y-2.5" aria-label="Match Controls and Reply Chain">
+                {/* Turn / Phase Advancement + Undo Bar */}
+                <section
+                  aria-label="Turn and Phase Controls"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#D97706]/50 bg-[#1E293B] px-4 py-2.5"
+                >
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="font-mono text-sm font-semibold tabular-nums text-[#F8FAFC]">
+                      {match.stage === 'GS_SETUP'
+                        ? 'Game Start (GS) · Starting Card'
+                        : match.stage === 'MULLIGAN'
+                          ? 'Game Start (GS) · Mulligan'
+                          : match.stage === 'GAME_OVER'
+                            ? `Game Over · ${match.winner} Wins`
+                            : `Turn ${match.turnNumber} · ${match.players[match.activePlayer].name}`}
+                    </div>
+
+                    {match.stage === 'ACTIVE' && (
+                      <>
+                        <div
+                          aria-label="Turn phases"
+                          className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 font-mono text-xs"
+                        >
+                          {PHASE_SEQUENCE.map((p) => (
+                            <span
+                              key={p}
+                              className={`rounded px-2 py-0.5 ${
+                                match.phase === p
+                                  ? 'bg-[#D97706] font-semibold text-[#0F172A]'
+                                  : 'text-[#94A3B8]'
+                              }`}
+                              title={PHASE_LABELS[p]}
+                            >
+                              {p}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="text-xs text-[#94A3B8]">{PHASE_LABELS[match.phase]}</span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {match.stage === 'ACTIVE' && (
+                      <button
+                        type="button"
+                        disabled={match.replyChain.active || match.pendingPrompt !== null}
+                        onClick={() => dispatch({ type: 'ADVANCE_PHASE' })}
+                        className="rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        {match.phase === 'E' ? 'End Turn' : 'Advance Phase'}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={match.history.length === 0}
+                      onClick={() => {
+                        dispatch({ type: 'UNDO' });
+                        setAttackingInstId(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:border-[#475569] disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* Game Over Banner */}
+                {match.stage === 'GAME_OVER' && match.winner && (
+                  <section
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#16A34A] bg-[#16A34A]/15 px-4 py-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <Trophy className="h-5 w-5 text-[#86EFAC] shrink-0" aria-hidden="true" />
+                      <div>
+                        <h2 className="text-sm font-bold text-[#F8FAFC]">
+                          {match.players[match.winner].name} Wins the Match!
+                        </h2>
+                        <p className="text-xs text-[#CBD5E1]">{match.winReason}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearSelections();
+                        dispatch({ type: 'RESET', mode: match.mode });
+                      }}
+                      className="rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
+                    >
+                      Return to Match Setup
+                    </button>
+                  </section>
+                )}
+
+                {/* Game Start Mulligan Banner */}
+                {match.stage === 'MULLIGAN' && (
+                  <section
+                    aria-label="Game Start Mulligan"
+                    className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#D97706] bg-[#D97706]/10 px-4 py-3"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2 text-sm">
+                        <span className="font-semibold text-[#F8FAFC]">
+                          Mulligan — {match.players[match.priorityPlayer].name}
+                        </span>
+                        <span aria-hidden="true" className="text-[#475569]">·</span>
+                        <span className="font-mono text-xs tabular-nums text-[#D97706]">
+                          Hand: {match.players[match.priorityPlayer].hand.length} cards
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#CBD5E1]">
+                        Select cards in {match.players[match.priorityPlayer].name}&apos;s hand to shuffle back &amp; redraw, or keep the current opening hand.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch({
+                          type: 'SUBMIT_MULLIGAN',
+                          player: match.priorityPlayer,
+                          handIndices: [],
+                        })
+                      }
+                      className="rounded-md bg-[#D97706] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      Keep Opening Hand ({match.priorityPlayer})
+                    </button>
+                  </section>
+                )}
+
+                {/* Active Reply Chain / Speed Floor Strip */}
+                {match.stage === 'ACTIVE' && (
+                  <section
+                    aria-label="Speed Floor Reply Chain"
+                    className={`rounded-lg border px-4 py-3 transition-colors ${
+                      match.replyChain.active
+                        ? 'border-[#D97706] bg-[#D97706]/10'
+                        : 'border-[#334155] bg-[#1E293B]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2.5 text-sm">
+                          <span className="font-semibold text-[#F8FAFC]">
+                            {match.replyChain.active ? 'Reply Chain Open' : 'Reply Chain Idle'}
+                          </span>
+                          <span aria-hidden="true" className="text-[#475569]">·</span>
+                          <span className="font-mono tabular-nums text-[#D97706] font-semibold">
+                            Speed Floor: SPD {match.replyChain.active ? match.replyChain.speedFloor : '—'}
+                          </span>
+                          <span aria-hidden="true" className="text-[#475569]">·</span>
+                          <span className="text-xs text-[#CBD5E1]">
+                            Priority: {match.players[match.priorityPlayer].name}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#94A3B8]">
+                          {match.replyChain.active
+                            ? `${match.players[match.priorityPlayer].name} may play a Repliable card with SPD >= ${match.replyChain.speedFloor} or Pass Priority to resolve LIFO (${match.replyChain.passedBy.length}/2 consecutive passes).`
+                            : match.mode === 'MATCH'
+                              ? match.phase === 'G' || match.phase === 'R'
+                                ? `${match.players[match.activePlayer].name}: select a card from hand and click an open slot, or Advance Phase.`
+                                : match.phase === 'C'
+                                  ? `${match.players[match.activePlayer].name}: click a ready Front unit to declare an attack, or Advance Phase.`
+                                  : `Activate any ${match.phase} (Use) faction rule or click Advance Phase.`
+                              : 'Select a card from the spawner and click an open slot, or select a Front unit to declare an attack.'}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {match.replyChain.active && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              dispatch({ type: 'PASS_PRIORITY', player: match.priorityPlayer })
+                            }
+                            className="rounded-md bg-[#D97706] px-4 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            Pass Priority ({match.priorityPlayer})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {match.replyChain.items.length > 0 && (
+                      <ol className="mt-2.5 divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
+                        {[...match.replyChain.items].reverse().map((item, revIdx) => {
+                          const stackNum = match.replyChain.items.length - revIdx;
+                          return (
+                            <li
+                              key={item.id}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                            >
+                              <span className="text-[#F8FAFC]">
+                                <span className="font-mono tabular-nums text-[#94A3B8] mr-2">
+                                  #{stackNum} {revIdx === 0 ? '(Resolves Next)' : ''}
+                                </span>
+                                {item.kind === 'PLAY_CARD'
+                                  ? `${item.actor} ${item.isReply ? 'Reply' : 'Play'}: ${item.card.name} → ${
+                                      item.targetRow === 'front' ? 'Front' : 'Back'
+                                    } Slot ${item.targetSlotIndex + 1}`
+                                  : item.kind === 'DECLARE_ATTACK'
+                                    ? `${item.actor} Attack: ${item.attackerName} → ${item.targetName}`
+                                    : item.kind === 'ACTIVATE_CARD_EFFECT'
+                                      ? `${item.actor} Effect: ${item.sourceCard.name} — ${item.label}`
+                                      : `${item.actor} Rule: ${item.label}`}
+                              </span>
+                              <span className="font-mono tabular-nums text-[#D97706]">
+                                SPD {item.spd}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                  </section>
+                )}
+
+                {/* Interactive Effect Target / Cost Choice / GS Starting Card Prompt */}
+                <EffectPromptPanel
+                  match={match}
+                  onResolveTargets={(player, selectedTargetIds) =>
+                    dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedTargetIds })
+                  }
+                  onResolveOption={(player, selectedOptionIndex) =>
+                    dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedOptionIndex })
+                  }
+                  onCancelCostPrompt={(player) =>
+                    dispatch({ type: 'CANCEL_COST_PROMPT', player })
+                  }
+                />
+
+                {/* Engine Validation / Rule Feedback Banner */}
+                {match.lastError && (
+                  <div
+                    role="alert"
+                    className="rounded-md border border-[#DC2626]/70 bg-[#DC2626]/10 px-4 py-2 text-xs text-[#FCA5A5]"
+                  >
+                    Rule Check: {match.lastError}
+                  </div>
+                )}
+              </div>
+
               {renderPlayerBoard('P1', false)}
             </div>
 
             {/* Right 4 Columns: Card Inspector, Sandbox Spawner (if Sandbox), & Event Log */}
             <div className="lg:col-span-4 space-y-5">
               {/* Selected Hand Card Preview (Match Mode) */}
-              {match.mode === 'MATCH' && resolvedSelectedHandDef && selectedHandCard && (
-                <section className="rounded-lg border border-[#D97706]/70 bg-[#1E293B] p-4 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-mono text-xs text-[#94A3B8]">
-                        {selectedHandCard.player} Hand · {resolvedSelectedHandDef.id} ·{' '}
-                        {resolvedSelectedHandDef.faction} L{resolvedSelectedHandDef.loyaltyLevel ?? 0}
-                      </p>
-                      <h3 className="text-base font-semibold text-[#F8FAFC]">
-                        {resolvedSelectedHandDef.name}
-                      </h3>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedHandCard(null);
-                        setPlayFutureSide(false);
-                      }}
-                      className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                  <p className="font-mono text-xs tabular-nums text-[#CBD5E1]">
-                    Cost {resolvedSelectedHandDef.cost || '0'} · {resolvedSelectedHandDef.region} ·{' '}
-                    ATK {resolvedSelectedHandDef.atk ?? '—'} / HP {resolvedSelectedHandDef.hp ?? '—'} ·{' '}
-                    SPD {getEffectiveSpd(resolvedSelectedHandDef, match.players[selectedHandCard.player].loyalty)} ·{' '}
-                    DUR {resolvedSelectedHandDef.dur ?? '—'}
-                    {isCardRepliable(resolvedSelectedHandDef) ? ' · Repliable' : ''}
-                  </p>
-                  {resolvedSelectedHandDef.effects && (
-                    <p className="whitespace-pre-wrap rounded border border-[#334155] bg-[#0F172A] p-2.5 text-xs leading-relaxed text-[#CBD5E1]">
-                      {resolvedSelectedHandDef.effects}
-                    </p>
-                  )}
+              {match.mode === 'MATCH' && resolvedSelectedHandDef && selectedHandCard && (() => {
+                const handOwner = match.players[selectedHandCard.player];
+                const isMp = Boolean(resolvedSelectedHandDef.isMpCard);
+                const baseKingdomLv =
+                  !isMp && resolvedSelectedHandDef.faction === 'Kingdom'
+                    ? parseKingdomLevelCost(resolvedSelectedHandDef.cost)
+                    : null;
+                const effKingdomLv =
+                  baseKingdomLv !== null
+                    ? computeEffectiveKingdomLvCost(handOwner, resolvedSelectedHandDef)
+                    : null;
+                const canFlipToMp =
+                  !isMp &&
+                  (handOwner.loyalty.Sorcerers ?? 0) >= 1 &&
+                  match.stage === 'ACTIVE' &&
+                  !match.replyChain.active &&
+                  match.pendingPrompt === null &&
+                  match.activePlayer === selectedHandCard.player &&
+                  (match.phase === 'G' || match.phase === 'R');
 
-                  {/* Activatable (Hand) Abilities */}
-                  {(() => {
-                    const handAbilities = getHandAbilitiesForCard(resolvedSelectedHandDef);
-                    if (handAbilities.length === 0 || match.stage !== 'ACTIVE') return null;
-                    return (
-                      <div className="space-y-1.5 pt-1">
-                        {handAbilities.map((ab) => (
+                return (
+                  <section
+                    className={`rounded-lg border bg-[#1E293B] p-4 space-y-2.5 ${
+                      isMp ? 'border-[#A855F7]/70' : 'border-[#D97706]/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-mono text-xs text-[#94A3B8]">
+                          {selectedHandCard.player} Hand ·{' '}
+                          {isMp
+                            ? `Facedown MP (${resolvedSelectedHandDef.id})`
+                            : `${resolvedSelectedHandDef.id} · ${resolvedSelectedHandDef.faction} L${resolvedSelectedHandDef.loyaltyLevel ?? 0}`}
+                        </p>
+                        <h3 className="text-base font-semibold text-[#F8FAFC]">
+                          {isMp ? 'MP Card (Facedown)' : resolvedSelectedHandDef.name}
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedHandCard(null);
+                          setPlayFutureSide(false);
+                        }}
+                        className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+
+                    {isMp ? (
+                      <>
+                        <p className="text-xs text-[#CBD5E1]">
+                          Original card: <span className="font-medium text-[#E9D5FF]">{resolvedSelectedHandDef.name}</span>. Counts as 1 MP while in hand.
+                        </p>
+                        <p className="text-xs text-[#C084FC]">
+                          Click any highlighted Sorcerer card on {handOwner.name}&apos;s board to Attach this MP, or keep it in hand to pay MP costs.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="font-mono text-xs tabular-nums text-[#CBD5E1]">
+                          Cost{' '}
+                          {baseKingdomLv !== null && effKingdomLv !== null && effKingdomLv < baseKingdomLv
+                            ? `LV${baseKingdomLv} → LV${effKingdomLv}`
+                            : resolvedSelectedHandDef.cost || '0'}{' '}
+                          · {resolvedSelectedHandDef.region} · ATK {resolvedSelectedHandDef.atk ?? '—'} / HP{' '}
+                          {resolvedSelectedHandDef.hp ?? '—'} · SPD{' '}
+                          {getEffectiveSpd(resolvedSelectedHandDef, handOwner.loyalty)} · DUR{' '}
+                          {resolvedSelectedHandDef.dur ?? '—'}
+                          {isCardRepliable(resolvedSelectedHandDef) ? ' · Repliable' : ''}
+                        </p>
+                        {resolvedSelectedHandDef.effects && (
+                          <p className="whitespace-pre-wrap rounded border border-[#334155] bg-[#0F172A] p-2.5 text-xs leading-relaxed text-[#CBD5E1]">
+                            {resolvedSelectedHandDef.effects}
+                          </p>
+                        )}
+
+                        {canFlipToMp && (
                           <button
-                            key={ab.abilityId}
                             type="button"
-                            disabled={match.pendingPrompt !== null}
                             onClick={() => {
                               dispatch({
-                                type: 'ACTIVATE_HAND_ABILITY',
+                                type: 'CONVERT_HAND_CARD_TO_MP',
                                 player: selectedHandCard.player,
                                 handIndex: selectedHandCard.handIndex,
-                                abilityId: ab.abilityId,
                               });
                               setSelectedHandCard(null);
                               setPlayFutureSide(false);
                             }}
-                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#A78BFA]/70 bg-[#A78BFA]/15 px-3 py-1.5 text-xs font-medium text-[#EDE9FE] hover:bg-[#A78BFA]/25 disabled:opacity-40 cursor-pointer"
+                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#A855F7]/70 bg-[#A855F7]/15 px-3 py-1.5 text-xs font-medium text-[#E9D5FF] hover:bg-[#A855F7]/25 cursor-pointer"
                           >
-                            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            <span className="truncate">{ab.label}</span>
+                            <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>G/R (Use): Flip to Facedown MP</span>
                           </button>
-                        ))}
-                      </div>
-                    );
-                  })()}
+                        )}
 
-                  <p className="text-xs text-[#D97706]">
-                    Click an open highlighted {resolvedSelectedHandDef.region} slot on{' '}
-                    {match.players[selectedHandCard.player].name}&apos;s board to play.
-                  </p>
-                </section>
-              )}
+                        {/* Activatable (Hand) Abilities */}
+                        {(() => {
+                          const handAbilities = getHandAbilitiesForCard(resolvedSelectedHandDef);
+                          if (handAbilities.length === 0 || match.stage !== 'ACTIVE') return null;
+                          return (
+                            <div className="space-y-1.5 pt-1">
+                              {handAbilities.map((ab) => (
+                                <button
+                                  key={ab.abilityId}
+                                  type="button"
+                                  disabled={match.pendingPrompt !== null}
+                                  onClick={() => {
+                                    dispatch({
+                                      type: 'ACTIVATE_HAND_ABILITY',
+                                      player: selectedHandCard.player,
+                                      handIndex: selectedHandCard.handIndex,
+                                      abilityId: ab.abilityId,
+                                    });
+                                    setSelectedHandCard(null);
+                                    setPlayFutureSide(false);
+                                  }}
+                                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#A78BFA]/70 bg-[#A78BFA]/15 px-3 py-1.5 text-xs font-medium text-[#EDE9FE] hover:bg-[#A78BFA]/25 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">{ab.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          );
+                        })()}
+
+                        <p className="text-xs text-[#D97706]">
+                          Click an open highlighted {resolvedSelectedHandDef.region} slot on{' '}
+                          {handOwner.name}&apos;s board to play.
+                        </p>
+                      </>
+                    )}
+                  </section>
+                );
+              })()}
 
               {/* Inspected Board Card Actions */}
-              {inspectedBoardEntry && (
-                <section className="rounded-lg border border-[#D97706]/70 bg-[#1E293B] p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-mono text-xs text-[#94A3B8]">
-                        {inspectedBoardEntry.playerId} ·{' '}
-                        {inspectedBoardEntry.row === 'front' ? 'Front' : 'Back'} Slot{' '}
-                        {inspectedBoardEntry.slotIndex + 1} · {inspectedBoardEntry.instance.card.id}
-                      </p>
-                      <h3 className="text-base font-semibold text-[#F8FAFC]">
-                        {inspectedBoardEntry.instance.card.name}
-                      </h3>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedBoardInstId(null);
-                        setAttackingInstId(null);
-                      }}
-                      className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                  <p className="font-mono text-xs tabular-nums text-[#CBD5E1]">
-                    ATK {inspectedBoardEntry.instance.currentAtk ?? '—'} · HP{' '}
-                    {inspectedBoardEntry.instance.currentHp ?? '—'} · SPD{' '}
-                    {getEffectiveSpd(
-                      inspectedBoardEntry.instance.card,
-                      match.players[inspectedBoardEntry.playerId].loyalty
-                    )}{' '}
-                    · DUR {inspectedBoardEntry.instance.currentDur ?? '—'} ·{' '}
-                    {inspectedBoardEntry.instance.exhausted ? 'Exhausted' : 'Ready'}
-                  </p>
-                  {inspectedBoardEntry.instance.card.effects && (
-                    <p className="whitespace-pre-wrap rounded border border-[#334155] bg-[#0F172A] p-2.5 text-xs leading-relaxed text-[#CBD5E1]">
-                      {inspectedBoardEntry.instance.card.effects}
-                    </p>
-                  )}
-                  {/* Activatable Board Abilities ((Use) / (Exh)) */}
-                  {(() => {
-                    const boardAbilities = getBoardAbilitiesForCard(inspectedBoardEntry.instance.card);
-                    if (
-                      boardAbilities.length === 0 ||
-                      inspectedBoardEntry.playerId !== actingPlayerId ||
-                      match.stage !== 'ACTIVE'
-                    ) {
-                      return null;
-                    }
-                    const ownerPlayer = match.players[inspectedBoardEntry.playerId];
-                    return (
-                      <div className="space-y-1.5">
-                        {boardAbilities.map((ab) => {
-                          const optKey = `ability:${inspectedBoardEntry.instance.instanceId}:${ab.abilityId}`;
-                          const optSpent = Boolean(ab.opt && (ownerPlayer.optUsed[optKey] ?? 0) >= 1);
-                          const needsReady =
-                            ab.activationType === 'EXH' && inspectedBoardEntry.instance.exhausted;
-                          const phaseOk =
-                            match.mode === 'SANDBOX' ||
-                            ab.allowedPhases.length === 0 ||
-                            ab.allowedPhases.includes(match.phase);
-                          const disabled =
-                            match.pendingPrompt !== null || optSpent || needsReady || !phaseOk;
-                          return (
-                            <button
-                              key={ab.abilityId}
-                              type="button"
-                              disabled={disabled}
-                              onClick={() =>
-                                dispatch({
-                                  type: 'ACTIVATE_BOARD_ABILITY',
-                                  player: inspectedBoardEntry.playerId,
-                                  instanceId: inspectedBoardEntry.instance.instanceId,
-                                  abilityId: ab.abilityId,
-                                })
-                              }
-                              className="w-full inline-flex items-center justify-between gap-2 rounded-md border border-[#A78BFA]/70 bg-[#A78BFA]/15 px-3 py-1.5 text-xs font-medium text-[#EDE9FE] hover:bg-[#A78BFA]/25 disabled:opacity-40 cursor-pointer text-left"
-                            >
-                              <span className="inline-flex items-center gap-1.5 truncate">
-                                <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                <span className="truncate">{ab.label}</span>
-                              </span>
-                              {optSpent ? (
-                                <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">OPT Used</span>
-                              ) : needsReady ? (
-                                <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">Exhausted</span>
-                              ) : !phaseOk ? (
-                                <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">
-                                  {ab.allowedPhases.join('/')} only
-                                </span>
-                              ) : null}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
+              {inspectedBoardEntry && (() => {
+                const inst = inspectedBoardEntry.instance;
+                const ownerId = inspectedBoardEntry.playerId;
+                const ownerPlayer = match.players[ownerId];
+                const effAtk = getEffectiveBoardAtk(match, ownerId, inst);
+                const effHp = getEffectiveBoardHp(inst);
+                const inactive = isBoardCardInactive(inst);
+                const shelterProvider = getShelterProvider(match, ownerId, inst.instanceId);
+                const shelteredNames = inst.shelteredIds
+                  .map((sid) => findBoardInstance(match, sid)?.instance.card.name)
+                  .filter((n): n is string => Boolean(n));
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {inspectedBoardEntry.playerId === actingPlayerId && match.stage === 'ACTIVE' && (
+                const attackBlockReason: string | null = (() => {
+                  if (effAtk === null) return 'Cannot attack (— ATK)';
+                  if (inactive) return 'Inactive (attach MP to activate)';
+                  if (inst.exhausted) return 'Exhausted';
+                  if (shelterProvider?.card.id === 'KG010') return 'Sheltered by Tower (cannot attack)';
+                  if (inst.row === 'back' && (ownerPlayer.loyalty.Chronites ?? 0) < 2) {
+                    return 'Back row card cannot attack';
+                  }
+                  if (match.mode === 'MATCH' && match.phase !== 'C') {
+                    return 'Attacks only in Combat phase (C)';
+                  }
+                  if (match.replyChain.active) return 'Resolve Reply Chain first';
+                  return null;
+                })();
+
+                const canConvertFieldToMp =
+                  ownerId === actingPlayerId &&
+                  match.stage === 'ACTIVE' &&
+                  !match.replyChain.active &&
+                  match.pendingPrompt === null &&
+                  (ownerPlayer.loyalty.Sorcerers ?? 0) >= 1 &&
+                  (match.mode === 'SANDBOX' ||
+                    (match.activePlayer === ownerId && (match.phase === 'G' || match.phase === 'R')));
+                const convertFieldOptSpent =
+                  (ownerPlayer.loyalty.Sorcerers ?? 0) < 4 &&
+                  (ownerPlayer.optUsed['SORCERERS_FIELD_TO_MP'] ?? 0) >= 1;
+
+                return (
+                  <section className="rounded-lg border border-[#D97706]/70 bg-[#1E293B] p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-mono text-xs text-[#94A3B8]">
+                          {ownerId} ·{' '}
+                          {inspectedBoardEntry.row === 'front' ? 'Front' : 'Back'} Slot{' '}
+                          {inspectedBoardEntry.slotIndex + 1} · {inst.card.id}
+                        </p>
+                        <h3 className="text-base font-semibold text-[#F8FAFC]">
+                          {inst.card.name}
+                        </h3>
+                      </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          setAttackingInstId(
-                            attackingInstId === inspectedBoardEntry.instance.instanceId
-                              ? null
-                              : inspectedBoardEntry.instance.instanceId
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-md bg-[#D97706] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
+                        onClick={() => {
+                          setSelectedBoardInstId(null);
+                          setAttackingInstId(null);
+                        }}
+                        className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
                       >
-                        <Swords className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>
-                          {attackingInstId === inspectedBoardEntry.instance.instanceId
-                            ? 'Cancel Attack'
-                            : 'Declare Attack'}
+                        Close
+                      </button>
+                    </div>
+                    <p className="font-mono text-xs tabular-nums text-[#CBD5E1]">
+                      ATK {effAtk ?? '—'} · HP {effHp ?? '—'} · SPD{' '}
+                      {getEffectiveSpd(inst.card, ownerPlayer.loyalty)} · DUR {inst.currentDur ?? '—'} ·{' '}
+                      {inactive ? 'Inactive' : inst.exhausted ? 'Exhausted' : 'Ready'}
+                    </p>
+
+                    {(inst.attachedMp.length > 0 ||
+                      inst.card.faction === 'Sorcerers' ||
+                      shelterProvider ||
+                      shelteredNames.length > 0 ||
+                      inst.preventDamageCharges > 0 ||
+                      inst.linkedTargetInstanceId ||
+                      inst.linkedTargetPlayerId) && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-[#94A3B8]">
+                        {(inst.attachedMp.length > 0 || inst.card.faction === 'Sorcerers') && (
+                          <span className="font-mono text-[#C084FC]">
+                            Attached MP: {inst.attachedMp.length}
+                          </span>
+                        )}
+                        {shelterProvider && (
+                          <span className="text-[#38BDF8]">
+                            Sheltered by {shelterProvider.card.name}
+                          </span>
+                        )}
+                        {shelteredNames.length > 0 && (
+                          <span className="text-[#38BDF8]">
+                            Sheltering: {shelteredNames.join(', ')}
+                          </span>
+                        )}
+                        {inst.preventDamageCharges > 0 && (
+                          <span className="text-[#34D399]">
+                            Prevent DMG: {inst.preventDamageCharges}
+                          </span>
+                        )}
+                        {inst.linkedTargetInstanceId && (
+                          <span className="text-[#38BDF8]">
+                            Linked:{' '}
+                            {findBoardInstance(match, inst.linkedTargetInstanceId)?.instance.card.name ??
+                              inst.linkedTargetInstanceId}
+                          </span>
+                        )}
+                        {inst.linkedTargetPlayerId && (
+                          <span className="text-[#38BDF8]">
+                            Protecting: {match.players[inst.linkedTargetPlayerId].name}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {inst.card.effects && (
+                      <p className="whitespace-pre-wrap rounded border border-[#334155] bg-[#0F172A] p-2.5 text-xs leading-relaxed text-[#CBD5E1]">
+                        {inst.card.effects}
+                      </p>
+                    )}
+
+                    {/* Activatable Board Abilities ((Use) / (Exh)) */}
+                    {(() => {
+                      const boardAbilities = getBoardAbilitiesForCard(inst.card);
+                      if (
+                        boardAbilities.length === 0 ||
+                        ownerId !== actingPlayerId ||
+                        match.stage !== 'ACTIVE'
+                      ) {
+                        return null;
+                      }
+                      return (
+                        <div className="space-y-1.5">
+                          {boardAbilities.map((ab) => {
+                            const optKey = `ability:${inst.instanceId}:${ab.abilityId}`;
+                            const optSpent = Boolean(ab.opt && (ownerPlayer.optUsed[optKey] ?? 0) >= 1);
+                            const needsReady = ab.activationType === 'EXH' && inst.exhausted;
+                            const needsMp =
+                              ab.minAttachedMp !== undefined &&
+                              inst.attachedMp.length < ab.minAttachedMp;
+                            const phaseOk =
+                              match.mode === 'SANDBOX' ||
+                              ab.allowedPhases.length === 0 ||
+                              ab.allowedPhases.includes(match.phase);
+                            const disabled =
+                              match.pendingPrompt !== null ||
+                              inactive ||
+                              optSpent ||
+                              needsReady ||
+                              needsMp ||
+                              !phaseOk;
+                            return (
+                              <button
+                                key={ab.abilityId}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() =>
+                                  dispatch({
+                                    type: 'ACTIVATE_BOARD_ABILITY',
+                                    player: ownerId,
+                                    instanceId: inst.instanceId,
+                                    abilityId: ab.abilityId,
+                                  })
+                                }
+                                className="w-full inline-flex items-center justify-between gap-2 rounded-md border border-[#A78BFA]/70 bg-[#A78BFA]/15 px-3 py-1.5 text-xs font-medium text-[#EDE9FE] hover:bg-[#A78BFA]/25 disabled:opacity-40 cursor-pointer text-left"
+                              >
+                                <span className="inline-flex items-center gap-1.5 truncate">
+                                  <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">{ab.label}</span>
+                                </span>
+                                {inactive ? (
+                                  <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">Inactive</span>
+                                ) : optSpent ? (
+                                  <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">OPT Used</span>
+                                ) : needsMp ? (
+                                  <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">
+                                    Needs {ab.minAttachedMp} MP
+                                  </span>
+                                ) : needsReady ? (
+                                  <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">Exhausted</span>
+                                ) : !phaseOk ? (
+                                  <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">
+                                    {ab.allowedPhases.join('/')} only
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Sorcerers Field → MP Conversion */}
+                    {canConvertFieldToMp && (
+                      <button
+                        type="button"
+                        disabled={convertFieldOptSpent}
+                        onClick={() => {
+                          dispatch({
+                            type: 'CONVERT_BOARD_CARD_TO_MP',
+                            player: ownerId,
+                            instanceId: inst.instanceId,
+                          });
+                          setSelectedBoardInstId(null);
+                          setAttackingInstId(null);
+                        }}
+                        className="w-full inline-flex items-center justify-between gap-2 rounded-md border border-[#A855F7]/70 bg-[#A855F7]/15 px-3 py-1.5 text-xs font-medium text-[#E9D5FF] hover:bg-[#A855F7]/25 disabled:opacity-40 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>G/R (Use): Convert to MP (Return to Hand)</span>
                         </span>
+                        {convertFieldOptSpent && (
+                          <span className="font-mono text-[10px] text-[#94A3B8]">OPT Used</span>
+                        )}
                       </button>
                     )}
 
-                    {match.mode === 'SANDBOX' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            dispatch({
-                              type: 'TOGGLE_EXHAUST',
-                              player: inspectedBoardEntry.playerId,
-                              row: inspectedBoardEntry.row,
-                              slotIndex: inspectedBoardEntry.slotIndex,
-                            })
-                          }
-                          className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs text-[#CBD5E1] hover:border-[#475569] cursor-pointer"
-                        >
-                          {inspectedBoardEntry.instance.exhausted ? 'Unexhaust' : 'Exhaust'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            dispatch({
-                              type: 'REMOVE_BOARD_CARD',
-                              player: inspectedBoardEntry.playerId,
-                              row: inspectedBoardEntry.row,
-                              slotIndex: inspectedBoardEntry.slotIndex,
-                            });
-                            setSelectedBoardInstId(null);
-                            setAttackingInstId(null);
-                          }}
-                          className="rounded-md border border-[#DC2626]/50 px-3 py-1.5 text-xs text-[#FCA5A5] hover:bg-[#DC2626]/15 cursor-pointer"
-                        >
-                          Destroy
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </section>
-              )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {ownerId === actingPlayerId && match.stage === 'ACTIVE' && (
+                        attackingInstId === inst.instanceId || attackBlockReason === null ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttackingInstId(
+                                attackingInstId === inst.instanceId ? null : inst.instanceId
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-md bg-[#D97706] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
+                          >
+                            <Swords className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {attackingInstId === inst.instanceId
+                                ? 'Cancel Attack'
+                                : 'Declare Attack'}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-[#94A3B8]">{attackBlockReason}</span>
+                        )
+                      )}
+
+                      {match.mode === 'SANDBOX' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              dispatch({
+                                type: 'TOGGLE_EXHAUST',
+                                player: ownerId,
+                                row: inspectedBoardEntry.row,
+                                slotIndex: inspectedBoardEntry.slotIndex,
+                              })
+                            }
+                            className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs text-[#CBD5E1] hover:border-[#475569] cursor-pointer"
+                          >
+                            {inst.exhausted ? 'Unexhaust' : 'Exhaust'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              dispatch({
+                                type: 'REMOVE_BOARD_CARD',
+                                player: ownerId,
+                                row: inspectedBoardEntry.row,
+                                slotIndex: inspectedBoardEntry.slotIndex,
+                              });
+                              setSelectedBoardInstId(null);
+                              setAttackingInstId(null);
+                            }}
+                            className="rounded-md border border-[#DC2626]/50 px-3 py-1.5 text-xs text-[#FCA5A5] hover:bg-[#DC2626]/15 cursor-pointer"
+                          >
+                            Destroy
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </section>
+                );
+              })()}
 
               {/* Card Spawner Panel (Sandbox Mode Only) */}
               {match.mode === 'SANDBOX' && (
