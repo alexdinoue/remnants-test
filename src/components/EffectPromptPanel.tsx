@@ -77,9 +77,10 @@ export function EffectPromptPanel({
   // CHOOSE_TARGETS | SORCERERS_GS_CHOOSE_CARD | CHOOSE_COST_CARDS
   const minTargets = prompt.kind === 'SORCERERS_GS_CHOOSE_CARD' ? 1 : prompt.minTargets;
   const maxTargets = prompt.kind === 'SORCERERS_GS_CHOOSE_CARD' ? 1 : prompt.maxTargets;
-  const isSingleImmediate = minTargets === 1 && maxTargets === 1;
+  const isSingleImmediate = maxTargets === 1;
   const isCostPrompt = prompt.kind === 'CHOOSE_COST_CARDS';
   const isGsChoice = prompt.kind === 'SORCERERS_GS_CHOOSE_CARD';
+  const canSkipOptional = minTargets === 0 && !isCostPrompt && !isGsChoice;
 
   const toggleCandidate = (candId: string) => {
     if (isSingleImmediate) {
@@ -131,13 +132,24 @@ export function EffectPromptPanel({
                 ? 'Choose 1 Card'
                 : isCostPrompt
                   ? 'Select 1 Card'
-                  : 'Select 1 Target'
+                  : canSkipOptional
+                    ? 'Optional · Click 1 Target or Skip'
+                    : 'Select 1 Target'
               : minTargets === 0
                 ? `Select up to ${maxTargets} (${selectedIds.length}/${maxTargets})`
                 : minTargets === maxTargets
                   ? `Select ${minTargets} (${selectedIds.length}/${maxTargets})`
                   : `Select ${minTargets}–${maxTargets} (${selectedIds.length}/${maxTargets})`}
           </span>
+          {canSkipOptional && isSingleImmediate && (
+            <button
+              type="button"
+              onClick={() => onResolveTargets(prompt.player, [])}
+              className="rounded border border-[#A78BFA]/60 bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#E2E8F0] hover:border-[#C4B5FD] hover:bg-[#1E293B] cursor-pointer"
+            >
+              Skip / Stop
+            </button>
+          )}
           {isCostPrompt &&
             onCancelCostPrompt &&
             prompt.continuation.kind !== 'PUPPETED_DISCARD_X' && (

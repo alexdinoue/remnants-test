@@ -2004,6 +2004,33 @@ export function dispatchMatchAction(
         lastError: null,
         pendingPrompt: null,
       };
+
+      if (refs.length === 0 && prompt.activeOp.op !== 'SHELTER_TARGETS') {
+        const chainGroup =
+          'optionalChainGroup' in prompt.activeOp ? prompt.activeOp.optionalChainGroup : undefined;
+        let nextRemainingOps = prompt.remainingOps;
+        if (chainGroup) {
+          let skipCount = 0;
+          while (skipCount < nextRemainingOps.length) {
+            const candidateOp = nextRemainingOps[skipCount];
+            if ('optionalChainGroup' in candidateOp && candidateOp.optionalChainGroup === chainGroup) {
+              skipCount += 1;
+            } else {
+              break;
+            }
+          }
+          nextRemainingOps = nextRemainingOps.slice(skipCount);
+        }
+        const skippedState = pushEvent(
+          cleared,
+          action.player,
+          'EFFECT',
+          `${prompt.context.sourceCard.name}: skipped optional target.`
+        );
+        const afterSkip = runEffectOps(skippedState, nextRemainingOps, prompt.context, cardCatalog);
+        return afterSkip.pendingPrompt ? afterSkip : drainResolutionQueue(afterSkip, cardCatalog);
+      }
+
       // Check onTargetedByEffect intercept hooks (e.g. Noble -1 LV redirect)
       const intercepted = checkTargetInterceptHooks(
         cleared,

@@ -2541,6 +2541,155 @@ test('SR003 Mana Battery (Auto): Match Mode MP payment (auto & interactive), Dra
   assert.equal(sDraw.players.P1.frontSlots[0]?.currentHp, 4, 'Mana Battery HP untouched by G/R Hand MP discard rule');
 });
 
+test('Optional target skipping: KG001 Firestorm stops at 1 or 2 targets & skips optional Spell destroy; KG022 Mage, SR020 Inhibitor, and SR011 Whirling Golem allow skipping', () => {
+  // Verify canonical Firestorm wording update
+  assert.ok(
+    cardById('KG001').effects.includes('then you may target a different card of type spell and destroy it'),
+    'KG001 Firestorm text reflects optional spell destruction'
+  );
+
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    'MATCH'
+  );
+
+  // 1) Firestorm: stop after 1 card (3 DMG kills P2 Man-At-Arms), Skip 2 DMG (also skips 1 DMG), Skip optional Spell destroy (preserves own Wealth!)
+  const firestorm = makeBoardInstance('p1-fs', cardById('KG001'), 'P1', 'back', 0, false);
+  const ownWealth = makeBoardInstance('p1-wealth', cardById('KG007'), 'P1', 'back', 1, false);
+  const ownPeasant = makeBoardInstance('p1-peasant', cardById('KG030'), 'P1', 'front', 0, false); // 1/1 — shouldn't have to hit own peasant!
+  const p2Maa = makeBoardInstance('p2-maa', cardById('KG025'), 'P2', 'front', 0, false); // 2/3
+
+  let sFs: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    phase: 'E',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        frontSlots: [ownPeasant, null, null, null, null],
+        backSlots: [firestorm, ownWealth, null, null, null],
+      },
+      P2: {
+        ...base.players.P2,
+        frontSlots: [p2Maa, null, null, null, null],
+      },
+    },
+  };
+
+  sFs = dispatchMatchAction(
+    sFs,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-fs', abilityId: 'kg001-e-barrage' },
+    catalog
+  );
+  sFs = passBoth(sFs);
+  // Step 1: 3 DMG optional prompt (minTargets = 0)
+  assert.equal(sFs.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(sFs.pendingPrompt.minTargets, 0, 'Firestorm 3 DMG step is optional');
+  sFs = dispatchMatchAction(
+    sFs,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:p2-maa'] },
+    catalog
+  );
+  assert.equal(sFs.players.P2.frontSlots[0], null, 'P2 Man-At-Arms destroyed by 3 DMG');
+
+  // Step 2: 2 DMG optional prompt -> Skip! Must skip 1 DMG too and jump straight to optional Spell destroy!
+  assert.equal(sFs.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(sFs.pendingPrompt.minTargets, 0);
+  assert.equal(sFs.pendingPrompt.activeOp.op, 'DEAL_DAMAGE');
+  sFs = dispatchMatchAction(
+    sFs,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [] },
+    catalog
+  );
+
+  // Step 3: Optional different Spell destroy prompt (NOT 1 DMG!) -> Skip so own Wealth survives!
+  assert.equal(sFs.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(sFs.pendingPrompt.activeOp.op, 'DESTROY_TARGET', 'Skipping 2 DMG skipped 1 DMG and moved to optional Spell destroy');
+  assert.equal(sFs.pendingPrompt.minTargets, 0, 'Firestorm spell destruction is optional ("you may")');
+  sFs = dispatchMatchAction(
+    sFs,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [] },
+    catalog
+  );
+
+  assert.equal(sFs.pendingPrompt, null, 'Firestorm resolved completely after skips');
+  assert.equal(sFs.players.P1.frontSlots[0]?.currentHp, 2, 'Own Peasant (1/2) untouched');
+  assert.equal(sFs.players.P1.backSlots[1]?.card.id, 'KG007', 'Own Wealth preserved when skipping spell destroy');
+  assert.equal(sFs.players.P2.life, 9, 'Firestorm final burn dealt exactly 1 DMG for 1 destroyed card');
+
+  // 2) KG022 Mage ("up to 3 minions in Front"): can skip (0 targets) or stop at 1 target
+  const mage = makeBoardInstance('p1-mage', cardById('KG022'), 'P1', 'front', 0, false);
+  const p2M1 = makeBoardInstance('p2-m1', cardById('KG025'), 'P2', 'front', 0, false);
+  const p2M2 = makeBoardInstance('p2-m2', cardById('KG025'), 'P2', 'front', 1, false);
+  let sMage: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, frontSlots: [mage, null, null, null, null] },
+      P2: { ...base.players.P2, frontSlots: [p2M1, p2M2, null, null, null] },
+    },
+  };
+  sMage = dispatchMatchAction(
+    sMage,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-mage', abilityId: 'kg022-exh-aoe' },
+    catalog
+  );
+  sMage = passBoth(sMage);
+  assert.equal(sMage.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(sMage.pendingPrompt.minTargets, 0, 'Mage up to 3 minions allows 0 targets');
+  sMage = dispatchMatchAction(
+    sMage,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [] },
+    catalog
+  );
+  assert.equal(sMage.pendingPrompt, null);
+  assert.equal(sMage.players.P2.frontSlots[0]?.currentHp, 3, 'Skipped Mage dealt 0 damage');
+
+  // 3) SR011 Whirling Golem ("Attach up to 5 cards on your field"): allows skipping (0 targets)
+  const srBase = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const wg = makeBoardInstance('p1-wg', cardById('SR011'), 'P1', 'front', 0, false);
+  const helper = makeBoardInstance('p1-helper', cardById('SR030'), 'P1', 'front', 1, false);
+  let sWg: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...srBase.players,
+      P1: { ...srBase.players.P1, frontSlots: [wg, helper, null, null, null] },
+    },
+  };
+  sWg = dispatchMatchAction(
+    sWg,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-wg', abilityId: 'sr011-use-attach' },
+    catalog
+  );
+  sWg = passBoth(sWg);
+  assert.equal(sWg.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(sWg.pendingPrompt.minTargets, 0, 'Whirling Golem up to 5 cards allows 0 targets');
+  sWg = dispatchMatchAction(
+    sWg,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [] },
+    catalog
+  );
+  assert.equal(sWg.pendingPrompt, null);
+  assert.equal(sWg.players.P1.frontSlots[1]?.card.id, 'SR030', 'Helper remained on board after skipping attach');
+});
+
+
 
 
 

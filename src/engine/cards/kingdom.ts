@@ -623,7 +623,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         label: 'G/R (Exh): Deal 1 DMG to up to 3 Front minions',
         activationType: 'EXH',
         allowedPhases: ['G', 'R'],
-        ops: [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'FRONT_MINION', maxTargets: 3 }],
+        ops: [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'FRONT_MINION', minTargets: 0, maxTargets: 3 }],
       },
     ],
     hooks: {

@@ -296,11 +296,19 @@ export function collectTargetCandidates(
 
 export function describeEffectOp(op: EffectOp, sourceName: string): { title: string; description: string } {
   switch (op.op) {
-    case 'DEAL_DAMAGE':
+    case 'DEAL_DAMAGE': {
+      const isOptional = op.minTargets === 0;
       return {
-        title: `${sourceName} — Choose Damage Target`,
-        description: `Deal ${op.amount} damage to ${op.maxTargets && op.maxTargets > 1 ? `up to ${op.maxTargets} targets` : '1 target'}.`,
+        title: `${sourceName} — ${isOptional ? 'Optional ' : ''}Damage Target (${op.amount} DMG)`,
+        description: `Deal ${op.amount} damage to ${
+          op.maxTargets && op.maxTargets > 1
+            ? `up to ${op.maxTargets} targets`
+            : isOptional
+              ? '1 target (or Skip to stop)'
+              : '1 target'
+        }.`,
       };
+    }
     case 'EXHAUST_TARGET':
       return {
         title: `${sourceName} — Exhaust Target`,
@@ -329,13 +337,21 @@ export function describeEffectOp(op: EffectOp, sourceName: string): { title: str
     case 'MODIFY_TARGET_ATK':
       return {
         title: `${sourceName} — Modify ATK`,
-        description: `Choose ${op.maxTargets && op.maxTargets > 1 ? `up to ${op.maxTargets} minions` : 'a target'} to change ATK by ${op.delta}.`,
+        description: `Choose ${op.maxTargets && op.maxTargets > 1 ? `up to ${op.maxTargets} minions` : 'a target'} to change ATK by ${op.delta}${op.minTargets === 0 ? ' (or Skip)' : ''}.`,
       };
-    case 'DESTROY_TARGET':
+    case 'DESTROY_TARGET': {
+      const isOptional = op.minTargets === 0;
       return {
-        title: `${sourceName} — Destroy Target`,
-        description: `Choose ${op.maxTargets && op.maxTargets > 1 ? `up to ${op.maxTargets} cards` : 'a card'}${op.maxHp !== undefined ? ` with ${op.maxHp} or less HP` : ''} to destroy.`,
+        title: `${sourceName} — ${isOptional ? 'Optional ' : ''}Destroy Target`,
+        description: `${isOptional ? 'You may choose' : 'Choose'} ${
+          op.maxTargets && op.maxTargets > 1
+            ? `up to ${op.maxTargets} cards`
+            : op.filter === 'OTHER_SPELL'
+              ? 'a different Spell card'
+              : 'a card'
+        }${op.maxHp !== undefined ? ` with ${op.maxHp} or less HP` : ''} to destroy${isOptional ? ' (or Skip)' : ''}.`,
       };
+    }
     case 'OBLITERATE_TARGET':
       return {
         title: `${sourceName} — Obliterate Target`,

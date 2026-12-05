@@ -495,7 +495,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['G', 'R'],
         opt: true,
-        ops: [{ op: 'ATTACH_OWN_BOARD_CARDS_TO_SELF', maxTargets: 5 }],
+        ops: [{ op: 'ATTACH_OWN_BOARD_CARDS_TO_SELF', minTargets: 0, maxTargets: 5 }],
       },
     ],
     hooks: {
@@ -1005,6 +1005,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
                 op: 'MODIFY_TARGET_ATK',
                 delta: -1,
                 filter: 'ANY_MINION',
+                minTargets: 0,
                 maxTargets: 3,
                 untilEot: false,
               },

@@ -2275,13 +2275,17 @@ export function runEffectOps(
             });
           }
         }
+        options.push({
+          label: 'Skip (Drain 0 MP)',
+          ops: [],
+        });
         return {
           ...next,
           pendingPrompt: {
             kind: 'CHOOSE_OPTION',
             player: context.actor,
             title: `${context.sourceCard.name} — Choose Drain Amount`,
-            description: `Select how many attached MP to Drain (1–${maxAvail}).`,
+            description: `Select how many attached MP to Drain (0–${maxAvail}).`,
             options,
             remainingOps,
             context,
@@ -2297,10 +2301,31 @@ export function runEffectOps(
           }));
         }
         const barrageOps: EffectOp[] = [
-          { op: 'DEAL_DAMAGE', amount: 3, filter: 'ANY_BOARD_CARD', maxTargets: 1 },
-          { op: 'DEAL_DAMAGE', amount: 2, filter: 'ANY_BOARD_CARD', maxTargets: 1 },
-          { op: 'DEAL_DAMAGE', amount: 1, filter: 'ANY_BOARD_CARD', maxTargets: 1 },
-          { op: 'DESTROY_TARGET', filter: 'OTHER_SPELL', maxTargets: 1 },
+          {
+            op: 'DEAL_DAMAGE',
+            amount: 3,
+            filter: 'ANY_BOARD_CARD',
+            minTargets: 0,
+            maxTargets: 1,
+            optionalChainGroup: 'firestorm-dmg',
+          },
+          {
+            op: 'DEAL_DAMAGE',
+            amount: 2,
+            filter: 'ANY_BOARD_CARD',
+            minTargets: 0,
+            maxTargets: 1,
+            optionalChainGroup: 'firestorm-dmg',
+          },
+          {
+            op: 'DEAL_DAMAGE',
+            amount: 1,
+            filter: 'ANY_BOARD_CARD',
+            minTargets: 0,
+            maxTargets: 1,
+            optionalChainGroup: 'firestorm-dmg',
+          },
+          { op: 'DESTROY_TARGET', filter: 'OTHER_SPELL', minTargets: 0, maxTargets: 1 },
         ];
         return runEffectOps(next, [...barrageOps, ...remainingOps], context, cardCatalog);
       }
@@ -2626,7 +2651,7 @@ export function runEffectOps(
           context,
           candidates,
           'no other field cards to attach.',
-          { minTargets: 1, maxTargets: op.maxTargets }
+          { minTargets: op.minTargets ?? 0, maxTargets: op.maxTargets }
         );
         if (res.paused) return res.state;
         next = res.state;
@@ -3445,6 +3470,15 @@ export function runEffectOps(
           op.op === 'SHELTER_TARGETS'
             ? op.maxTargets ?? 1
             : 1;
+        const requestedMin =
+          op.op === 'SHELTER_TARGETS'
+            ? 0
+            : op.op === 'DEAL_DAMAGE' ||
+                op.op === 'EXHAUST_TARGET' ||
+                op.op === 'DESTROY_TARGET' ||
+                op.op === 'MODIFY_TARGET_ATK'
+              ? op.minTargets ?? 1
+              : 1;
         const res = promptZoneSelection(
           next,
           op,
@@ -3453,7 +3487,7 @@ export function runEffectOps(
           candidates,
           'no legal targets available — effect skipped.',
           {
-            minTargets: op.op === 'SHELTER_TARGETS' ? 0 : 1,
+            minTargets: requestedMin,
             maxTargets: requestedMax,
           }
         );

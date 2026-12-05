@@ -217,13 +217,21 @@ export type EffectOp =
   | {
       op: 'EXHAUST_TARGET';
       filter: TargetFilter;
+      minTargets?: number;
       maxTargets?: number;
       lockWhileActive?: boolean;
       lockUntilActorNextStart?: boolean;
       markBySource?: boolean;
     }
   | { op: 'UNEXHAUST_TARGET'; filter: TargetFilter }
-  | { op: 'DEAL_DAMAGE'; amount: number; filter: TargetFilter; maxTargets?: number }
+  | {
+      op: 'DEAL_DAMAGE';
+      amount: number;
+      filter: TargetFilter;
+      minTargets?: number;
+      maxTargets?: number;
+      optionalChainGroup?: string;
+    }
   | { op: 'GAIN_SELF_HP'; amount: number }
   | {
       op: 'HEAL_TARGET_FULL';
@@ -240,13 +248,21 @@ export type EffectOp =
       op: 'MODIFY_TARGET_ATK';
       delta: number;
       filter: TargetFilter;
+      minTargets?: number;
       maxTargets?: number;
       untilEot?: boolean;
       untilCombatEnd?: boolean;
     }
   | { op: 'DRAW_CARDS'; count: number; target: 'actor' | 'opponent'; ifSelfHpAtLeast?: number }
   | { op: 'ADJUST_RESOURCE'; key: keyof PlayerResources; delta: number }
-  | { op: 'DESTROY_TARGET'; filter: TargetFilter; maxHp?: number; maxTargets?: number }
+  | {
+      op: 'DESTROY_TARGET';
+      filter: TargetFilter;
+      maxHp?: number;
+      minTargets?: number;
+      maxTargets?: number;
+      optionalChainGroup?: string;
+    }
   | { op: 'OBLITERATE_TARGET'; filter: TargetFilter; dealControllerHpDamage?: boolean }
   | { op: 'CANCEL_STACK_PLAY'; spellsOnly?: boolean }
   | { op: 'SEARCH_DECK_TO_HAND'; typeKeyword: string }
@@ -283,7 +299,7 @@ export type EffectOp =
   | { op: 'MERCENARY_SURVIVE' }
   | { op: 'MERCENARY_DIE'; destroyer: PlayerId | 'SYSTEM'; reason: string; obliterate?: boolean }
   | { op: 'CONVERT_SELF_TO_MP' }
-  | { op: 'ATTACH_OWN_BOARD_CARDS_TO_SELF'; maxTargets: number }
+  | { op: 'ATTACH_OWN_BOARD_CARDS_TO_SELF'; minTargets?: number; maxTargets: number }
   | { op: 'MIMIC_CHOOSE_FRONT_CARD' }
   | { op: 'LOCKDOWN_MARK_SLOT' }
   | { op: 'RECKLESS_CASTER_OBLITERATE' }
