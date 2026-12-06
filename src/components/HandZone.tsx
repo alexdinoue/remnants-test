@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Sparkles, Zap } from 'lucide-react';
 import { getCardScript } from '../engine/effects';
 import {
   FACTION_COLORS,
@@ -9,6 +10,11 @@ import {
   isCardRepliable,
   parseKingdomLevelCost,
 } from '../engine/factions';
+import {
+  formatCompactAbilityLabel,
+  getHandCardActivations,
+  isHandCardPlayableNow,
+} from '../engine/harnessHelpers';
 import type {
   CardDefinition,
   MatchState,
@@ -25,6 +31,8 @@ interface HandZoneProps {
   onToggleFutureSide: (next: boolean) => void;
   onSubmitMulligan: (playerId: PlayerId, indices: number[]) => void;
   onResolveHandLimitDiscard: (playerId: PlayerId, indices: number[]) => void;
+  onActivateHandAbility: (playerId: PlayerId, handIndex: number, abilityId: string) => void;
+  onConvertHandToMp: (playerId: PlayerId, handIndex: number) => void;
 }
 
 export function HandZone({
@@ -37,6 +45,8 @@ export function HandZone({
   onToggleFutureSide,
   onSubmitMulligan,
   onResolveHandLimitDiscard,
+  onActivateHandAbility,
+  onConvertHandToMp,
 }: HandZoneProps) {
   const player = match.players[playerId];
   const [mulliganSelected, setMulliganSelected] = useState<number[]>([]);
@@ -66,12 +76,15 @@ export function HandZone({
     return [...list, idx];
   };
 
-  const canInteractPlay =
+  const canQuickFlipAnyToMp =
+    !isMulliganTurn &&
+    !isDiscardPrompt &&
+    (player.loyalty.Sorcerers ?? 0) >= 1 &&
     match.stage === 'ACTIVE' &&
-    !match.pendingPrompt &&
-    (match.replyChain.active
-      ? match.priorityPlayer === playerId
-      : match.activePlayer === playerId && (match.phase === 'G' || match.phase === 'R'));
+    !match.replyChain.active &&
+    match.pendingPrompt === null &&
+    match.activePlayer === playerId &&
+    (match.phase === 'G' || match.phase === 'R');
 
   const selectedCard =
     selectedHandIndex !== null && selectedHandIndex < player.hand.length
@@ -197,7 +210,7 @@ export function HandZone({
       {player.hand.length === 0 ? (
         <p className="text-xs text-[#64748B] py-1">No cards in hand.</p>
       ) : (
-        <div className="flex gap-2 overflow-x-auto pb-1">
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
           {player.hand.map((card, idx) => {
             const isSelectedForPlay = selectedHandIndex === idx;
             const isSelectedMulligan = isMulliganTurn && mulliganSelected.includes(idx);
@@ -208,11 +221,26 @@ export function HandZone({
             const effectiveSpd = getEffectiveSpd(card, player.loyalty);
             const accent = isMp ? '#9333EA' : (FACTION_COLORS[card.faction] ?? '#64748B');
 
+            const evaluatedHandAbilities = !isMp
+              ? getHandCardActivations(match, playerId, card)
+              : [];
+            const liveHandAbilities = evaluatedHandAbilities.filter((e) => e.activatableNow);
+            const hasLiveHandFx =
+              !isMulliganTurn && !isDiscardPrompt && liveHandAbilities.length > 0;
+            const playableNow =
+              !isMulliganTurn &&
+              !isDiscardPrompt &&
+              !isMp &&
+              isHandCardPlayableNow(match, playerId, card);
+
             const baseKingdomLv = !isMp && card.faction === 'Kingdom' ? parseKingdomLevelCost(card.cost) : null;
             const effKingdomLv =
               baseKingdomLv !== null ? computeEffectiveKingdomLvCost(player, card) : null;
             const hasPayDiscount =
               baseKingdomLv !== null && effKingdomLv !== null && effKingdomLv < baseKingdomLv;
+
+            const showQuickFlip = canQuickFlipAnyToMp && !isMp;
+            const showFooterActions = !isMulliganTurn && !isDiscardPrompt && (hasLiveHandFx || showQuickFlip);
 
             const handleClick = () => {
               if (isMulliganTurn) {
@@ -230,89 +258,147 @@ export function HandZone({
               }
             };
 
+            let containerClass = 'border-[#334155]/60 bg-[#0F172A]/60 opacity-80';
+            if (isSelectedMulligan || isSelectedDiscard) {
+              containerClass = 'border-[#DC2626] bg-[#DC2626]/20';
+            } else if (isSelectedForPlay) {
+              containerClass = isMp
+                ? 'border-[#A855F7] bg-[#A855F7]/20 ring-1 ring-[#A855F7]/60'
+                : 'border-[#D97706] bg-[#D97706]/15 ring-1 ring-[#F59E0B]/60';
+            } else if (hasLiveHandFx) {
+              containerClass =
+                'border-[#A78BFA] bg-[#1E1B4B]/60 hover:border-[#C4B5FD] shadow-[0_0_14px_rgba(167,139,250,0.42)] ring-1 ring-[#A78BFA]/45';
+            } else if (isMp) {
+              containerClass = 'border-[#7E22CE]/70 bg-[#2E1065]/40 hover:border-[#A855F7]';
+            } else if (playableNow) {
+              containerClass =
+                'border-[#16A34A]/70 bg-[#0F172A] hover:border-[#4ADE80] shadow-[0_0_8px_rgba(22,163,74,0.2)]';
+            } else if (isMulliganTurn || isDiscardPrompt) {
+              containerClass = 'border-[#334155] bg-[#0F172A] hover:border-[#475569]';
+            }
+
             return (
-              <button
+              <div
                 key={`${card.id}-${idx}-${isMp ? 'mp' : 'face'}`}
-                type="button"
-                onClick={handleClick}
-                aria-label={
-                  isMp
-                    ? `${player.name} hand card ${idx + 1}: Facedown MP (${card.name})`
-                    : `${player.name} hand card ${idx + 1}: ${card.name} (${card.cost || '0'})`
-                }
-                style={{ borderLeftWidth: '3px', borderLeftColor: accent }}
-                className={`min-w-[144px] max-w-[162px] shrink-0 rounded-md border p-2 text-left transition-colors flex flex-col justify-between gap-1 cursor-pointer ${
-                  isSelectedMulligan || isSelectedDiscard
-                    ? 'border-[#DC2626] bg-[#DC2626]/20'
-                    : isSelectedForPlay
-                      ? isMp
-                        ? 'border-[#A855F7] bg-[#A855F7]/20'
-                        : 'border-[#D97706] bg-[#D97706]/15'
-                      : isMp
-                        ? 'border-[#7E22CE]/70 bg-[#2E1065]/40 hover:border-[#A855F7]'
-                        : canInteractPlay || isMulliganTurn || isDiscardPrompt
-                          ? 'border-[#334155] bg-[#0F172A] hover:border-[#475569]'
-                          : 'border-[#334155]/60 bg-[#0F172A]/60 opacity-80'
-                }`}
+                data-activatable={hasLiveHandFx ? 'true' : 'false'}
+                data-playable={playableNow ? 'true' : 'false'}
+                style={{ borderTopWidth: '2px', borderTopColor: accent }}
+                className={`min-w-0 rounded-md border transition-all flex flex-col justify-between ${containerClass}`}
               >
-                {isMp ? (
-                  <>
-                    <div className="space-y-0.5">
-                      <div className="flex items-start justify-between gap-1">
-                        <p className="truncate text-xs font-semibold text-[#E9D5FF]">MP Card</p>
-                        <span className="font-mono text-[10px] font-semibold text-[#C084FC] shrink-0">
-                          MP
+                <button
+                  type="button"
+                  onClick={handleClick}
+                  title={
+                    isMp
+                      ? `Facedown MP (${card.name})`
+                      : card.effects
+                        ? `${card.name}\n${card.effects}`
+                        : card.name
+                  }
+                  aria-label={
+                    isMp
+                      ? `${player.name} hand card ${idx + 1}: Facedown MP (${card.name})`
+                      : `${player.name} hand card ${idx + 1}: ${card.name} (${card.cost || '0'})${
+                          hasLiveHandFx ? ' (Hand Effect Activatable)' : ''
+                        }${playableNow ? ' (Playable)' : ''}`
+                  }
+                  className="w-full flex-1 p-2 text-left flex flex-col justify-between gap-1 cursor-pointer focus-visible:outline-offset-[-2px]"
+                >
+                  {isMp ? (
+                    <>
+                      <div className="space-y-0.5">
+                        <div className="flex items-start justify-between gap-1">
+                          <p className="truncate text-xs font-semibold text-[#E9D5FF]">MP Card</p>
+                          <span className="font-mono text-[10px] font-semibold text-[#C084FC] shrink-0">
+                            MP
+                          </span>
+                        </div>
+                        <p className="truncate font-mono text-[10px] text-[#A78BFA]">
+                          Facedown ({card.name})
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between font-mono text-[10px] text-[#C4B5FD]">
+                        <span>Attach / Spend</span>
+                        <span>1 MP</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="space-y-0.5">
+                        <div className="flex items-start justify-between gap-1">
+                          <p className="truncate text-xs font-semibold text-[#F8FAFC]">{card.name}</p>
+                          <span
+                            className={`font-mono text-[10px] shrink-0 ${
+                              hasPayDiscount ? 'text-[#34D399] font-semibold' : 'text-[#D97706]'
+                            }`}
+                          >
+                            {hasPayDiscount ? `LV${baseKingdomLv}→${effKingdomLv}` : card.cost || '0'}
+                          </span>
+                        </div>
+                        <p className="truncate font-mono text-[10px] text-[#94A3B8]">
+                          {card.id} · {card.region}
+                          {repliable ? ' · (Re)' : ''}
+                          {hasLiveHandFx ? (
+                            <span className="text-[#DDD6FE] font-semibold"> · FX Ready</span>
+                          ) : scripted ? (
+                            ' · FX'
+                          ) : (
+                            ''
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-[#CBD5E1]">
+                        <span>
+                          {card.atk !== null || card.hp !== null
+                            ? `${card.atk ?? '—'}/${card.hp ?? '—'}`
+                            : card.type}
+                        </span>
+                        <span className="text-[#94A3B8]">
+                          S{effectiveSpd}
+                          {card.dur !== null ? `·D${card.dur}` : ''}
                         </span>
                       </div>
-                      <p className="truncate font-mono text-[10px] text-[#A78BFA]">
-                        Facedown ({card.name})
-                      </p>
-                    </div>
-                    <div className="flex items-center justify-between font-mono text-[10px] text-[#C4B5FD]">
-                      <span>Attach / Spend</span>
-                      <span>1 MP</span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="space-y-0.5">
-                      <div className="flex items-start justify-between gap-1">
-                        <p className="truncate text-xs font-semibold text-[#F8FAFC]">{card.name}</p>
-                        <span
-                          className={`font-mono text-[10px] shrink-0 ${
-                            hasPayDiscount ? 'text-[#34D399] font-semibold' : 'text-[#D97706]'
-                          }`}
-                        >
-                          {hasPayDiscount ? `LV${baseKingdomLv}→${effKingdomLv}` : card.cost || '0'}
-                        </span>
-                      </div>
-                      <p className="truncate font-mono text-[10px] text-[#94A3B8]">
-                        {card.id} · {card.region}
-                        {repliable ? ' · (Re)' : ''}
-                        {scripted ? ' · FX' : ''}
-                      </p>
-                    </div>
+                    </>
+                  )}
 
-                    <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-[#CBD5E1]">
-                      <span>
-                        {card.atk !== null || card.hp !== null
-                          ? `${card.atk ?? '—'}/${card.hp ?? '—'}`
-                          : card.type}
-                      </span>
-                      <span className="text-[#94A3B8]">
-                        S{effectiveSpd}
-                        {card.dur !== null ? `·D${card.dur}` : ''}
-                      </span>
-                    </div>
-                  </>
-                )}
+                  {(isSelectedMulligan || isSelectedDiscard) && (
+                    <p className="text-[10px] font-semibold text-[#FCA5A5]">
+                      {isSelectedMulligan ? 'Marked for Mulligan' : 'Marked for Discard'}
+                    </p>
+                  )}
+                </button>
 
-                {(isSelectedMulligan || isSelectedDiscard) && (
-                  <p className="text-[10px] font-semibold text-[#FCA5A5]">
-                    {isSelectedMulligan ? 'Marked for Mulligan' : 'Marked for Discard'}
-                  </p>
+                {/* Direct On-Card Hand Actions: Activatable (Hand) Abilities + Sorcerers Quick Flip to MP */}
+                {showFooterActions && (
+                  <div className="border-t border-[#334155]/70 px-1.5 py-1 flex flex-col gap-1 bg-[#0F172A]/65 rounded-b-md">
+                    {liveHandAbilities.map(({ ability }) => (
+                      <button
+                        key={ability.abilityId}
+                        type="button"
+                        title={ability.label}
+                        aria-label={`Activate ${card.name} from hand: ${ability.label}`}
+                        onClick={() => onActivateHandAbility(playerId, idx, ability.abilityId)}
+                        className="w-full inline-flex items-center gap-1 rounded bg-[#7C3AED] hover:bg-[#8B5CF6] px-1.5 py-1 text-[10px] font-semibold text-white transition-colors cursor-pointer text-left"
+                      >
+                        <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{formatCompactAbilityLabel(ability.label)}</span>
+                      </button>
+                    ))}
+                    {showQuickFlip && (
+                      <button
+                        type="button"
+                        aria-label={`Flip ${card.name} to Facedown MP`}
+                        onClick={() => onConvertHandToMp(playerId, idx)}
+                        className="w-full inline-flex items-center justify-center gap-1 rounded border border-[#A855F7]/70 bg-[#A855F7]/15 hover:bg-[#A855F7]/25 px-1.5 py-0.5 text-[10px] font-medium text-[#E9D5FF] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                        <span>Flip → MP</span>
+                      </button>
+                    )}
+                  </div>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
