@@ -84,6 +84,7 @@ export function RulesHarnessView({
   const [selectedBoardInstId, setSelectedBoardInstId] = useState<string | null>(null);
   const [attackingInstId, setAttackingInstId] = useState<string | null>(null);
   const [editingLoyaltyFor, setEditingLoyaltyFor] = useState<PlayerId | null>(null);
+  const [logNewestFirst, setLogNewestFirst] = useState(true);
 
   const cardCatalog = useMemo(
     () => new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c])),
@@ -1113,10 +1114,12 @@ export function RulesHarnessView({
                                     ? `${item.actor} Attack: ${item.attackerName} → ${item.targetName}`
                                     : item.kind === 'ACTIVATE_CARD_EFFECT'
                                       ? `${item.actor} Effect: ${item.sourceCard.name} — ${item.label}`
-                                      : `${item.actor} Rule: ${item.label}`}
+                                      : item.kind === 'FINALIZE_BATTLE'
+                                        ? `${item.actor} Battle Cleanup: ${item.attackerName} vs ${item.targetName}`
+                                        : `${item.actor} Rule: ${item.label}`}
                               </span>
                               <span className="font-mono tabular-nums text-[#D97706]">
-                                SPD {item.spd}
+                                {item.kind === 'FINALIZE_BATTLE' ? 'Step 6–7' : `SPD ${item.spd}`}
                               </span>
                             </li>
                           );
@@ -1637,18 +1640,28 @@ export function RulesHarnessView({
 
               {/* Deterministic Engine Event Log */}
               <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-[#F8FAFC]">Engine Event Log</h2>
-                  <span className="font-mono text-xs tabular-nums text-[#94A3B8]">
-                    {match.actionLog.length} events
-                  </span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold text-[#F8FAFC]">Engine Event Log</h2>
+                    <span className="font-mono text-xs tabular-nums text-[#94A3B8]">
+                      {match.actionLog.length} events
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLogNewestFirst((prev) => !prev)}
+                    className="rounded border border-[#334155] bg-[#0F172A] px-2 py-0.5 font-mono text-[11px] text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC] cursor-pointer"
+                    title="Toggle between newest-on-top and chronological oldest-to-newest order"
+                  >
+                    {logNewestFirst ? 'Order: Newest ↑' : 'Order: Chronological ↓'}
+                  </button>
                 </div>
                 <ol className="max-h-72 overflow-y-auto divide-y divide-[#334155]/60 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
-                  {match.actionLog.map((ev) => (
+                  {(logNewestFirst ? match.actionLog : [...match.actionLog].reverse()).map((ev) => (
                     <li key={ev.id} className="px-3 py-2 space-y-0.5">
                       <div className="flex items-center justify-between font-mono text-[11px] text-[#94A3B8]">
                         <span>
-                          T{ev.turn}·{ev.phase} · {ev.actor}
+                          <span className="text-[#64748B]">#{ev.id}</span> · T{ev.turn}·{ev.phase} · {ev.actor}
                         </span>
                         <span
                           className={

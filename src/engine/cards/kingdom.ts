@@ -254,7 +254,8 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           attacker.instanceId,
           2,
           `${self.card.name} (Retaliation)`,
-          defenderOwner
+          defenderOwner,
+          { deferZeroHpDestroy: true, isBattleDamage: true }
         ).state;
       },
     },
@@ -353,7 +354,8 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           attacker.instanceId,
           1,
           `${self.card.name} (Retaliation)`,
-          defenderOwner
+          defenderOwner,
+          { deferZeroHpDestroy: true, isBattleDamage: true }
         ).state;
       },
     },
@@ -381,7 +383,8 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           attacker.instanceId,
           1,
           `${self.card.name} (Retaliation)`,
-          defenderOwner
+          defenderOwner,
+          { deferZeroHpDestroy: true, isBattleDamage: true }
         ).state;
       },
     },
@@ -634,7 +637,8 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           opponent.instanceId,
           2,
           'Mage (Battle Auto)',
-          selfOwner
+          selfOwner,
+          { deferZeroHpDestroy: true, isBattleDamage: true }
         ).state;
       },
     },

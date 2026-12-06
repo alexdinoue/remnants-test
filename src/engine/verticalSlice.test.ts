@@ -455,10 +455,10 @@ test('Sorcerers MP conversion, Attach MP, Inactive Spells, Spending MP, and 3 MP
   const siphon = state.players.P1.backSlots[0]!;
   assert.equal(siphon.card.id, 'SR002');
   assert.equal(siphon.attachedMp.length, 0);
-  assert.equal(isBoardCardInactive(siphon), true, 'Sorcerer Spell with 0 attached MP starts Inactive');
+  assert.equal(isBoardCardInactive(siphon), false, 'Sorcerer Spell stays Active even with 0 attached MP');
   assert.equal(getHandMpCardsCount(state.players.P1), 2);
 
-  // Attach 1 MP card from hand directly onto Siphon -> becomes Active!
+  // Attach 1 MP card from hand directly onto Siphon
   const mpIdx = state.players.P1.hand.findIndex((c) => Boolean(c.isMpCard));
   assert.ok(mpIdx >= 0);
   state = dispatchMatchAction(
@@ -467,7 +467,7 @@ test('Sorcerers MP conversion, Attach MP, Inactive Spells, Spending MP, and 3 MP
     catalog
   );
   assert.equal(state.players.P1.backSlots[0]?.attachedMp.length, 1);
-  assert.equal(isBoardCardInactive(state.players.P1.backSlots[0]!), false, 'Attaching MP activates Siphon');
+  assert.equal(isBoardCardInactive(state.players.P1.backSlots[0]!), false, 'Siphon remains Active after attaching MP');
 
   // Convert Siphon on board to MP (returns to hand as facedown MP — NO extra deck draw!)
   const deckBefore = state.players.P1.deck.length;
@@ -2689,8 +2689,162 @@ test('Optional target skipping: KG001 Firestorm stops at 1 or 2 targets & skips 
   assert.equal(sWg.players.P1.frontSlots[1]?.card.id, 'SR030', 'Helper remained on board after skipping attach');
 });
 
+test('Battle Order Steps 5→6→7 (Mana Leech before discard, chronological combat log) & Sorcerers 0-MP Spells Active (SR025 Overload)', () => {
+  // 1) Mana Leech kills a 1-HP enemy whose Discard is EMPTY -> Step 5 triggers BEFORE Step 6 sends defeated card to Discard!
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const leech1 = makeBoardInstance('p1-leech-1', cardById('SR005'), 'P1', 'front', 0, false);
+  const footman1 = makeBoardInstance('p2-footman-1', cardById('KG025'), 'P2', 'front', 0, false);
+  // Make Footman 1 HP (1/1) so Mana Leech (1/3) destroys it in Step 5
+  const weakFootman1 = { ...footman1, currentHp: 1, maxHp: 1 };
 
+  let s1: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    turnNumber: 2,
+    phase: 'C',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, frontSlots: [leech1, null, null, null, null] },
+      P2: { ...base.players.P2, frontSlots: [weakFootman1, null, null, null, null], discard: [] },
+    },
+  };
 
+  s1 = dispatchMatchAction(
+    s1,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P1',
+      attackerInstanceId: 'p1-leech-1',
+      targetPlayer: 'P2',
+      targetInstanceId: 'p2-footman-1',
+    },
+    catalog
+  );
+  s1 = passBoth(s1);
 
+  assert.equal(s1.pendingPrompt, null, 'No prompt when opponent Discard was empty before Step 6');
+  assert.equal(s1.players.P2.frontSlots[0], null, 'Defeated Footman was destroyed in Step 6');
+  assert.equal(
+    s1.players.P2.discard.length,
+    1,
+    'Defeated Footman remains in P2 Discard (Mana Leech did NOT steal the card it just killed)'
+  );
+  assert.equal(s1.players.P2.discard[0]?.id, 'KG025');
+  assert.equal(
+    s1.players.P1.frontSlots[0]?.attachedMp.length,
+    0,
+    'Mana Leech gained 0 MP because P2 Discard was empty during Step 5'
+  );
 
+  // 2) Mana Leech kills 1-HP Footman when P2 Discard ALREADY has KG024 Knight AND P1 has 2 cards on board:
+  //    Step 5 prompts P1 to attach Knight (NOT Footman!) -> after prompt resolves, Step 6 destroys Footman into P2 Discard!
+  const leech2 = makeBoardInstance('p1-leech-2', cardById('SR005'), 'P1', 'front', 0, false);
+  const siphon2 = makeBoardInstance('p1-siphon-2', cardById('SR002'), 'P1', 'back', 0, false);
+  const weakFootman2 = { ...makeBoardInstance('p2-footman-2', cardById('KG025'), 'P2', 'front', 0, false), currentHp: 1, maxHp: 1 };
 
+  let s2: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    turnNumber: 2,
+    phase: 'C',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        frontSlots: [leech2, null, null, null, null],
+        backSlots: [siphon2, null, null, null],
+      },
+      P2: {
+        ...base.players.P2,
+        frontSlots: [weakFootman2, null, null, null, null],
+        discard: [cardById('KG024')],
+      },
+    },
+  };
+
+  s2 = dispatchMatchAction(
+    s2,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P1',
+      attackerInstanceId: 'p1-leech-2',
+      targetPlayer: 'P2',
+      targetInstanceId: 'p2-footman-2',
+    },
+    catalog
+  );
+  s2 = passBoth(s2);
+
+  // During Step 5 prompt, Footman is STILL on board at 0 HP (Step 6 has NOT run yet!)
+  assert.equal(s2.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Mana Leech opens Step 5 target prompt for pre-existing discard card');
+  assert.equal(s2.players.P2.frontSlots[0]?.currentHp, 0, 'Footman stays at 0 HP on board until Step 6 runs after Step 5 triggers');
+  assert.equal(s2.players.P2.discard.length, 0, 'Pre-existing Knight popped from P2 Discard; Footman not in Discard yet');
+
+  // Choose Siphon to receive the stolen Knight MP -> Step 6 runs automatically right after!
+  s2 = dispatchMatchAction(
+    s2,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:p1-siphon-2'] },
+    catalog
+  );
+  assert.equal(s2.pendingPrompt, null);
+  assert.equal(s2.players.P1.backSlots[0]?.attachedMp.length, 1, 'Siphon received pre-existing Knight as MP');
+  assert.equal(s2.players.P1.backSlots[0]?.attachedMp[0]?.id, 'KG024', 'Stolen MP is Knight, NOT defeated Footman');
+  assert.equal(s2.players.P2.frontSlots[0], null, 'Step 6 automatically destroyed 0-HP Footman after Step 5 prompt finished');
+  assert.equal(s2.players.P2.discard.length, 1);
+  assert.equal(s2.players.P2.discard[0]?.id, 'KG025', 'Defeated Footman entered P2 Discard in Step 6');
+
+  // Verify chronological combat event log order (oldest -> newest)
+  const chronological = [...s2.actionLog].reverse().map((e) => e.message);
+  const idxStep1 = chronological.findIndex((m) => m.includes('[Step 1]'));
+  const idxStep4 = chronological.findIndex((m) => m.includes('[Step 4] Battle begins'));
+  const idxStep5Dmg = chronological.findIndex((m) => m.includes('[Step 5] Mana Leech dealt 1 battle damage'));
+  const idxStep5Trigger = chronological.findIndex((m) => m.includes('attached') && m.includes('Siphon'));
+  const idxStep6Destroy = chronological.findIndex((m) => m.includes('Step 6: 0 HP in battle'));
+  assert.ok(idxStep1 >= 0 && idxStep4 > idxStep1, 'Step 4 logs after Step 1');
+  assert.ok(idxStep5Dmg > idxStep4, 'Step 5 damage logs after Step 4');
+  assert.ok(idxStep5Trigger > idxStep5Dmg, 'Step 5 Mana Leech trigger logs after Step 5 damage');
+  assert.ok(idxStep6Destroy > idxStep5Trigger, 'Step 6 0-HP destruction logs AFTER Step 5 trigger');
+
+  // 3) Sorcerers Spells stay Active at 0 MP (e.g. SR025 Overload activates S (Exh) with 0 attached MP),
+  //    while SR007 Immortal Construct stays Inactive at 0 attached MP via its explicit card text.
+  const overload = makeBoardInstance('p1-overload', cardById('SR025'), 'P1', 'back', 0, false);
+  const construct = makeBoardInstance('p1-construct', cardById('SR007'), 'P1', 'front', 0, false);
+  assert.equal(isBoardCardInactive(overload), false, 'Sorcerers Spell SR025 Overload is Active at 0 MP');
+  assert.equal(isBoardCardInactive(construct), true, 'SR007 Immortal Construct remains Inactive at 0 attached cards');
+
+  let s3: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    turnNumber: 2,
+    phase: 'S',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        deck: [cardById('SR030'), cardById('SR030'), cardById('SR030')],
+        hand: [],
+        backSlots: [overload, null, null, null],
+      },
+    },
+  };
+  s3 = dispatchMatchAction(
+    s3,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-overload', abilityId: 'sr025-s-overload' },
+    catalog
+  );
+  s3 = passBoth(s3);
+  assert.equal(s3.lastError, null, '0-MP Overload activated cleanly in Start phase');
+  assert.equal(s3.players.P1.backSlots[0], null, 'Overload obliterated itself');
+  assert.equal(s3.players.P1.oblivion[0]?.id, 'SR025', 'Overload moved to Oblivion');
+  assert.equal(s3.players.P1.hand.length, 2, 'Overload drew 2 cards at 0 MP');
+});

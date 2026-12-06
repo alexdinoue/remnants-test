@@ -8,7 +8,7 @@ import {
   sendCardToDiscard,
 } from './board';
 import { getCardHooks, getCardScript } from './cards';
-import { resolveAttackStackItem } from './combat';
+import { resolveAttackStackItem, resolveFinalizeBattleItem } from './combat';
 import { checkAttachedMpEmptyHook, getEngineOpsApi } from './damage';
 import { runEffectOps } from './effectRunner';
 import { parseKingdomLevelCost } from './factions';
@@ -354,6 +354,10 @@ export function resolveSingleStackItem(
     }
 
     return next;
+  }
+
+  if (item.kind === 'FINALIZE_BATTLE') {
+    return resolveFinalizeBattleItem(state, item);
   }
 
   return resolveAttackStackItem(state, item);

@@ -166,7 +166,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
             next,
             attackerOwner,
             'EFFECT',
-            `Mana Leech (Auto): stole ${topCard.name} from ${defP.name}'s Discard and attached it as MP to ${ownCards[0]?.card.name ?? self.card.name}!`
+            `[Step 5] Mana Leech (Auto): stole ${topCard.name} from ${defP.name}'s Discard and attached it as MP to ${ownCards[0]?.card.name ?? self.card.name}.`
           );
         }
         return {

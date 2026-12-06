@@ -164,7 +164,7 @@ export function applyDamageToPlayer(
     next,
     actor,
     options?.isBattleDamage ? 'COMBAT' : 'EFFECT',
-    `${sourceLabel} dealt ${amount} damage to ${targetP.name} (HP: ${targetP.life} → ${newLife}).`
+    `${options?.isBattleDamage ? '[Step 5] ' : ''}${sourceLabel} dealt ${amount}${options?.isBattleDamage ? ' battle' : ''} damage to ${targetP.name} (HP: ${targetP.life} → ${newLife}).`
   );
   if (newLife <= 0) {
     next = markPlayerDefeated(
@@ -322,7 +322,7 @@ export function applyDamageToBoardCard(
     next,
     actor,
     options?.isBattleDamage ? 'COMBAT' : 'EFFECT',
-    `${sourceLabel} dealt ${actual} damage to ${found.instance.card.name} (${hpBefore}→${Math.max(0, hpAfter)} HP).`
+    `${options?.isBattleDamage ? '[Step 5] ' : ''}${sourceLabel} dealt ${actual}${options?.isBattleDamage ? ' battle' : ''} damage to ${found.instance.card.name} (${hpBefore}→${Math.max(0, hpAfter)} HP).`
   );
 
   // Ruling #10: onAfterDamaged hook runs BEFORE the <= 0 destruction check
@@ -339,7 +339,9 @@ export function applyDamageToBoardCard(
     hpAfter = post.hpAfter;
   }
 
-  if (hpAfter <= 0) {
+  // Battle Order Step 5: defer 0-HP destruction until Step 6 so Step 5 battle triggers
+  // (like Mana Leech) resolve before defeated cards enter Discard.
+  if (hpAfter <= 0 && !options?.deferZeroHpDestroy) {
     const stillThere = findBoardInstance(next, targetInstanceId);
     if (stillThere) {
       next = destroyBoardCard(

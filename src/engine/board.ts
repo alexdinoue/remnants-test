@@ -171,16 +171,13 @@ export function getCardAverageCost(card: CardDefinition, zalTax = 1): number {
 }
 
 /**
- * Checks whether a board card is Inactive (via card-specific isInactive hook,
- * or default Sorcerers Spell rule requiring >= 1 attached MP).
+ * Checks whether a board card is Inactive via its card-specific `isInactive` hook
+ * (for example, Immortal Construct while it has 0 attached cards).
  */
 export function isBoardCardInactive(inst: BoardCardInstance): boolean {
   const customCheck = getCardHooks(inst.card)?.isInactive;
   if (customCheck) {
     return customCheck(inst);
-  }
-  if (inst.card.faction === 'Sorcerers' && inst.card.type.toLowerCase().includes('spell')) {
-    return inst.attachedMp.length === 0;
   }
   return false;
 }

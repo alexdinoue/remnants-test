@@ -18,6 +18,7 @@ import {
 import type {
   AttackLegalityResult,
   AttackStackItem,
+  FinalizeBattleStackItem,
   MatchState,
   PlayerId,
 } from './types';
@@ -87,7 +88,7 @@ export function getAttackLegality(
   if (isBoardCardInactive(foundAttacker.instance)) {
     return {
       legal: false,
-      reason: `${foundAttacker.instance.card.name} is Inactive (0 attached MP) and cannot attack.`,
+      reason: `${foundAttacker.instance.card.name} is Inactive and cannot attack.`,
     };
   }
   const attackerShelter = getShelterProvider(state, actor, attackerInstanceId);
@@ -192,14 +193,166 @@ export function getAttackLegality(
   return { legal: true, reason: null };
 }
 
+/**
+ * Battle Order Step 6 (destroy 0-HP battle participants → battle ends) and
+ * Step 7 (post-battle effects after surviving participants return from battle).
+ * Runs synchronously when Step 5 finishes without prompts, or resumes automatically
+ * via `resolutionQueue` right after a Step 5 / Step 6 prompt resolves.
+ */
+export function resolveFinalizeBattleItem(
+  state: MatchState,
+  item: FinalizeBattleStackItem
+): MatchState {
+  if (state.stage === 'GAME_OVER') return state;
+  const api = getEngineOpsApi();
+  let next = state;
+
+  if (item.stage === 'STEP6_DESTROY') {
+    // Step 6a: Destroy target if it is still on board at <= 0 HP
+    if (!item.targetCheckedStep6) {
+      const tFound = findBoardInstance(next, item.targetInstanceId);
+      if (tFound) {
+        const tHp = getEffectiveBoardHp(tFound.instance);
+        if (tHp !== null && tHp <= 0) {
+          next = destroyBoardCard(
+            next,
+            tFound.playerId,
+            tFound.row,
+            tFound.slotIndex,
+            item.actor,
+            'Step 6: 0 HP in battle',
+            { destroyerInstanceId: item.attackerInstanceId }
+          );
+          if (next.pendingPrompt) {
+            return {
+              ...next,
+              resolutionQueue: [
+                { ...item, targetCheckedStep6: true },
+                ...next.resolutionQueue,
+              ],
+            };
+          }
+        }
+      }
+    }
+
+    // Step 6b: Destroy attacker if it is still on board at <= 0 HP
+    if (!item.attackerCheckedStep6) {
+      const aFound = findBoardInstance(next, item.attackerInstanceId);
+      if (aFound) {
+        const aHp = getEffectiveBoardHp(aFound.instance);
+        if (aHp !== null && aHp <= 0) {
+          next = destroyBoardCard(
+            next,
+            aFound.playerId,
+            aFound.row,
+            aFound.slotIndex,
+            item.targetPlayer,
+            'Step 6: 0 HP in battle',
+            { destroyerInstanceId: item.targetInstanceId }
+          );
+          if (next.pendingPrompt) {
+            return {
+              ...next,
+              resolutionQueue: [
+                {
+                  ...item,
+                  stage: 'STEP7_POST_BATTLE',
+                  targetCheckedStep6: true,
+                  attackerCheckedStep6: true,
+                },
+                ...next.resolutionQueue,
+              ],
+            };
+          }
+        }
+      }
+    }
+
+    // Fall straight into Step 7 once Step 6 finishes without prompts
+    return resolveFinalizeBattleItem(next, {
+      ...item,
+      stage: 'STEP7_POST_BATTLE',
+      targetCheckedStep6: true,
+      attackerCheckedStep6: true,
+    });
+  }
+
+  // Step 7: Post-battle hooks after 0-HP destruction has resolved
+  const targetStillOnBoard = findBoardInstance(next, item.targetInstanceId);
+  const targetWasDestroyed = !targetStillOnBoard;
+  const attackerHooks = getCardHooks(item.attackerSnapshot.card);
+
+  if (attackerHooks?.onBattleDestroyedTarget && targetWasDestroyed) {
+    next = attackerHooks.onBattleDestroyedTarget({
+      state: next,
+      self: item.attackerSnapshot,
+      attackerOwner: item.actor,
+      target: item.targetSnapshot,
+      targetOwner: item.targetPlayer,
+      api,
+    });
+  }
+
+  // Failed-to-destroy battle hook (e.g. Whirling Golem C Auto: Drain all attached cards for X*2 DMG)
+  if (
+    attackerHooks?.onBattleFailedToDestroyTarget &&
+    !targetWasDestroyed &&
+    targetStillOnBoard &&
+    (item.targetSnapshot.card.type.toLowerCase().includes('minion') ||
+      item.targetSnapshot.card.type.toLowerCase().includes('building'))
+  ) {
+    const latestAttacker = findBoardInstance(next, item.attackerInstanceId);
+    if (latestAttacker) {
+      next = attackerHooks.onBattleFailedToDestroyTarget({
+        state: next,
+        self: latestAttacker.instance,
+        attackerOwner: item.actor,
+        target: targetStillOnBoard.instance,
+        targetOwner: item.targetPlayer,
+        api,
+      });
+    }
+  }
+
+  // Deathtouch until EOT (e.g. Sapper demolition charge): destroy battle opponent and destroy self
+  if (item.deathtouchUntilEot) {
+    const tgtAfter = findBoardInstance(next, item.targetInstanceId);
+    if (tgtAfter) {
+      next = destroyBoardCard(
+        next,
+        tgtAfter.playerId,
+        tgtAfter.row,
+        tgtAfter.slotIndex,
+        item.actor,
+        `${item.attackerName} demolition charge`
+      );
+    }
+    const selfAfter = findBoardInstance(next, item.attackerInstanceId);
+    if (selfAfter) {
+      next = destroyBoardCard(
+        next,
+        selfAfter.playerId,
+        selfAfter.row,
+        selfAfter.slotIndex,
+        'SYSTEM',
+        `${item.attackerName} self-demolition`
+      );
+    }
+  }
+
+  return next;
+}
+
 export function resolveAttackStackItem(state: MatchState, item: AttackStackItem): MatchState {
+  // Battle Order Step 3: Premature battle end check before Step 4 begins
   const foundAttacker = findBoardInstance(state, item.attackerInstanceId);
   if (!foundAttacker) {
     return pushEvent(
       state,
       item.actor,
       'COMBAT',
-      `Battle ended prematurely: attacker ${item.attackerName} left the board.`
+      `[Step 3] Battle ended prematurely: attacker ${item.attackerName} left the board.`
     );
   }
 
@@ -210,7 +363,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
       state,
       item.actor,
       'COMBAT',
-      `Battle ended prematurely: attacker ${item.attackerName} reached 0 HP.`
+      `[Step 3] Battle ended prematurely: attacker ${item.attackerName} reached 0 HP.`
     );
   }
 
@@ -220,14 +373,23 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
 
   let next = state;
 
+  // Direct Player Battle
   if (item.targetInstanceId === null) {
     const bonus = attackerHooks?.getAttackDamageBonus
       ? attackerHooks.getAttackDamageBonus({ self: attackerInst, target: null })
       : 0;
+    const totalAtk = baseAttackerAtk + bonus;
+    const targetP = next.players[item.targetPlayer];
+    next = pushEvent(
+      next,
+      item.actor,
+      'COMBAT',
+      `[Step 4] Battle begins: ${attackerInst.card.name} (${totalAtk} ATK) attacks ${targetP.name} (${targetP.life} HP) directly.`
+    );
     const playerDmg = applyDamageToPlayer(
       next,
       item.targetPlayer,
-      baseAttackerAtk + bonus,
+      totalAtk,
       attackerInst.card.name,
       item.actor,
       { isBattleDamage: true }
@@ -247,26 +409,44 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     return next;
   }
 
+  // Card-vs-Card Battle — Step 3 target check
   const foundTarget = findBoardInstance(next, item.targetInstanceId);
   if (!foundTarget) {
     return pushEvent(
       next,
       item.actor,
       'COMBAT',
-      `Battle ended prematurely: target ${item.targetName} left the board (attacker stays exhausted).`
+      `[Step 3] Battle ended prematurely: target ${item.targetName} left the board (attacker stays exhausted).`
     );
   }
 
   const targetInst = foundTarget.instance;
+  const targetEffHp = getEffectiveBoardHp(targetInst);
+  if (targetEffHp !== null && targetEffHp <= 0) {
+    return pushEvent(
+      next,
+      item.actor,
+      'COMBAT',
+      `[Step 3] Battle ended prematurely: target ${item.targetName} reached 0 HP (attacker stays exhausted).`
+    );
+  }
+
   const targetHooks = getCardHooks(targetInst.card);
   const bonus = attackerHooks?.getAttackDamageBonus
     ? attackerHooks.getAttackDamageBonus({ self: attackerInst, target: targetInst })
     : 0;
   const attackerAtk = baseAttackerAtk + bonus;
-
   const targetCounterAtk = getEffectiveBoardAtk(next, foundTarget.playerId, targetInst) ?? 0;
 
-  // Apply simultaneous battle damage through centralized pipeline
+  // Battle Order Step 4: Battle starts after all Replies resolve
+  next = pushEvent(
+    next,
+    item.actor,
+    'COMBAT',
+    `[Step 4] Battle begins: ${attackerInst.card.name} (${attackerAtk} ATK / ${attackerEffHp ?? '—'} HP) vs ${targetInst.card.name} (${targetCounterAtk} ATK / ${targetEffHp ?? '—'} HP).`
+  );
+
+  // Battle Order Step 5: Simultaneous ATK battle damage (0-HP destruction deferred to Step 6!)
   const allowArenaFrontNoHp =
     (next.players[item.actor].loyalty.Arena ?? 0) >= 4 && foundTarget.row === 'front';
   const dmgToTarget = applyDamageToBoardCard(
@@ -278,6 +458,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     {
       isFrontSource: foundAttacker.row === 'front',
       isBattleDamage: true,
+      deferZeroHpDestroy: true,
       allowTemporaryArenaHp: allowArenaFrontNoHp,
       sourceInstanceId: attackerInst.instanceId,
     }
@@ -294,12 +475,27 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
       {
         isFrontSource: foundTarget.row === 'front',
         isBattleDamage: true,
+        deferZeroHpDestroy: true,
         sourceInstanceId: targetInst.instanceId,
       }
     ).state;
   }
 
-  // Post-battle card hooks
+  // Battle Order Step 5 Triggers (run BEFORE Step 6 sends 0-HP cards to Discard!):
+  // 1) Battle damage triggers (e.g. Mana Leech — triggers before defeated target hits Discard)
+  if (attackerHooks?.onBattleDamageDealt && dmgToTarget.dealt > 0) {
+    next = attackerHooks.onBattleDamageDealt({
+      state: next,
+      self: attackerInst,
+      attackerOwner: item.actor,
+      target: targetInst,
+      targetOwner: foundTarget.playerId,
+      dealt: dmgToTarget.dealt,
+      api,
+    });
+  }
+
+  // 2) Defended-battle & battle-effect triggers (Castle/Stone Wall/Palisade retaliation, Inhibitor, Mage)
   if (targetHooks?.onDefendedBattle) {
     next = targetHooks.onDefendedBattle({
       state: next,
@@ -335,75 +531,28 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     });
   }
 
-  if (attackerHooks?.onBattleDamageDealt && dmgToTarget.dealt > 0) {
-    next = attackerHooks.onBattleDamageDealt({
-      state: next,
-      self: attackerInst,
-      attackerOwner: item.actor,
-      target: targetInst,
-      targetOwner: foundTarget.playerId,
-      dealt: dmgToTarget.dealt,
-      api,
-    });
+  // Queue or immediately execute Battle Order Step 6 (0-HP destruction) & Step 7 (post-battle hooks)
+  const finalizeItem: FinalizeBattleStackItem = {
+    kind: 'FINALIZE_BATTLE',
+    id: `finalize-${item.id}`,
+    actor: item.actor,
+    stage: 'STEP6_DESTROY',
+    attackerInstanceId: attackerInst.instanceId,
+    attackerName: attackerInst.card.name,
+    attackerSnapshot: attackerInst,
+    targetInstanceId: targetInst.instanceId,
+    targetPlayer: foundTarget.playerId,
+    targetName: targetInst.card.name,
+    targetSnapshot: targetInst,
+    deathtouchUntilEot: attackerInst.deathtouchUntilEot,
+  };
+
+  if (next.pendingPrompt) {
+    return {
+      ...next,
+      resolutionQueue: [finalizeItem, ...next.resolutionQueue],
+    };
   }
 
-  if (attackerHooks?.onBattleDestroyedTarget && dmgToTarget.destroyed) {
-    next = attackerHooks.onBattleDestroyedTarget({
-      state: next,
-      self: attackerInst,
-      attackerOwner: item.actor,
-      target: targetInst,
-      targetOwner: foundTarget.playerId,
-      api,
-    });
-  }
-
-  // Failed-to-destroy battle hook (e.g. Whirling Golem C Auto: Drain all attached cards for X*2 DMG)
-  if (
-    attackerHooks?.onBattleFailedToDestroyTarget &&
-    !dmgToTarget.destroyed &&
-    findBoardInstance(next, targetInst.instanceId) &&
-    (targetInst.card.type.toLowerCase().includes('minion') ||
-      targetInst.card.type.toLowerCase().includes('building'))
-  ) {
-    const latestAttacker = findBoardInstance(next, attackerInst.instanceId);
-    if (latestAttacker) {
-      next = attackerHooks.onBattleFailedToDestroyTarget({
-        state: next,
-        self: latestAttacker.instance,
-        attackerOwner: item.actor,
-        target: findBoardInstance(next, targetInst.instanceId)!.instance,
-        targetOwner: foundTarget.playerId,
-        api,
-      });
-    }
-  }
-
-  // Deathtouch until EOT (e.g. Sapper demolition charge): destroy battle opponent and destroy self
-  if (attackerInst.deathtouchUntilEot) {
-    const tgtAfter = findBoardInstance(next, targetInst.instanceId);
-    if (tgtAfter) {
-      next = destroyBoardCard(
-        next,
-        tgtAfter.playerId,
-        tgtAfter.row,
-        tgtAfter.slotIndex,
-        item.actor,
-        `${attackerInst.card.name} demolition charge`
-      );
-    }
-    const selfAfter = findBoardInstance(next, attackerInst.instanceId);
-    if (selfAfter) {
-      next = destroyBoardCard(
-        next,
-        selfAfter.playerId,
-        selfAfter.row,
-        selfAfter.slotIndex,
-        'SYSTEM',
-        `${attackerInst.card.name} self-demolition`
-      );
-    }
-  }
-
-  return next;
+  return resolveFinalizeBattleItem(next, finalizeItem);
 }

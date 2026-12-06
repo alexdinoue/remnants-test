@@ -7,7 +7,7 @@ export const CARD_LIST_SEED_CSV = String.raw`num,id,linked_card_id,card_layout,n
 00102,GHB01,,Back Stats,Husk,Gene Hunters,Any,HySpell,0,0,0,1,,1,,Gene Hunters_1,C:\Users\udons\Documents\Remnants\Exhuast Test Set\Card PNGs\faction icons\Gene Hunters_1.svg,Remnants Gene Hunters PNGs_3,C:\Users\udons\Documents\Remnants\Exhuast Test Set\Card PNGs\Remnants Gene Hunters PNGs_3.png
 00168,ARB01,,Back Text,Crowd Member,Arena,Back,Minion,0,0,,,,,(Exh): Create 1 Cheer or 1 Boo. Repliable,Arena_1,C:\Users\udons\Documents\Remnants\Exhuast Test Set\Card PNGs\faction icons\Arena_1.svg,Remnants Arena PNGs_3,C:\Users\udons\Documents\Remnants\Exhuast Test Set\Card PNGs\Remnants Arena PNGs_3.png
 00001,SRR01,,Rules,Sorcerers Rules,Sorcerers,,,0,,,,,,"You may attach MP to any card as you play it
-Your non-MP Sorcerers cards aren’t orphaned when made inactive. Sorcerers spells are inactive while they have no attached cards. Attaching MP to an inactive Sorcerers spell reactivates it (that card is not considered a new card and will thus be limited by OPT effects that occured prior to being reactivated)
+Your non-MP Sorcerers cards aren’t orphaned when made inactive.
 [L1] MP may not turn back into normal cards unless they enter a deck or an opponent’s discard. [L3] Any card that enters your discard turns into MP
 [L3] Your discard can’t be shuffled into your deck naturally
 [L4] Draw 1 when your opponent destroys or obliterates one of your Back Sorcerers spells

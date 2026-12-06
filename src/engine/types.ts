@@ -429,6 +429,8 @@ export interface DamageOptions {
   isSpellDamage?: boolean;
   isFrontSource?: boolean;
   isBattleDamage?: boolean;
+  /** Battle Order Step 5: apply damage and run Step 5 triggers without prematurely sending 0-HP cards to Discard before Step 6 */
+  deferZeroHpDestroy?: boolean;
   bypassBarrier?: boolean;
   allowTemporaryArenaHp?: boolean;
   trackDestroySourceInstanceId?: string;
@@ -852,11 +854,29 @@ export interface CardEffectStackItem {
   ops: EffectOp[];
 }
 
+export interface FinalizeBattleStackItem {
+  kind: 'FINALIZE_BATTLE';
+  id: string;
+  actor: PlayerId;
+  stage: 'STEP6_DESTROY' | 'STEP7_POST_BATTLE';
+  attackerInstanceId: string;
+  attackerName: string;
+  attackerSnapshot: BoardCardInstance;
+  targetInstanceId: string;
+  targetPlayer: PlayerId;
+  targetName: string;
+  targetSnapshot: BoardCardInstance;
+  deathtouchUntilEot: boolean;
+  targetCheckedStep6?: boolean;
+  attackerCheckedStep6?: boolean;
+}
+
 export type StackItem =
   | PlayCardStackItem
   | AttackStackItem
   | FactionRuleStackItem
-  | CardEffectStackItem;
+  | CardEffectStackItem
+  | FinalizeBattleStackItem;
 
 export interface ReplyChainState {
   active: boolean;

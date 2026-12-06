@@ -70,13 +70,13 @@ export const FACTION_DESCRIPTORS: Record<FactionId, FactionHookDescriptor> = {
     tagline: 'Facedown MP conversion & reusable spell engines',
     resourceName: 'MP (Magic Points)',
     summary:
-      'Flip cards facedown into MP to fuel Drain spells and massive constructs. Spells reactivate when MP is attached.',
+      'Flip cards facedown into MP to fuel Drain spells and massive constructs. Non-MP Sorcerers cards stay active even at 0 MP unless a card rule states otherwise.',
     implementedHooks: [
       'Real facedown MP cards in Hand/Discard + G/R (Use) hand/field conversion & 3 MP → Draw 1',
-      'Attached MP stacks on board cards + Sorcerer Spells inactive at 0 MP',
+      'Attached MP stacks on board cards + batch-attach MP to 0-MP Sorcerers cards',
       'Drain X / Drain up to X + OB1 obliterate cost payment + L1 D (Auto) MP recovery',
       'L3 discard-to-MP, -1 draw & no reshuffle + L4 opponent Back spell destruction draw',
-      '24 Sorcerer cards automated across Hand (Re) counters, Drain engines & Oblivion recursion',
+      'All 30/30 Sorcerer cards automated across Hand (Re) counters, Drain engines & Oblivion recursion',
     ],
     pendingRulesTabs: ['Mimic/Lockdown/Puppeted Golem edge-case polish'],
   },
