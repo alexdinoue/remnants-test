@@ -7,6 +7,7 @@ import {
   getEffectiveBoardHp,
   isSlotLocked,
   makeBoardInstance,
+  orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
   sendCardToDiscard,
@@ -455,8 +456,11 @@ function replayBoardCardInstance(
       },
     },
   };
-  for (const mp of found.instance.attachedMp) {
-    next = sendCardToDiscard(next, owner, mp, { forceMp: true });
+  if (found.instance.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, owner, found.instance.attachedMp, {
+      forceMp: true,
+      reason: `${found.instance.card.name} replayed`,
+    });
   }
   if (found.instance.banishedUnder.length > 0) {
     next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} replayed`);
@@ -1350,8 +1354,11 @@ export function applyTargetedEffectOp(
             },
           },
         };
-        for (const mp of found.instance.attachedMp) {
-          next = sendCardToDiscard(next, found.playerId, mp, { forceMp: true });
+        if (found.instance.attachedMp.length > 0) {
+          next = orphanCardsForPlayer(next, found.playerId, found.instance.attachedMp, {
+            forceMp: true,
+            reason: `${found.instance.card.name} attached as MP`,
+          });
         }
         if (found.instance.banishedUnder.length > 0) {
           next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} attached as MP`);
@@ -1549,8 +1556,11 @@ export function applyTargetedEffectOp(
           },
         },
       };
-      for (const mp of found.instance.attachedMp) {
-        next = sendCardToDiscard(next, found.playerId, mp, { forceMp: true });
+      if (found.instance.attachedMp.length > 0) {
+        next = orphanCardsForPlayer(next, found.playerId, found.instance.attachedMp, {
+          forceMp: true,
+          reason: `${found.instance.card.name} banished`,
+        });
       }
       if (found.instance.banishedUnder.length > 0) {
         next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} banished`);

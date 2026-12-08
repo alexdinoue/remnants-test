@@ -297,7 +297,17 @@ test('(Hand) Repliable abilities: SR009 Dispel cancels a Spell on stack; SR004 R
   assert.equal(state.players.P1.backSlots[0], null, 'Dispelled Fireball never entered the board');
   assert.equal(state.players.P1.discard.some((c) => c.id === 'KG006'), true);
 
-  // Now P2 activates SR004 Regenerate from hand (now index 0) -> returns bottom discard (SR014) + gains 2 HP!
+  // Outside a Reply Opportunity on P1's turn, P2 cannot activate Repliable SR004 Regenerate
+  const illegalOppRegen = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P2', handIndex: 0, abilityId: 'sr004-hand-regen' },
+    catalog
+  );
+  assert.ok(illegalOppRegen.lastError !== null, 'Repliable hand effect blocked on opponent turn outside Reply Opportunity');
+  assert.equal(illegalOppRegen.players.P2.life, 10);
+
+  // On P2's own turn, P2 activates SR004 Regenerate from hand (index 0) -> returns bottom discard (SR014) + gains 2 HP!
+  state = { ...state, activePlayer: 'P2', priorityPlayer: 'P2' };
   state = dispatchMatchAction(
     state,
     { type: 'ACTIVATE_HAND_ABILITY', player: 'P2', handIndex: 0, abilityId: 'sr004-hand-regen' },

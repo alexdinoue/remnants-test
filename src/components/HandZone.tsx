@@ -146,6 +146,17 @@ export function HandZone({
               </span>
             </>
           )}
+          {player.orphans.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-[#475569]">·</span>
+              <span
+                title="Orphaned inactive cards set aside until End phase Step 31"
+                className="text-[#FCD34D]"
+              >
+                Orphans <span className="font-mono tabular-nums font-semibold">{player.orphans.length}</span>
+              </span>
+            </>
+          )}
         </div>
 
         {/* Contextual Action Controls */}

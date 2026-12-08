@@ -1168,8 +1168,32 @@ export function RulesHarnessView({
                           <span className="font-semibold text-[#F8FAFC]">{p.name}</span>
                           <span className="font-mono text-[10px] tabular-nums text-[#94A3B8]">
                             Deck {p.deck.length} · Disc {p.discard.length} · Obl {p.oblivion.length}
+                            {p.orphans.length > 0 ? ` · Orph ${p.orphans.length}` : ''}
                           </span>
                         </div>
+
+                        {p.orphans.length > 0 && (
+                          <div className="space-y-1 border-b border-[#334155]/70 pb-1.5">
+                            <p className="font-mono text-[10px] text-[#FCD34D]">
+                              Orphans (discarded at End):
+                            </p>
+                            <ul className="space-y-0.5 max-h-24 overflow-y-auto">
+                              {p.orphans.map((c, i) => (
+                                <li
+                                  key={`${pid}-orph-${c.id}-${i}`}
+                                  className="flex items-center justify-between gap-1 text-[11px] text-[#FDE68A]"
+                                >
+                                  <span className="truncate">
+                                    {c.isMpCard ? `MP (${c.name})` : c.name}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">
+                                    {c.isMpCard ? 'MP' : c.id}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
 
                         <div className="space-y-1">
                           <p className="font-mono text-[10px] text-[#94A3B8]">

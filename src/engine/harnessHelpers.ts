@@ -128,6 +128,17 @@ export function getBoardCardActivations(
       if (!ability.repliable) {
         return { ability, activatableNow: false, disabledReason: 'Not (Re)' };
       }
+      if (
+        state.mode === 'MATCH' &&
+        ability.allowedPhases.length > 0 &&
+        !ability.allowedPhases.includes(state.phase)
+      ) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: `${ability.allowedPhases.join('/')} only`,
+        };
+      }
       if (!speedCheck.legal) {
         return {
           ability,
@@ -136,8 +147,12 @@ export function getBoardCardActivations(
         };
       }
     } else if (state.mode === 'MATCH') {
-      if (ownerId !== state.activePlayer && !ability.repliable) {
-        return { ability, activatableNow: false, disabledReason: 'Opp turn' };
+      if (ownerId !== state.activePlayer) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: ability.repliable ? 'Reply only on opp turn' : 'Opp turn',
+        };
       }
       if (ability.allowedPhases.length > 0 && !ability.allowedPhases.includes(state.phase)) {
         return {
@@ -262,6 +277,17 @@ export function getHandCardActivations(
       if (!ability.repliable) {
         return { ability, activatableNow: false, disabledReason: 'Not (Re)' };
       }
+      if (
+        state.mode === 'MATCH' &&
+        ability.allowedPhases.length > 0 &&
+        !ability.allowedPhases.includes(state.phase)
+      ) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: `${ability.allowedPhases.join('/')} only`,
+        };
+      }
       if (!speedCheck.legal) {
         return {
           ability,
@@ -270,8 +296,12 @@ export function getHandCardActivations(
         };
       }
     } else if (state.mode === 'MATCH') {
-      if (playerId !== state.activePlayer && !ability.repliable) {
-        return { ability, activatableNow: false, disabledReason: 'Opp turn' };
+      if (playerId !== state.activePlayer) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: ability.repliable ? 'Reply only on opp turn' : 'Opp turn',
+        };
       }
       if (ability.allowedPhases.length > 0 && !ability.allowedPhases.includes(state.phase)) {
         return {
@@ -324,6 +354,7 @@ export function isHandCardPlayableNow(
     !isReply && playerId === state.activePlayer && (state.phase === 'G' || state.phase === 'R');
 
   if (!isNormalTiming) {
+    if (!isReply) return false;
     if (playerId !== state.priorityPlayer) return false;
     if (!isCardRepliable(card)) return false;
   }
@@ -382,6 +413,17 @@ export function getOblivionCardActivations(
       if (!ability.repliable) {
         return { ability, activatableNow: false, disabledReason: 'Not (Re)' };
       }
+      if (
+        state.mode === 'MATCH' &&
+        ability.allowedPhases.length > 0 &&
+        !ability.allowedPhases.includes(state.phase)
+      ) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: `${ability.allowedPhases.join('/')} only`,
+        };
+      }
       if (!speedCheck.legal) {
         return {
           ability,
@@ -390,8 +432,12 @@ export function getOblivionCardActivations(
         };
       }
     } else if (state.mode === 'MATCH') {
-      if (playerId !== state.activePlayer && !ability.repliable) {
-        return { ability, activatableNow: false, disabledReason: 'Opp turn' };
+      if (playerId !== state.activePlayer) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: ability.repliable ? 'Reply only on opp turn' : 'Opp turn',
+        };
       }
       if (ability.allowedPhases.length > 0 && !ability.allowedPhases.includes(state.phase)) {
         return {

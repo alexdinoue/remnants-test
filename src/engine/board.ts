@@ -73,6 +73,7 @@ export function createPlayerState(
     backSlots: Array.from({ length: DEFAULT_SLOTS_PER_ROW }, () => null),
     discard: [],
     oblivion: [],
+    orphans: [],
     resources: createInitialResources(loyalty),
     playedMaxKingdomLvThisTurn: 0,
     kingdomLeveledThisTurn: false,
@@ -392,6 +393,47 @@ export function sendCardToDiscard(
       },
     },
   };
+}
+
+/**
+ * Sets detached/inactive cards aside in the owner's Orphans zone (not occupying slots).
+ * Per General Keywords #14/#45 and General Turn Order Step 31, orphaned cards remain set aside
+ * without triggering effects until they are discarded at the next End phase.
+ */
+export function orphanCardsForPlayer(
+  state: MatchState,
+  owner: PlayerId,
+  cards: CardDefinition[],
+  options?: { forceMp?: boolean; reason?: string }
+): MatchState {
+  if (cards.length === 0) return state;
+  const p = state.players[owner];
+  const storedCards = cards.map((card) => ({
+    ...card,
+    isMpCard: Boolean(options?.forceMp || card.isMpCard),
+  }));
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...p,
+        orphans: [...p.orphans, ...storedCards],
+      },
+    },
+  };
+  if (options?.reason) {
+    const label = storedCards.every((c) => c.isMpCard)
+      ? `${storedCards.length} attached MP card${storedCards.length === 1 ? '' : 's'}`
+      : storedCards.map((c) => (c.isMpCard ? `MP (${c.name})` : c.name)).join(', ');
+    next = pushEvent(
+      next,
+      owner,
+      'INFO',
+      `Orphaned ${label} (${options.reason}) — set aside until End phase.`
+    );
+  }
+  return next;
 }
 
 export function drawCardsForPlayer(

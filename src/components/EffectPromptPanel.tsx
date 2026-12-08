@@ -107,6 +107,31 @@ export function EffectPromptPanel({
     : 'border-[#A78BFA] bg-[#1E1B4B]/55';
   const accentText = isCostPrompt ? 'text-[#FCD34D]' : 'text-[#C4B5FD]';
 
+  const cancelButtonLabel = (() => {
+    if (!isCostPrompt || !onCancelCostPrompt) return null;
+    const cont = prompt.continuation;
+    if (
+      cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
+      cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
+      cont.kind === 'PLAY_FROM_HAND_MP' ||
+      cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
+      cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
+      cont.kind === 'ATTACH_MP_BATCH'
+    ) {
+      return 'Cancel';
+    }
+    if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'DECONSTRUCTOR_BOOST') {
+      return `Skip Drain (Deal ${cont.mode.baseAmount} DMG)`;
+    }
+    if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'NUMB_KEEP_EXHAUSTED') {
+      return 'Decline Drain (Allow Unexhaust)';
+    }
+    if (cont.kind === 'PUPPETED_DISCARD_X') {
+      return 'Take Damage Normally';
+    }
+    return null;
+  })();
+
   return (
     <section
       role="region"
@@ -150,18 +175,16 @@ export function EffectPromptPanel({
               Skip / Stop
             </button>
           )}
-          {isCostPrompt &&
-            onCancelCostPrompt &&
-            prompt.continuation.kind !== 'PUPPETED_DISCARD_X' && (
-              <button
-                type="button"
-                onClick={() => onCancelCostPrompt(prompt.player)}
-                className="inline-flex items-center gap-1 rounded border border-[#475569] bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-              >
-                <X className="h-3 w-3" aria-hidden="true" />
-                <span>Cancel</span>
-              </button>
-            )}
+          {cancelButtonLabel && onCancelCostPrompt && (
+            <button
+              type="button"
+              onClick={() => onCancelCostPrompt(prompt.player)}
+              className="inline-flex items-center gap-1 rounded border border-[#475569] bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+              <span>{cancelButtonLabel}</span>
+            </button>
+          )}
         </div>
       </div>
 

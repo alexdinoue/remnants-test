@@ -6,6 +6,7 @@ import {
   findBoardInstance,
   isBoardCardInactive,
   makeBoardInstance,
+  orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
   revertTemporaryModifiers,
@@ -530,6 +531,32 @@ export function enterStartPhase(
   return next;
 }
 
+export function resolveOrphansForPlayer(state: MatchState, playerId: PlayerId): MatchState {
+  const player = state.players[playerId];
+  if (player.orphans.length === 0) return state;
+
+  const orphaned = [...player.orphans];
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [playerId]: {
+        ...player,
+        orphans: [],
+      },
+    },
+  };
+  for (const card of orphaned) {
+    next = sendCardToDiscard(next, playerId, card, { forceMp: Boolean(card.isMpCard) });
+  }
+  return pushEvent(
+    next,
+    playerId,
+    'DUR',
+    `End phase Step 31: Discarded ${orphaned.length} orphaned card${orphaned.length === 1 ? '' : 's'} for ${player.name}.`
+  );
+}
+
 export function finalizeEndPhaseAndStartNextTurn(
   state: MatchState,
   cardCatalog?: Map<string, CardDefinition>
@@ -554,6 +581,10 @@ export function finalizeEndPhaseAndStartNextTurn(
       );
     }
   }
+
+  // End phase Step 31: Discard all orphaned cards set aside this turn (including any orphaned by 0-DUR cleanup)
+  next = resolveOrphansForPlayer(next, active);
+  next = resolveOrphansForPlayer(next, opp);
 
   const nextActive = opp;
   const nextTurn = nextActive === next.firstPlayer ? next.turnNumber + 1 : next.turnNumber;
@@ -727,13 +758,9 @@ export function advancePhase(
                 );
               }
             } else {
-              next = sendCardToDiscard(next, entry.originalOwner, entry.card);
-              next = pushEvent(
-                next,
-                entry.originalOwner,
-                'EFFECT',
-                `Start of End phase: ${entry.card.name} could not return to occupied ${entry.originalRow} Slot ${entry.originalSlotIndex + 1} → orphaned to Discard.`
-              );
+              next = orphanCardsForPlayer(next, entry.originalOwner, [entry.card], {
+                reason: `Start of End phase: ${entry.card.name} could not return to occupied ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}`,
+              });
             }
           }
         }

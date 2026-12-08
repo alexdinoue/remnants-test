@@ -316,6 +316,7 @@ export function resolveFinalizeBattleItem(
   }
 
   // Deathtouch until EOT (e.g. Sapper demolition charge): destroy battle opponent and destroy self
+  // Applies whether the armed card was attacking OR defending in this battle (even if it hit 0 HP in Step 6).
   if (item.deathtouchUntilEot) {
     const tgtAfter = findBoardInstance(next, item.targetInstanceId);
     if (tgtAfter) {
@@ -325,7 +326,8 @@ export function resolveFinalizeBattleItem(
         tgtAfter.row,
         tgtAfter.slotIndex,
         item.actor,
-        `${item.attackerName} demolition charge`
+        `${item.attackerName} demolition charge`,
+        { destroyerInstanceId: item.attackerInstanceId, fromCardOrFactionEffect: true }
       );
     }
     const selfAfter = findBoardInstance(next, item.attackerInstanceId);
@@ -336,7 +338,35 @@ export function resolveFinalizeBattleItem(
         selfAfter.row,
         selfAfter.slotIndex,
         'SYSTEM',
-        `${item.attackerName} self-demolition`
+        `${item.attackerName} self-demolition`,
+        { fromCardOrFactionEffect: true }
+      );
+    }
+  }
+
+  if (item.targetDeathtouchUntilEot) {
+    const atkAfter = findBoardInstance(next, item.attackerInstanceId);
+    if (atkAfter) {
+      next = destroyBoardCard(
+        next,
+        atkAfter.playerId,
+        atkAfter.row,
+        atkAfter.slotIndex,
+        item.targetPlayer,
+        `${item.targetName} demolition charge`,
+        { destroyerInstanceId: item.targetInstanceId, fromCardOrFactionEffect: true }
+      );
+    }
+    const selfAfter = findBoardInstance(next, item.targetInstanceId);
+    if (selfAfter) {
+      next = destroyBoardCard(
+        next,
+        selfAfter.playerId,
+        selfAfter.row,
+        selfAfter.slotIndex,
+        'SYSTEM',
+        `${item.targetName} self-demolition`,
+        { fromCardOrFactionEffect: true }
       );
     }
   }
@@ -545,6 +575,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     targetName: targetInst.card.name,
     targetSnapshot: targetInst,
     deathtouchUntilEot: attackerInst.deathtouchUntilEot,
+    targetDeathtouchUntilEot: targetInst.deathtouchUntilEot,
   };
 
   if (next.pendingPrompt) {

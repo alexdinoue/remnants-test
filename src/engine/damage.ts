@@ -4,6 +4,7 @@ import {
   isSlotLocked,
   makeBoardInstance,
   markPlayerDefeated,
+  orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
   removeFromShelterLists,
@@ -414,13 +415,9 @@ export function releaseBanishedUnder(
         `${entry.card.name} returned from banishment (${reason}) into ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}.`
       );
     } else {
-      next = sendCardToDiscard(next, entry.originalOwner, entry.card);
-      next = pushEvent(
-        next,
-        entry.originalOwner,
-        'EFFECT',
-        `${entry.card.name} returned from banishment (${reason}) but its original slot was occupied → orphaned to Discard.`
-      );
+      next = orphanCardsForPlayer(next, entry.originalOwner, [entry.card], {
+        reason: `${entry.card.name} could not return to occupied ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}`,
+      });
     }
   }
   return next;
@@ -533,8 +530,11 @@ export function destroyBoardCard(
   };
 
   next = removeFromShelterLists(next, owner, inst.instanceId);
-  for (const mp of inst.attachedMp) {
-    next = sendCardToDiscard(next, owner, mp, { forceMp: true });
+  if (inst.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, owner, inst.attachedMp, {
+      forceMp: true,
+      reason: `${inst.card.name} destroyed`,
+    });
   }
   const cardToDiscard = inst.mimicOriginalCard ?? inst.card;
   next = sendCardToDiscard(next, owner, cardToDiscard);
@@ -672,8 +672,11 @@ export function obliterateBoardCard(
   };
 
   next = removeFromShelterLists(next, owner, inst.instanceId);
-  for (const mp of inst.attachedMp) {
-    next = sendCardToDiscard(next, owner, mp, { forceMp: true });
+  if (inst.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, owner, inst.attachedMp, {
+      forceMp: true,
+      reason: `${inst.card.name} obliterated`,
+    });
   }
   next = releaseBanishedUnder(next, inst, `${inst.card.name} obliterated`);
 
@@ -744,8 +747,11 @@ export function convertBoardCardToMp(
   };
 
   next = removeFromShelterLists(next, owner, found.instance.instanceId);
-  for (const mp of found.instance.attachedMp) {
-    next = sendCardToDiscard(next, owner, mp, { forceMp: true });
+  if (found.instance.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, owner, found.instance.attachedMp, {
+      forceMp: true,
+      reason: `${found.instance.card.name} turned into MP`,
+    });
   }
   next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} turned into MP`);
 

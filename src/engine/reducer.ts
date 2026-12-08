@@ -30,6 +30,7 @@ import {
   shouldPromptMpPayment,
 } from './costs';
 import {
+  applyDamageToBoardCard,
   convertBoardCardToMp,
   destroyBoardCard,
   getEngineOpsApi,
@@ -693,6 +694,15 @@ export function dispatchMatchAction(
         (state.phase === 'G' || state.phase === 'R');
 
       if (!isNormalTiming) {
+        if (!isReply) {
+          return failAction(
+            state,
+            action.player,
+            isCardRepliable(cardToPlay)
+              ? `${cardToPlay.name} is (Re) and can only be played outside your Group (G) / Regroup (R) phase in response to a Reply Opportunity.`
+              : `${cardToPlay.name} can only be played during your Group (G) or Regroup (R) phase.`
+          );
+        }
         if (action.player !== state.priorityPlayer) {
           return failAction(
             state,
@@ -704,9 +714,7 @@ export function dispatchMatchAction(
           return failAction(
             state,
             action.player,
-            isReply
-              ? `${cardToPlay.name} is not a Repliable/(Re) card and cannot be played onto a Reply Chain.`
-              : `${cardToPlay.name} can only be played during your Group (G) or Regroup (R) phase (requires Repliable/(Re) to play now).`
+            `${cardToPlay.name} is not a Repliable/(Re) card and cannot be played onto a Reply Chain.`
           );
         }
       }
@@ -1385,12 +1393,25 @@ export function dispatchMatchAction(
             `${found.instance.card.name} (${ability.label}) is not Repliable.`
           );
         }
-      } else if (state.mode === 'MATCH') {
-        if (action.player !== state.activePlayer && !ability.repliable) {
+        if (
+          state.mode === 'MATCH' &&
+          ability.allowedPhases.length > 0 &&
+          !ability.allowedPhases.includes(state.phase)
+        ) {
           return failAction(
             state,
             action.player,
-            'Non-Repliable abilities can only be activated during your own turn.'
+            `${ability.label} can only be used during phase(s): ${ability.allowedPhases.join('/')} (even as a Reply).`
+          );
+        }
+      } else if (state.mode === 'MATCH') {
+        if (action.player !== state.activePlayer) {
+          return failAction(
+            state,
+            action.player,
+            ability.repliable
+              ? `${found.instance.card.name} (${ability.label}) is Repliable — on an opponent's turn it can only be activated in response to a Reply Opportunity.`
+              : 'Non-Repliable abilities can only be activated during your own turn.'
           );
         }
         if (!ability.allowedPhases.includes(state.phase)) {
@@ -1519,9 +1540,26 @@ export function dispatchMatchAction(
         if (!ability.repliable) {
           return failAction(state, action.player, `${card.name} (${ability.label}) is not Repliable.`);
         }
+        if (
+          state.mode === 'MATCH' &&
+          ability.allowedPhases.length > 0 &&
+          !ability.allowedPhases.includes(state.phase)
+        ) {
+          return failAction(
+            state,
+            action.player,
+            `${ability.label} can only be used during phase(s): ${ability.allowedPhases.join('/')} (even as a Reply).`
+          );
+        }
       } else if (state.mode === 'MATCH') {
-        if (action.player !== state.activePlayer && !ability.repliable) {
-          return failAction(state, action.player, `${card.name} (${ability.label}) requires your turn.`);
+        if (action.player !== state.activePlayer) {
+          return failAction(
+            state,
+            action.player,
+            ability.repliable
+              ? `${card.name} (${ability.label}) is Repliable — on an opponent's turn it can only be activated in response to a Reply Opportunity.`
+              : `${card.name} (${ability.label}) requires your turn.`
+          );
         }
         if (!ability.allowedPhases.includes(state.phase)) {
           return failAction(
@@ -1650,9 +1688,26 @@ export function dispatchMatchAction(
         if (!ability.repliable) {
           return failAction(state, action.player, `${card.name} (${ability.label}) is not Repliable.`);
         }
+        if (
+          state.mode === 'MATCH' &&
+          ability.allowedPhases.length > 0 &&
+          !ability.allowedPhases.includes(state.phase)
+        ) {
+          return failAction(
+            state,
+            action.player,
+            `${ability.label} can only be used during phase(s): ${ability.allowedPhases.join('/')} (even as a Reply).`
+          );
+        }
       } else if (state.mode === 'MATCH') {
-        if (action.player !== state.activePlayer && !ability.repliable) {
-          return failAction(state, action.player, `${card.name} (${ability.label}) requires your turn.`);
+        if (action.player !== state.activePlayer) {
+          return failAction(
+            state,
+            action.player,
+            ability.repliable
+              ? `${card.name} (${ability.label}) is Repliable — on an opponent's turn it can only be activated in response to a Reply Opportunity.`
+              : `${card.name} (${ability.label}) requires your turn.`
+          );
         }
         if (!ability.allowedPhases.includes(state.phase)) {
           return failAction(
@@ -1729,7 +1784,83 @@ export function dispatchMatchAction(
           `Only ${state.players[prompt.player].name} can cancel this cost prompt.`
         );
       }
-      return { ...state, pendingPrompt: null, lastError: null };
+
+      const cont = prompt.continuation;
+      // Pre-commit cost prompts (no resource, OPT, or exhaust consumed yet): clean cancel
+      if (
+        cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
+        cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
+        cont.kind === 'PLAY_FROM_HAND_MP' ||
+        cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
+        cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
+        cont.kind === 'ATTACH_MP_BATCH'
+      ) {
+        return { ...state, pendingPrompt: null, lastError: null };
+      }
+
+      // Optional mid-resolution prompts: declining the cost falls back cleanly to the non-boost/normal branch
+      if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'DECONSTRUCTOR_BOOST') {
+        const mode = cont.mode;
+        let next: MatchState = { ...state, pendingPrompt: null, lastError: null };
+        next = pushEvent(
+          next,
+          cont.context.actor,
+          'EFFECT',
+          `${cont.context.sourceCard.name} (Auto): Declined Drain boost — dealing base ${mode.baseAmount} damage.`
+        );
+        next = applyDamageToBoardCard(
+          next,
+          mode.targetInstanceId,
+          mode.baseAmount,
+          mode.sourceLabel,
+          mode.actor,
+          {
+            isBattleDamage: mode.isBattleDamage,
+            isFrontSource: mode.isFrontSource,
+            sourceInstanceId: cont.context.sourceInstanceId ?? undefined,
+            bypassDeconstructorPrompt: true,
+          }
+        ).state;
+        next = runEffectOps(next, cont.remainingOps, cont.context, cardCatalog);
+        return drainResolutionQueue(next, cardCatalog);
+      }
+
+      if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'NUMB_KEEP_EXHAUSTED') {
+        const mode = cont.mode;
+        let next: MatchState = { ...state, pendingPrompt: null, lastError: null };
+        next = updateBoardInstance(next, mode.targetInstanceId, (inst) => ({
+          ...inst,
+          exhausted: false,
+        }));
+        next = pushEvent(
+          next,
+          cont.context.actor,
+          'EFFECT',
+          `${cont.context.sourceCard.name} (Auto): Declined 3 MP Drain — target unexhausted normally.`
+        );
+        next = runEffectOps(next, cont.remainingOps, cont.context, cardCatalog);
+        return drainResolutionQueue(next, cardCatalog);
+      }
+
+      if (cont.kind === 'PUPPETED_DISCARD_X') {
+        let next: MatchState = { ...state, pendingPrompt: null, lastError: null };
+        next = applyDamageToBoardCard(
+          next,
+          cont.sourceInstanceId,
+          cont.amount,
+          cont.sourceLabel,
+          cont.actor,
+          { bypassPuppetedPrompt: true }
+        ).state;
+        return drainResolutionQueue(next, cardCatalog);
+      }
+
+      // Mandatory mid-resolution cost prompts (ability/trigger already committed): cannot silently abort
+      return failAction(
+        state,
+        action.player,
+        'This effect is already resolving — select the required cost card(s) or use Undo to revert the activation.'
+      );
     }
 
     case 'RESOLVE_EFFECT_PROMPT': {

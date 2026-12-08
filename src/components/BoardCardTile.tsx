@@ -198,6 +198,7 @@ export function BoardCardTile({
             {inst.mimicOriginalCard ? ' · Mimic' : ''}
             {inst.banishedUnder.length > 0 ? ` · Ban:${inst.banishedUnder.length}` : ''}
             {inst.markedByInstanceIds.length > 0 ? ' · Mrk' : ''}
+            {inst.deathtouchUntilEot ? ' · Boom' : ''}
             {slotLocked || inst.lockedUntilStartOfPlayer ? ' · Lock' : ''}
           </p>
         </div>

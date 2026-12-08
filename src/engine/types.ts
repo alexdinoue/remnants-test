@@ -171,6 +171,8 @@ export interface PlayerState {
   backSlots: Array<BoardCardInstance | null>;
   discard: CardDefinition[];
   oblivion: CardDefinition[];
+  /** Inactive orphaned cards set aside without taking slots; moved to Discard at End phase Step 31 */
+  orphans: CardDefinition[];
   resources: PlayerResources;
   playedMaxKingdomLvThisTurn: number;
   kingdomLeveledThisTurn: boolean;
@@ -867,6 +869,7 @@ export interface FinalizeBattleStackItem {
   targetName: string;
   targetSnapshot: BoardCardInstance;
   deathtouchUntilEot: boolean;
+  targetDeathtouchUntilEot?: boolean;
   targetCheckedStep6?: boolean;
   attackerCheckedStep6?: boolean;
 }
