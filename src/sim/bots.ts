@@ -1,6 +1,12 @@
 import { isCrowdMember } from '../engine/arena';
 import { getCardScript } from '../engine/cards';
-import { getEffectivePlayCost, getHandMpCardsCount, isMinionCard } from '../engine/factions';
+import { hasFactionAccess } from '../engine/factionAccess';
+import {
+  getEffectivePlayCost,
+  getHandMpCardsCount,
+  getManaBatteryReserveHp,
+  isMinionCard,
+} from '../engine/factions';
 import { getAbsorbableUnitCountForInstance } from '../engine/geneHunters';
 import { canReanimateCard } from '../engine/reanimators';
 import {
@@ -34,6 +40,54 @@ function parseNumericCostEstimate(card: CardDefinition): number {
   return m ? parseInt(m[1], 10) : 0;
 }
 
+function getSorcererEnginePriority(card: CardDefinition): number {
+  const nm = card.name.toLowerCase();
+  if (nm === 'mana battery') return 65;
+  if (nm === 'overload') return 56;
+  if (nm === 'conjure') return 48;
+  if (nm === 'assistant') return 42;
+  if (nm === 'immortal construct') return 38;
+  if (nm === 'siphon') return 32;
+  if (nm === 'reckless caster') return 30;
+  if (nm === 'mana destruction') return 28;
+  if (nm === 'mana leech') return 26;
+  if (nm === 'lockdown') return 24;
+  if (nm === 'void anchor') return 22;
+  if (nm === 'regenerate') return 20;
+  if (nm === 'reconstitute') return 2;
+  return 10;
+}
+
+function getDesiredSorcererAttachMp(card: CardDefinition, availMp: number): number {
+  const nm = card.name.toLowerCase();
+  if (nm === 'immortal construct') return Math.min(availMp, 6);
+  if (nm === 'overload' || nm === 'mana battery' || nm === 'reckless caster') {
+    return 0;
+  }
+  if (nm === 'dispel' || nm === 'implode') return Math.min(availMp, 5);
+  if (nm === 'mana destruction' || nm === 'lockdown' || nm === 'void anchor') {
+    return Math.min(availMp, 4);
+  }
+  if (nm === 'conjure' || nm === 'numb' || nm === 'inhibitor' || nm === 'repeater' || nm === 'regenerate') {
+    return Math.min(availMp, 3);
+  }
+  if (nm === 'siphon' || nm === 'enforcer' || nm === 'reforger' || nm === 'sap mana' || nm === 'enshroud') {
+    return Math.min(availMp, 2);
+  }
+  if (nm === 'assistant' || nm === 'mana leech' || nm === 'starved wraith' || nm === 'puppeted golem') {
+    return Math.min(availMp, 1);
+  }
+  const eff = card.effects.toLowerCase();
+  const drainMatches = Array.from(eff.matchAll(/drain\s+(\d+)/g)).map((m) => parseInt(m[1], 10));
+  if (drainMatches.length > 0) {
+    return Math.min(availMp, Math.max(...drainMatches));
+  }
+  if (eff.includes('attached mp') || card.type.toLowerCase().includes('minion') || card.type.toLowerCase().includes('building')) {
+    return Math.min(availMp, 1);
+  }
+  return 0;
+}
+
 function estimateCardHandValue(card: CardDefinition, state: MatchState, actor: PlayerId): number {
   if (card.isMpCard) return 1.5;
   const p = state.players[actor];
@@ -46,6 +100,12 @@ function estimateCardHandValue(card: CardDefinition, state: MatchState, actor: P
     if (lv <= p.resources.kingdomLv) score += 4;
     else if (lv === p.resources.kingdomLv + 1) score += 2.5;
     else if (lv > p.resources.kingdomLv + 2) score -= 2;
+  }
+  if (card.faction === 'Sorcerers') {
+    const eng = getSorcererEnginePriority(card);
+    if (eng >= 38) score += 9;
+    else if (eng >= 24) score += 5;
+    else if (card.name.toLowerCase() === 'reconstitute') score -= 1.5;
   }
   return score;
 }
@@ -155,7 +215,15 @@ function scorePromptCandidate(
   if (ref.kind === 'DISCARD_INDEX') {
     const card = state.players[ref.owner].discard[ref.index];
     if (!card) return 0;
+    if (card.isMpCard) return harmful ? 12 : -5;
     return estimateCardHandValue(card, state, actor);
+  }
+
+  if (ref.kind === 'OBLIVION_INDEX') {
+    const card = state.players[ref.owner].oblivion[ref.index];
+    if (!card) return 0;
+    if (card.name.toLowerCase() === 'reconstitute') return -45;
+    return estimateCardHandValue(card, state, actor) + getSorcererEnginePriority(card) * 0.4;
   }
 
   return 5;
@@ -281,11 +349,9 @@ export const heuristicBot: SimBot = {
             if (cand && cand.ref.kind === 'DECK_INDEX') {
               const card = p.deck[cand.ref.index];
               if (card) {
+                const engPrio = getSorcererEnginePriority(card);
                 const cost = parseNumericCostEstimate(card);
-                score += estimateCardHandValue(card, state, actor) + Math.max(0, 4 - cost) * 3;
-                if (card.type.toLowerCase().includes('building') || card.effects.toLowerCase().includes('draw')) {
-                  score += 6;
-                }
+                score += engPrio + estimateCardHandValue(card, state, actor) + Math.max(0, 4 - cost) * 2;
               }
             }
           } else if (prompt.kind === 'CHOOSE_TARGETS') {
@@ -325,7 +391,10 @@ export const heuristicBot: SimBot = {
                 const card = p.hand[cand.ref.index];
                 if (card) costPenalty += estimateCardHandValue(card, state, actor);
               } else if (cand.id.startsWith('mp-bat:')) {
-                costPenalty += 2.5; // prefer spending Hand MP slightly over Mana Battery HP
+                // Mana Battery HP is cheap cheat-MP: strongly prefer using it while HP >= 2 to save Hand MP!
+                const batId = cand.id.slice('mp-bat:'.length).split(':')[0];
+                const batHp = findBoardInstance(state, batId)?.instance.currentHp ?? 1;
+                costPenalty += batHp >= 2 ? 0.4 : 4.5;
               } else if (
                 prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB' &&
                 cand.ref.kind === 'BOARD_CARD'
@@ -369,18 +438,27 @@ export const heuristicBot: SimBot = {
         const kept = p.hand.filter((_, i) => !action.handIndices.includes(i));
         let playableEarly = 0;
         let deadHigh = 0;
+        let engineKept = 0;
         for (const c of kept) {
           if (c.faction === 'Kingdom') {
             const lv = parseNumericCostEstimate(c);
             if (lv <= 2) playableEarly += 1;
             else if (lv >= 4) deadHigh += 1;
+          } else if (c.faction === 'Sorcerers') {
+            const eng = getSorcererEnginePriority(c);
+            if (eng >= 38) engineKept += 2.5;
+            else if (eng >= 24) engineKept += 1;
+            else if (c.name.toLowerCase() === 'reconstitute') deadHigh += 1;
+            const cost = parseNumericCostEstimate(c);
+            if (cost <= 2) playableEarly += 1;
+            else if (cost >= 4 && eng < 38) deadHigh += 1;
           } else {
             const cost = parseNumericCostEstimate(c);
             if (cost <= 2) playableEarly += 1;
             else if (cost >= 5) deadHigh += 1;
           }
         }
-        score += playableEarly * 8 - deadHigh * 4 - action.handIndices.length * 0.5;
+        score += playableEarly * 8 + engineKept * 14 - deadHigh * 4 - action.handIndices.length * 0.4;
       }
 
       // 3. Reply Chain scoring
@@ -479,16 +557,33 @@ export const heuristicBot: SimBot = {
               }
             }
 
-            // Sorcerers: prefer attaching 1–2 MP to cards with Drain/MP synergy rather than 0
+            // Sorcerers: prioritize key engine pieces & smart MP attachment up to exact Drain/Construct thresholds
             if (card.faction === 'Sorcerers') {
+              const nm = card.name.toLowerCase();
               const attached = action.attachMpHandIndices?.length ?? 0;
-              const mentionsDrainOrMp =
-                card.effects.toLowerCase().includes('drain') ||
-                card.effects.toLowerCase().includes('attached mp');
-              if (mentionsDrainOrMp && attached > 0) {
-                score += 14 + Math.min(attached, 2) * 5;
-              } else if (attached > 2) {
-                score -= 5;
+              const availHandMp = getHandMpCardsCount(p);
+              const desired = getDesiredSorcererAttachMp(card, availHandMp);
+
+              if (nm === 'mana battery') score += 45;
+              else if (nm === 'overload') score += p.deck.length >= 4 ? 38 : -15;
+              else if (nm === 'conjure') score += p.deck.length >= 4 ? 34 : -10;
+              else if (nm === 'assistant') score += 28;
+              else if (nm === 'immortal construct') score += 16 + attached * 11;
+              else if (nm === 'siphon' || nm === 'reckless caster') score += 22;
+              else if (nm === 'reconstitute') score -= 18;
+
+              if (desired > 0) {
+                if (attached === desired) {
+                  score += 24 + desired * 3;
+                } else if (attached > 0 && attached < desired) {
+                  score += 10 + attached * 2;
+                } else if (attached === 0) {
+                  score -= 8;
+                } else {
+                  score -= (attached - desired) * 4;
+                }
+              } else if (attached > 0) {
+                score -= attached * 6;
               }
             }
 
@@ -532,16 +627,25 @@ export const heuristicBot: SimBot = {
 
           case 'CONVERT_HAND_CARD_TO_MP': {
             const handMp = getHandMpCardsCount(p);
+            const reserveMp = getManaBatteryReserveHp(p);
             const faceupCount = p.hand.filter((c) => !c.isMpCard).length;
             const card = p.hand[action.handIndex];
             if (!card) break;
-            // Convert excess/weak cards to MP until we have a comfortable MP buffer (~4-5 MP)
-            if (handMp < 4 && faceupCount >= 2) {
-              score += 22 - estimateCardHandValue(card, state, actor) * 0.8;
-            } else if (handMp < 2 && faceupCount >= 1) {
-              score += 14 - estimateCardHandValue(card, state, actor) * 0.5;
+            const cardVal = estimateCardHandValue(card, state, actor);
+            const isProtectedEngine =
+              card.faction === 'Sorcerers' && getSorcererEnginePriority(card) >= 38;
+            const duplicateInHand =
+              p.hand.filter((c) => !c.isMpCard && c.id === card.id).length > 1;
+            const targetMpBuffer = hasFactionAccess(p, 'Sorcerers', 3, undefined, state) ? 7 : 6;
+
+            if (isProtectedEngine && !duplicateInHand && handMp + reserveMp >= 1) {
+              score += -18;
+            } else if (handMp < targetMpBuffer && (faceupCount >= 2 || duplicateInHand)) {
+              score += 28 - cardVal * 0.75 + (duplicateInHand ? 6 : 0);
+            } else if (handMp < 3 && faceupCount >= 1) {
+              score += 18 - cardVal * 0.5;
             } else {
-              score += -10;
+              score += -12;
             }
             break;
           }
@@ -550,12 +654,19 @@ export const heuristicBot: SimBot = {
             const found = findBoardInstance(state, action.targetInstanceId);
             const count = action.handIndices.length;
             if (found && found.instance.attachedMp.length === 0) {
-              const wantsMp =
-                found.instance.card.effects.toLowerCase().includes('drain') ||
-                found.instance.card.effects.toLowerCase().includes('attached mp');
-              score += wantsMp ? 26 + Math.min(count, 2) * 4 : 8;
+              const availMp = getHandMpCardsCount(p);
+              const desired = getDesiredSorcererAttachMp(found.instance.card, availMp);
+              if (desired > 0) {
+                const dist = Math.abs(count - desired);
+                score += 34 + Math.min(count, desired) * 5 - dist * 6;
+                if (found.instance.card.name.toLowerCase() === 'immortal construct') {
+                  score += count * 7;
+                }
+              } else {
+                score += 4 - count * 3;
+              }
             } else {
-              score += -10;
+              score += -12;
             }
             break;
           }
@@ -612,7 +723,16 @@ export const heuristicBot: SimBot = {
             } else if (action.ruleId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1') {
               const handMp = getHandMpCardsCount(p);
               const faceupCount = p.hand.filter((c) => !c.isMpCard).length;
-              score += handMp >= 5 || (handMp >= 3 && faceupCount <= 1) ? 24 : -5;
+              const minSafeDeck = hasFactionAccess(p, 'Sorcerers', 3, undefined, state) ? 3 : 2;
+              if (p.deck.length <= minSafeDeck) {
+                score += -35;
+              } else if (handMp >= 4 || (handMp >= 3 && faceupCount <= 2)) {
+                score += 38;
+              } else if (handMp >= 3) {
+                score += 22;
+              } else {
+                score += -5;
+              }
             } else if (
               action.ruleId === 'CHRONITES_L4_GS_SET_ASIDE' ||
               action.ruleId === 'ARENA_L1_GS_SIDELINE'
@@ -660,6 +780,36 @@ export const heuristicBot: SimBot = {
               p.pendingCostReduction !== null
             ) {
               score += -20;
+            } else if (action.abilityId === 'sr028-gr-recycle') {
+              // Stop Reconstitute from pointlessly eating Discard MP; recycle when deck is getting low or valuable non-MP card in discard
+              const hasGoodNonMpDiscard = p.discard.some(
+                (c) => !c.isMpCard && getSorcererEnginePriority(c) >= 24
+              );
+              score += p.deck.length <= 12 ? 30 : hasGoodNonMpDiscard ? 14 : -25;
+            } else if (action.abilityId === 'sr028-e-retrieve') {
+              const hasGoodObl = p.oblivion.some(
+                (c) => c.name.toLowerCase() !== 'reconstitute' && getSorcererEnginePriority(c) >= 22
+              );
+              score += hasGoodObl ? 36 : -25;
+            } else if (action.abilityId === 'sr025-s-overload') {
+              score += p.deck.length >= 4 ? 58 : -30;
+            } else if (action.abilityId === 'sr006-exh-conjure') {
+              score += p.deck.length >= 4 ? 46 : -20;
+            } else if (action.abilityId === 'sr002-exh-siphon') {
+              const oppBoardCount = [...oppP.frontSlots, ...oppP.backSlots].filter(Boolean).length;
+              score += oppBoardCount > 0 ? 34 : -20;
+            } else if (action.abilityId === 'sr029-exh-mill5') {
+              score += 56;
+            } else if (action.abilityId === 'sr024-exh-steal-mp') {
+              score += oppP.hand.length >= 1 ? 42 : -20;
+            } else if (action.abilityId === 'sr014-exh-obliterate') {
+              const oppBoardCount = [...oppP.frontSlots, ...oppP.backSlots].filter(Boolean).length;
+              score += oppBoardCount > 0 ? 46 : -20;
+            } else if (action.abilityId === 'sr026-e-void-aura') {
+              score += 28;
+            } else if (action.abilityId === 'sr027-g-banish') {
+              const oppBoardCount = [...oppP.frontSlots, ...oppP.backSlots].filter(Boolean).length;
+              score += oppBoardCount > 0 ? 34 : -20;
             } else if (label.includes('pay ') && p.activePayDiscount !== null) {
               score += -15;
             } else if (label.includes('destroy this') && !label.includes('pay')) {
@@ -671,12 +821,48 @@ export const heuristicBot: SimBot = {
           }
 
           case 'ACTIVATE_HAND_ABILITY': {
-            score += 20;
+            const handCard = p.hand[action.handIndex];
+            if (action.abilityId === 'sr028-hand-reconstitute') {
+              // Never cycle Reconstitute for another Reconstitute; only fire when a strong non-Reconstitute card is in Oblivion
+              const hasGoodObl = p.oblivion.some(
+                (c) => c.name.toLowerCase() !== 'reconstitute' && getSorcererEnginePriority(c) >= 26
+              );
+              score += hasGoodObl && p.deck.length >= 3 ? 28 : -35;
+            } else if (action.abilityId === 'sr024-hand-sap') {
+              const ownSorcs = [...p.frontSlots, ...p.backSlots].filter(
+                (b) => b !== null && b.card.faction === 'Sorcerers'
+              );
+              score += ownSorcs.length > 0 && oppP.discard.length >= 2 ? 32 : -15;
+            } else if (action.abilityId === 'sr023-hand-reforge') {
+              const hasGoodDisc = p.discard.some((c) => getSorcererEnginePriority(c) >= 28);
+              score += hasGoodDisc ? 26 : -12;
+            } else if (action.abilityId === 'sr013-hand-numb') {
+              const oppUnexhMinion = [...oppP.frontSlots, ...oppP.backSlots].some(
+                (b) => b !== null && !b.exhausted && isMinionCard(b.card)
+              );
+              score += oppUnexhMinion ? 22 : -18;
+            } else if (action.abilityId === 'sr019-hand-reset-opp') {
+              const oppBoard = [...oppP.frontSlots, ...oppP.backSlots].filter(Boolean).length;
+              score += oppBoard >= 2 ? 26 : -18;
+            } else if (action.abilityId === 'sr027-hand-enshroud') {
+              const oppBoard = [...oppP.frontSlots, ...oppP.backSlots].filter(Boolean).length;
+              score += oppBoard >= 1 ? 26 : -18;
+            } else if (handCard?.name.toLowerCase() === 'dispel') {
+              score += -20; // Save Dispel hand cancel for Reply Chains!
+            } else {
+              score += 18;
+            }
             break;
           }
 
           case 'ACTIVATE_OBLIVION_ABILITY': {
-            score += 22;
+            if (action.abilityId === 'sr025-obl-return') {
+              score += p.deck.length >= 5 && p.discard.length >= 1 ? 48 : -25;
+            } else if (action.abilityId === 'sr006-obl-replay') {
+              score += p.deck.length >= 4 ? 46 : -25;
+            } else {
+              score += 22;
+            }
             break;
           }
 

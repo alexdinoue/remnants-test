@@ -402,16 +402,41 @@ export function getLegalActions(
     const hand = state.players[actor].hand;
     const actions: MatchAction[] = [{ type: 'SUBMIT_MULLIGAN', player: actor, handIndices: [] }];
 
-    // Add high-cost mulligan option & full mulligan option & single-card mulligans
+    // Add high-cost mulligan option, Sorcerers engine-keep partial mulligan, and full mulligan
     const highCostIndices: number[] = [];
+    const sorcDiscardIndices: number[] = [];
+    const isSorcererDeck = hasFactionAccess(state.players[actor], 'Sorcerers', 1, undefined, state);
     hand.forEach((c, idx) => {
       const lvMatch = /^LV(\d+)$/i.exec(c.cost.trim());
       if (lvMatch && parseInt(lvMatch[1], 10) >= 3) {
         highCostIndices.push(idx);
       }
+      if (isSorcererDeck) {
+        const nm = c.name.toLowerCase();
+        const isCoreStarter =
+          nm === 'mana battery' ||
+          nm === 'overload' ||
+          nm === 'conjure' ||
+          nm === 'assistant' ||
+          nm === 'siphon' ||
+          nm === 'immortal construct' ||
+          nm === 'reckless caster' ||
+          nm === 'mana leech' ||
+          nm === 'regenerate';
+        if (!isCoreStarter) {
+          sorcDiscardIndices.push(idx);
+        }
+      }
     });
     if (highCostIndices.length > 0 && highCostIndices.length < hand.length) {
       actions.push({ type: 'SUBMIT_MULLIGAN', player: actor, handIndices: highCostIndices });
+    }
+    if (
+      sorcDiscardIndices.length > 0 &&
+      sorcDiscardIndices.length < hand.length &&
+      sorcDiscardIndices.join(',') !== highCostIndices.join(',')
+    ) {
+      actions.push({ type: 'SUBMIT_MULLIGAN', player: actor, handIndices: sorcDiscardIndices });
     }
     if (hand.length > 0) {
       actions.push({
@@ -609,7 +634,7 @@ export function getLegalActions(
               emittedForCard = true;
             }
 
-            // Sorcerers LR0: attach MP to a Sorcerer card as you play it (try attaching 1, 2, or up to 3 MP)
+            // Sorcerers LR0: attach MP to a Sorcerer card as you play it (support 1..5 MP & max for big payoffs)
             if (
               !useAlternateCost &&
               !asPurityToken &&
@@ -619,7 +644,14 @@ export function getLegalActions(
             ) {
               const availMp = handMpIndices.filter((idx) => idx !== handIndex);
               const attachSizes = Array.from(
-                new Set([1, Math.min(2, availMp.length), Math.min(3, availMp.length)])
+                new Set([
+                  1,
+                  Math.min(2, availMp.length),
+                  Math.min(3, availMp.length),
+                  Math.min(4, availMp.length),
+                  Math.min(5, availMp.length),
+                  availMp.length,
+                ])
               ).filter((n) => n > 0 && n <= availMp.length);
 
               for (const attachCount of attachSizes) {
@@ -817,7 +849,14 @@ export function getLegalActions(
           if (inst.card.faction !== 'Sorcerers') continue;
           if (inst.attachedMp.length > 0) continue;
           const sizes = Array.from(
-            new Set([1, Math.min(2, handMpIndices.length), Math.min(3, handMpIndices.length)])
+            new Set([
+              1,
+              Math.min(2, handMpIndices.length),
+              Math.min(3, handMpIndices.length),
+              Math.min(4, handMpIndices.length),
+              Math.min(5, handMpIndices.length),
+              handMpIndices.length,
+            ])
           ).filter((n) => n > 0 && n <= handMpIndices.length);
           for (const sz of sizes) {
             actions.push({
