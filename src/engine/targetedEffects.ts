@@ -52,6 +52,8 @@ import {
   computePayDiscountForCard,
   doesCardMatchPayFilter,
   getEffectiveSpd,
+  getRowSlotCapacity,
+  isCardUnique,
   isMinionCard,
   isSpellCard,
   parseKingdomLevelCost,
@@ -1611,8 +1613,32 @@ export function applyTargetedEffectOp(
         const targetRow: BoardRow =
           picked.region === 'Back' || picked.region === 'Past' ? 'back' : 'front';
         const curSlots = targetRow === 'front' ? actorP.frontSlots : actorP.backSlots;
-        const openIdx = curSlots.findIndex((s) => s === null);
-        if (openIdx === -1) {
+        const rowCap = getRowSlotCapacity(next, actorP, targetRow);
+        const openIdx = curSlots.findIndex((s, i) => s === null && i < rowCap);
+        const arenaCapBlocked =
+          targetRow === 'front' &&
+          picked.faction === 'Arena' &&
+          actorP.frontSlots.filter(
+            (s) => s !== null && !isBoardCardInactive(s) && s.card.faction === 'Arena'
+          ).length >= (hasFactionAccess(actorP, 'Arena', 3, undefined, next) ? 3 : 1);
+        const uniqueBlocked =
+          isCardUnique(picked) &&
+          [
+            ...next.players.P1.frontSlots,
+            ...next.players.P1.backSlots,
+            ...next.players.P2.frontSlots,
+            ...next.players.P2.backSlots,
+          ].some(
+            (b) =>
+              b !== null &&
+              b.controller === context.actor &&
+              b.card.faceState !== 'CROWD_MEMBER' &&
+              b.card.faceState !== 'DRONE' &&
+              b.card.faceState !== 'HUSK' &&
+              b.card.faceState !== 'VOID' &&
+              b.card.name.toLowerCase() === picked.name.toLowerCase()
+          );
+        if (openIdx === -1 || arenaCapBlocked || uniqueBlocked) {
           next = {
             ...next,
             rngSeed: shuf.nextSeed,
@@ -1629,7 +1655,7 @@ export function applyTargetedEffectOp(
             next,
             context.actor,
             'EFFECT',
-            `${context.sourceCard.name}: found ${picked.name} (no open ${targetRow} slot — added to hand).`
+            `${context.sourceCard.name}: found ${picked.name} (${uniqueBlocked ? 'Unique already on field' : arenaCapBlocked ? 'Arena Front cap reached' : `no open ${targetRow} slot`} — added to hand).`
           );
         }
         const nextSlots = [...curSlots];
@@ -1664,8 +1690,40 @@ export function applyTargetedEffectOp(
           'EFFECT',
           `${context.sourceCard.name}: searched and played ${picked.name} for free into ${targetRow} #${openIdx + 1}!`
         );
+        const api = getEngineOpsApi();
+        const watcherIds = [
+          ...next.players.P1.frontSlots,
+          ...next.players.P1.backSlots,
+          ...next.players.P2.frontSlots,
+          ...next.players.P2.backSlots,
+        ]
+          .filter((b): b is NonNullable<typeof b> => b !== null && b.instanceId !== newInst.instanceId && b.controller === context.actor && !isBoardCardInactive(b))
+          .map((b) => b.instanceId);
+        for (const wId of watcherIds) {
+          const freshW = findBoardInstance(next, wId);
+          const freshPlayed = findBoardInstance(next, newInst.instanceId);
+          if (!freshW || !freshPlayed) break;
+          for (const h of getEffectiveHooksForInstance(freshW.instance)) {
+            if (h.onOwnerPlayedCard) {
+              next = h.onOwnerPlayedCard({
+                state: next,
+                self: freshW.instance,
+                owner: freshW.instance.controller,
+                playedInst: freshPlayed.instance,
+                api,
+              });
+            }
+          }
+        }
+        const postHookFound = findBoardInstance(next, newInst.instanceId);
         const script = getCardScript(picked);
-        if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
+        if (
+          postHookFound &&
+          postHookFound.instance.card.faceState !== 'CROWD_MEMBER' &&
+          script?.onPlay &&
+          script.onPlay.length > 0 &&
+          !next.pendingPrompt
+        ) {
           next = runEffectOps(
             next,
             script.onPlay,
@@ -1742,12 +1800,18 @@ export function applyTargetedEffectOp(
         const p = next.players[context.actor];
         if (idx < 0 || idx >= p.discard.length) continue;
         const picked = p.discard[idx];
+        if (picked.faceState === 'VOID') continue;
         const remDiscard = p.discard.filter((_, i) => i !== idx);
         const { nextSlots, slotIndex } = findOrExpandSlot(p.backSlots);
         const arenaL2 = hasFactionAccess(p, 'Arena', 2, undefined, next);
         const inst = makeBoardInstance(
           `inst-${next.nextInstanceSeq}`,
-          { ...picked, isMpCard: false, faceState: 'CROWD_MEMBER' },
+          {
+            ...picked,
+            isMpCard: false,
+            faceState: 'CROWD_MEMBER',
+            originalOwner: picked.originalOwner ?? context.actor,
+          },
           context.actor,
           'back',
           slotIndex,

@@ -313,6 +313,33 @@ export function resolveSingleStackItem(
           getEngineOpsApi()
         );
       }
+      case 'ARENA_L1_GS_SIDELINE': {
+        const afterDraw = drawCardsForPlayer(state, item.actor, 1, 'Arena [L1] GS (Use)');
+        const arenaRuleCard: CardDefinition = {
+          num: '',
+          id: 'ARENA_RULE',
+          linkedCardId: null,
+          layout: 'Rules',
+          name: 'Arena [L1] GS (Use)',
+          faction: 'Arena',
+          region: 'None',
+          type: 'Rules',
+          loyaltyLevel: 1,
+          cost: '0',
+          atk: null,
+          hp: null,
+          spd: null,
+          dur: null,
+          effects: '',
+          source: 'seed',
+        };
+        return runEffectOps(
+          afterDraw,
+          [{ op: 'SIDELINE_FROM_HAND', count: 1, unexhausted: false }],
+          { actor: item.actor, sourceCard: arenaRuleCard, sourceInstanceId: null },
+          cardCatalog
+        );
+      }
       case 'CHRONITES_L4_GS_SET_ASIDE': {
         return resolveChronitesFactionRule(state, item, cardCatalog);
       }

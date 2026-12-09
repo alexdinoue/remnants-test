@@ -39,6 +39,7 @@ export type FactionRuleActionId =
   | 'MACHINES_G_EXHAUST_FOR_POWER'
   | 'MACHINES_R_DISCHARGE_SPELL'
   | 'MACHINES_E_DISCARD_DRONE'
+  | 'ARENA_L1_GS_SIDELINE'
   | 'ARENA_D_SIDELINE'
   | 'ARENA_D_HEADLINE'
   | 'ARENA_GR_BOOS_TO_CHEER'
@@ -373,6 +374,7 @@ export type EffectOp =
       filter: TargetFilter;
       amount?: number;
       linkForReplayOnDestroy?: boolean;
+      chooser?: 'actor' | 'opponent';
     }
   | { op: 'GAIN_TARGET_HP'; amount: number; filter: TargetFilter }
   | { op: 'GAIN_PLAYER_HP'; amount: number; target: 'actor' | 'opponent' }
@@ -890,6 +892,18 @@ export interface CardHooks {
     options?: DamageOptions;
     api: EngineOpsApi;
   }) => { state: MatchState; intercepted: boolean; newAmount?: number };
+  /** Fires on the damage-dealing card ONLY after actual damage > 0 has been dealt to a board card */
+  onAfterDealDamageToBoard?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    target: BoardCardInstance;
+    dealt: number;
+    sourceLabel: string;
+    actor: PlayerId;
+    options?: DamageOptions;
+    api: EngineOpsApi;
+  }) => MatchState;
   /** Intercept incoming damage before normal HP subtraction (e.g. Immortal Construct, Puppeted Golem) */
   onIncomingDamage?: (args: {
     state: MatchState;
@@ -947,6 +961,7 @@ export interface CardHooks {
     self: BoardCardInstance;
     owner: PlayerId;
     destroyedInst: BoardCardInstance;
+    fieldOwner?: PlayerId;
     destroyer: PlayerId | 'SYSTEM';
     destroyerInstanceId?: string;
     reason: string;
@@ -1316,6 +1331,7 @@ export interface CardHooks {
     remainingOps: EffectOp[];
     originalContext: EffectContext;
     hasOtherLegalTarget: boolean;
+    otherRefs?: TargetRef[];
     api: EngineOpsApi;
   }) => MatchState | null;
   /** Non-intercepting hook that fires when an opponent card's effect targets or damages this board card */

@@ -15,6 +15,7 @@ import {
   getEffectiveSpdInState,
   getManaBatteryReserveHp,
   getRowSlotCapacity,
+  isCardCombatPlayable,
   isCardRepliable,
   validateCardPlay,
 } from './factions';
@@ -421,7 +422,11 @@ export function isHandCardPlayableNow(
   const player = state.players[playerId];
   const isReply = state.replyChain.active;
   const isNormalTiming =
-    !isReply && playerId === state.activePlayer && (state.phase === 'G' || state.phase === 'R');
+    !isReply &&
+    playerId === state.activePlayer &&
+    (state.phase === 'G' ||
+      state.phase === 'R' ||
+      (state.phase === 'C' && isCardCombatPlayable(card)));
 
   const purityEligible =
     options?.asPurityToken ||

@@ -1,3 +1,4 @@
+import { isBoardCardInactive } from './board';
 import {
   getEffectiveFactionTier,
   getEffectiveLoyaltyAllocation,
@@ -611,13 +612,16 @@ export function getPlayerFactionEffects(
    * ARENA
    * ---------------------------------------------------------------------- */
   const arTier = getEffectiveFactionTier(player, 'Arena', state);
+  const arHasGrantedGs = hasFactionAccess(player, 'Arena', 1, 'ARENA_L1_GS_SIDELINE', state);
   const arHasGrantedSideline = hasFactionAccess(player, 'Arena', 0, 'ARENA_D_SIDELINE', state);
   const arHasGrantedHeadline = hasFactionAccess(player, 'Arena', 2, 'ARENA_D_HEADLINE', state);
   const arHasGrantedB2C = hasFactionAccess(player, 'Arena', 0, 'ARENA_GR_BOOS_TO_CHEER', state);
   const arHasGrantedC2B = hasFactionAccess(player, 'Arena', 0, 'ARENA_GR_CHEERS_TO_BOO', state);
-  if (arTier !== null || arHasGrantedSideline || arHasGrantedHeadline || arHasGrantedB2C || arHasGrantedC2B) {
+  if (arTier !== null || arHasGrantedGs || arHasGrantedSideline || arHasGrantedHeadline || arHasGrantedB2C || arHasGrantedC2B) {
     const arLv = arTier ?? 0;
-    const arenaFrontCount = player.frontSlots.filter((s) => s?.card.faction === 'Arena').length;
+    const arenaFrontCount = player.frontSlots.filter(
+      (s) => s !== null && !isBoardCardInactive(s) && s.card.faction === 'Arena'
+    ).length;
     const cap = topology.arenaFrontCap ?? 1;
     entries.push({
       id: 'ar-front-cap',
@@ -632,6 +636,36 @@ export function getPlayerFactionEffects(
       category: 'PASSIVE',
       status: 'ACTIVE',
       statusLabel: `${arenaFrontCount}/${cap} Front`,
+    });
+
+    const arGsUsed = (player.optUsed['ARENA_L1_GS_SIDELINE'] ?? 0) >= 1;
+    const arGsReady =
+      arHasGrantedGs &&
+      state.stage === 'GS_USE' &&
+      state.priorityPlayer === playerId &&
+      !state.pendingPrompt &&
+      !state.replyChain.active &&
+      !arGsUsed &&
+      (player.deck.length > 0 || player.hand.length > 0);
+    entries.push({
+      id: 'ar-l1-gs-use',
+      faction: 'Arena',
+      minLoyalty: 1,
+      timing: 'L1 GS (Use)',
+      title: 'Draw 1 & Sideline 1',
+      description: 'Draw 1 card, then Sideline 1 card from your hand as a Crowd Member.',
+      category: 'ACTIVATABLE',
+      status: !arHasGrantedGs ? 'LOCKED' : arGsUsed ? 'USED' : arGsReady ? 'READY' : 'INACTIVE',
+      statusLabel: !arHasGrantedGs
+        ? 'Locked (L1)'
+        : arGsUsed
+          ? 'Done (GS)'
+          : arGsReady
+            ? 'Ready'
+            : 'Game Start only',
+      usageText: arGsUsed ? '1/1 GS' : '0/1 GS',
+      actionRuleId: arHasGrantedGs ? 'ARENA_L1_GS_SIDELINE' : undefined,
+      actionLabel: 'GS Draw & Sideline',
     });
 
     const dUses =

@@ -533,9 +533,16 @@ export function hasPendingChronitesGsUse(state: MatchState): PlayerId | null {
   for (const pid of order) {
     const p = state.players[pid];
     if (
-      hasFactionAccess(p, 'Chronites', 4) &&
+      hasFactionAccess(p, 'Chronites', 4, 'CHRONITES_L4_GS_SET_ASIDE', state) &&
       (p.optUsed['CHRONITES_L4_GS_SET_ASIDE'] ?? 0) < 1 &&
       p.hand.length >= 2
+    ) {
+      return pid;
+    }
+    if (
+      hasFactionAccess(p, 'Arena', 1, 'ARENA_L1_GS_SIDELINE', state) &&
+      (p.optUsed['ARENA_L1_GS_SIDELINE'] ?? 0) < 1 &&
+      (p.deck.length > 0 || p.hand.length > 0)
     ) {
       return pid;
     }

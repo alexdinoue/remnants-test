@@ -67,6 +67,7 @@ import {
   getEffectivePlayCost,
   getEffectiveSpdInState,
   getHandMpCardsCount,
+  isCardCombatPlayable,
   isCardRepliable,
   normalizeLeadingOrder,
   parseKingdomLevelCost,
@@ -494,7 +495,7 @@ export function dispatchMatchAction(
           next,
           pendingGsUsePlayer,
           'INFO',
-          `GS (Use): ${next.players[pendingGsUsePlayer].name} may use Chronites L4 GS set-aside or pass into Turn 1.`
+          `GS (Use): ${next.players[pendingGsUsePlayer].name} may activate Game Start (Use) faction rules or pass into Turn 1.`
         );
       }
 
@@ -520,7 +521,11 @@ export function dispatchMatchAction(
           ...state.players,
           [action.player]: {
             ...p,
-            optUsed: { ...p.optUsed, CHRONITES_L4_GS_SET_ASIDE: 1 },
+            optUsed: {
+              ...p.optUsed,
+              CHRONITES_L4_GS_SET_ASIDE: 1,
+              ARENA_L1_GS_SIDELINE: 1,
+            },
           },
         },
       };
@@ -864,7 +869,9 @@ export function dispatchMatchAction(
       const isNormalTiming =
         !isReply &&
         action.player === state.activePlayer &&
-        (state.phase === 'G' || state.phase === 'R');
+        (state.phase === 'G' ||
+          state.phase === 'R' ||
+          (state.phase === 'C' && isCardCombatPlayable(cardToPlay)));
 
       if (!isNormalTiming) {
         if (!isReply) {
@@ -2952,7 +2959,15 @@ export function dispatchMatchAction(
         return applied;
       }
       const afterOps = runEffectOps(applied, prompt.remainingOps, prompt.context, cardCatalog);
-      return afterOps.pendingPrompt ? afterOps : drainResolutionQueue(afterOps, cardCatalog);
+      const drained = afterOps.pendingPrompt ? afterOps : drainResolutionQueue(afterOps, cardCatalog);
+      if (drained.stage === 'GS_USE' && !drained.pendingPrompt && !drained.replyChain.active) {
+        const remainingGsUse = hasPendingChronitesGsUse(drained);
+        if (remainingGsUse !== null) {
+          return { ...drained, priorityPlayer: remainingGsUse };
+        }
+        return enterStartPhase({ ...drained, stage: 'ACTIVE' }, drained.firstPlayer, 1, cardCatalog);
+      }
+      return drained;
     }
 
     case 'DECLARE_ATTACK': {
@@ -3108,9 +3123,11 @@ export function dispatchMatchAction(
     }
 
     case 'ACTIVATE_FACTION_RULE': {
-      const isChroniteGsUse =
-        action.ruleId === 'CHRONITES_L4_GS_SET_ASIDE' && state.stage === 'GS_USE';
-      if (state.stage !== 'ACTIVE' && !isChroniteGsUse) {
+      const isGsUseRule =
+        (action.ruleId === 'CHRONITES_L4_GS_SET_ASIDE' ||
+          action.ruleId === 'ARENA_L1_GS_SIDELINE') &&
+        state.stage === 'GS_USE';
+      if (state.stage !== 'ACTIVE' && !isGsUseRule) {
         return failAction(state, action.player, 'Faction rules can only be activated during an active match.');
       }
       if (state.pendingPrompt) {
@@ -3123,7 +3140,7 @@ export function dispatchMatchAction(
           'Faction (Use) rules cannot be activated during an active Reply Chain.'
         );
       }
-      if (!isChroniteGsUse && action.player !== state.activePlayer) {
+      if (!isGsUseRule && action.player !== state.activePlayer) {
         return failAction(
           state,
           action.player,
@@ -3446,6 +3463,35 @@ export function dispatchMatchAction(
             : 'Arena G/R (Use): 2 Cheers → +1 Boo';
           break;
         }
+        case 'ARENA_L1_GS_SIDELINE': {
+          if (state.stage !== 'GS_USE') {
+            return failAction(state, action.player, 'Arena [L1] GS (Use) is only available during the post-Mulligan GS (Use) window.');
+          }
+          if (action.player !== state.priorityPlayer) {
+            return failAction(state, action.player, `Waiting on ${state.players[state.priorityPlayer].name} for GS (Use).`);
+          }
+          if (!hasFactionAccess(actor, 'Arena', 1, 'ARENA_L1_GS_SIDELINE', state)) {
+            return failAction(state, action.player, 'Requires Arena L1+.');
+          }
+          if ((actor.optUsed['ARENA_L1_GS_SIDELINE'] ?? 0) >= 1) {
+            return failAction(state, action.player, 'Arena [L1] GS (Use) has already been used.');
+          }
+          if (actor.deck.length === 0 && actor.hand.length === 0) {
+            return failAction(state, action.player, 'No cards in deck or hand to Draw & Sideline.');
+          }
+          workingState = {
+            ...workingState,
+            players: {
+              ...workingState.players,
+              [action.player]: {
+                ...actor,
+                optUsed: { ...actor.optUsed, ARENA_L1_GS_SIDELINE: 1 },
+              },
+            },
+          };
+          label = 'Arena [L1] GS (Use): Draw 1, then Sideline 1 from hand';
+          break;
+        }
         case 'CHRONITES_L4_GS_SET_ASIDE': {
           const res = validateChronitesFactionRule(workingState, action);
           if (res.error) return failAction(state, action.player, res.error);
@@ -3663,7 +3709,11 @@ export function dispatchMatchAction(
             ...withHistory.players,
             [withHistory.priorityPlayer]: {
               ...pCur,
-              optUsed: { ...pCur.optUsed, CHRONITES_L4_GS_SET_ASIDE: 1 },
+              optUsed: {
+                ...pCur.optUsed,
+                CHRONITES_L4_GS_SET_ASIDE: 1,
+                ARENA_L1_GS_SIDELINE: 1,
+              },
             },
           },
         };

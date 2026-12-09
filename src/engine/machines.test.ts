@@ -8,7 +8,7 @@ import { heuristicBot, randomBot } from '../sim/bots';
 import { runBatchSimulation } from '../sim/runner';
 import { drawCardsForPlayer, sendCardToDiscard } from './board';
 import { CARD_EFFECT_REGISTRY } from './cards';
-import { destroyBoardCard } from './damage';
+import { applyDamageToBoardCard, destroyBoardCard } from './damage';
 import { createStarterDecks } from './decks';
 import { runEffectOps } from './effectRunner';
 import { createEmptyLoyalty, getRowSlotCapacity, parseCardCost } from './factions';
@@ -1557,5 +1557,46 @@ test('Regression: MC020 Drones with lockedUntilEndOfPlayer must not unexhaust vi
     findBoardInstance(state, 'mc20-lock-reg')?.instance.exhausted,
     true,
     'MC020 Drone locked until End phase must remain exhausted when targeted by UNEXHAUST_TARGET'
+  );
+});
+
+test('Regression: MC023 Structure Sapper does NOT mark when damage is reduced to 0', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Machines: 4 },
+    { ...createEmptyLoyalty(), Machines: 4 },
+    'MATCH'
+  );
+  const sapper = makeBoardInstance('mc23-sap', cardById('MC023'), 'P1', 'back', 0, false);
+  const rod = makeBoardInstance('mc05-rod', cardById('MC005'), 'P2', 'back', 0, false);
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: { ...state.players.P1, backSlots: [sapper, null, null, null, null] },
+      P2: { ...state.players.P2, backSlots: [rod, null, null, null, null] },
+    },
+  };
+  // Deal 1 damage from Sapper to Lightning Rod (which reduces damage by 1 -> 0 actual damage)
+  state = applyDamageToBoardCard(state, 'mc05-rod', 1, 'Structure Sapper', 'P1', {
+    sourceInstanceId: 'mc23-sap',
+    sourceCard: sapper.card,
+  }).state;
+  assert.deepEqual(
+    findBoardInstance(state, 'mc05-rod')?.instance.markedByInstanceIds,
+    [],
+    'Reduced-to-0 damage must NOT mark target with Structure Sapper'
+  );
+  // Deal 2 damage -> 1 actual damage -> marks target!
+  state = applyDamageToBoardCard(state, 'mc05-rod', 2, 'Structure Sapper', 'P1', {
+    sourceInstanceId: 'mc23-sap',
+    sourceCard: sapper.card,
+  }).state;
+  assert.ok(
+    findBoardInstance(state, 'mc05-rod')?.instance.markedByInstanceIds.includes('mc23-sap'),
+    'Actual damage > 0 marks target with Structure Sapper'
   );
 });

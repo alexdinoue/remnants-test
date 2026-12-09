@@ -188,7 +188,7 @@ export function sidelineFromHand(
   const rawCard = p.hand[handIndex];
   const nextHand = p.hand.filter((_, i) => i !== handIndex);
   const { nextSlots, slotIndex } = findOrExpandSlot(p.backSlots);
-  const arenaL2 = hasFactionAccess(p, 'Arena', 2);
+  const arenaL2 = hasFactionAccess(p, 'Arena', 2, undefined, state);
   const exhausted = options?.unexhausted ? false : !arenaL2;
 
   const crowdCard: CardDefinition = {
@@ -317,7 +317,7 @@ export function sidelineBoardCard(
   }
 
   const { nextSlots: nextBack, slotIndex: destIdx } = findOrExpandSlot(nextBackBase);
-  const arenaL2 = hasFactionAccess(p, 'Arena', 2);
+  const arenaL2 = hasFactionAccess(p, 'Arena', 2, undefined, state);
   const exhausted = isOpponentTarget
     ? true
     : options?.unexhausted
@@ -326,6 +326,7 @@ export function sidelineBoardCard(
         ? !arenaL2
         : true;
 
+  const hadTempHeadlineHp = Boolean(found.instance.customFlags?.tempHeadlineHp);
   const movedInst: BoardCardInstance = {
     ...found.instance,
     row: 'back',
@@ -334,8 +335,11 @@ export function sidelineBoardCard(
     card: becomesCrowdMember
       ? { ...found.instance.card, faceState: 'CROWD_MEMBER' }
       : found.instance.card,
+    currentHp: hadTempHeadlineHp ? null : found.instance.currentHp,
+    maxHp: hadTempHeadlineHp ? null : found.instance.maxHp,
     customFlags: {
       ...found.instance.customFlags,
+      tempHeadlineHp: false,
       ...(isOpponentTarget ? { sidelinedOpponentCard: true } : {}),
     },
   };

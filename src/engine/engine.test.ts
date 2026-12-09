@@ -166,9 +166,11 @@ test('Game Start (GS): 10 HP, 7-card draw (6 with Zal+L4), Mulligan redraw, and 
   assert.equal(state.priorityPlayer, 'P2');
   assert.ok(p1FirstTwoBefore.length === 2);
 
-  // P2 keeps hand -> match enters Turn 1 Start (S) phase!
-  // Kingdom L4 S (Auto) draws 1 card for P1 -> P1 now has 8 cards!
+  // P2 keeps hand -> Arena L4 P2 gets GS (Use) window before Turn 1 Start!
   state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] }, catalog);
+  assert.equal(state.stage, 'GS_USE', 'Arena L1+ P2 receives post-Mulligan GS (Use) window');
+  assert.equal(state.priorityPlayer, 'P2');
+  state = dispatchMatchAction(state, { type: 'PASS_GS_USE', player: 'P2' }, catalog);
   assert.equal(state.stage, 'ACTIVE');
   assert.equal(state.turnNumber, 1);
   assert.equal(state.phase, 'S');
@@ -261,6 +263,9 @@ test('Exact Turn Order: Start phase decrements DUR without destroying; End phase
   state = dispatchMatchAction(state, { type: 'START_MATCH', p1Deck, p2Deck, firstPlayer: 'P1', seed: 55 }, catalog);
   state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P1', handIndices: [] }, catalog);
   state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] }, catalog);
+  if (state.stage === 'GS_USE') {
+    state = dispatchMatchAction(state, { type: 'PASS_GS_USE', player: state.priorityPlayer }, catalog);
+  }
 
   // Advance P1 Turn 1 S -> D -> G -> C -> R -> E
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog); // D (hand = 9)
@@ -387,6 +392,9 @@ test('Kingdom double-level rule: L2 S (Use) +1 LV does NOT block E (Auto) +1 LV 
   state = dispatchMatchAction(state, { type: 'START_MATCH', p1Deck, p2Deck, firstPlayer: 'P1', seed: 77 }, catalog);
   state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P1', handIndices: [] }, catalog);
   state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] }, catalog);
+  if (state.stage === 'GS_USE') {
+    state = dispatchMatchAction(state, { type: 'PASS_GS_USE', player: state.priorityPlayer }, catalog);
+  }
 
   assert.equal(state.phase, 'S');
   assert.equal(state.players.P1.resources.kingdomLv, 1);

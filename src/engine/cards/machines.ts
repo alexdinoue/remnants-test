@@ -18,6 +18,7 @@ import { getCardScript, getEffectiveHooksForInstance } from './index';
 import {
   applyDamageToBoardCard,
   applyDamageToPlayer,
+  awardArenaCrowdOnDestruction,
   checkAttachedMpEmptyHook,
   destroyBoardCardByInstanceId,
   obliterateBoardCardByInstanceId,
@@ -1264,9 +1265,14 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       }
       if ((freshInst.absorbedCards ?? []).length > 0) {
         for (const abs of freshInst.absorbedCards) {
-          next = orphanCardsForPlayer(next, abs.originalOwner, [abs.card], {
-            reason: `${freshInst.card.name} removed from game`,
-          });
+          next = orphanCardsForPlayer(
+            next,
+            freshInst.controller,
+            [{ ...abs.card, originalOwner: abs.originalOwner }],
+            {
+              reason: `${freshInst.card.name} removed from game`,
+            }
+          );
         }
       }
       for (const att of freshInst.attachedActiveCards ?? []) {
@@ -1291,6 +1297,9 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           },
         },
       };
+      next = awardArenaCrowdOnDestruction(next, freshInst.controller, context.actor, freshInst, {
+        isDestroy: false,
+      });
       return pushEvent(
         next,
         context.actor,
@@ -1985,6 +1994,7 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
         activeOp,
         remainingOps,
         originalContext,
+        otherRefs,
         api,
       }) => {
         if (originalContext.actor === owner) return null;
@@ -2008,12 +2018,23 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
           'EFFECT',
           `${self.card.name} (Auto): redirected ${originalContext.sourceCard.name}'s Back card effect from ${targetInst.card.name} onto itself!`
         );
-        next = applyTargetedEffectOp(
-          next,
-          activeOp,
-          [{ kind: 'BOARD_CARD', instanceId: self.instanceId }],
-          originalContext
-        );
+        const redirectedRefs = [
+          { kind: 'BOARD_CARD' as const, instanceId: self.instanceId },
+          ...(otherRefs ?? []).map((r) => {
+            if (r.kind !== 'BOARD_CARD') return r;
+            const rf = api.findBoardInstance(next, r.instanceId);
+            if (
+              rf &&
+              rf.instance.controller === owner &&
+              rf.instance.instanceId !== self.instanceId &&
+              !getEffectiveHooksForInstance(rf.instance).some((h) => Boolean(h.onAllyTargetedByEffect))
+            ) {
+              return { kind: 'BOARD_CARD' as const, instanceId: self.instanceId };
+            }
+            return r;
+          }),
+        ];
+        next = applyTargetedEffectOp(next, activeOp, redirectedRefs, originalContext);
         if (next.pendingPrompt) {
           if (remainingOps.length > 0) {
             const contItem: StackItem = {
@@ -2328,8 +2349,8 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
     // Waste Reprocesser:
     // (Auto): When a card on an opponent's field is destroyed, you may [(Use): Discharge 4 to create 1 Material and draw 1 card]
     hooks: {
-      onAnyCardDestroyed: ({ state, self, owner, destroyedInst }) => {
-        if (destroyedInst.controller === owner) return state;
+      onAnyCardDestroyed: ({ state, self, owner, destroyedInst, fieldOwner }) => {
+        if ((fieldOwner ?? destroyedInst.controller) === owner) return state;
         const turnKey = `${state.turnNumber}:${state.activePlayer}`;
         if (self.customStringFlags?.wasteReprocesserUsedTurnKey === turnKey) return state;
         if (getTotalAvailableMachinePowerInState(state, owner) < 4) return state;
@@ -2504,7 +2525,11 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       modifyAllyAtk: ({ state, ally }) => {
         if (state.phase !== 'C') return 0;
-        if (!instIsMinion(ally) || ally.card.atk === null) return 0;
+        if (!instIsMinion(ally)) return 0;
+        const hasBaseAtkStat =
+          ally.currentAtk !== null ||
+          getEffectiveHooksForInstance(ally).some((h) => Boolean(h.getBaseStats));
+        if (!hasBaseAtkStat) return 0;
         return 1;
       },
     },
@@ -2554,16 +2579,15 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
       D: [{ op: 'FACTION_CUSTOM', handlerId: 'mc_structure_sapper_d', label: 'Ping Marked & +Power' }],
     },
     hooks: {
-      onBeforeDealDamageToBoard: ({ state, self, target, amount, api }) => {
-        if (amount <= 0) return { state, intercepted: false };
+      onAfterDealDamageToBoard: ({ state, self, target, dealt, api }) => {
+        if (dealt <= 0) return state;
         if (target.markedByInstanceIds.includes(self.instanceId)) {
-          return { state, intercepted: false };
+          return state;
         }
-        const next = api.updateBoardInstance(state, target.instanceId, (inst) => ({
+        return api.updateBoardInstance(state, target.instanceId, (inst) => ({
           ...inst,
           markedByInstanceIds: Array.from(new Set([...inst.markedByInstanceIds, self.instanceId])),
         }));
-        return { state: next, intercepted: false };
       },
     },
   },

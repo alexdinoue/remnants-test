@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSeedDataset } from '../data/tabs';
 import { isCrowdMember } from './arena';
+import { makeBoardInstance } from './board';
 import { CARD_EFFECT_REGISTRY } from './cards';
 import { destroyBoardCard } from './damage';
 import { createStarterDecks } from './decks';
@@ -401,4 +402,86 @@ test('Arena vs Kingdom headless simulation fuzz + heuristic pass with zero error
   assert.equal(heurReport.terminationCounts.STUCK, 0);
   assert.equal(heurReport.terminationCounts.ENGINE_ERROR, 0);
   assert.equal(heurReport.terminationCounts.INVARIANT_VIOLATION, 0);
+});
+
+test('Regression: Arena [L1] GS (Use) draws 1 and sidelines 1 from hand before Turn 1', () => {
+  const arenaDeck = starterDecks.find((d) => d.id === 'starter-arena-l4')!;
+  const kingdomDeck = starterDecks.find((d) => d.id === 'starter-kingdom-l4')!;
+  let state = createInitialMatchState(arenaDeck.loyalty, kingdomDeck.loyalty, 'MATCH');
+  state = dispatchMatchAction(
+    state,
+    { type: 'START_MATCH', p1Deck: arenaDeck, p2Deck: kingdomDeck, firstPlayer: 'P1', seed: 9123 },
+    catalog
+  );
+  state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P1', handIndices: [] }, catalog);
+  state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] }, catalog);
+
+  assert.equal(state.stage, 'GS_USE', 'Arena L1+ P1 enters post-Mulligan GS_USE');
+  assert.equal(state.priorityPlayer, 'P1');
+  const handBefore = state.players.P1.hand.length;
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'ARENA_L1_GS_SIDELINE' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Prompted to Sideline 1 card from hand');
+  assert.equal(state.players.P1.hand.length, handBefore + 1, 'Drew 1 card before sidelining');
+  const firstHandCandidateId = state.pendingPrompt.candidates[0].id;
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [firstHandCandidateId] },
+    catalog
+  );
+  assert.equal(state.players.P1.backSlots[0]?.card.faceState, 'CROWD_MEMBER', 'Created Crowd Member in Back #1');
+  assert.equal(state.players.P1.backSlots[0]?.exhausted, false, 'Arena L2+ Crowd Member enters unexhausted');
+  assert.equal(state.stage, 'ACTIVE', 'Automatically advanced into Turn 1 ACTIVE after GS_USE');
+});
+
+test('Regression: AR029 Halftime Show opponent heal choice prompts opponent (not caster)', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Arena: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const p2Unit = makeBoardInstance('p2-hurt', cardById('KG030'), 'P2', 'front', 0, false, {
+    currentAtk: 1,
+    currentHp: 1,
+    maxHp: 4,
+  });
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'C',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        hand: [cardById('AR029')],
+        resources: { ...state.players.P1.resources, arenaCheers: 6, arenaBoos: 0 },
+      },
+      P2: {
+        ...state.players.P2,
+        frontSlots: [p2Unit, null, null, null, null],
+      },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'back', slotIndex: 0 },
+    catalog
+  );
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  // P1 picks option 0 (Gain 2 HP)
+  state = dispatchMatchAction(state, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 }, catalog);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  assert.equal(state.pendingPrompt?.player, 'P2', 'Opponent chooses second Halftime Show effect');
+  // P2 picks option 1 (Heal a card 5 missing HP)
+  state = dispatchMatchAction(state, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedOptionIndex: 1 }, catalog);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(state.pendingPrompt?.player, 'P2', 'Opponent chooses which of their own cards to heal');
 });

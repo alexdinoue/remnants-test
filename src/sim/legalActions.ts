@@ -9,6 +9,7 @@ import {
   getEffectivePlayCost,
   getEffectiveSpdInState,
   getRowSlotCapacity,
+  isCardCombatPlayable,
   isCardRepliable,
   validateCardPlay,
 } from '../engine/factions';
@@ -434,7 +435,11 @@ export function getLegalActions(
     const actions: MatchAction[] = [{ type: 'PASS_GS_USE', player: actor }];
     const factionEffects = getPlayerFactionEffects(state, actor);
     for (const eff of factionEffects) {
-      if (eff.status === 'READY' && eff.actionRuleId === 'CHRONITES_L4_GS_SET_ASIDE') {
+      if (
+        eff.status === 'READY' &&
+        (eff.actionRuleId === 'CHRONITES_L4_GS_SET_ASIDE' ||
+          eff.actionRuleId === 'ARENA_L1_GS_SIDELINE')
+      ) {
         actions.push({
           type: 'ACTIVATE_FACTION_RULE',
           player: actor,
@@ -464,9 +469,10 @@ export function getLegalActions(
     actions.push({ type: 'ADVANCE_PHASE' });
   }
 
-  // 3a. Play cards from hand (normal G/R or Repliable during Reply Chain)
+  // 3a. Play cards from hand (normal G/R, C-playable cards during C, or Repliable during Reply Chain)
   const canPlayNormal = !isReply && (state.phase === 'G' || state.phase === 'R');
-  if (canPlayNormal || isReply) {
+  const canPlayCombat = !isReply && state.phase === 'C';
+  if (canPlayNormal || canPlayCombat || isReply) {
     const handMpIndices: number[] = [];
     actorState.hand.forEach((c, idx) => {
       if (c.isMpCard) handMpIndices.push(idx);
@@ -540,6 +546,7 @@ export function getLegalActions(
           if (seenCardKeys.has(dedupeKey)) continue;
 
           if (isReply && !isCardRepliable(cardToPlay)) continue;
+          if (!isReply && state.phase === 'C' && !isCardCombatPlayable(cardToPlay)) continue;
           const spd = getEffectiveSpdInState(state, cardToPlay, actor);
           if (!canReplyWithSpeed(state, spd).legal) continue;
 

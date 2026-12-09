@@ -314,6 +314,10 @@ export function isCardRepliable(card: CardDefinition): boolean {
   return /\(Re[\s,)]|\bRepliable\b/i.test(card.effects);
 }
 
+export function isCardCombatPlayable(card: CardDefinition): boolean {
+  return /\bC\s*\([^)]*\bPlay\b/i.test(card.effects);
+}
+
 export function isCardUnique(card: CardDefinition): boolean {
   return /\bUnique\b/i.test(card.type);
 }

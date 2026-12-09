@@ -613,7 +613,10 @@ export const heuristicBot: SimBot = {
               const handMp = getHandMpCardsCount(p);
               const faceupCount = p.hand.filter((c) => !c.isMpCard).length;
               score += handMp >= 5 || (handMp >= 3 && faceupCount <= 1) ? 24 : -5;
-            } else if (action.ruleId === 'CHRONITES_L4_GS_SET_ASIDE') {
+            } else if (
+              action.ruleId === 'CHRONITES_L4_GS_SET_ASIDE' ||
+              action.ruleId === 'ARENA_L1_GS_SIDELINE'
+            ) {
               score += 30;
             } else if (action.ruleId === 'MACHINES_R_DISCHARGE_SPELL') {
               score += 12;

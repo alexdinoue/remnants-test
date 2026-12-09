@@ -503,6 +503,32 @@ export function applyDamageToBoardCard(
     `${options?.isBattleDamage ? '[Step 5] ' : ''}${sourceLabel} dealt ${actual}${options?.isBattleDamage ? ' battle' : ''} damage to ${found.instance.card.name} (${hpBefore}→${Math.max(0, hpAfter)} HP).`
   );
 
+  // Post-actual-damage hook on the damaging card (only fires when actual > 0, never on prevented/reduced-to-0 damage)
+  if (options?.sourceInstanceId) {
+    const srcFound = findBoardInstance(next, options.sourceInstanceId);
+    const curTarget = findBoardInstance(next, targetInstanceId);
+    if (srcFound && curTarget && !isBoardCardInactive(srcFound.instance)) {
+      for (const h of getEffectiveHooksForInstance(srcFound.instance)) {
+        if (h.onAfterDealDamageToBoard) {
+          const latestSrc = findBoardInstance(next, options.sourceInstanceId);
+          const latestTgt = findBoardInstance(next, targetInstanceId);
+          if (!latestSrc || !latestTgt) break;
+          next = h.onAfterDealDamageToBoard({
+            state: next,
+            self: latestSrc.instance,
+            owner: latestSrc.instance.controller,
+            target: latestTgt.instance,
+            dealt: actual,
+            sourceLabel,
+            actor,
+            options,
+            api,
+          });
+        }
+      }
+    }
+  }
+
   // Ruling #10: onAfterDamaged hook runs BEFORE the <= 0 destruction check
   const latestAfterDmg = findBoardInstance(next, targetInstanceId);
   if (latestAfterDmg) {
@@ -883,6 +909,7 @@ export function destroyBoardCard(
           self: latestW.instance,
           owner: latestW.instance.controller,
           destroyedInst: latestInst,
+          fieldOwner: owner,
           destroyer,
           destroyerInstanceId: options?.destroyerInstanceId,
           reason,

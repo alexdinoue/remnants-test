@@ -2333,24 +2333,11 @@ export function runEffectOps(
         if (!context.sourceInstanceId) break;
         const selfFound = findBoardInstance(next, context.sourceInstanceId);
         if (!selfFound) break;
-        const opp = otherPlayer(context.actor);
-        const oppState = next.players[opp];
-        const cardTargets: PromptCandidate[] = [];
-        for (const row of ['front', 'back'] as BoardRow[]) {
-          const slots = row === 'front' ? oppState.frontSlots : oppState.backSlots;
-          slots.forEach((inst, idx) => {
-            if (!inst) return;
-            const effHp = getEffectiveBoardHp(inst);
-            if (effHp === null) return;
-            if (row === 'back' && oppState.frontSlots.some((s) => s !== null)) return;
-            cardTargets.push({
-              id: `board:${inst.instanceId}`,
-              label: `${inst.card.name} (${oppState.name} ${row === 'front' ? 'Front' : 'Back'} #${idx + 1})`,
-              sublabel: `HP ${effHp}`,
-              ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
-            });
-          });
-        }
+        const cardTargets = collectLegalAttackTargets(
+          next,
+          context.actor,
+          context.sourceInstanceId
+        ).filter((c) => c.ref.kind === 'BOARD_CARD');
         if (cardTargets.length === 0) {
           const myAtk = getEffectiveBoardAtk(next, context.actor, selfFound.instance) ?? 1;
           next = applyDamageToPlayer(
@@ -2365,6 +2352,7 @@ export function runEffectOps(
             ...inst,
             exhausted: true,
           }));
+          next = notifyCardExhausted(next, context.sourceInstanceId, api);
           break;
         }
         const res = promptZoneSelection(
@@ -2434,12 +2422,15 @@ export function runEffectOps(
 
       case 'SUMMON_CLOWNS_FROM_DISCARD': {
         const actorP = next.players[context.actor];
-        const candidates: PromptCandidate[] = actorP.discard.map((c, idx) => ({
-          id: `discard:${context.actor}:${idx}`,
-          label: `${c.name}`,
-          sublabel: 'Play as 1/1 Clown Minion (exhausted)',
-          ref: { kind: 'DISCARD_INDEX', owner: context.actor, index: idx },
-        }));
+        const candidates: PromptCandidate[] = actorP.discard
+          .map((c, idx) => ({ c, idx }))
+          .filter(({ c }) => c.faceState !== 'VOID')
+          .map(({ c, idx }) => ({
+            id: `discard:${context.actor}:${idx}`,
+            label: `${c.name}`,
+            sublabel: 'Play as 1/1 Clown Minion (exhausted)',
+            ref: { kind: 'DISCARD_INDEX', owner: context.actor, index: idx },
+          }));
         const res = promptZoneSelection(
           next,
           op,
@@ -2461,12 +2452,15 @@ export function runEffectOps(
 
       case 'PLAY_CROWD_MEMBERS_FROM_DISCARD': {
         const actorP = next.players[context.actor];
-        const candidates: PromptCandidate[] = actorP.discard.map((c, idx) => ({
-          id: `discard:${context.actor}:${idx}`,
-          label: `${c.name}`,
-          sublabel: 'Play from Discard as Crowd Member',
-          ref: { kind: 'DISCARD_INDEX', owner: context.actor, index: idx },
-        }));
+        const candidates: PromptCandidate[] = actorP.discard
+          .map((c, idx) => ({ c, idx }))
+          .filter(({ c }) => c.faceState !== 'VOID')
+          .map(({ c, idx }) => ({
+            id: `discard:${context.actor}:${idx}`,
+            label: `${c.name}`,
+            sublabel: 'Play from Discard as Crowd Member',
+            ref: { kind: 'DISCARD_INDEX', owner: context.actor, index: idx },
+          }));
         const maxPick = Math.min(op.count, candidates.length);
         const res = promptZoneSelection(
           next,
@@ -2503,7 +2497,7 @@ export function runEffectOps(
           {
             label: 'Heal a card 5 missing HP',
             forActor: [{ op: 'HEAL_TARGET_FULL', filter: 'OWN_BOARD_CARD', amount: 5 }],
-            forOpp: [{ op: 'HEAL_TARGET_FULL', filter: 'OPPONENT_BOARD_CARD', amount: 5 }],
+            forOpp: [{ op: 'HEAL_TARGET_FULL', filter: 'OPPONENT_BOARD_CARD', amount: 5, chooser: 'opponent' }],
           },
         ];
 
@@ -2676,6 +2670,10 @@ export function runEffectOps(
                 op.op === 'MODIFY_TARGET_ATK'
               ? op.minTargets ?? 1
               : 1;
+        const promptPlayer =
+          op.op === 'HEAL_TARGET_FULL' && op.chooser === 'opponent'
+            ? otherPlayer(context.actor)
+            : context.actor;
         const res = promptZoneSelection(
           next,
           op,
@@ -2684,6 +2682,7 @@ export function runEffectOps(
           candidates,
           'no legal targets available — effect skipped.',
           {
+            player: promptPlayer,
             minTargets: requestedMin,
             maxTargets: requestedMax,
           }

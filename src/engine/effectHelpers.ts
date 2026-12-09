@@ -389,7 +389,7 @@ export function checkTargetInterceptHooks(
   context: EffectContext,
   promptCandidates: PromptCandidate[]
 ): MatchState | null {
-  if (refs.length !== 1 || refs[0].kind !== 'BOARD_CARD') return null;
+  if (refs.length === 0) return null;
   if (
     activeOp.op === 'SHELTER_TARGETS' ||
     activeOp.op === 'LINK_PROTECT_TARGET' ||
@@ -399,54 +399,70 @@ export function checkTargetInterceptHooks(
   ) {
     return null;
   }
-  const targetId = refs[0].instanceId;
-  const found = findBoardInstance(state, targetId);
-  if (!found) return null;
-  const hasOtherLegalTarget = promptCandidates.some(
-    (c) => !(c.ref.kind === 'BOARD_CARD' && c.ref.instanceId === targetId)
-  );
-  for (const h of getEffectiveHooksForInstance(found.instance)) {
-    if (!h.onTargetedByEffect) continue;
-    const intercepted = h.onTargetedByEffect({
-      state,
-      self: found.instance,
-      owner: found.instance.controller,
-      activeOp,
-      remainingOps,
-      originalContext: context,
-      hasOtherLegalTarget,
-    });
-    if (intercepted) return intercepted;
+
+  // Single-target direct onTargetedByEffect hooks (e.g. Noble interactive redirect)
+  if (refs.length === 1 && refs[0].kind === 'BOARD_CARD') {
+    const targetId = refs[0].instanceId;
+    const found = findBoardInstance(state, targetId);
+    if (!found) return null;
+    const hasOtherLegalTarget = promptCandidates.some(
+      (c) => !(c.ref.kind === 'BOARD_CARD' && c.ref.instanceId === targetId)
+    );
+    for (const h of getEffectiveHooksForInstance(found.instance)) {
+      if (!h.onTargetedByEffect) continue;
+      const intercepted = h.onTargetedByEffect({
+        state,
+        self: found.instance,
+        owner: found.instance.controller,
+        activeOp,
+        remainingOps,
+        originalContext: context,
+        hasOtherLegalTarget,
+      });
+      if (intercepted) return intercepted;
+    }
   }
 
-  // Also check onAllyTargetedByEffect hooks on allied board cards
+  // Check onAllyTargetedByEffect hooks across all targeted BOARD_CARD refs (supports both single and multi-target ops)
   const api = getEngineOpsApi();
-  const targetController = found.instance.controller;
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const bp = state.players[pid];
-    for (const ally of [...bp.frontSlots, ...bp.backSlots]) {
-      if (
-        !ally ||
-        ally.instanceId === targetId ||
-        ally.controller !== targetController ||
-        isBoardCardInactive(ally)
-      ) {
-        continue;
-      }
-      for (const h of getEffectiveHooksForInstance(ally)) {
-        if (!h.onAllyTargetedByEffect) continue;
-        const intercepted = h.onAllyTargetedByEffect({
-          state,
-          self: ally,
-          owner: ally.controller,
-          targetInst: found.instance,
-          activeOp,
-          remainingOps,
-          originalContext: context,
-          hasOtherLegalTarget,
-          api,
-        });
-        if (intercepted) return intercepted;
+  for (let i = 0; i < refs.length; i++) {
+    const ref = refs[i];
+    if (ref.kind !== 'BOARD_CARD') continue;
+    const targetId = ref.instanceId;
+    const found = findBoardInstance(state, targetId);
+    if (!found) continue;
+    const otherRefs = refs.filter((_, idx) => idx !== i);
+    const hasOtherLegalTarget = promptCandidates.some(
+      (c) => !(c.ref.kind === 'BOARD_CARD' && c.ref.instanceId === targetId)
+    );
+    const targetController = found.instance.controller;
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const bp = state.players[pid];
+      for (const ally of [...bp.frontSlots, ...bp.backSlots]) {
+        if (
+          !ally ||
+          ally.instanceId === targetId ||
+          ally.controller !== targetController ||
+          isBoardCardInactive(ally)
+        ) {
+          continue;
+        }
+        for (const h of getEffectiveHooksForInstance(ally)) {
+          if (!h.onAllyTargetedByEffect) continue;
+          const intercepted = h.onAllyTargetedByEffect({
+            state,
+            self: ally,
+            owner: ally.controller,
+            targetInst: found.instance,
+            activeOp,
+            remainingOps,
+            originalContext: context,
+            hasOtherLegalTarget,
+            otherRefs,
+            api,
+          });
+          if (intercepted) return intercepted;
+        }
       }
     }
   }
