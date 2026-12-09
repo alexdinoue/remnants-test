@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Delimiter } from './data/csvParser';
+import { createPlaytestDecks } from './data/playtestDecks';
 import {
   deserializeDatasetFromRepoJson,
   importTabIntoDataset,
@@ -32,7 +33,10 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const starterDecks = useMemo(
-    () => createStarterDecks(dataset.playableCards),
+    () => [
+      ...createPlaytestDecks(dataset.playableCards),
+      ...createStarterDecks(dataset.playableCards),
+    ],
     [dataset.playableCards]
   );
 

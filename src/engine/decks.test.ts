@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createPlaytestDecks } from '../data/playtestDecks';
 import { createSeedDataset } from '../data/tabs';
 import { createEmptyLoyalty, getLeadingLoyalty } from './factions';
 import {
@@ -63,10 +64,18 @@ test('Deck validator catches copy limits, deck size, LR Void Cards, Chronites Fu
   assert.equal(sizeRes.valid, false);
   assert.ok(sizeRes.errors.some((e) => e.includes('require exactly 40 cards')));
 
-  // 3. Undeclared faction / LR violation -> flagged as Void Card
+  // 3. Undeclared faction LR1+ violation -> flagged as Void Card; LR0 splash -> legal!
+  const withLr0Splash: DeckList = {
+    ...kingdomStarter,
+    cardIds: [...kingdomStarter.cardIds.slice(0, 39), 'GH028'],
+  };
+  const lr0Check = validateDeck(withLr0Splash, catalog);
+  assert.equal(lr0Check.valid, true, 'LR0 cards like GH028 can legally splash into any deck');
+  assert.equal(lr0Check.voidCardIds.length, 0);
+
   const withVoid: DeckList = {
     ...kingdomStarter,
-    cardIds: [...kingdomStarter.cardIds.slice(0, 39), 'AR025'],
+    cardIds: [...kingdomStarter.cardIds.slice(0, 39), 'AR002'],
   };
   const voidStrict = validateDeck(withVoid, catalog);
   assert.equal(voidStrict.valid, false);
@@ -164,5 +173,21 @@ test('getLegalCardsForDeck, autoFillDeckCards, and deck JSON serialization work 
   const badJson = deserializeDeckFromJson('{not valid json');
   assert.equal(badJson.deck, null);
   assert.ok(badJson.error);
+});
+
+test('All bundled playtest decks from data/playtest-decks.csv are valid 40-card Remnants decks', () => {
+  const playtests = createPlaytestDecks(seedDataset.playableCards);
+  assert.equal(playtests.length, 12);
+
+  for (const deck of playtests) {
+    const res = validateDeck(deck, catalog);
+    assert.equal(
+      res.valid,
+      true,
+      `Playtest deck "${deck.name}" failed validation: ${res.errors.join('; ')}`
+    );
+    assert.equal(res.cardCount, DEFAULT_DECK_SIZE);
+    assert.equal(res.voidCardIds.length, 0);
+  }
 });
 

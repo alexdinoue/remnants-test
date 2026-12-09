@@ -115,9 +115,10 @@ export function validateDeck(
     } else {
       const declared = deck.loyalty[card.faction] ?? 0;
       const required = card.loyaltyLevel ?? 0;
-      if (declared <= 0 || required > declared) {
+      // Loyalty tab #2: LR0 cards can be added to any deck even with 0 declared Loyalty in that faction
+      if (required > declared) {
         voidCardIds.push(card.id);
-      } else {
+      } else if (declared > 0) {
         validCountByFaction[card.faction] += 1;
       }
     }
