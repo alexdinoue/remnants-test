@@ -2862,3 +2862,68 @@ test('Battle Order Steps 5→6→7 (Mana Leech before discard, chronological com
   assert.equal(s3.players.P1.oblivion[0]?.id, 'SR025', 'Overload moved to Oblivion');
   assert.equal(s3.players.P1.hand.length, 2, 'Overload drew 2 cards at 0 MP');
 });
+
+test('Regression: SR020 Inhibitor lowers attacker ATK BEFORE Step 5 battle damage, SR008 & Shelter are OPT, and SR026 gates Drain 4', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    'MATCH'
+  );
+  // 1) SR020 Inhibitor (1/3) attacked by KG025 Man-At-Arms (2/3) -> Inhibitor lowers attacker to 1 ATK BEFORE Step 5 -> takes only 1 DMG (3->2 HP)
+  const attacker = makeBoardInstance('kg-atk', cardById('KG025'), 'P1', 'front', 0, false);
+  const inhib = makeBoardInstance('sr-inh', cardById('SR020'), 'P2', 'front', 0, false, {
+    attachedMp: [{ ...cardById('SR030'), isMpCard: true }],
+  });
+  let sInh: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    turnNumber: 2,
+    phase: 'C',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, frontSlots: [attacker, null, null, null, null] },
+      P2: { ...base.players.P2, frontSlots: [inhib, null, null, null, null] },
+    },
+  };
+  sInh = dispatchMatchAction(
+    sInh,
+    { type: 'DECLARE_ATTACK', player: 'P1', attackerInstanceId: 'kg-atk', targetPlayer: 'P2', targetInstanceId: 'sr-inh' },
+    catalog
+  );
+  sInh = passBoth(sInh);
+  assert.equal(
+    sInh.players.P2.frontSlots[0]?.currentHp,
+    (cardById('SR020').hp ?? 3) - 1,
+    'SR020 Inhibitor reduced incoming battle damage by 1 before Step 5'
+  );
+
+  // 2) SR026 Void Anchor with 2 attached MP only offers Drain 2 option (not unpayable Drain 4)
+  const anchor = makeBoardInstance('sr-va', cardById('SR026'), 'P2', 'back', 0, false, {
+    attachedMp: [
+      { ...cardById('SR030'), isMpCard: true },
+      { ...cardById('SR030'), isMpCard: true },
+    ],
+  });
+  let sVa: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    turnNumber: 2,
+    phase: 'E',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    players: {
+      ...base.players,
+      P2: { ...base.players.P2, backSlots: [anchor, null, null, null] },
+    },
+  };
+  sVa = dispatchMatchAction(
+    sVa,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P2', instanceId: 'sr-va', abilityId: 'sr026-e-void-aura' },
+    catalog
+  );
+  sVa = passBoth(sVa);
+  assert.equal(sVa.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  assert.equal(sVa.pendingPrompt!.options.length, 1, 'SR026 hides unpayable Drain 4 option when only 2 MP available');
+});

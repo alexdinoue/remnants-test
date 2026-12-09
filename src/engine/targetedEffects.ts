@@ -21,6 +21,8 @@ import {
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
+  removeFromShelterLists,
+  revertCardToOriginalFace,
   sendCardToDiscard,
   updateBoardInstance,
 } from './board';
@@ -533,6 +535,12 @@ export function applyTargetedEffectOp(
       const shelteredIds = refs
         .filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD')
         .map((r) => r.instanceId);
+      for (const sid of shelteredIds) {
+        const sf = findBoardInstance(next, sid);
+        if (sf) {
+          next = removeFromShelterLists(next, sf.playerId, sid);
+        }
+      }
       next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
         ...inst,
         shelteredIds,
@@ -669,7 +677,7 @@ export function applyTargetedEffectOp(
       if (ref.index < 0 || ref.index >= p.hand.length) return next;
       const target = p.hand[ref.index];
       const nextHand = p.hand.map((c, idx) =>
-        idx === ref.index ? { ...c, isMpCard: false } : c
+        idx === ref.index ? revertCardToOriginalFace(c) : c
       );
       next = {
         ...next,
@@ -691,7 +699,7 @@ export function applyTargetedEffectOp(
       if (!ref || ref.kind !== 'DISCARD_INDEX') return next;
       const p = next.players[ref.owner];
       if (ref.index < 0 || ref.index >= p.discard.length) return next;
-      const picked = { ...p.discard[ref.index], isMpCard: false };
+      const picked = revertCardToOriginalFace(p.discard[ref.index]);
       next = {
         ...next,
         players: {
@@ -809,7 +817,7 @@ export function applyTargetedEffectOp(
       if (!ref || ref.kind !== 'OBLIVION_INDEX') return next;
       const p = next.players[ref.owner];
       if (ref.index < 0 || ref.index >= p.oblivion.length) return next;
-      const picked = { ...p.oblivion[ref.index], isMpCard: false };
+      const picked = revertCardToOriginalFace(p.oblivion[ref.index]);
       const remOb = p.oblivion.filter((_, i) => i !== ref.index);
       next = {
         ...next,
@@ -838,7 +846,7 @@ export function applyTargetedEffectOp(
       if (!ref || ref.kind !== 'DISCARD_INDEX') return next;
       const p = next.players[ref.owner];
       if (ref.index < 0 || ref.index >= p.discard.length) return next;
-      const picked = { ...p.discard[ref.index], isMpCard: false };
+      const picked = revertCardToOriginalFace(p.discard[ref.index]);
       next = {
         ...next,
         players: {
@@ -864,7 +872,7 @@ export function applyTargetedEffectOp(
       const targetP = next.players[ref.playerId];
       const take = Math.min(op.count, targetP.deck.length);
       if (take > 0) {
-        const milled = targetP.deck.slice(0, take).map((c) => ({ ...c, isMpCard: false }));
+        const milled = targetP.deck.slice(0, take).map((c) => revertCardToOriginalFace(c));
         next = {
           ...next,
           players: {
@@ -899,7 +907,7 @@ export function applyTargetedEffectOp(
       if (ref.kind !== 'HAND_INDEX') return next;
       const targetP = next.players[ref.owner];
       if (ref.index < 0 || ref.index >= targetP.hand.length) return next;
-      const picked = { ...targetP.hand[ref.index], isMpCard: false };
+      const picked = revertCardToOriginalFace(targetP.hand[ref.index]);
       next = {
         ...next,
         players: {

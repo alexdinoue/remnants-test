@@ -461,6 +461,7 @@ export function runEffectOps(
       }
 
       case 'OBLITERATE_SELF_AND_DRAW': {
+        let leftBoard = !context.sourceInstanceId;
         if (context.sourceInstanceId) {
           const found = findBoardInstance(next, context.sourceInstanceId);
           if (found) {
@@ -473,9 +474,12 @@ export function runEffectOps(
               `self-obliterated by ${context.sourceCard.name}`,
               { fromCardOrFactionEffect: true }
             );
+            leftBoard = !findBoardInstance(next, context.sourceInstanceId);
           }
         }
-        next = drawCardsForPlayer(next, context.actor, op.count, context.sourceCard.name);
+        if (leftBoard) {
+          next = drawCardsForPlayer(next, context.actor, op.count, context.sourceCard.name);
+        }
         break;
       }
 
@@ -789,6 +793,24 @@ export function runEffectOps(
       }
 
       case 'CHOOSE_ONE': {
+        let filteredOptions = op.options;
+        if (context.sourceInstanceId) {
+          const srcFound = findBoardInstance(next, context.sourceInstanceId);
+          if (srcFound) {
+            const availDrain =
+              srcFound.instance.attachedMp.length + getReserveMpForPlayer(next.players[context.actor]);
+            const affordable = op.options.filter((opt) => {
+              const firstOp = opt.ops[0];
+              if (firstOp && firstOp.op === 'DRAIN_EXACT') {
+                return availDrain >= firstOp.amount;
+              }
+              return true;
+            });
+            if (affordable.length > 0) {
+              filteredOptions = affordable;
+            }
+          }
+        }
         return {
           ...next,
           pendingPrompt: {
@@ -796,7 +818,7 @@ export function runEffectOps(
             player: context.actor,
             title: op.promptTitle,
             description: `Choose one effect for ${context.sourceCard.name}.`,
-            options: op.options,
+            options: filteredOptions,
             remainingOps,
             context,
           },
@@ -909,12 +931,16 @@ export function runEffectOps(
       case 'ATTACH_OPPONENT_DISCARD_AS_MP': {
         const oppId = otherPlayer(context.actor);
         const opp = next.players[oppId];
-        const candidates: PromptCandidate[] = opp.discard.map((c, index) => ({
-          id: `disc:${oppId}:${index}`,
-          label: c.name,
-          sublabel: `${opp.name} Discard · ${c.type}`,
-          ref: { kind: 'DISCARD_INDEX', owner: oppId, index },
-        }));
+        const candidates: PromptCandidate[] = opp.discard
+          .map((c, index) => ({ c, index }))
+          .filter(({ c }) => c.faceState !== 'VOID')
+          .map(({ c, index }) => ({
+            id: `disc:${oppId}:${index}`,
+            label: c.name,
+            sublabel: `${opp.name} Discard · ${c.type}`,
+            ref: { kind: 'DISCARD_INDEX', owner: oppId, index },
+          }));
+        const exactCount = Math.min(op.count, candidates.length);
         const res = promptZoneSelection(
           next,
           op,
@@ -922,7 +948,7 @@ export function runEffectOps(
           context,
           candidates,
           'opponent Discard is empty.',
-          { maxTargets: op.count }
+          { minTargets: exactCount, maxTargets: exactCount }
         );
         if (res.paused) return res.state;
         next = res.state;
@@ -1075,9 +1101,16 @@ export function runEffectOps(
           );
           break;
         }
+        const handMpCount = actor.hand.filter((c) => c.isMpCard).length;
         const candidates = collectTargetCandidates(next, 'ANY_FRONT_WITH_HP', context, {
           requireHpStat: true,
           isDamageEffect: false,
+        }).filter((c) => {
+          if (c.ref.kind !== 'BOARD_CARD') return false;
+          const tf = findBoardInstance(next, c.ref.instanceId);
+          if (!tf) return false;
+          const reqMp = Math.max(0, (getEffectiveBoardHp(tf.instance) ?? 1) - 1);
+          return reqMp <= handMpCount;
         });
         const res = promptZoneSelection(
           next,
@@ -2640,7 +2673,30 @@ export function runEffectOps(
                   ? 'OWN_BOARD_CARD'
                   : op.filter;
 
-        const candidates = collectTargetCandidates(next, filter, context, {
+        if (op.op === 'CHARGER_PLAY_ATTACK') {
+          const battlesBlocked =
+            next.players[context.actor].kingdomSkippedBattleAndDraw ||
+            next.players[context.actor].cannotAttackUntilStartOf !== null ||
+            (['P1', 'P2'] as PlayerId[]).some((pid) =>
+              [...next.players[pid].frontSlots, ...next.players[pid].backSlots].some(
+                (b) =>
+                  b !== null &&
+                  !isBoardCardInactive(b) &&
+                  getEffectiveHooksForInstance(b).some((h) => Boolean(h.blocksAllBattles))
+              )
+            );
+          if (battlesBlocked) {
+            next = pushEvent(
+              next,
+              context.actor,
+              'EFFECT',
+              `${context.sourceCard.name}: battles are currently blocked — charge attack skipped.`
+            );
+            break;
+          }
+        }
+
+        let candidates = collectTargetCandidates(next, filter, context, {
           maxHp: op.op === 'DESTROY_TARGET' ? op.maxHp : undefined,
           requireDurStat: op.op === 'MODIFY_DUR',
           requireHpStat:
@@ -2652,6 +2708,22 @@ export function runEffectOps(
           isDamageEffect: op.op === 'DEAL_DAMAGE' || op.op === 'CHARGER_PLAY_ATTACK',
           bypassProtection: op.op === 'SHELTER_TARGETS' || op.op === 'LINK_PROTECT_TARGET',
         });
+
+        if (op.op === 'CHARGER_PLAY_ATTACK') {
+          candidates = candidates.filter((c) => {
+            if (c.ref.kind !== 'BOARD_CARD') return false;
+            const tf = findBoardInstance(next, c.ref.instanceId);
+            if (!tf) return false;
+            if (getEffectiveHooksForInstance(tf.instance).some((h) => Boolean(h.cannotBeAttacked))) {
+              return false;
+            }
+            const oppP = next.players[tf.playerId];
+            const isSheltered = [...oppP.frontSlots, ...oppP.backSlots].some(
+              (b) => b !== null && !isBoardCardInactive(b) && b.shelteredIds.includes(tf.instance.instanceId)
+            );
+            return !isSheltered;
+          });
+        }
 
         const requestedMax =
           op.op === 'DEAL_DAMAGE' ||

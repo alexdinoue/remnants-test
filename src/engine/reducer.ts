@@ -1334,6 +1334,8 @@ export function dispatchMatchAction(
       const consumedActivePay =
         !effCost.costReductionBlocked &&
         actorState.activePayDiscount !== null &&
+        (cardHasFaction(cardToPlay, 'Kingdom') ||
+          hasFactionAccess(actorState, 'Kingdom', 2, undefined, state)) &&
         doesCardMatchPayFilter(cardToPlay, actorState.activePayDiscount.filter);
 
       const consumedPendingCostRed =

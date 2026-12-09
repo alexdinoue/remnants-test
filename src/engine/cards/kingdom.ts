@@ -44,22 +44,24 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       tracksSourceDestroys: true,
       onEffectPipelineComplete: ({ state, self, context, api }) => {
-        if (self.firestormDestroysThisTurn <= 0) return state;
-        const burnAmt = self.firestormDestroysThisTurn;
-        const targetPlayerId = self.firestormSelfFinalHit
-          ? context.actor
-          : api.otherPlayer(context.actor);
-        let next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
-          ...inst,
-          firestormDestroysThisTurn: 0,
-        }));
-        next = api.dealDamageToPlayer(
-          next,
-          targetPlayerId,
-          burnAmt,
-          'Firestorm (Final Barrage)',
-          context.actor
-        ).state;
+        let next = state;
+        if (self.firestormDestroysThisTurn > 0) {
+          const burnAmt = self.firestormDestroysThisTurn;
+          const targetPlayerId = self.firestormSelfFinalHit
+            ? context.actor
+            : api.otherPlayer(context.actor);
+          next = api.updateBoardInstance(next, self.instanceId, (inst) => ({
+            ...inst,
+            firestormDestroysThisTurn: 0,
+          }));
+          next = api.dealDamageToPlayer(
+            next,
+            targetPlayerId,
+            burnAmt,
+            'Firestorm (Final Barrage)',
+            context.actor
+          ).state;
+        }
         if (self.firestormSelfFinalHit) {
           const stillFs = api.findBoardInstance(next, self.instanceId);
           if (stillFs) {
@@ -125,6 +127,11 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           row === 'front' ? [...pLatest.frontSlots] : [...pLatest.backSlots];
         if (replayedSlots[slotIndex] !== null) return state;
 
+        const trueOwner = destroyedInst.card.originalOwner ?? destroyedInst.owner ?? owner;
+        const trueOwnerP = state.players[trueOwner];
+        const discIdx = trueOwnerP.discard.findIndex((c) => c.id === destroyedInst.card.id);
+        if (discIdx === -1) return state;
+
         const replayedInst = api.makeBoardInstance(
           `inst-${state.nextInstanceSeq}`,
           destroyedInst.card,
@@ -134,19 +141,33 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           false
         );
         replayedSlots[slotIndex] = replayedInst;
-        const discardWithoutTop = pLatest.discard.slice(1);
-        let next = {
+        const nextTrueOwnerDiscard = trueOwnerP.discard.filter((_, i) => i !== discIdx);
+        let next: typeof state = {
           ...state,
           nextInstanceSeq: state.nextInstanceSeq + 1,
-          players: {
-            ...state.players,
-            [owner]: {
-              ...pLatest,
-              frontSlots: row === 'front' ? replayedSlots : pLatest.frontSlots,
-              backSlots: row === 'back' ? replayedSlots : pLatest.backSlots,
-              discard: discardWithoutTop,
-            },
-          },
+          players:
+            trueOwner === owner
+              ? {
+                  ...state.players,
+                  [owner]: {
+                    ...pLatest,
+                    frontSlots: row === 'front' ? replayedSlots : pLatest.frontSlots,
+                    backSlots: row === 'back' ? replayedSlots : pLatest.backSlots,
+                    discard: nextTrueOwnerDiscard,
+                  },
+                }
+              : {
+                  ...state.players,
+                  [owner]: {
+                    ...pLatest,
+                    frontSlots: row === 'front' ? replayedSlots : pLatest.frontSlots,
+                    backSlots: row === 'back' ? replayedSlots : pLatest.backSlots,
+                  },
+                  [trueOwner]: {
+                    ...trueOwnerP,
+                    discard: nextTrueOwnerDiscard,
+                  },
+                },
         };
         next = api.pushEvent(
           next,
@@ -213,6 +234,10 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['G'],
         opt: true,
+        preValidate: ({ state, playerId }) =>
+          state.players[playerId].activePayDiscount
+            ? 'An active Pay discount is already pending.'
+            : null,
         ops: [{ op: 'GRANT_PAY', amount: 1, filter: 'ANY', destroySelfAfter: true }],
       },
     ],
@@ -242,6 +267,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         label: 'G/R (Use): Shelter up to 3 minions',
         activationType: 'USE',
         allowedPhases: ['G', 'R'],
+        opt: true,
         ops: [{ op: 'SHELTER_TARGETS', maxTargets: 3 }],
       },
     ],
@@ -270,6 +296,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         label: 'G/R (Use): Shelter 1 minion (Spell-immune)',
         activationType: 'USE',
         allowedPhases: ['G', 'R'],
+        opt: true,
         ops: [{ op: 'SHELTER_TARGETS', maxTargets: 1 }],
       },
     ],
@@ -343,6 +370,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         label: 'G/R (Use): Shelter up to 2 minions',
         activationType: 'USE',
         allowedPhases: ['G', 'R'],
+        opt: true,
         ops: [{ op: 'SHELTER_TARGETS', maxTargets: 2 }],
       },
     ],
@@ -370,6 +398,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         label: 'G/R (Use): Shelter 1 minion',
         activationType: 'USE',
         allowedPhases: ['G', 'R'],
+        opt: true,
         ops: [{ op: 'SHELTER_TARGETS', maxTargets: 1 }],
       },
     ],
@@ -663,7 +692,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['C'],
         opt: true,
-        ops: [{ op: 'UNEXHAUST_TARGET', filter: 'OWN_OTHER_MINION' }],
+        ops: [{ op: 'UNEXHAUST_TARGET', filter: 'OTHER_MINION' }],
       },
     ],
   },
@@ -709,6 +738,10 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['G', 'R'],
         opt: true,
+        preValidate: ({ state, playerId }) =>
+          state.players[playerId].activePayDiscount
+            ? 'An active Pay discount is already pending.'
+            : null,
         ops: [{ op: 'GRANT_PAY', amount: 1, filter: 'MINION' }],
       },
     ],

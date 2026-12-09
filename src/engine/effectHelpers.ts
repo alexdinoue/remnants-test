@@ -11,11 +11,13 @@ import {
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
+  revertCardToOriginalFace,
   sendCardToDiscard,
   updateBoardInstance,
 } from './board';
 import { getCardScript, getEffectiveHooksForInstance } from './cards';
 import { getAttackLegality } from './combat';
+import { computeCardAverageCost, validateLoyalty } from './factions';
 import {
   applyChosenDrainSources,
   buildHandCostCandidates,
@@ -276,7 +278,7 @@ export function completePuppetedGolemDiscard(
     },
   };
   for (const dc of discarded) {
-    next = sendCardToDiscard(next, owner, dc);
+    next = sendCardToDiscard(next, owner, dc, { fromHand: true });
   }
   next = updateBoardInstance(next, sourceInstanceId, (inst) => ({
     ...inst,
@@ -316,16 +318,28 @@ export function completeRecklessCasterObliterate(
   const handSet = new Set(handIndicesToRemove);
   const discSet = new Set(discardIndicesToRemove);
 
+  const obByOwner: Record<PlayerId, CardDefinition[]> = { P1: [], P2: [] };
   p.hand.forEach((c, idx) => {
-    if (handSet.has(idx)) obCards.push({ ...c, isMpCard: false });
+    if (handSet.has(idx)) {
+      const trueOwner = c.originalOwner ?? actor;
+      const rev = revertCardToOriginalFace({ ...c, originalOwner: trueOwner });
+      obCards.push(rev);
+      obByOwner[trueOwner].push(rev);
+    }
   });
   p.discard.forEach((c, idx) => {
-    if (discSet.has(idx)) obCards.push({ ...c, isMpCard: false });
+    if (discSet.has(idx)) {
+      const trueOwner = c.originalOwner ?? actor;
+      const rev = revertCardToOriginalFace({ ...c, originalOwner: trueOwner });
+      obCards.push(rev);
+      obByOwner[trueOwner].push(rev);
+    }
   });
 
   const x = obCards.length;
   if (x === 0) return state;
 
+  const otherId = otherPlayer(actor);
   let next: MatchState = {
     ...state,
     players: {
@@ -334,8 +348,16 @@ export function completeRecklessCasterObliterate(
         ...p,
         hand: p.hand.filter((_, idx) => !handSet.has(idx)),
         discard: p.discard.filter((_, idx) => !discSet.has(idx)),
-        oblivion: [...obCards.reverse(), ...p.oblivion],
+        oblivion: [...obByOwner[actor].reverse(), ...p.oblivion],
       },
+      ...(obByOwner[otherId].length > 0
+        ? {
+            [otherId]: {
+              ...state.players[otherId],
+              oblivion: [...obByOwner[otherId].reverse(), ...state.players[otherId].oblivion],
+            },
+          }
+        : {}),
     },
   };
   next = pushEvent(
@@ -358,7 +380,8 @@ export function completeRecklessCasterObliterate(
     if (c.ref.kind !== 'BOARD_CARD') return false;
     const f = findBoardInstance(next, c.ref.instanceId);
     if (!f) return false;
-    return getCardAverageCost(f.instance.card) <= maxAvgCost;
+    const targetZalTax = validateLoyalty(next.players[f.instance.controller].loyalty).zalTax;
+    return computeCardAverageCost(f.instance.card, targetZalTax) <= maxAvgCost;
   });
 
   const op: EffectOp = { op: 'OBLITERATE_TARGET', filter: 'ANY_BOARD_CARD' };

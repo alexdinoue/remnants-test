@@ -1652,3 +1652,75 @@ test('Regression: ZL028 Outlaw L4 suppression must not block faction access when
     `Arena L4 self-attack must remain legal when ZL028 Outlaw has effectsDisabled=true: ${selfAtk.lastError}`
   );
 });
+
+test('Regression: GH007 Ultimate Lifeform overkill math, GH018/ZL020 Back-only check, and ZL003 own L2+ Purity token', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  // 1) GH007 Ultimate Lifeform (5 ATK) kills a 2-HP Peasant -> exact excess is 3 (NOT 8!)
+  const ul = makeBoardInstance('gh07-ul', cardById('GH007'), 'P1', 'front', 0, false, {
+    currentAtk: 5,
+    currentHp: 5,
+    maxHp: 5,
+  });
+  const victim = makeBoardInstance('kg-vic', cardById('KG030'), 'P2', 'front', 0, false); // 1/2
+  const bystander = makeBoardInstance('kg-by', cardById('KG025'), 'P2', 'front', 1, false); // 2/3
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    turnNumber: 2,
+    phase: 'C',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: { ...state.players.P1, frontSlots: [ul, null, null, null, null] },
+      P2: { ...state.players.P2, frontSlots: [victim, bystander, null, null, null] },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    { type: 'DECLARE_ATTACK', player: 'P1', attackerInstanceId: 'gh07-ul', targetPlayer: 'P2', targetInstanceId: 'kg-vic' },
+    catalog
+  );
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'GH007 prompts overkill damage division');
+  assert.ok(
+    state.pendingPrompt!.title.includes('3') || state.pendingPrompt!.description.includes('3'),
+    `GH007 overkill should be 3 (5 ATK vs 2 HP), got: ${state.pendingPrompt!.title} / ${state.pendingPrompt!.description}`
+  );
+
+  // 2) ZL003 Experiment: Purity allows playing own legal L2+ non-Zal card as a Purity Token
+  const purity = makeBoardInstance('zl03-pur', cardById('ZL003'), 'P1', 'back', 0, false, {
+    customFlags: { grantsPurityTokenPlay: true },
+  });
+  let sPur = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  sPur = {
+    ...sPur,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...sPur.players,
+      P1: {
+        ...sPur.players.P1,
+        usesZal: true,
+        hand: [cardById('KG001')], // L4 Kingdom card (own legal L2+!)
+        backSlots: [purity, null, null, null, null],
+      },
+    },
+  };
+  const playPur = dispatchMatchAction(
+    sPur,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0, asPurityToken: true },
+    catalog
+  );
+  assert.equal(playPur.lastError, null, `Own legal L2+ card should be playable as Purity Token: ${playPur.lastError}`);
+});

@@ -1,4 +1,4 @@
-import { isBoardCardInactive } from '../board';
+import { isBoardCardInactive, removeFromShelterLists, revertCardToOriginalFace } from '../board';
 import { getReserveMpForPlayer } from '../costs';
 import type { BoardCardInstance, CardScriptDefinition, PlayerId } from '../types';
 
@@ -141,6 +141,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
     // the top card of its controller's discard as MP
     hooks: {
       onBattleDamageDealt: ({ state, self, attackerOwner, targetOwner, dealt, api }) => {
+        if (state.phase !== 'C') return state;
         if (dealt <= 0 || !api.findBoardInstance(state, self.instanceId)) return state;
         const defP = state.players[targetOwner];
         if (defP.discard.length === 0) return state;
@@ -336,6 +337,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['C'],
         repliable: true,
+        opt: true,
         minAttachedMp: 1,
         ops: [
           {
@@ -472,6 +474,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
             },
           },
         };
+        next = removeFromShelterLists(next, owner, self.instanceId);
         next = api.pushEvent(
           next,
           owner,
@@ -540,14 +543,16 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         if (self.attachedMp.length === 0) return { state, hpAfter };
         const [obMp, ...restMp] = self.attachedMp;
         const nextHp = hpAfter + 1;
-        const wOwner = state.players[owner];
+        const obTrueOwner = obMp.originalOwner ?? owner;
+        const obOwnerState = state.players[obTrueOwner];
+        const revertedOb = revertCardToOriginalFace({ ...obMp, originalOwner: obTrueOwner });
         let next = {
           ...state,
           players: {
             ...state.players,
-            [owner]: {
-              ...wOwner,
-              oblivion: [{ ...obMp, isMpCard: false }, ...wOwner.oblivion],
+            [obTrueOwner]: {
+              ...obOwnerState,
+              oblivion: [revertedOb, ...obOwnerState.oblivion],
             },
           },
         };
@@ -796,8 +801,12 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         ) {
           return { state, handled: false, destroyed: false, dealt: 0 };
         }
+        const lostHp = Math.min(amount, Math.max(0, self.currentHp ?? amount));
+        if (lostHp <= 0) {
+          return { state, handled: false, destroyed: false, dealt: 0 };
+        }
         const ownerState = state.players[owner];
-        if (ownerState.hand.length < amount) {
+        if (ownerState.hand.length < lostHp) {
           return { state, handled: false, destroyed: false, dealt: 0 };
         }
         return {
@@ -810,14 +819,14 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
               kind: 'CHOOSE_OPTION',
               player: owner,
               title: `Puppeted Golem (Auto) — Prevent ${amount} Damage?`,
-              description: `Puppeted Golem would take ${amount} damage from ${sourceLabel}. Discard ${amount} card(s) from hand to prevent the damage and gain +${amount + 1} ATK until End of Turn? (OPT)`,
+              description: `Puppeted Golem would lose ${lostHp} HP from ${sourceLabel}. Discard ${lostHp} card(s) from hand to prevent the damage and gain +${lostHp + 1} ATK until End of Turn? (OPT)`,
               options: [
                 {
-                  label: `Discard ${amount} Card(s) → Prevent ${amount} DMG & +${amount + 1} ATK until EOT`,
+                  label: `Discard ${lostHp} Card(s) → Prevent ${amount} DMG & +${lostHp + 1} ATK until EOT`,
                   ops: [
                     {
                       op: 'PUPPETED_GOLEM_PREVENT',
-                      amount,
+                      amount: lostHp,
                       sourceLabel,
                       actor,
                     },
@@ -1015,7 +1024,8 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
       },
     ],
     hooks: {
-      onDefendedBattle: ({ state, defenderOwner, attacker, api }) => {
+      onBeforeJoinBattle: ({ state, self, owner, attacker, target, api }) => {
+        if (!target || target.instanceId !== self.instanceId) return state;
         if (!api.findBoardInstance(state, attacker.instanceId)) return state;
         const next = api.updateBoardInstance(state, attacker.instanceId, (inst) => ({
           ...inst,
@@ -1023,7 +1033,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         }));
         return api.pushEvent(
           next,
-          defenderOwner,
+          owner,
           'EFFECT',
           `Inhibitor (Auto): lowered ${attacker.card.name}'s ATK by -1 until End of Turn.`
         );
