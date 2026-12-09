@@ -151,6 +151,9 @@ export function DeckBuilderView({
     }
     const declared = draft.loyalty[card.faction] ?? 0;
     const req = card.loyaltyLevel ?? 0;
+    if (req <= 0) {
+      return { legal: true, reason: null };
+    }
     if (declared <= 0) {
       return { legal: false, reason: `Declare ${card.faction}` };
     }
@@ -332,7 +335,8 @@ export function DeckBuilderView({
             if (!draft.usesZal) return false;
           } else {
             const declared = draft.loyalty[card.faction] ?? 0;
-            if (declared <= 0 || (card.loyaltyLevel ?? 0) > declared) return false;
+            const req = card.loyaltyLevel ?? 0;
+            if (req > 0 && (declared <= 0 || req > declared)) return false;
           }
         }
         if (q) {

@@ -227,24 +227,50 @@ export function HandZone({
         <p className="text-xs text-[#64748B] py-1">No cards in hand.</p>
       ) : hidden ? (
         <div className="flex flex-wrap items-center gap-1.5 py-1" aria-label={`${player.name} hidden hand (${player.hand.length} cards)`}>
-          {player.hand.map((card, idx) => (
-            <div
-              key={`hidden-${idx}-${card.isMpCard ? 'mp' : 'card'}`}
-              title={card.isMpCard ? 'Facedown MP Card' : 'Hidden hand card'}
-              className="relative h-14 w-10 rounded overflow-hidden border border-[#334155] bg-[#0F172A] shadow-xs"
-            >
-              <img
-                src={card.isMpCard ? '/cards/SRB01.png' : CARD_SLEEVE_ART}
-                alt={card.isMpCard ? 'MP Card' : 'Hidden card'}
-                className="h-full w-full object-cover"
-              />
-              {card.isMpCard && (
-                <span className="absolute bottom-0 inset-x-0 bg-[#2E1065]/90 text-center font-mono text-[9px] font-bold text-[#E9D5FF]">
-                  MP
-                </span>
-              )}
-            </div>
-          ))}
+          {player.hand.map((card, idx) => {
+            if (card.revealedInHand) {
+              const revArt = getCardArtUrl(card);
+              return (
+                <div
+                  key={`hidden-rev-${idx}-${card.id}`}
+                  title={`Revealed: ${card.name} (${card.cost || '0'})\n${card.effects}`}
+                  className="relative h-14 w-24 rounded overflow-hidden border border-[#38BDF8] bg-[#0F172A] px-1.5 py-1 flex flex-col justify-between shadow-xs"
+                >
+                  {revArt && (
+                    <img
+                      src={revArt}
+                      alt=""
+                      className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25"
+                    />
+                  )}
+                  <span className="relative text-[10px] font-semibold text-[#F8FAFC] leading-tight line-clamp-2">
+                    {card.name}
+                  </span>
+                  <span className="relative font-mono text-[9px] text-[#7DD3FC]">
+                    Revealed · {card.cost || '0'}
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={`hidden-${idx}-${card.isMpCard ? 'mp' : 'card'}`}
+                title={card.isMpCard ? `Facedown MP Card (${card.name})` : 'Hidden hand card'}
+                className="relative h-14 w-10 rounded overflow-hidden border border-[#334155] bg-[#0F172A] shadow-xs"
+              >
+                <img
+                  src={card.isMpCard ? '/cards/SRB01.png' : CARD_SLEEVE_ART}
+                  alt={card.isMpCard ? `MP Card (${card.name})` : 'Hidden card'}
+                  className="h-full w-full object-cover"
+                />
+                {card.isMpCard && (
+                  <span className="absolute bottom-0 inset-x-0 bg-[#2E1065]/90 text-center font-mono text-[9px] font-bold text-[#E9D5FF]">
+                    MP
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
@@ -265,12 +291,21 @@ export function HandZone({
             const liveHandAbilities = evaluatedHandAbilities.filter((e) => e.activatableNow);
             const hasLiveHandFx =
               !isMulliganTurn && !isDiscardPrompt && liveHandAbilities.length > 0;
+            const linkedFutureCard =
+              !isMp &&
+              !isVoid &&
+              hasFactionAccess(player, 'Chronites', 2, undefined, match) &&
+              cardHasFaction(card, 'Chronites') &&
+              card.linkedCardId
+                ? cardCatalog.get(card.linkedCardId) ?? null
+                : null;
             const playableNow =
               !isMulliganTurn &&
               !isDiscardPrompt &&
               !isMp &&
-              !isVoid &&
-              isHandCardPlayableNow(match, playerId, card);
+              (isHandCardPlayableNow(match, playerId, card) ||
+                (linkedFutureCard !== null &&
+                  isHandCardPlayableNow(match, playerId, linkedFutureCard)));
 
             const baseKingdomLv = !isMp && !isVoid && card.faction === 'Kingdom' ? parseKingdomLevelCost(card.cost) : null;
             const effKingdomLv =

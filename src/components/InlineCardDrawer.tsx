@@ -3,6 +3,7 @@ import { hasFactionAccess } from '../engine/factionAccess';
 import {
   cardHasFaction,
   computeEffectiveKingdomLvCost,
+  getEffectivePlayCost,
   getEffectiveSpdInState,
   getHandMpCardsCount,
   getManaBatteryReserveHp,
@@ -167,6 +168,10 @@ export function InlineCardDrawer({
               inst.banishedUnder.length > 0 ||
               inst.markedByInstanceIds.length > 0 ||
               inst.lockedUntilStartOfPlayer ||
+              inst.lockedUntilEndOfPlayer ||
+              inst.copiedEffectCard ||
+              inst.customStringFlags?.outlawFaction ||
+              inst.card.hasLiving ||
               isSlotLocked(match, playerId, boardEntry.row, boardEntry.slotIndex)) && (
               <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[#94A3B8]">
                 {storeInfo.capacity > 0 && (
@@ -197,7 +202,25 @@ export function InlineCardDrawer({
                 {(inst.attachedMp.length > 0 || inst.card.faction === 'Sorcerers') && (
                   <span className="font-mono text-[#C084FC]">
                     Attached MP: {inst.attachedMp.length}
+                    {inst.attachedMp.length > 0 && (
+                      <span className="font-sans text-[#DDD6FE]">
+                        {' '}({inst.attachedMp.map((m) => m.name).join(', ')})
+                      </span>
+                    )}
                   </span>
+                )}
+                {inst.copiedEffectCard && (
+                  <span className="text-[#F472B6]">
+                    Copying: {inst.copiedEffectCard.name}
+                  </span>
+                )}
+                {inst.customStringFlags?.outlawFaction && (
+                  <span className="text-[#FB7185]">
+                    Outlawed: {inst.customStringFlags.outlawFaction}
+                  </span>
+                )}
+                {inst.card.hasLiving && (
+                  <span className="text-[#4ADE80]">Living</span>
                 )}
                 {inst.mimicOriginalCard && (
                   <span className="text-[#F472B6]">
@@ -210,11 +233,22 @@ export function InlineCardDrawer({
                   </span>
                 )}
                 {inst.markedByInstanceIds.length > 0 && (
-                  <span className="text-[#FB7185]">Marked (Numb)</span>
+                  <span className="text-[#FB7185]">
+                    Marked (
+                    {inst.markedByInstanceIds
+                      .map((id) => findBoardInstance(match, id)?.instance.card.name ?? 'Card')
+                      .join(', ')}
+                    )
+                  </span>
                 )}
                 {inst.lockedUntilStartOfPlayer && (
                   <span className="text-[#FB7185]">
                     Exhaust-locked until {inst.lockedUntilStartOfPlayer} Start
+                  </span>
+                )}
+                {inst.lockedUntilEndOfPlayer && (
+                  <span className="text-[#FB7185]">
+                    Exhaust-locked until {inst.lockedUntilEndOfPlayer} End
                   </span>
                 )}
                 {isSlotLocked(match, playerId, boardEntry.row, boardEntry.slotIndex) && (
@@ -462,9 +496,17 @@ export function InlineCardDrawer({
         : null;
     const canUseAltCost = canPlayCardWithAlternateCost(match, playerId, resolvedSelectedHandDef);
     const canUsePurity = canPlayCardAsPurityToken(match, playerId, resolvedSelectedHandDef);
+    const effHandCost = getEffectivePlayCost(match, player, resolvedSelectedHandDef, {
+      useAlternateCost,
+      asPurityToken,
+    });
+    const batteryReserveMp = getManaBatteryReserveHp(player);
+    const mpReservedForPlayCost = Math.max(0, effHandCost.sorcererMp - batteryReserveMp - player.resources.sorcererMp);
     const availableAttachMp =
-      !isMp && hasFactionAccess(player, 'Sorcerers', 0, undefined, match)
-        ? getHandMpCardsCount(player)
+      !isMp &&
+      cardHasFaction(resolvedSelectedHandDef, 'Sorcerers') &&
+      hasFactionAccess(player, 'Sorcerers', 0, undefined, match)
+        ? Math.max(0, getHandMpCardsCount(player) - mpReservedForPlayCost)
         : 0;
     const handFace = getDisplayFaceInfo(resolvedSelectedHandDef);
 

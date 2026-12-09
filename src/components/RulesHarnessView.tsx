@@ -30,8 +30,10 @@ import {
   getReanimatorHandPlayLimit,
   getRowSlotCapacity,
   isRowAllowedForCard,
+  validateCardPlay,
   validateLoyalty,
 } from '../engine/factions';
+import { getStoredMachinePowerForPlayer } from '../engine/machines';
 import {
   dispatchWithAutoPass,
   getDiscardCardActivations,
@@ -162,7 +164,9 @@ export function RulesHarnessView({
       const nextVal = !prev;
       if (nextVal) {
         setMatch((cur) =>
-          cur.stage === 'ACTIVE' && cur.replyChain.active && !cur.pendingPrompt
+          (cur.stage === 'ACTIVE' || cur.stage === 'GS_USE') &&
+          cur.replyChain.active &&
+          !cur.pendingPrompt
             ? passBothAndResolve(cur, cardCatalog, { preserveHistoryFrom: cur.history })
             : cur
         );
@@ -413,18 +417,28 @@ export function RulesHarnessView({
       ? getAttackLegality(match, actingPlayerId, attackingInstId, playerId, null)
       : null;
 
+    const frontCap = getRowSlotCapacity(match, player, 'front');
+    const backCap = getRowSlotCapacity(match, player, 'back');
+    const paddedFront: Array<BoardCardInstance | null> = Array.from(
+      { length: Math.max(player.frontSlots.length, frontCap) },
+      (_, i) => player.frontSlots[i] ?? null
+    );
+    const paddedBack: Array<BoardCardInstance | null> = Array.from(
+      { length: Math.max(player.backSlots.length, backCap) },
+      (_, i) => player.backSlots[i] ?? null
+    );
     const rowsToRender: Array<{
       row: BoardRow;
       label: string;
       slots: Array<BoardCardInstance | null>;
     }> = flipRowOrder
       ? [
-          { row: 'back', label: topology.backLabel, slots: player.backSlots },
-          { row: 'front', label: topology.frontLabel, slots: player.frontSlots },
+          { row: 'back', label: topology.backLabel, slots: paddedBack },
+          { row: 'front', label: topology.frontLabel, slots: paddedFront },
         ]
       : [
-          { row: 'front', label: topology.frontLabel, slots: player.frontSlots },
-          { row: 'back', label: topology.backLabel, slots: player.backSlots },
+          { row: 'front', label: topology.frontLabel, slots: paddedFront },
+          { row: 'back', label: topology.backLabel, slots: paddedBack },
         ];
 
     const oblEntries =
@@ -521,13 +535,13 @@ export function RulesHarnessView({
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#CBD5E1]">
-                    Hand Limit {getEndPhaseHandLimit(player)}
+                    Hand Limit {getEndPhaseHandLimit(player, match)}
                   </span>
                 </>
               )}
 
               {/* Live Faction Resource Counters */}
-              {hasFactionAccess(player, 'Kingdom', 0) && (
+              {hasFactionAccess(player, 'Kingdom', 0, undefined, match) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums font-semibold text-[#F8FAFC]">
@@ -544,7 +558,7 @@ export function RulesHarnessView({
                 </>
               )}
 
-              {hasFactionAccess(player, 'Sorcerers', 0) && (
+              {hasFactionAccess(player, 'Sorcerers', 0, undefined, match) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#C084FC]">
@@ -561,16 +575,21 @@ export function RulesHarnessView({
                 </>
               )}
 
-              {hasFactionAccess(player, 'Machines', 0) && (
+              {hasFactionAccess(player, 'Machines', 0, undefined, match) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#CBD5E1]">
                     M:{player.resources.machineMaterial} · P:{player.resources.machinePower}
+                    {getStoredMachinePowerForPlayer(player) > 0 && (
+                      <span className="text-[#5EEAD4]">
+                        {' '}(+{getStoredMachinePowerForPlayer(player)} Stored)
+                      </span>
+                    )}
                   </span>
                 </>
               )}
 
-              {hasFactionAccess(player, 'Arena', 0) && (
+              {hasFactionAccess(player, 'Arena', 0, undefined, match) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#CBD5E1]">
@@ -580,11 +599,54 @@ export function RulesHarnessView({
                 </>
               )}
 
-              {hasFactionAccess(player, 'Reanimators', 0) && (
+              {hasFactionAccess(player, 'Reanimators', 0, undefined, match) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#CBD5E1]">
                     Plays {player.reanimatorHandPlaysThisTurn}/{getReanimatorHandPlayLimit(player)}
+                  </span>
+                </>
+              )}
+
+              {hasFactionAccess(player, 'Chronites', 2, undefined, match) && player.deck.length > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-[#475569]">·</span>
+                  <span className="font-mono text-[#7DD3FC]" title="Chronites [L2]: Top card of deck is always revealed">
+                    Top Deck: <strong className="font-sans text-[#E0F2FE]">{player.deck[0].name}</strong>
+                  </span>
+                </>
+              )}
+
+              {player.chroniteSetAsideCards.length > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-[#475569]">·</span>
+                  <span className="font-mono text-[#38BDF8]">
+                    Set-Aside: {player.chroniteSetAsideCards.length} CN
+                  </span>
+                </>
+              )}
+
+              {player.blockCostReductionUntilStartOf && (
+                <>
+                  <span aria-hidden="true" className="text-[#475569]">·</span>
+                  <span className="font-mono text-[#FB7185]">Subjugated (No Cost Reduction)</span>
+                </>
+              )}
+
+              {(player.suppressedFactionTiers?.length ?? 0) > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-[#475569]">·</span>
+                  <span className="font-mono text-[#FB7185]">
+                    Outlawed: {player.suppressedFactionTiers!.map((s) => `${s.faction} L${s.tier}`).join(', ')}
+                  </span>
+                </>
+              )}
+
+              {player.forcedOpponentRuleActivation && (
+                <>
+                  <span aria-hidden="true" className="text-[#475569]">·</span>
+                  <span className="font-mono text-[#FBBF24]">
+                    Manipulated ({player.forcedOpponentRuleActivation.ruleId})
                   </span>
                 </>
               )}
@@ -736,7 +798,15 @@ export function RulesHarnessView({
                     activePlacementCard !== null &&
                     activePlacementOwner === playerId &&
                     inst === null &&
-                    (asPurityToken ? row === 'front' : isRowAllowedForCard(activePlacementCard, row));
+                    (asPurityToken ? row === 'front' : isRowAllowedForCard(activePlacementCard, row)) &&
+                    (match.mode === 'SANDBOX' ||
+                      validateCardPlay(activePlacementCard, player, row, idx, {
+                        bypassCostChecks: true,
+                        fromHand: true,
+                        state: match,
+                        useAlternateCost,
+                        asPurityToken,
+                      }).legal);
 
                   const isAttachMpTarget =
                     isAttachingHandMp &&
@@ -1215,10 +1285,10 @@ export function RulesHarnessView({
                 </section>
               )}
 
-              {/* Chronites L4 Post-Mulligan GS (Use) Banner */}
+              {/* Post-Mulligan GS (Use) Banner (Chronites L4 & Arena L1) */}
               {match.stage === 'GS_USE' && (
                 <section
-                  aria-label="Game Start Chronites GS Use"
+                  aria-label="Game Start GS Use"
                   className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#38BDF8] bg-[#38BDF8]/10 px-4 py-2.5"
                 >
                   <div className="space-y-0.5">
@@ -1228,19 +1298,20 @@ export function RulesHarnessView({
                       </span>
                       <span aria-hidden="true" className="text-[#475569]">·</span>
                       <span className="font-mono text-xs text-[#38BDF8]">
-                        Chronites L4 Post-Mulligan Window
+                        Post-Mulligan GS (Use) Window
                       </span>
                     </div>
                     <p className="text-xs text-[#CBD5E1]">
-                      Activate Chronites L4 GS (Use) from Faction Effects or pass into Turn 1.
+                      Activate any ready GS (Use) faction rule (Chronites L4 or Arena L1) from Faction Effects, or pass into Turn 1.
                     </p>
                   </div>
                   <button
                     type="button"
+                    disabled={match.pendingPrompt !== null || match.replyChain.active}
                     onClick={() =>
                       dispatch({ type: 'PASS_GS_USE', player: match.priorityPlayer })
                     }
-                    className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#7DD3FC] transition-colors whitespace-nowrap cursor-pointer"
+                    className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#7DD3FC] disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
                   >
                     Pass GS (Use) ({match.priorityPlayer})
                   </button>
@@ -1248,7 +1319,8 @@ export function RulesHarnessView({
               )}
 
               {/* Active Reply Chain Strip (Compact when idle + Auto-Pass ON; Full when open or Auto-Pass OFF) */}
-              {match.stage === 'ACTIVE' && (match.replyChain.active || !autoPassReplies) && (
+              {(match.stage === 'ACTIVE' || match.stage === 'GS_USE') &&
+                (match.replyChain.active || !autoPassReplies) && (
                 <section
                   aria-label="Speed Floor Reply Chain"
                   className={`rounded-lg border px-4 py-2.5 transition-colors ${

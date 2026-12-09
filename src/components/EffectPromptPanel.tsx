@@ -21,7 +21,7 @@ export function EffectPromptPanel({
 
   const promptResetKey =
     prompt && prompt.kind !== 'DISCARD_TO_HAND_LIMIT'
-      ? `${prompt.kind}:${prompt.player}:${prompt.title}:${prompt.description}`
+      ? `${match.nextEventSeq}:${prompt.kind}:${prompt.player}:${prompt.title}:${prompt.description}`
       : null;
 
   useEffect(() => {

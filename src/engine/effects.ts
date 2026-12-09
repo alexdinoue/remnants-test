@@ -365,7 +365,9 @@ export function describeEffectOp(op: EffectOp, sourceName: string): { title: str
     case 'HEAL_TARGET_FULL':
       return {
         title: `${sourceName} — Heal Target`,
-        description: 'Choose a building to heal to full HP.',
+        description: op.amount
+          ? `Choose a card to heal up to ${op.amount} missing HP.`
+          : 'Choose a building to heal to full HP.',
       };
     case 'GAIN_TARGET_HP':
       return {
@@ -569,6 +571,26 @@ export function describeEffectOp(op: EffectOp, sourceName: string): { title: str
       return {
         title: op.label ? `${sourceName} — ${op.label}` : sourceName,
         description: op.label ?? 'Resolve faction card effect.',
+      };
+    case 'SIDELINE_FROM_HAND':
+      return {
+        title: `${sourceName} — Sideline from Hand`,
+        description: `Choose ${op.count} card(s) from your hand to Sideline as a Crowd Member.`,
+      };
+    case 'SIDELINE_TARGET':
+      return {
+        title: `${sourceName} — Sideline Target`,
+        description: 'Choose a card on the field to Sideline to Back.',
+      };
+    case 'HEADLINE_TARGET':
+      return {
+        title: `${sourceName} — Headline Target`,
+        description: 'Choose a Back card to Headline to Front.',
+      };
+    case 'FACTION_CUSTOM':
+      return {
+        title: op.label ? `${sourceName} — ${op.label}` : sourceName,
+        description: op.label ? op.label : 'Resolve card effect.',
       };
     default:
       return {
