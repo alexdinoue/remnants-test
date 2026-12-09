@@ -201,6 +201,7 @@ export function getBoardCardActivations(
         playerId: ownerId,
         card: inst.card,
         payDiscount: computePayDiscountForCard(ownerPlayer, inst.card),
+        sourceInstanceId: inst.instanceId,
       });
       if (err) {
         return { ability, activatableNow: false, disabledReason: err };

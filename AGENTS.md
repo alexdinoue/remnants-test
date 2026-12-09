@@ -36,6 +36,5 @@ description: Core architecture, rules guardrails, and dev workflow for the Remna
   ```
 
 ## Current Faction Implementation Status
-- **Complete (30/30 cards + tests + sim):** Kingdom, Sorcerers, Arena
-- **Remaining:** Chronites (60 Past/Future rows), Reanimators (30), Machines (30), Gene Hunters (30), Zal (30)
-- **Next data sync needed:** Updated `Card List` CSV (includes a recent Reanimators buff).
+- **Complete (8/8 factions, all 270 playable cards + tests + sim):** Kingdom, Sorcerers, Arena, Chronites (60 Past/Future rows), Reanimators, Machines, Gene Hunters, Zal
+- **All 12 playtest decks & 9 starter decks:** 100% scripted and verified under `npm.cmd run check` and `sim --matrix`.

@@ -456,7 +456,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     run: ({ state, op, remainingOps, context, api }) => {
       const candidates = collectUnlockedBoardCards(
         state,
-        (inst) => inst.controller === context.actor
+        (inst) => inst.controller === context.actor && inst.instanceId !== context.sourceInstanceId
       );
       return api.promptZoneSelection(
         state,
@@ -464,12 +464,12 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         remainingOps,
         context,
         candidates,
-        'fewer than 2 cards on your field to return.',
+        'fewer than 2 other cards on your field to return.',
         {
           minTargets: 2,
           maxTargets: 2,
-          title: `${context.sourceCard.name} — Return 2 Field Cards to Hand`,
-          description: 'Choose 2 cards on your field to return to your hand, then Reanimate a card with HP <= sum of their HP.',
+          title: `${context.sourceCard.name} — Return 2 Other Field Cards to Hand`,
+          description: 'Choose 2 other cards on your field to return to your hand, then Reanimate a card with HP <= sum of their HP.',
         }
       ).state;
     },
@@ -2029,22 +2029,22 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
     // Master Animator:
     // (Auto): While in a hand with 5 or fewer cards, this card can’t be played
     // (Play): You may Bury 2 cards from your hand to Reanimate up to 3 cards with 1 HP for free
-    // R (Use): Return 2 cards on your side of the field to your hand to Reanimate a card with HP less than or equal the sum of their HP
+    // R (Use): Return 2 other cards on your side of the field to your hand to Reanimate a card with HP less than or equal the sum of their HP
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'RA_ANIMATOR_PLAY' }],
     abilities: [
       {
         abilityId: 'ra002-r-animator',
-        label: 'R (Use): Return 2 field cards to hand → Reanimate (HP <= sum)',
+        label: 'R (Use): Return 2 other field cards to hand → Reanimate (HP <= sum)',
         activationType: 'USE',
         allowedPhases: ['R'],
         opt: true,
-        preValidate: ({ state, playerId }) => {
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
           const unlocked = collectUnlockedBoardCards(
             state,
-            (inst) => inst.controller === playerId
+            (inst) => inst.controller === playerId && inst.instanceId !== sourceInstanceId
           );
           if (unlocked.length < 2) {
-            return 'Requires at least 2 unlocked cards on your field.';
+            return 'Requires at least 2 other unlocked cards on your field.';
           }
           return null;
         },

@@ -597,6 +597,7 @@ export interface CardAbilityDefinition {
     playerId: PlayerId;
     card: CardDefinition;
     payDiscount: number;
+    sourceInstanceId?: string;
   }) => string | null;
   ops: EffectOp[];
 }

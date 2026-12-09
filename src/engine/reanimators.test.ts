@@ -1092,3 +1092,66 @@ test('RA_REANIMATE_FILTER executes trailing remainingOps exactly once when candi
   assert.equal(sPrompted.players.P1.frontSlots[0]?.card.id, 'RA010');
   assert.equal(sPrompted.players.P1.hand.length, 2, '1 remaining hand card + 1 drawn card (not 0 or 2 drawn)');
 });
+
+test('Regression: RA002 Master Animator R (Use) requires 2 OTHER cards and cannot return itself', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Reanimators: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+  state = { ...state, phase: 'R', activePlayer: 'P1', priorityPlayer: 'P1' };
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('RA002'), row: 'front', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  if (state.pendingPrompt) {
+    state = dispatchMatchAction(state, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [] }, catalog);
+  }
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('RA020'), row: 'front', slotIndex: 1, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+
+  const animatorId = state.players.P1.frontSlots[0]!.instanceId;
+  // With only RA002 + 1 other card on field, R (Use) must fail preValidate
+  const blocked = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: animatorId, abilityId: 'ra002-r-animator' },
+    catalog
+  );
+  assert.ok(blocked.lastError?.includes('2 other'), 'RA002 cannot count itself toward its 2-card bounce cost');
+
+  // Add a 2nd other card on field + a discard target -> succeeds and excludes RA002 from bounce candidates
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('KG030'), row: 'front', slotIndex: 2, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  state = {
+    ...state,
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        discard: [{ ...cardById('RA010'), originalOwner: 'P1' }],
+      },
+    },
+  };
+
+  let okState = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: animatorId, abilityId: 'ra002-r-animator' },
+    catalog
+  );
+  assert.equal(okState.lastError, null, 'RA002 R (Use) succeeds with 2 other cards');
+  okState = passBoth(okState);
+  assert.equal(okState.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  const candidateIds = okState.pendingPrompt!.candidates.map((c) => c.id);
+  assert.ok(!candidateIds.includes(`board:${animatorId}`), 'RA002 must not appear as a bounce candidate for itself');
+  assert.equal(candidateIds.length, 2, 'Only the 2 other cards are eligible bounce candidates');
+});

@@ -1868,6 +1868,7 @@ export function dispatchMatchAction(
           playerId: action.player,
           card: found.instance.card,
           payDiscount: computePayDiscountForCard(actor, found.instance.card),
+          sourceInstanceId: found.instance.instanceId,
         });
         if (err) return failAction(state, action.player, err);
       }
