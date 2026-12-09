@@ -5,6 +5,7 @@ import {
   getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   orphanCardsForPlayer,
@@ -13,7 +14,7 @@ import {
   sendCardToDiscard,
   updateBoardInstance,
 } from './board';
-import { getCardHooks, getCardScript } from './cards';
+import { getCardScript, getEffectiveHooksForInstance } from './cards';
 import { getAttackLegality } from './combat';
 import {
   applyChosenDrainSources,
@@ -37,7 +38,8 @@ import { collectTargetCandidates, describeEffectOp } from './effects';
 import {
   computePayDiscountForCard,
   doesCardMatchPayFilter,
-  getEffectiveSpd,
+  getEffectiveSpdInState,
+  isMinionCard,
   parseKingdomLevelCost,
 } from './factions';
 import type {
@@ -105,7 +107,7 @@ export function enqueueAttackOnChain(
   const foundAttacker = findBoardInstance(state, attackerInstanceId);
   if (!foundAttacker) return state;
   const actorState = state.players[attackerOwner];
-  const spd = getEffectiveSpd(foundAttacker.instance.card, actorState.loyalty);
+  const spd = getEffectiveSpdInState(state, foundAttacker.instance.card, attackerOwner, foundAttacker.instance);
   const newFloor = state.replyChain.active
     ? Math.max(state.replyChain.speedFloor, spd)
     : spd;
@@ -114,8 +116,9 @@ export function enqueueAttackOnChain(
       ? state.players[targetPlayer].name
       : findBoardInstance(state, targetInstanceId)?.instance.card.name ?? 'Target';
 
+  const fieldOwnerState = state.players[foundAttacker.playerId];
   const actorSlots =
-    foundAttacker.row === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
+    foundAttacker.row === 'front' ? [...fieldOwnerState.frontSlots] : [...fieldOwnerState.backSlots];
   actorSlots[foundAttacker.slotIndex] = { ...foundAttacker.instance, exhausted: true };
 
   const stackItem: StackItem = {
@@ -137,10 +140,10 @@ export function enqueueAttackOnChain(
     priorityPlayer: nextPriority,
     players: {
       ...state.players,
-      [attackerOwner]: {
-        ...actorState,
-        frontSlots: foundAttacker.row === 'front' ? actorSlots : actorState.frontSlots,
-        backSlots: foundAttacker.row === 'back' ? actorSlots : actorState.backSlots,
+      [foundAttacker.playerId]: {
+        ...fieldOwnerState,
+        frontSlots: foundAttacker.row === 'front' ? actorSlots : fieldOwnerState.frontSlots,
+        backSlots: foundAttacker.row === 'back' ? actorSlots : fieldOwnerState.backSlots,
       },
     },
     replyChain: {
@@ -399,21 +402,55 @@ export function checkTargetInterceptHooks(
   const targetId = refs[0].instanceId;
   const found = findBoardInstance(state, targetId);
   if (!found) return null;
-  const hook = getCardHooks(found.instance.card)?.onTargetedByEffect;
-  if (!hook) return null;
-
   const hasOtherLegalTarget = promptCandidates.some(
     (c) => !(c.ref.kind === 'BOARD_CARD' && c.ref.instanceId === targetId)
   );
-  return hook({
-    state,
-    self: found.instance,
-    owner: found.playerId,
-    activeOp,
-    remainingOps,
-    originalContext: context,
-    hasOtherLegalTarget,
-  });
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (!h.onTargetedByEffect) continue;
+    const intercepted = h.onTargetedByEffect({
+      state,
+      self: found.instance,
+      owner: found.instance.controller,
+      activeOp,
+      remainingOps,
+      originalContext: context,
+      hasOtherLegalTarget,
+    });
+    if (intercepted) return intercepted;
+  }
+
+  // Also check onAllyTargetedByEffect hooks on allied board cards
+  const api = getEngineOpsApi();
+  const targetController = found.instance.controller;
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const bp = state.players[pid];
+    for (const ally of [...bp.frontSlots, ...bp.backSlots]) {
+      if (
+        !ally ||
+        ally.instanceId === targetId ||
+        ally.controller !== targetController ||
+        isBoardCardInactive(ally)
+      ) {
+        continue;
+      }
+      for (const h of getEffectiveHooksForInstance(ally)) {
+        if (!h.onAllyTargetedByEffect) continue;
+        const intercepted = h.onAllyTargetedByEffect({
+          state,
+          self: ally,
+          owner: ally.controller,
+          targetInst: found.instance,
+          activeOp,
+          remainingOps,
+          originalContext: context,
+          hasOtherLegalTarget,
+          api,
+        });
+        if (intercepted) return intercepted;
+      }
+    }
+  }
+  return null;
 }
 
 export function replayBoardCardInstance(
@@ -433,45 +470,67 @@ export function replayBoardCardInstance(
     );
   }
   let next = state;
-  const owner = found.playerId;
-  const p = next.players[owner];
-  const baseCard = found.instance.mimicOriginalCard ?? found.instance.card;
+  const boardOwner = found.playerId;
+  const controller = found.instance.controller;
+  const api = getEngineOpsApi();
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onBeforeLeaveField) {
+      const latestSelf = findBoardInstance(next, found.instance.instanceId)?.instance ?? found.instance;
+      next = h.onBeforeLeaveField({
+        state: next,
+        self: latestSelf,
+        owner: latestSelf.controller,
+        reason: `${sourceCardName} replayed`,
+        api,
+      });
+    }
+  }
+  const latestFound = findBoardInstance(next, found.instance.instanceId);
+  if (!latestFound) return next;
+  const p = next.players[boardOwner];
+  const baseCard = latestFound.instance.mimicOriginalCard ?? latestFound.instance.card;
+  const trueOwner = baseCard.originalOwner ?? latestFound.instance.owner ?? controller;
   const freshInst = makeBoardInstance(
     `inst-${next.nextInstanceSeq}`,
     baseCard,
-    owner,
-    found.row,
-    found.slotIndex,
-    baseCard.type.toLowerCase().includes('minion')
+    controller,
+    latestFound.row,
+    latestFound.slotIndex,
+    isMinionCard(baseCard),
+    {
+      owner: trueOwner,
+      absorbedCards: [...(latestFound.instance.absorbedCards ?? [])],
+      attachedActiveCards: [...(latestFound.instance.attachedActiveCards ?? [])],
+    }
   );
-  const slots = found.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
-  slots[found.slotIndex] = freshInst;
+  const slots = latestFound.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
+  slots[latestFound.slotIndex] = freshInst;
   next = {
     ...next,
     nextInstanceSeq: next.nextInstanceSeq + 1,
     players: {
       ...next.players,
-      [owner]: {
+      [boardOwner]: {
         ...p,
-        frontSlots: found.row === 'front' ? slots : p.frontSlots,
-        backSlots: found.row === 'back' ? slots : p.backSlots,
+        frontSlots: latestFound.row === 'front' ? slots : p.frontSlots,
+        backSlots: latestFound.row === 'back' ? slots : p.backSlots,
       },
     },
   };
-  if (found.instance.attachedMp.length > 0) {
-    next = orphanCardsForPlayer(next, owner, found.instance.attachedMp, {
+  if (latestFound.instance.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, controller, latestFound.instance.attachedMp, {
       forceMp: true,
-      reason: `${found.instance.card.name} replayed`,
+      reason: `${latestFound.instance.card.name} replayed`,
     });
   }
-  if (found.instance.banishedUnder.length > 0) {
-    next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} replayed`);
+  if (latestFound.instance.banishedUnder.length > 0) {
+    next = releaseBanishedUnder(next, latestFound.instance, `${latestFound.instance.card.name} replayed`);
   }
   next = pushEvent(
     next,
     actor,
     'EFFECT',
-    `${sourceCardName}: replayed ${baseCard.name} fresh in ${next.players[owner].name}'s ${found.row} Slot ${found.slotIndex + 1}${
+    `${sourceCardName}: replayed ${baseCard.name} fresh in ${next.players[boardOwner].name}'s ${latestFound.row} Slot ${latestFound.slotIndex + 1}${
       skipPlayTrigger ? ' (without (Play) effects)' : ''
     }.`
   );
@@ -483,7 +542,7 @@ export function replayBoardCardInstance(
         next,
         script.onPlay,
         {
-          actor: owner,
+          actor: controller,
           sourceCard: baseCard,
           sourceInstanceId: freshInst.instanceId,
         },
@@ -514,23 +573,26 @@ export function collectLegalAttackTargets(
     });
   }
 
-  for (const row of ['front', 'back'] as BoardRow[]) {
-    const slots = row === 'front' ? defP.frontSlots : defP.backSlots;
-    slots.forEach((inst, idx) => {
-      if (!inst || inst.instanceId === excludeInstanceId) return;
-      if (
-        getAttackLegality(state, attackerOwner, attackerInstanceId, defenderId, inst.instanceId)
-          .legal
-      ) {
-        const effHp = getEffectiveBoardHp(inst);
-        candidates.push({
-          id: `board:${inst.instanceId}`,
-          label: `${inst.card.name} (${defP.name} ${row === 'front' ? 'Front' : 'Back'} #${idx + 1})`,
-          sublabel: `HP ${effHp ?? '—'}`,
-          ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
-        });
-      }
-    });
+  for (const pid of [defenderId, attackerOwner] as PlayerId[]) {
+    const bp = state.players[pid];
+    for (const row of ['front', 'back'] as BoardRow[]) {
+      const slots = row === 'front' ? bp.frontSlots : bp.backSlots;
+      slots.forEach((inst, idx) => {
+        if (!inst || inst.instanceId === excludeInstanceId) return;
+        if (
+          getAttackLegality(state, attackerOwner, attackerInstanceId, inst.controller, inst.instanceId)
+            .legal
+        ) {
+          const effHp = getEffectiveBoardHp(inst);
+          candidates.push({
+            id: `board:${inst.instanceId}`,
+            label: `${inst.card.name} (${bp.name} ${row === 'front' ? 'Front' : 'Back'} #${idx + 1})`,
+            sublabel: `HP ${effHp ?? '—'}`,
+            ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
+          });
+        }
+      });
+    }
   }
   return candidates;
 }

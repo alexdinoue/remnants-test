@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Sparkles, Zap } from 'lucide-react';
 import { getCardScript } from '../engine/effects';
+import { hasFactionAccess } from '../engine/factionAccess';
 import {
   FACTION_COLORS,
+  cardHasFaction,
   computeEffectiveKingdomLvCost,
-  getEffectiveSpd,
+  getEffectiveSpdInState,
   getHandMpCardsCount,
   getManaBatteryReserveHp,
   isCardRepliable,
@@ -79,7 +81,7 @@ export function HandZone({
   const canQuickFlipAnyToMp =
     !isMulliganTurn &&
     !isDiscardPrompt &&
-    (player.loyalty.Sorcerers ?? 0) >= 1 &&
+    hasFactionAccess(player, 'Sorcerers', 0) &&
     match.stage === 'ACTIVE' &&
     !match.replyChain.active &&
     match.pendingPrompt === null &&
@@ -94,8 +96,8 @@ export function HandZone({
   const canPlaySelectedAsFuture =
     selectedCard !== null &&
     !selectedCard.isMpCard &&
-    (player.loyalty.Chronites ?? 0) >= 2 &&
-    selectedCard.faction === 'Chronites' &&
+    hasFactionAccess(player, 'Chronites', 2) &&
+    cardHasFaction(selectedCard, 'Chronites') &&
     selectedCard.linkedCardId !== null &&
     cardCatalog.has(selectedCard.linkedCardId);
 
@@ -114,7 +116,7 @@ export function HandZone({
           <span className="font-medium text-[#CBD5E1]">
             Hand (<span className="font-mono tabular-nums">{player.hand.length}</span>)
           </span>
-          {(player.loyalty.Sorcerers ?? 0) > 0 && (
+          {hasFactionAccess(player, 'Sorcerers', 0) && (
             <>
               <span aria-hidden="true" className="text-[#475569]">·</span>
               <span className="text-[#C084FC]">
@@ -227,13 +229,14 @@ export function HandZone({
             const isSelectedMulligan = isMulliganTurn && mulliganSelected.includes(idx);
             const isSelectedDiscard = isDiscardPrompt && discardSelected.includes(idx);
             const isMp = Boolean(card.isMpCard);
-            const repliable = !isMp && isCardRepliable(card);
-            const scripted = !isMp && getCardScript(card.id) !== null;
-            const effectiveSpd = getEffectiveSpd(card, player.loyalty);
-            const accent = isMp ? '#9333EA' : (FACTION_COLORS[card.faction] ?? '#64748B');
+            const isVoid = card.faceState === 'VOID';
+            const repliable = !isMp && !isVoid && isCardRepliable(card);
+            const scripted = !isMp && !isVoid && getCardScript(card.id) !== null;
+            const effectiveSpd = getEffectiveSpdInState(match, card, playerId);
+            const accent = isMp ? '#9333EA' : isVoid ? '#475569' : (FACTION_COLORS[card.faction] ?? '#64748B');
 
-            const evaluatedHandAbilities = !isMp
-              ? getHandCardActivations(match, playerId, card)
+            const evaluatedHandAbilities = !isMp && !isVoid
+              ? getHandCardActivations(match, playerId, card, cardCatalog)
               : [];
             const liveHandAbilities = evaluatedHandAbilities.filter((e) => e.activatableNow);
             const hasLiveHandFx =
@@ -242,15 +245,16 @@ export function HandZone({
               !isMulliganTurn &&
               !isDiscardPrompt &&
               !isMp &&
+              !isVoid &&
               isHandCardPlayableNow(match, playerId, card);
 
-            const baseKingdomLv = !isMp && card.faction === 'Kingdom' ? parseKingdomLevelCost(card.cost) : null;
+            const baseKingdomLv = !isMp && !isVoid && card.faction === 'Kingdom' ? parseKingdomLevelCost(card.cost) : null;
             const effKingdomLv =
               baseKingdomLv !== null ? computeEffectiveKingdomLvCost(player, card) : null;
             const hasPayDiscount =
               baseKingdomLv !== null && effKingdomLv !== null && effKingdomLv < baseKingdomLv;
 
-            const showQuickFlip = canQuickFlipAnyToMp && !isMp;
+            const showQuickFlip = canQuickFlipAnyToMp && !isMp && !isVoid;
             const showFooterActions = !isMulliganTurn && !isDiscardPrompt && (hasLiveHandFx || showQuickFlip);
 
             const handleClick = () => {
@@ -347,7 +351,8 @@ export function HandZone({
                           </span>
                         </div>
                         <p className="truncate font-mono text-[10px] text-[#94A3B8]">
-                          {card.id} · {card.region}
+                          {isVoid ? 'VOID' : card.id} · {card.region}
+                          {card.hasLiving ? ' · Living' : ''}
                           {repliable ? ' · (Re)' : ''}
                           {hasLiveHandFx ? (
                             <span className="text-[#DDD6FE] font-semibold"> · FX Ready</span>

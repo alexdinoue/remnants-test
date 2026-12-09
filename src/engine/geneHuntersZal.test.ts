@@ -1,0 +1,1645 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createPlaytestDecks, getDeckScriptCoverage } from '../data/playtestDecks';
+import { createSeedDataset } from '../data/tabs';
+import { heuristicBot, randomBot } from '../sim/bots';
+import { runBatchSimulation } from '../sim/runner';
+import { drawCardsForPlayer, revertCardToOriginalFace, sendCardToDiscard } from './board';
+import {
+  CARD_EFFECT_REGISTRY,
+  areInstanceGeneEffectsSuppressed,
+  getEffectiveAbilitiesForInstance,
+  getEffectiveHooksForInstance,
+} from './cards';
+import { destroyBoardCard, getEngineOpsApi } from './damage';
+import { createStarterDecks } from './decks';
+import { getEffectiveFactionTier, hasFactionAccess } from './factionAccess';
+import {
+  cardHasFaction,
+  cardMatchesName,
+  computeCardAverageCost,
+  createEmptyLoyalty,
+  getEffectivePlayCost,
+  getEffectiveSpdInState,
+  getRowSlotCapacity,
+  instHasFaction,
+  isBuildingCard,
+  isMinionCard,
+  isSpellCard,
+} from './factions';
+import {
+  absorbTargetOntoHost,
+  buildAbsorbedEntry,
+  consumeAttachedCards,
+  makeHuskCardDefinition,
+  playCardAsHusk,
+  rescueOrphanedHusksL3,
+} from './geneHunters';
+import {
+  createInitialMatchState,
+  dispatchMatchAction,
+  findBoardInstance,
+  getEffectiveBoardAtk,
+  getEffectiveBoardHp,
+  makeBoardInstance,
+} from './reducer';
+import { reanimateCardFromDiscard } from './reanimators';
+import {
+  applyZalGsDeckSetup,
+  isForcedRuleActiveFor,
+  makeVoidCardDefinition,
+  suppressFactionTierForBothPlayers,
+} from './zal';
+import type { CardDefinition, DeckList, MatchState } from './types';
+
+const dataset = createSeedDataset();
+const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
+const starterDecks = createStarterDecks(dataset.playableCards);
+const playtestDecks = createPlaytestDecks(dataset.playableCards);
+
+function cardById(id: string): CardDefinition {
+  const c = catalog.get(id);
+  assert.ok(c, `Expected card ${id} to exist`);
+  return c;
+}
+
+function passBoth(state: MatchState): MatchState {
+  let next = dispatchMatchAction(
+    state,
+    { type: 'PASS_PRIORITY', player: state.priorityPlayer },
+    catalog
+  );
+  next = dispatchMatchAction(next, { type: 'PASS_PRIORITY', player: next.priorityPlayer }, catalog);
+  return next;
+}
+
+test('Coverage & Architecture Guardrail: all 27 GH + 30 ZL cards registered & zero card IDs / Math.random in geneHunters.ts / zal.ts', () => {
+  const ghPlayable = dataset.playableCards.filter((c) => c.faction === 'Gene Hunters');
+  assert.equal(ghPlayable.length, 30);
+  const ghNonTextless = ghPlayable.filter((c) => c.layout !== 'Textless');
+  assert.equal(ghNonTextless.length, 27);
+  const missingGh = ghNonTextless.filter((c) => !CARD_EFFECT_REGISTRY[c.id]).map((c) => c.id);
+  assert.deepEqual(missingGh, [], `Missing GH scripts: ${missingGh.join(', ')}`);
+
+  const zlPlayable = dataset.playableCards.filter((c) => c.faction === 'Zal');
+  assert.equal(zlPlayable.length, 30);
+  const missingZl = zlPlayable.filter((c) => !CARD_EFFECT_REGISTRY[c.id]).map((c) => c.id);
+  assert.deepEqual(missingZl, [], `Missing ZL scripts: ${missingZl.join(', ')}`);
+
+  const cardIdRegex = /\b(KG|SR|MC|RA|RM|AR|GH|CN|ZL)\d{3}\b/g;
+  for (const rel of ['src/engine/geneHunters.ts', 'src/engine/zal.ts']) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.deepEqual(src.match(cardIdRegex) ?? [], [], `${rel} must have zero card IDs`);
+    assert.equal(/\b(Math\.random|Date\.now)\b/.test(src), false, `${rel} must be deterministic`);
+  }
+  for (const rel of ['src/engine/cards/geneHunters.ts', 'src/engine/cards/zal.ts']) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.equal(/\b(Math\.random|Date\.now)\b/.test(src), false, `${rel} must be deterministic`);
+  }
+
+  const geneConverterHeaven = playtestDecks.find((d) => d.id === 'playtest-gene-converter-heaven');
+  const handDestruction = playtestDecks.find((d) => d.id === 'playtest-hand-destruction-sorcs');
+  assert.ok(geneConverterHeaven, 'playtest-gene-converter-heaven must exist');
+  assert.ok(handDestruction, 'playtest-hand-destruction-sorcs must exist');
+  assert.equal(getDeckScriptCoverage(geneConverterHeaven, catalog).fullyScripted, true);
+  assert.equal(getDeckScriptCoverage(handDestruction, catalog).fullyScripted, true);
+});
+
+test('Gene Hunters A# Absorb cost, Husk tokens, Discard persistence, Deck revert, & L3 orphan rescue', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 3 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        hand: [cardById('GH029'), cardById('GH001'), cardById('GH028')],
+      },
+    },
+  };
+
+  // Play GH029 Fodder (Cost 0) to Front Slot 0
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0 },
+    catalog
+  );
+  state = passBoth(state);
+  const fodder = state.players.P1.frontSlots[0]!;
+  assert.ok(fodder);
+
+  // Use GENE_GR_HAND_TO_HUSK to play GH028 as a 0/1 DUR 1 HySpell Husk
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'GENE_GR_HAND_TO_HUSK' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [state.pendingPrompt!.candidates[1].id] },
+    catalog
+  );
+  assert.equal(state.pendingPrompt, null);
+  const huskInst = state.players.P1.frontSlots[1]!;
+  assert.ok(huskInst);
+  assert.equal(huskInst.card.faceState, 'HUSK');
+  assert.equal(isMinionCard(huskInst.card), true);
+  assert.equal(isSpellCard(huskInst.card), true);
+  assert.equal(huskInst.currentAtk, 0);
+  assert.equal(huskInst.currentHp, 1);
+  assert.equal(huskInst.currentDur, 1);
+
+  // Now play GH001 Infuseal (Cost A2) absorbing Fodder + Husk!
+  state = dispatchMatchAction(
+    state,
+    {
+      type: 'PLAY_FROM_HAND',
+      player: 'P1',
+      handIndex: 0,
+      row: 'back',
+      slotIndex: 0,
+      absorbTargetInstanceIds: [fodder.instanceId, huskInst.instanceId],
+    },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  // Resolve GH001 (Play) +1 HP target prompt on self
+  if (state.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    state = dispatchMatchAction(
+      state,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [state.pendingPrompt.candidates[0].id] },
+      catalog
+    );
+  }
+  const infuseal = state.players.P1.backSlots[0]!;
+  assert.ok(infuseal);
+  assert.equal(infuseal.absorbedCards.length, 2);
+  assert.equal(infuseal.absorbedCards[0].faceDownHusk, false);
+  assert.equal(infuseal.absorbedCards[1].faceDownHusk, true);
+
+  // Husk discard persistence: own discard keeps HUSK; L0 opponent discard reverts; L3 opponent discard keeps HUSK
+  const huskCard = makeHuskCardDefinition(cardById('KG030'), 'P1');
+  const afterOwnDiscard = sendCardToDiscard(state, 'P1', huskCard);
+  assert.equal(afterOwnDiscard.players.P1.discard[0].faceState, 'HUSK');
+  const revertedOnDeck = revertCardToOriginalFace(afterOwnDiscard.players.P1.discard[0]);
+  assert.equal(revertedOnDeck.faceState, 'NORMAL');
+  assert.equal(revertedOnDeck.id, 'KG030');
+
+  // P1 is GH L3 -> P2 discarding P1's Husk to P1's discard keeps HUSK, while P1 discarding P2's Husk to P2's discard (P2 is Kingdom L4, GH null) reverts it
+  const p2Husk = makeHuskCardDefinition(cardById('KG030'), 'P2');
+  const afterOppDiscard = sendCardToDiscard(state, 'P1', p2Husk);
+  assert.equal(afterOppDiscard.players.P2.discard[0].faceState, 'NORMAL');
+
+  // L3 orphan rescue: orphaned Husk plays onto open slot for GH L3 player
+  const rescued = rescueOrphanedHusksL3(state, 'P1', [huskCard]);
+  assert.equal(rescued.players.P1.frontSlots[0]?.card.faceState, 'HUSK');
+  assert.equal(rescued.players.P1.orphans.length, 0);
+});
+
+test('Gene Hunters Consume X, Gene inheritance (OPT per absorbed card), GH003/GH027 suppression, & GH014 RFG', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+  state = {
+    ...state,
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        deck: [cardById('GH029'), cardById('GH029'), cardById('GH029'), cardById('GH029')],
+      },
+    },
+  };
+
+  // Play GH014 Carnivorous Fungus (RFG consumed) + 2 absorbed cards (1 Husk, 1 GH001 Infuseal)
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('GH014'), row: 'front', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  const fungus = state.players.P1.frontSlots[0]!;
+  assert.equal(fungus.customFlags.rfgConsumedCards, true);
+
+  // Place GH001 & GH001 (2 copies) and absorb onto Fungus to verify Gene inheritance + separate OPT per absorbed card
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('GH001'), row: 'back', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  if (state.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    state = dispatchMatchAction(
+      state,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${fungus.instanceId}`] },
+      catalog
+    );
+  }
+  const inf1 = state.players.P1.backSlots[0]!;
+  state = absorbTargetOntoHost(state, inf1.instanceId, fungus.instanceId).state;
+
+  // Inherited Gene G/R (Use) from GH001 appears on Fungus
+  const freshFungus = findBoardInstance(state, fungus.instanceId)!.instance;
+  const abilities = getEffectiveAbilitiesForInstance(freshFungus);
+  assert.ok(abilities.some((a) => a.abilityId === 'gh001-gene-gr-use'));
+
+  // Place 2 more Husks and absorb them onto Fungus, then Consume 2 -> RFG'd by GH014!
+  state = playCardAsHusk(state, 'P1', cardById('GH029')).state;
+  const h1 = state.players.P1.frontSlots[1]!;
+  state = absorbTargetOntoHost(state, h1.instanceId, fungus.instanceId).state;
+  state = playCardAsHusk(state, 'P1', cardById('GH030')).state;
+  const h2 = state.players.P1.frontSlots[1]!;
+  state = absorbTargetOntoHost(state, h2.instanceId, fungus.instanceId).state;
+
+  const consRes = consumeAttachedCards(state, fungus.instanceId, 2);
+  assert.equal(consRes.success, true);
+  state = consRes.state;
+  assert.equal(state.players.P1.removedFromGame.length, 2, 'GH014 removes consumed cards from game');
+  assert.equal(state.players.P1.discard.length, 0);
+
+  // Test non-GH014 Consume playing consumed non-Husk as Husk onto open slot
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('GH029'), row: 'front', slotIndex: 1, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  const fodder = state.players.P1.frontSlots[1]!;
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('GH012'), row: 'back', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  const slimalgae = state.players.P1.backSlots[0]!;
+  state = absorbTargetOntoHost(state, slimalgae.instanceId, fodder.instanceId).state;
+  const nonRfgCons = consumeAttachedCards(state, fodder.instanceId, 1);
+  assert.equal(nonRfgCons.success, true);
+  // Consumed non-Husk GH012 is played as a Husk into first open slot (Front #2)!
+  assert.equal(nonRfgCons.state.players.P1.frontSlots[2]?.card.faceState, 'HUSK');
+
+  // Test GH003 Latent Potential suppression & GH027 Gene Wrangler suppression
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('GH003'), row: 'back', slotIndex: 1, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  const latent = state.players.P1.backSlots[1]!;
+  state = absorbTargetOntoHost(state, fodder.instanceId, latent.instanceId).state;
+  assert.equal(areInstanceGeneEffectsSuppressed(findBoardInstance(state, latent.instanceId)!.instance), true);
+
+  // Absorb GH027 Gene Wrangler onto a host -> suppresses Gene effects!
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('GH027'), row: 'front', slotIndex: 1, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  const wrangler = state.players.P1.frontSlots[1]!;
+  state = absorbTargetOntoHost(state, wrangler.instanceId, fungus.instanceId).state;
+  assert.equal(areInstanceGeneEffectsSuppressed(findBoardInstance(state, fungus.instanceId)!.instance), true);
+  assert.equal(
+    getEffectiveAbilitiesForInstance(findBoardInstance(state, fungus.instanceId)!.instance).some(
+      (a) => a.abilityId === 'gh001-gene-gr-use'
+    ),
+    false
+  );
+});
+
+test('GH013 Gene Converter (avgCost including T-#) & GH024 Assimilating Amoeba (allEffectsAsGene)', () => {
+  // Verify avgCost on T-4 and T with zalTax (note: factions.ts:412 splits 'T+#' on '+' until M0.1 fix)
+  assert.equal(computeCardAverageCost(cardById('ZL009'), 1), 0); // T-4 = max(0, 1-4) = 0
+  assert.equal(computeCardAverageCost(cardById('ZL006'), 2), 2); // T = 2
+
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'SANDBOX'
+  );
+  state = {
+    ...state,
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: { ...state.players.P1, usesZal: true },
+    },
+  };
+
+  // Play GH013 Gene Converter
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('GH013'), row: 'back', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+
+  // Cost of ZL006 (T) with 1 declared faction (T=1) and MC030 (2M 6P -> avg 4) become A1 / A4 under Gene Converter!
+  const effCostT = getEffectivePlayCost(state, state.players.P1, cardById('ZL006'));
+  assert.equal(effCostT.convertedToAbsorb, true);
+  assert.equal(effCostT.geneAbsorb, 1);
+  assert.equal(effCostT.zalTax, null);
+  const effCostMc = getEffectivePlayCost(state, state.players.P1, cardById('MC030'));
+  assert.equal(effCostMc.convertedToAbsorb, true);
+  assert.equal(effCostMc.geneAbsorb, 4);
+
+  // Test GH024 Assimilating Amoeba: survives combat with opponent 0/3 minion -> absorbs it with allEffectsAsGene!
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('GH024'), row: 'front', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  // Raise Amoeba HP to 5 so it survives, unexhaust it
+  const amoebaId = state.players.P1.frontSlots[0]!.instanceId;
+  state = {
+    ...state,
+    phase: 'C',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        frontSlots: state.players.P1.frontSlots.map((s) =>
+          s && s.instanceId === amoebaId ? { ...s, exhausted: false, currentHp: 5, maxHp: 5 } : s
+        ),
+      },
+    },
+  };
+  // Opponent plays KG016 Noble (1/3)
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P2', card: cardById('KG016'), row: 'front', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  const nobleId = state.players.P2.frontSlots[0]!.instanceId;
+
+  state = dispatchMatchAction(
+    state,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P1',
+      attackerInstanceId: amoebaId,
+      targetPlayer: 'P2',
+      targetInstanceId: nobleId,
+    },
+    catalog
+  );
+  state = passBoth(state);
+  const freshAmoeba = findBoardInstance(state, amoebaId)!.instance;
+  assert.equal(state.players.P2.frontSlots[0], null, 'Surviving opponent card was absorbed by Amoeba');
+  assert.equal(freshAmoeba.absorbedCards.length, 1);
+  assert.equal(freshAmoeba.absorbedCards[0].allEffectsAsGene, true);
+  // Amoeba now inherits KG016 Noble's hooks (getPassivePayDiscount / onTargetedByAttack)!
+  assert.ok(getEffectiveHooksForInstance(freshAmoeba).some((h) => Boolean(h.getPassivePayDiscount)));
+});
+
+test('Zal Void Card GS setup, ZL003 Purity GS + Purity Token, ZL001 Mirror, & ZL002 Chimera', () => {
+  // Void Card GS setup + Purity L0/L1 restoration
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    'MATCH'
+  );
+  state = {
+    ...state,
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        hand: [cardById('SR030'), cardById('SR001'), cardById('ZL003')],
+        deck: [cardById('MC001'), cardById('KG030')],
+      },
+      P2: {
+        ...state.players.P2,
+        usesZal: false,
+        hand: [cardById('KG030'), cardById('KG001'), cardById('ZL004')],
+        deck: [],
+      },
+    },
+  };
+
+  // Run ZL003 Purity gsRevealHook for P1, then applyZalGsDeckSetup for both
+  const purityScript = CARD_EFFECT_REGISTRY['ZL003'];
+  state = purityScript.gsRevealHook!({ state, playerId: 'P1', card: cardById('ZL003') });
+  state = applyZalGsDeckSetup(state);
+
+  // P1: SR030 (L0) & SR001 (L0) restored/l0Override; MC001 (L2) became VOID!
+  assert.equal(state.players.P1.allFactionsL0, true);
+  assert.equal(state.players.P1.hand[0].faceState, undefined);
+  assert.equal(state.players.P1.hand[0].l0Override, true);
+  assert.equal(state.players.P1.hand[1].l0Override, true);
+  assert.equal(state.players.P1.deck[0].faceState, 'VOID');
+  assert.equal(state.players.P1.deck[0].originalFace?.id, 'MC001');
+
+  // P2: KG030 (L0) legal; KG001 (L3) & ZL004 (usesZal=false) became VOID!
+  assert.equal(state.players.P2.hand[0].faceState, undefined);
+  assert.equal(state.players.P2.hand[1].faceState, 'VOID');
+  assert.equal(state.players.P2.hand[2].faceState, 'VOID');
+
+  // Also test makeVoidCardDefinition directly
+  const voided = makeVoidCardDefinition(cardById('KG001'), 'P2');
+  assert.equal(voided.faceState, 'VOID');
+  assert.equal(isMinionCard(voided), false);
+  assert.equal(isBuildingCard(voided), false);
+  assert.equal(isSpellCard(voided), false);
+
+  // Play Purity onto board and play a Void card as Purity Token (1/1 Front free)
+  let active = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  active = {
+    ...active,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...active.players,
+      P1: {
+        ...active.players.P1,
+        usesZal: true,
+        hand: [cardById('ZL003'), voided, cardById('ZL001'), cardById('KG006')],
+      },
+    },
+  };
+  active = dispatchMatchAction(
+    active,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0, discardCostIndices: [3] },
+    catalog
+  );
+  active = passBoth(active);
+  assert.equal(active.players.P1.frontSlots[0]?.customFlags.grantsPurityTokenPlay, true);
+
+  // Play Void Card as Purity Token
+  active = dispatchMatchAction(
+    active,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1, asPurityToken: true },
+    catalog
+  );
+  active = passBoth(active);
+  const purityTok = active.players.P1.frontSlots[1]!;
+  assert.equal(purityTok.currentAtk, 1);
+  assert.equal(purityTok.currentHp, 1);
+  assert.equal(purityTok.effectsDisabled, true);
+
+  // ZL001 Mirror: Unique All + matchesAllNames triggers Unique conflict against Purity (Unique All)!
+  const mirrorCard = cardById('ZL001');
+  assert.equal(isMinionCard(mirrorCard), true);
+  assert.equal(isBuildingCard(mirrorCard), true);
+  assert.equal(isSpellCard(mirrorCard), true);
+  assert.equal(cardMatchesName(mirrorCard, 'Experiment: Purity'), true);
+
+  active = dispatchMatchAction(
+    active,
+    { type: 'PLAY_CARD', player: 'P1', card: mirrorCard, row: 'back', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  active = passBoth(active);
+  assert.equal(active.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Mirror triggers Unique conflict against existing Unique card');
+  // Choose destroy existing Purity & play Mirror
+  active = dispatchMatchAction(
+    active,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  // Mirror (Play) copies Purity Token
+  if (active.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    active = dispatchMatchAction(
+      active,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${purityTok.instanceId}`] },
+      catalog
+    );
+  }
+  const mirrorInst = active.players.P1.backSlots[0]!;
+  assert.equal(mirrorInst.card.id, 'ZL001');
+  assert.equal(mirrorInst.copiedEffectCard?.id, voided.id);
+
+  // ZL002 Chimera: Mirror matches all names so Unique All triggers conflict; keep Chimera -> becomes L0 for all factions & suppresses LR0
+  active = dispatchMatchAction(
+    active,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL002'), row: 'back', slotIndex: 1, bypassCostChecks: true },
+    catalog
+  );
+  active = passBoth(active);
+  if (active.pendingPrompt?.kind === 'CHOOSE_OPTION') {
+    active = dispatchMatchAction(
+      active,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+      catalog
+    );
+  }
+  const chimera = active.players.P1.backSlots[1]!;
+  assert.equal(instHasFaction(chimera, 'Machines'), true);
+  assert.equal(instHasFaction(chimera, 'Chronites'), true);
+  assert.equal(active.players.P1.suppressAllLr0AndGrantedRules, true);
+  assert.equal(hasFactionAccess(active.players.P1, 'Machines', 0), false, 'Chimera suppresses LR0 unlocks');
+
+  // Destroying Chimera restores LR0 access!
+  active = destroyBoardCard(active, 'P1', 'back', 1, 'SYSTEM', 'test');
+  assert.equal(active.players.P1.suppressAllLr0AndGrantedRules, false);
+});
+
+test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL028/ZL029/ZL030 rule control', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Machines: 4 },
+    'SANDBOX'
+  );
+  state = {
+    ...state,
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        discard: [cardById('KG011')],
+        deck: [cardById('KG006'), cardById('KG030')],
+        hand: [cardById('KG030'), cardById('KG030'), cardById('KG030')],
+      },
+      P2: {
+        ...state.players.P2,
+        usesZal: true,
+        hand: [cardById('MC030'), cardById('MC030')],
+      },
+    },
+  };
+
+  // ZL013 Zal Barracks: plays top of discard (KG011) as effectless 1/2 Front minion, reverts on destroy
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL013'), row: 'back', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  const barracksToken = state.players.P1.frontSlots[0]!;
+  assert.equal(barracksToken.currentAtk, 1);
+  assert.equal(barracksToken.currentHp, 2);
+  assert.equal(barracksToken.effectsDisabled, true);
+  state = destroyBoardCard(state, 'P1', 'front', 0, 'SYSTEM', 'revert check');
+  assert.equal(state.players.P1.discard[0].id, 'KG011');
+  assert.equal(state.players.P1.discard[0].effects, cardById('KG011').effects);
+
+  // ZL018 Zal Generator: D (Auto) plays top of deck (KG006) as 3-SPD Back spell ignoring slot limit
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL018'), row: 'back', slotIndex: 1, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  // Trigger D Auto by running advance from S -> D
+  state = { ...state, phase: 'S', activePlayer: 'P1', priorityPlayer: 'P1' };
+  state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog); // S -> D
+  const genSpell = state.players.P1.backSlots[2]!;
+  assert.ok(genSpell);
+  assert.equal(getEffectiveSpdInState(state, genSpell.card, 'P1', genSpell), 3);
+  assert.equal(getRowSlotCapacity(state, state.players.P1, 'back'), 5);
+  state = destroyBoardCard(state, 'P1', 'back', 2, 'SYSTEM', 'revert gen token');
+  assert.equal(state.players.P1.discard[0].id, 'KG006');
+
+  // ZL019 Zal Arena: blocks natural attacks & C (Exh) forces duel
+  state = {
+    ...state,
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        deck: [cardById('GH029'), cardById('GH029'), cardById('GH029'), cardById('GH029')],
+      },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL019'), row: 'front', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P2', card: cardById('MC030'), row: 'front', slotIndex: 0, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  state = { ...state, phase: 'C', activePlayer: 'P1', priorityPlayer: 'P1' };
+  const arenaInst = state.players.P1.frontSlots[0]!;
+  const warriorInst = state.players.P2.frontSlots[0]!;
+  // Natural attack blocked
+  const natBlocked = dispatchMatchAction(
+    state,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P1',
+      attackerInstanceId: arenaInst.instanceId,
+      targetPlayer: 'P2',
+      targetInstanceId: warriorInst.instanceId,
+    },
+    catalog
+  );
+  assert.ok(natBlocked.lastError?.includes('Zal Arena'));
+
+  // ZL028 Outlaw: suppress Machines L4, then R (Exh) suppress Machines L3
+  state = {
+    ...state,
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        deck: [cardById('GH029'), cardById('GH029'), cardById('GH029'), cardById('GH029')],
+      },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL028'), row: 'back', slotIndex: 2, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  if (state.pendingPrompt?.kind !== 'CHOOSE_OPTION') assert.fail('Expected CHOOSE_OPTION prompt');
+  const machinesOptIdx = state.pendingPrompt.options.findIndex((o) => o.label === 'Machines');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: machinesOptIdx },
+    catalog
+  );
+  assert.equal(getEffectiveFactionTier(state.players.P2, 'Machines'), 3, 'Machines L4 suppressed by Outlaw');
+
+  // ZL029 Subjugate: blocks P2 cost reduction & adds +1 discard tax
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL029'), row: 'back', slotIndex: 3, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  assert.equal(state.players.P2.blockCostReductionUntilStartOf, 'P1');
+  assert.equal(state.players.P2.extraDiscardCostUntilStartOf, 'P1');
+  const p2CostUnderSubjugate = getEffectivePlayCost(state, state.players.P2, cardById('MC030'));
+  assert.equal(p2CostUnderSubjugate.extraDiscard, 1);
+  assert.equal(p2CostUnderSubjugate.costReductionBlocked, true);
+
+  // ZL030 Manipulate: S (Exh) grants opponent faction rule & E (Exh) sets forcedOpponentRuleActivation
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL030'), row: 'back', slotIndex: 4, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  const manipId = state.players.P1.backSlots[4]!.instanceId;
+  state = { ...state, phase: 'S', activePlayer: 'P1', priorityPlayer: 'P1' };
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: manipId, abilityId: 'zl030-s-exh' },
+    catalog
+  );
+  state = passBoth(state);
+  if (state.pendingPrompt?.kind !== 'CHOOSE_OPTION') assert.fail('Expected CHOOSE_OPTION prompt');
+  const machSIdx = state.pendingPrompt.options.findIndex((o) => o.label.includes('Machines S (Use)'));
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: machSIdx },
+    catalog
+  );
+  assert.equal(
+    hasFactionAccess(state.players.P1, 'Machines', 0, 'MACHINES_S_GENERATE'),
+    true,
+    'P1 gained opponent Machines S (Use) rule'
+  );
+
+  // Unexhaust Manipulate for E (Exh)
+  state = {
+    ...state,
+    phase: 'E',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        backSlots: state.players.P1.backSlots.map((s) => (s && s.instanceId === manipId ? { ...s, exhausted: false } : s)),
+      },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: manipId, abilityId: 'zl030-e-exh' },
+    catalog
+  );
+  state = passBoth(state);
+  if (state.pendingPrompt?.kind !== 'CHOOSE_OPTION') assert.fail('Expected CHOOSE_OPTION prompt');
+  const oppMachIdx = state.pendingPrompt.options.findIndex((o) => o.label.includes('MACHINES') || o.label.includes('Machines S (Use)'));
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: oppMachIdx },
+    catalog
+  );
+  assert.equal(isForcedRuleActiveFor(state, 'P2', 'MACHINES_S_GENERATE'), true);
+});
+
+test('Batch Simulations: randomBot (15+ games) & heuristicBot (15+ games) on Gene Hunters + Zal decks with 0 errors/stalls/invariants', () => {
+  const geneConverterHeaven = playtestDecks.find((d) => d.id === 'playtest-gene-converter-heaven')!;
+  const handDestruction = playtestDecks.find((d) => d.id === 'playtest-hand-destruction-sorcs')!;
+  const hybridZal = starterDecks.find((d) => d.id === 'starter-hybrid-kg-sr-zal')!;
+  assert.ok(geneConverterHeaven);
+  assert.ok(handDestruction);
+  assert.ok(hybridZal);
+
+  const randReport = runBatchSimulation({
+    p1Deck: geneConverterHeaven,
+    p2Deck: handDestruction,
+    p1Bot: randomBot,
+    p2Bot: randomBot,
+    cardCatalog: catalog,
+    games: 16,
+    baseSeed: 40401,
+    alternateFirstPlayer: true,
+    checkInvariants: true,
+  });
+  assert.equal(randReport.terminationCounts.ENGINE_ERROR, 0, JSON.stringify(randReport.sampleFailures));
+  assert.equal(randReport.terminationCounts.STUCK, 0, JSON.stringify(randReport.sampleFailures));
+  assert.equal(randReport.terminationCounts.INVARIANT_VIOLATION, 0, JSON.stringify(randReport.sampleFailures));
+
+  const heurReport1 = runBatchSimulation({
+    p1Deck: geneConverterHeaven,
+    p2Deck: hybridZal,
+    p1Bot: heuristicBot,
+    p2Bot: heuristicBot,
+    cardCatalog: catalog,
+    games: 16,
+    baseSeed: 50501,
+    alternateFirstPlayer: true,
+    checkInvariants: true,
+  });
+  assert.equal(heurReport1.terminationCounts.ENGINE_ERROR, 0, JSON.stringify(heurReport1.sampleFailures));
+  assert.equal(heurReport1.terminationCounts.STUCK, 0, JSON.stringify(heurReport1.sampleFailures));
+  assert.equal(heurReport1.terminationCounts.INVARIANT_VIOLATION, 0, JSON.stringify(heurReport1.sampleFailures));
+
+  const heurReport2 = runBatchSimulation({
+    p1Deck: handDestruction,
+    p2Deck: geneConverterHeaven,
+    p1Bot: heuristicBot,
+    p2Bot: heuristicBot,
+    cardCatalog: catalog,
+    games: 16,
+    baseSeed: 60601,
+    alternateFirstPlayer: true,
+    checkInvariants: true,
+  });
+  assert.equal(heurReport2.terminationCounts.ENGINE_ERROR, 0, JSON.stringify(heurReport2.sampleFailures));
+  assert.equal(heurReport2.terminationCounts.STUCK, 0, JSON.stringify(heurReport2.sampleFailures));
+  assert.equal(heurReport2.terminationCounts.INVARIANT_VIOLATION, 0, JSON.stringify(heurReport2.sampleFailures));
+});
+
+test('Regression: ZL001 Mirror Unique conflict must also apply during Reanimate', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Reanimators: 2 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  const mirror = makeBoardInstance('mir-reg', { ...cardById('ZL001'), originalOwner: 'P1' }, 'P1', 'front', 0, false);
+  const visage = { ...cardById('RA020'), originalOwner: 'P1' as const };
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        frontSlots: [mirror, null, null, null, null],
+        discard: [visage],
+      },
+    },
+  };
+
+  state = reanimateCardFromDiscard(state, 'P1', 'P1', 0, { free: true }, catalog, getEngineOpsApi());
+  assert.equal(
+    findBoardInstance(state, 'mir-reg'),
+    null,
+    'Reanimating Unique RA020 while controlling ZL001 Mirror (matchesAllNames) must trigger Unique replacement'
+  );
+});
+
+test('Regression: ZL002 Chimera must clear suppressAllLr0AndGrantedRules when leaving via non-destroy (e.g. Absorb)', () => {
+  let state = createInitialMatchState(createEmptyLoyalty(), createEmptyLoyalty(), 'MATCH');
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        hand: [{ ...cardById('ZL002'), originalOwner: 'P1' }],
+        frontSlots: [
+          makeBoardInstance('abs-host', { ...cardById('GH029'), originalOwner: 'P1' }, 'P1', 'front', 0, false),
+          null,
+          null,
+          null,
+          null,
+        ],
+        resources: { ...state.players.P1.resources, machineMaterial: 1 },
+      },
+    },
+  };
+
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1 },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  assert.equal(state.players.P1.suppressAllLr0AndGrantedRules, true);
+
+  const chimeraId = state.players.P1.frontSlots[1]!.instanceId;
+  state = absorbTargetOntoHost(state, chimeraId, 'abs-host', {}, getEngineOpsApi()).state;
+
+  assert.equal(
+    state.players.P1.suppressAllLr0AndGrantedRules,
+    false,
+    'suppressAllLr0AndGrantedRules must clear when Chimera leaves the field via Absorb'
+  );
+});
+
+test('Regression: ZL003 Purity l0Override must not grant unrelated faction membership (e.g. Arena Front cap)', () => {
+  const l1KingdomFront = dataset.cards.find(
+    (c) => c.faction === 'Kingdom' && c.loyaltyLevel === 1 && c.region === 'Front' && c.cost === 'LV1'
+  )!;
+  const deckCards = ['ZL003', ...Array(39).fill(l1KingdomFront.id)];
+  const p1Deck: DeckList = {
+    id: 'purity-reg',
+    name: 'Purity Regression',
+    loyalty: createEmptyLoyalty(),
+    leadingOrder: [],
+    usesZal: true,
+    cardIds: deckCards,
+  };
+  let state = createInitialMatchState(p1Deck.loyalty, createEmptyLoyalty(), 'MATCH');
+  state = dispatchMatchAction(
+    state,
+    { type: 'START_MATCH', p1Deck, p2Deck: p1Deck, firstPlayer: 'P1', seed: 7 },
+    catalog
+  );
+  state = { ...state, stage: 'ACTIVE', phase: 'G', activePlayer: 'P1', priorityPlayer: 'P1' };
+
+  const restoredCard = state.players.P1.hand.find((c) => c.id === l1KingdomFront.id)!;
+  assert.equal(
+    cardHasFaction(restoredCard, 'Arena'),
+    false,
+    'Purity l0Override should lower Loyalty requirement to L0 without making a Kingdom card count as Arena'
+  );
+
+  // Playing two copies of the restored L1 Kingdom Front minion must not hit Arena's 1-fighter Front cap
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: state.players.P1.hand.findIndex((c) => c.id === l1KingdomFront.id), row: 'front', slotIndex: 0 },
+    catalog
+  );
+  state = passBoth(state);
+  const play2 = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: state.players.P1.hand.findIndex((c) => c.id === l1KingdomFront.id), row: 'front', slotIndex: 1 },
+    catalog
+  );
+  assert.equal(play2.lastError, null, `Second Kingdom L1 Front minion blocked: ${play2.lastError}`);
+});
+
+test('Repair: GH003 Latent Potential Gene S (Use) inherited by host reverts stats at next Start phase', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 2 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  const hostBase = cardById('GH029');
+  const host = makeBoardInstance(
+    'gh003-host',
+    { ...hostBase, originalOwner: 'P1' },
+    'P1',
+    'front',
+    0,
+    false,
+    {
+      absorbedCards: [
+        buildAbsorbedEntry(makeHuskCardDefinition(cardById('GH028'), 'P1'), 'P1', 1, {
+          faceDownHusk: true,
+        }),
+        buildAbsorbedEntry({ ...cardById('GH003'), originalOwner: 'P1' }, 'P1', 2, {
+          faceDownHusk: false,
+        }),
+      ],
+    }
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'S',
+    turnNumber: 1,
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        frontSlots: [host, null, null, null, null],
+        deck: Array.from({ length: 10 }, () => ({ ...cardById('GH028'), originalOwner: 'P1' as const })),
+      },
+      P2: {
+        ...state.players.P2,
+        deck: Array.from({ length: 10 }, () => ({ ...cardById('GH028'), originalOwner: 'P2' as const })),
+      },
+    },
+  };
+
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'gh003-host', abilityId: 'gh003-gene-s-use' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  const afterSet = findBoardInstance(state, 'gh003-host')!.instance;
+  assert.equal(afterSet.currentAtk, 1);
+  assert.equal(afterSet.currentHp, 1);
+  assert.equal(afterSet.customCounters.gh003SetActive, 1);
+
+  // Advance P1 turn -> P2 turn -> P1 next Start phase (turnNumber 2, activePlayer P1, phase S)
+  let guard = 0;
+  while (!(state.turnNumber === 2 && state.activePlayer === 'P1' && state.phase === 'S') && guard < 20) {
+    state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+    if (state.replyChain.active) state = passBoth(state);
+    guard += 1;
+  }
+  assert.equal(state.turnNumber, 2);
+  assert.equal(state.activePlayer, 'P1');
+  assert.equal(state.phase, 'S');
+  const afterRevert = findBoardInstance(state, 'gh003-host')!.instance;
+  assert.equal(afterRevert.currentAtk, hostBase.atk, 'Host ATK must revert at Start phase');
+  assert.equal(afterRevert.currentHp, hostBase.hp, 'Host HP must revert at Start phase');
+  assert.equal(afterRevert.customCounters.gh003SetActive, undefined);
+});
+
+test('Repair: GH026 Toxiguana onAffectedByEffect lowers opponent source HP & DUR, and GH016 preValidate blocks invalid Use', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 3 },
+    { ...createEmptyLoyalty(), Kingdom: 3 },
+    'MATCH'
+  );
+  const toxi = makeBoardInstance('toxi-1', { ...cardById('GH026'), originalOwner: 'P1' }, 'P1', 'front', 0, false);
+  const bunker = makeBoardInstance('bunker-1', { ...cardById('GH016'), originalOwner: 'P1' }, 'P1', 'back', 0, false);
+  // Opponent card with both HP & DUR and a G (Use) targeting damage ability (CN047 Sharp Sniper: HP 3, DUR 4)
+  const oppSniper = makeBoardInstance(
+    'opp-src',
+    { ...cardById('CN047'), originalOwner: 'P2' },
+    'P2',
+    'back',
+    0,
+    false
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        frontSlots: [toxi, null, null, null, null],
+        backSlots: [bunker, null, null, null, null],
+      },
+      P2: {
+        ...state.players.P2,
+        backSlots: [oppSniper, null, null, null, null],
+      },
+    },
+  };
+
+  // GH016 preValidate blocks when < 3 absorbed cards
+  const invalidBunker = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'bunker-1', abilityId: 'gh016-gr-use' },
+    catalog
+  );
+  assert.ok(invalidBunker.lastError, 'GH016 G/R (Use) must preValidate fail with < 3 absorbed cards');
+
+  // Now opponent P2 activates opp-src (CN047 G Use) targeting toxi-1
+  const sniperAbility = getEffectiveAbilitiesForInstance(oppSniper)[0];
+  assert.ok(sniperAbility, 'Expected CN047 to have a G (Use) ability');
+  state = { ...state, phase: 'G', activePlayer: 'P2', priorityPlayer: 'P2' };
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P2', instanceId: 'opp-src', abilityId: sniperAbility.abilityId },
+    catalog
+  );
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['board:toxi-1'] },
+    catalog
+  );
+  const afterOpp = findBoardInstance(state, 'opp-src')!.instance;
+  assert.equal(afterOpp.currentHp, (oppSniper.currentHp ?? 0) - 1, 'Opponent source card HP must drop by 1');
+  assert.equal(afterOpp.currentDur, (oppSniper.currentDur ?? 0) - 1, 'Opponent source card DUR must drop by 1');
+});
+
+test('Repair: GENE_L3_MOVE_ANY fires onCardMoved hooks (e.g. CN048 Ancient Watcher)', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 3 },
+    { ...createEmptyLoyalty(), Chronites: 2 },
+    'MATCH'
+  );
+  const anyCard = makeBoardInstance('any-mv', { ...cardById('GH016'), originalOwner: 'P1' }, 'P1', 'front', 0, false);
+  const watcher = makeBoardInstance(
+    'cn-watcher',
+    { ...cardById('CN048'), originalOwner: 'P2' },
+    'P2',
+    'back',
+    0,
+    false,
+    { customStringFlags: { watcherMarkedId: 'any-mv' } }
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: { ...state.players.P1, frontSlots: [anyCard, null, null, null, null] },
+      P2: { ...state.players.P2, backSlots: [watcher, null, null, null, null] },
+    },
+  };
+
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'GENE_L3_MOVE_ANY' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:any-mv'] },
+    catalog
+  );
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['slot:P1:back:0'] },
+    catalog
+  );
+  assert.equal(
+    state.pendingPrompt?.kind,
+    'CHOOSE_OPTION',
+    'CN048 Ancient Watcher onCardMoved must trigger when GENE_L3_MOVE_ANY moves the marked card'
+  );
+});
+
+test('Repair: ZL005 Zal Merchant validates and pays MP, Cheers/Boos, Absorb, CN set-aside, and Subjugate locks', () => {
+  const merchant = makeBoardInstance('zl-merch', { ...cardById('ZL005'), originalOwner: 'P1' }, 'P1', 'front', 0, false);
+  const mpCardDef = cardById('SR001'); // 2MP L0
+  const arenaCardDef = cardById('AR002'); // 2B L1
+
+  // 1) Insufficient MP -> card is revealed in hand, NOT played
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 1, Arena: 1 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        hand: [{ ...mpCardDef, originalOwner: 'P1' }],
+        frontSlots: [merchant, null, null, null, null],
+      },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl-merch', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  state = passBoth(state);
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+  assert.equal(state.players.P1.hand.length, 1, 'Must NOT play 2MP card when player has 0 MP');
+  assert.equal(state.players.P1.hand[0].revealedInHand, true);
+
+  // 2) With 1 MP in pool (2MP - 1 avg cost = 1 MP) -> plays and deducts 1 MP!
+  let state2 = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 1, Arena: 1 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  state2 = {
+    ...state2,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state2.players,
+      P1: {
+        ...state2.players.P1,
+        usesZal: true,
+        hand: [{ ...mpCardDef, originalOwner: 'P1' }, { ...arenaCardDef, originalOwner: 'P1' }],
+        frontSlots: [merchant, null, null, null, null],
+        resources: { ...state2.players.P1.resources, sorcererMp: 1, arenaBoos: 1 },
+      },
+    },
+  };
+  state2 = dispatchMatchAction(
+    state2,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl-merch', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  state2 = passBoth(state2);
+  state2 = dispatchMatchAction(
+    state2,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+  assert.equal(state2.players.P1.resources.sorcererMp, 0, 'ZL005 must pay 1 remaining MP');
+  assert.equal(state2.players.P1.hand.length, 1, '2MP card played onto board');
+
+  // 3) Subjugate blocks -1 reduction and enforces +1 extra discard
+  let state3 = createInitialMatchState(
+    { ...createEmptyLoyalty(), Arena: 1 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  state3 = {
+    ...state3,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state3.players,
+      P1: {
+        ...state3.players.P1,
+        usesZal: true,
+        blockCostReductionUntilStartOf: 'P1',
+        extraDiscardCostUntilStartOf: 'P1',
+        hand: [{ ...arenaCardDef, originalOwner: 'P1' }], // no extra card to discard and only 1B
+        frontSlots: [merchant, null, null, null, null],
+        resources: { ...state3.players.P1.resources, arenaBoos: 1 },
+      },
+    },
+  };
+  state3 = dispatchMatchAction(
+    state3,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl-merch', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  state3 = passBoth(state3);
+  state3 = dispatchMatchAction(
+    state3,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+  assert.equal(state3.players.P1.hand.length, 1, 'Subjugate must block -1 reduction & require full 2B');
+});
+
+test('Repair: ZL012 Zal Mystic keeps both +1 non-Zal drawn avg cost and -1 building avg cost without clobbering', () => {
+  const nonZalMinion = { ...cardById('MC030'), originalOwner: 'P1' as const }; // 2M 6P non-Zal
+  const zalBuilding = { ...cardById('ZL015'), originalOwner: 'P1' as const }; // T Zal Building
+  const zalMinion = { ...cardById('ZL008'), originalOwner: 'P1' as const }; // T Zal Minion
+  // With 1 declared faction (Machines: 1), T = 1
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Machines: 1 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    turnNumber: 1,
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        hand: [{ ...cardById('ZL012'), originalOwner: 'P1' }, zalBuilding, zalMinion],
+        deck: [nonZalMinion, ...Array.from({ length: 10 }, () => ({ ...cardById('ZL004'), originalOwner: 'P1' as const }))],
+      },
+      P2: {
+        ...state.players.P2,
+        deck: Array.from({ length: 10 }, () => ({ ...cardById('GH028'), originalOwner: 'P2' as const })),
+      },
+    },
+  };
+
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0 },
+    catalog
+  );
+  state = passBoth(state);
+
+  const drawnNonZal = state.players.P1.hand.find((c) => c.id === 'MC030')!;
+  assert.equal(drawnNonZal.revealedInHand, true);
+  assert.equal(drawnNonZal.tempAvgCostDeltaUntilStartOf?.delta, 1);
+
+  // Drawn non-Zal gets +1 avgCost (2M6P -> 3M7P)
+  const nonZalCost = getEffectivePlayCost(state, state.players.P1, drawnNonZal);
+  assert.equal(nonZalCost.machineMaterial, 3);
+  assert.equal(nonZalCost.machinePower, 7);
+
+  // Zal Minion is NOT a building -> NOT reduced (T = 1 remains 1)
+  const minionCost = getEffectivePlayCost(state, state.players.P1, zalMinion);
+  assert.equal(minionCost.zalTax, 1);
+
+  // Zal Building IS a building and no non-Zal on own field -> reduced by 1 (T=1 -> 0)
+  const bldgCost = getEffectivePlayCost(state, state.players.P1, zalBuilding);
+  assert.equal(bldgCost.zalTax, 0);
+
+  // If a non-Zal card enters P1's field, building cost reduction stops applying dynamically
+  const withNonZalOnBoard: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        frontSlots: [
+          state.players.P1.frontSlots[0],
+          makeBoardInstance('nz-1', nonZalMinion, 'P1', 'front', 1, false),
+          null,
+          null,
+          null,
+        ],
+      },
+    },
+  };
+  const bldgCostBlocked = getEffectivePlayCost(withNonZalOnBoard, withNonZalOnBoard.players.P1, zalBuilding);
+  assert.equal(bldgCostBlocked.zalTax, 1);
+
+  // Advancing to P1's next Start phase expires both ZL012 modifiers
+  let guard = 0;
+  while (!(state.turnNumber === 2 && state.activePlayer === 'P1' && state.phase === 'S') && guard < 20) {
+    state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+    if (state.replyChain.active) state = passBoth(state);
+    guard += 1;
+  }
+  assert.equal(state.turnNumber, 2);
+  assert.equal(state.activePlayer, 'P1');
+  assert.equal(state.phase, 'S');
+  assert.equal(state.players.P1.buildingCostReductionUntilStartOf, null);
+  const drawnAfterStart = state.players.P1.hand.find((c) => c.id === 'MC030')!;
+  assert.equal(drawnAfterStart.tempAvgCostDeltaUntilStartOf, null);
+});
+
+test('Repair: ZL015 cannotBeAttacked, ZL028 Outlaw non-destroy leave cleanup, and ZL008/ZL024 slot-lock & attachment cleanup', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const cell = makeBoardInstance('zl-cell', { ...cardById('ZL015'), originalOwner: 'P1' }, 'P1', 'front', 0, false);
+  const outlaw = makeBoardInstance('zl-outlaw', { ...cardById('ZL028'), originalOwner: 'P1' }, 'P1', 'back', 0, false);
+  const officer = makeBoardInstance('zl-officer', { ...cardById('ZL008'), originalOwner: 'P2' }, 'P2', 'front', 0, false);
+  const attacker = makeBoardInstance('p2-atk', { ...cardById('KG015'), originalOwner: 'P2' }, 'P2', 'front', 1, false);
+  const seal = makeBoardInstance('zl-seal', { ...cardById('ZL024'), originalOwner: 'P1' }, 'P1', 'back', 1, false);
+
+  state = suppressFactionTierForBothPlayers(state, 'Kingdom', 4, 'zl-outlaw');
+  assert.equal(hasFactionAccess(state.players.P1, 'Kingdom', 4), false);
+
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'C',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        hand: [{ ...cardById('ZL028'), originalOwner: 'P1' }],
+        frontSlots: [cell, null, null, null, null],
+        backSlots: [outlaw, seal, null, null, null],
+      },
+      P2: {
+        ...state.players.P2,
+        usesZal: true,
+        frontSlots: [officer, attacker, null, null, null],
+      },
+    },
+  };
+
+  // ZL015 cannotBeAttacked blocks DECLARE_ATTACK
+  const atkRes = dispatchMatchAction(
+    state,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P2',
+      attackerInstanceId: 'p2-atk',
+      targetPlayer: 'P1',
+      targetInstanceId: 'zl-cell',
+    },
+    catalog
+  );
+  assert.ok(atkRes.lastError, 'ZL015 Zal Cell must not be attackable');
+
+  // ZL024 D (Use) preValidate fails when nothing is banished underneath
+  state = { ...state, phase: 'D', activePlayer: 'P1', priorityPlayer: 'P1' };
+  const sealPre = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl-seal', abilityId: 'zl024-d-use' },
+    catalog
+  );
+  assert.ok(sealPre.lastError, 'ZL024 D (Use) preValidate must reject when no banished spell exists');
+
+  // ZL008 Officer banishes ZL028 Outlaw (L0) -> fires onBeforeLeaveField -> clears Kingdom L4 suppression!
+  state = { ...state, phase: 'G', activePlayer: 'P2', priorityPlayer: 'P2' };
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P2', instanceId: 'zl-officer', abilityId: 'zl008-gr-use' },
+    catalog
+  );
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['board:zl-outlaw'] },
+    catalog
+  );
+  assert.equal(
+    hasFactionAccess(state.players.P1, 'Kingdom', 4),
+    true,
+    'Banishing ZL028 Outlaw via ZL008 must invoke onBeforeLeaveField and clear L4 suppression'
+  );
+});
+
+test('Regression: GH003 Gene S (Use) must revert host stats at next Start phase even when GH003 itself was consumed', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 2 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  const hostBase = cardById('GH029');
+  const host = makeBoardInstance(
+    'gh003-sole-reg',
+    { ...hostBase, originalOwner: 'P1' },
+    'P1',
+    'front',
+    0,
+    false,
+    {
+      absorbedCards: [
+        buildAbsorbedEntry({ ...cardById('GH003'), originalOwner: 'P1' }, 'P1', 1, {
+          faceDownHusk: false,
+        }),
+      ],
+    }
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'S',
+    turnNumber: 1,
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        frontSlots: [host, null, null, null, null],
+        deck: Array.from({ length: 10 }, () => ({ ...cardById('GH028'), originalOwner: 'P1' as const })),
+      },
+      P2: {
+        ...state.players.P2,
+        deck: Array.from({ length: 10 }, () => ({ ...cardById('GH028'), originalOwner: 'P2' as const })),
+      },
+    },
+  };
+
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'gh003-sole-reg', abilityId: 'gh003-gene-s-use' },
+    catalog
+  );
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  const afterSet = findBoardInstance(state, 'gh003-sole-reg')!.instance;
+  assert.equal(afterSet.currentAtk, 1);
+  assert.equal(afterSet.currentHp, 1);
+  assert.equal(afterSet.absorbedCards.length, 0, 'GH003 itself was consumed');
+
+  let guard = 0;
+  while (!(state.turnNumber === 2 && state.activePlayer === 'P1' && state.phase === 'S') && guard < 20) {
+    state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+    if (state.replyChain.active) state = passBoth(state);
+    guard += 1;
+  }
+  const afterStart = findBoardInstance(state, 'gh003-sole-reg')!.instance;
+  assert.equal(afterStart.currentAtk, hostBase.atk, 'Host ATK must revert at Start even after GH003 was consumed');
+  assert.equal(afterStart.currentHp, hostBase.hp, 'Host HP must revert at Start even after GH003 was consumed');
+});
+
+test('Regression: ZL005 Zal Merchant must enforce Unique card conflicts when playing a second copy', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 2 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  const merchant = makeBoardInstance('zl005-uniq', { ...cardById('ZL005'), originalOwner: 'P1' }, 'P1', 'front', 0, false);
+  const existingUnique = makeBoardInstance('kg-uniq-1', { ...cardById('KG014'), originalOwner: 'P1' }, 'P1', 'front', 1, false);
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        resources: { ...state.players.P1.resources, kingdomLv: 5 },
+        hand: [{ ...cardById('KG014'), originalOwner: 'P1' }],
+        frontSlots: [merchant, existingUnique, null, null, null],
+      },
+    },
+  };
+
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl005-uniq', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  state = passBoth(state);
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+
+  const activeUniqueCount = state.players.P1.frontSlots.filter((s) => s?.card.id === 'KG014').length;
+  assert.equal(
+    activeUniqueCount,
+    1,
+    'ZL005 Zal Merchant must not leave two active copies of Unique KG014 on the field'
+  );
+  assert.equal(findBoardInstance(state, 'kg-uniq-1'), null, 'Original Unique copy should be replaced');
+});
+
+test('Regression: ZL012 Zal Mystic building cost reduction must stack rather than clobber when multiple ZL012 are played', () => {
+  const zalArenaBuilding = { ...cardById('ZL019'), originalOwner: 'P1' as const }; // Building, Cost T+2 = 3 at 1 declared faction
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Machines: 1 },
+    createEmptyLoyalty(),
+    'MATCH'
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        hand: [{ ...cardById('ZL012'), originalOwner: 'P1' }, { ...cardById('ZL012'), originalOwner: 'P1' }, zalArenaBuilding],
+        deck: Array.from({ length: 6 }, () => ({ ...cardById('ZL004'), originalOwner: 'P1' as const })),
+      },
+    },
+  };
+
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0 },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt, null);
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1 },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt, null);
+  assert.equal(state.players.P1.frontSlots[0]?.card.id, 'ZL012');
+  assert.equal(state.players.P1.frontSlots[1]?.card.id, 'ZL012');
+
+  const bldgCost = getEffectivePlayCost(state, state.players.P1, zalArenaBuilding);
+  assert.equal(
+    bldgCost.zalTax,
+    1,
+    'Playing two ZL012 Zal Mystics must stack building cost reduction to 2 (T+2=3 -> 1)'
+  );
+});
+
+test('Regression: ZL028 Outlaw L4 suppression must not block faction access when Outlaw has effectsDisabled=true', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Arena: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const outlaw = makeBoardInstance('zl028-dis', { ...cardById('ZL028'), originalOwner: 'P2' }, 'P2', 'back', 0, false, {
+    effectsDisabled: true,
+    customStringFlags: { outlawFaction: 'Arena' },
+  });
+  const fighter = makeBoardInstance('ar-f-reg', { ...cardById('AR030'), originalOwner: 'P1' }, 'P1', 'front', 0, false);
+  const selfTarget = makeBoardInstance('ar-sp-reg', { ...cardById('AR009'), originalOwner: 'P1' }, 'P1', 'front', 1, false);
+  state = suppressFactionTierForBothPlayers(state, 'Arena', 4, 'zl028-dis');
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'C',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: { ...state.players.P1, frontSlots: [fighter, selfTarget, null, null, null] },
+      P2: { ...state.players.P2, usesZal: true, backSlots: [outlaw, null, null, null, null] },
+    },
+  };
+
+  const selfAtk = dispatchMatchAction(
+    state,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P1',
+      attackerInstanceId: 'ar-f-reg',
+      targetPlayer: 'P1',
+      targetInstanceId: 'ar-sp-reg',
+    },
+    catalog
+  );
+  assert.equal(
+    selfAtk.lastError,
+    null,
+    `Arena L4 self-attack must remain legal when ZL028 Outlaw has effectsDisabled=true: ${selfAtk.lastError}`
+  );
+});

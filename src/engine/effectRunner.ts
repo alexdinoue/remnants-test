@@ -11,15 +11,17 @@ import {
   getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
+  revertCardToOriginalFace,
   sendCardToDiscard,
   updateBoardInstance,
 } from './board';
-import { getCardHooks, getCardScript } from './cards';
+import { getCardHooks, getCardScript, getCustomOpHandler, getEffectiveHooksForInstance } from './cards';
 import { getAttackLegality } from './combat';
 import {
   applyChosenDrainSources,
@@ -40,12 +42,19 @@ import {
 } from './damage';
 import { shuffleCards } from './decks';
 import { collectTargetCandidates, describeEffectOp } from './effects';
+import { hasFactionAccess } from './factionAccess';
 import {
+  cardHasFaction,
   computePayDiscountForCard,
   doesCardMatchPayFilter,
   getEffectiveSpd,
+  getRowSlotCapacity,
+  isBuildingCard,
+  isMinionCard,
+  isSpellCard,
   parseKingdomLevelCost,
 } from './factions';
+import { allocatePowerToStores } from './machines';
 import type {
   BoardRow,
   CardDefinition,
@@ -71,6 +80,22 @@ import {
   replayBoardCardInstance,
 } from './effectHelpers';
 import { applyTargetedEffectOp } from './targetedEffects';
+
+// eslint-disable-next-line no-var
+var registeredZeroDurEntryRunner:
+  | ((
+      state: MatchState,
+      instanceId: string,
+      targetPlayerId: PlayerId,
+      cardCatalog?: Map<string, CardDefinition>
+    ) => MatchState)
+  | undefined;
+
+export function registerZeroDurEntryRunner(
+  runner: NonNullable<typeof registeredZeroDurEntryRunner>
+): void {
+  registeredZeroDurEntryRunner = runner;
+}
 
 export {
   applyTargetedEffectOp,
@@ -220,6 +245,9 @@ export function runEffectOps(
           'EFFECT',
           `${context.sourceCard.name}: ${op.key} ${op.delta >= 0 ? `+${op.delta}` : op.delta} (now ${nextVal}).`
         );
+        if (op.key === 'machinePower' && op.delta > 0) {
+          next = allocatePowerToStores(next, context.actor);
+        }
         break;
       }
 
@@ -390,9 +418,12 @@ export function runEffectOps(
         const targetP = next.players[pid];
         const take = Math.min(op.count, targetP.deck.length);
         if (take > 0) {
-          const milled = targetP.deck.slice(0, take).map((c) => ({ ...c, isMpCard: false }));
+          const milled = targetP.deck
+            .slice(0, take)
+            .map((c) => revertCardToOriginalFace(c));
           next = {
             ...next,
+            zoneTransitionCountThisTurn: (next.zoneTransitionCountThisTurn ?? 0) + take,
             players: {
               ...next.players,
               [pid]: {
@@ -760,7 +791,15 @@ export function runEffectOps(
         const kw = op.typeKeyword.toLowerCase();
         const candidates: PromptCandidate[] = [];
         actor.deck.forEach((card, index) => {
-          if (card.type.toLowerCase().includes(kw)) {
+          const matchesKeyword =
+            kw === 'minion'
+              ? isMinionCard(card)
+              : kw === 'building'
+                ? isBuildingCard(card)
+                : kw === 'spell'
+                  ? isSpellCard(card)
+                  : card.faceState !== 'VOID' && !card.isMpCard && card.type.toLowerCase().includes(kw);
+          if (matchesKeyword) {
             candidates.push({
               id: `deck:${index}`,
               label: `${card.name} (${card.id})`,
@@ -1697,38 +1736,117 @@ export function runEffectOps(
           );
         }
         const item = op.stackItem;
-        const actor = next.players[item.actor];
-        const slots = item.targetRow === 'front' ? [...actor.frontSlots] : [...actor.backSlots];
-        if (slots[item.targetSlotIndex] !== null) {
-          next = sendCardToDiscard(next, item.actor, item.card);
-          break;
-        }
-        const isMinion = item.card.type.toLowerCase().includes('minion');
-        const inst = makeBoardInstance(
-          `inst-${next.nextInstanceSeq}`,
+        const actorState = next.players[item.actor];
+        const targetSlots =
+          item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
+        const rowCap = getRowSlotCapacity(next, actorState, item.targetRow);
+        const previewInst = makeBoardInstance(
+          'preview',
           item.card,
           item.actor,
           item.targetRow,
           item.targetSlotIndex,
-          isMinion,
+          false
+        );
+        const cardIgnoresLimit = Boolean(
+          item.card.faceState === 'DRONE' ||
+            getCardHooks(item.card)?.ignoreSlotLimit?.(previewInst)
+        );
+        const nonIgnoredOccupied = targetSlots.filter(
+          (s) =>
+            s !== null &&
+            !getEffectiveHooksForInstance(s).some((h) => h.ignoreSlotLimit?.(s)) &&
+            s.card.faceState !== 'DRONE'
+        ).length;
+        const allowExpand =
+          (item.targetRow === 'back' && cardHasFaction(item.card, 'Arena')) ||
+          cardIgnoresLimit ||
+          nonIgnoredOccupied < rowCap;
+        while (allowExpand && targetSlots.length <= item.targetSlotIndex) {
+          targetSlots.push(null);
+        }
+
+        if (item.targetSlotIndex >= targetSlots.length || targetSlots[item.targetSlotIndex] !== null) {
+          if (item.fromHand) {
+            next = sendCardToDiscard(next, item.actor, item.card);
+          }
+          for (const mp of item.attachedMpOnPlay ?? []) {
+            next = sendCardToDiscard(next, item.actor, mp, { forceMp: true });
+          }
+          for (const abs of item.absorbedOnPlay ?? []) {
+            const orphanCard = abs.faceDownHusk
+              ? {
+                  ...abs.card,
+                  originalFace: abs.card.originalFace ?? abs.card,
+                  faceState: 'HUSK' as const,
+                }
+              : abs.card;
+            next = orphanCardsForPlayer(next, abs.originalOwner, [orphanCard], {
+              reason: `${item.card.name} fizzled`,
+            });
+          }
+          next = pushEvent(
+            next,
+            item.actor,
+            'ERROR',
+            `${item.card.name} fizzled on resolution: ${item.targetRow} slot ${item.targetSlotIndex + 1} is no longer open${item.fromHand ? ' → sent to Discard' : ''}.`
+          );
+          break;
+        }
+
+        const asPurity = Boolean(item.playModeFlags?.asPurityToken);
+        const resolvedCard: CardDefinition = asPurity
+          ? {
+              ...item.card,
+              originalFace: item.card.originalFace ?? item.card,
+              faceState: 'NORMAL',
+              type: 'Minion',
+              region: 'Front',
+              cost: '0',
+              atk: 1,
+              hp: 1,
+              dur: null,
+              effects: '',
+            }
+          : item.card;
+
+        const arenaL2Unexhausted =
+          cardHasFaction(resolvedCard, 'Arena') && hasFactionAccess(actorState, 'Arena', 2, undefined, next);
+        const droneL3Unexhausted =
+          resolvedCard.faceState === 'DRONE' && hasFactionAccess(actorState, 'Machines', 3, undefined, next);
+
+        const isMinion = isMinionCard(resolvedCard);
+        const inst = makeBoardInstance(
+          `inst-${next.nextInstanceSeq}`,
+          resolvedCard,
+          item.actor,
+          item.targetRow,
+          item.targetSlotIndex,
+          isMinion ? !(arenaL2Unexhausted || droneL3Unexhausted) : false,
           {
             attachedMp: item.attachedMpOnPlay ? [...item.attachedMpOnPlay] : [],
+            absorbedCards: item.absorbedOnPlay ? [...item.absorbedOnPlay] : [],
+            effectsDisabled: asPurity,
             firestormSelfFinalHit: Boolean(item.firestormSelfFinalHit),
+            customFlags: item.playModeFlags?.free ? { playedForFree: true } : {},
           }
         );
-        slots[item.targetSlotIndex] = inst;
+        targetSlots[item.targetSlotIndex] = inst;
         const playedLv =
-          item.card.faction === 'Kingdom' ? parseKingdomLevelCost(item.card.cost) ?? 0 : 0;
+          resolvedCard.faction === 'Kingdom' && !asPurity
+            ? parseKingdomLevelCost(resolvedCard.cost) ?? 0
+            : 0;
         next = {
           ...next,
           nextInstanceSeq: next.nextInstanceSeq + 1,
+          cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
           players: {
             ...next.players,
             [item.actor]: {
-              ...actor,
-              frontSlots: item.targetRow === 'front' ? slots : actor.frontSlots,
-              backSlots: item.targetRow === 'back' ? slots : actor.backSlots,
-              playedMaxKingdomLvThisTurn: Math.max(actor.playedMaxKingdomLvThisTurn, playedLv),
+              ...actorState,
+              frontSlots: item.targetRow === 'front' ? targetSlots : actorState.frontSlots,
+              backSlots: item.targetRow === 'back' ? targetSlots : actorState.backSlots,
+              playedMaxKingdomLvThisTurn: Math.max(actorState.playedMaxKingdomLvThisTurn, playedLv),
             },
           },
         };
@@ -1736,15 +1854,83 @@ export function runEffectOps(
           next,
           item.actor,
           'RESOLVE',
-          `Unique rule: replaced existing copy — ${item.card.name} entered ${item.targetRow} Slot ${item.targetSlotIndex + 1}.`
+          `Unique rule: replaced existing copy — ${resolvedCard.name} entered ${item.targetRow} Slot ${item.targetSlotIndex + 1}.`
         );
+
+        const oppId = otherPlayer(item.actor);
+        const allWatchers = [
+          ...next.players.P1.frontSlots,
+          ...next.players.P1.backSlots,
+          ...next.players.P2.frontSlots,
+          ...next.players.P2.backSlots,
+        ].filter((b) => b !== null && b.instanceId !== inst.instanceId && !isBoardCardInactive(b));
+
+        for (const watcher of allWatchers) {
+          const latestWatcher = findBoardInstance(next, watcher!.instanceId);
+          if (!latestWatcher) continue;
+          for (const h of getEffectiveHooksForInstance(latestWatcher.instance)) {
+            if (latestWatcher.instance.controller === item.actor && h.onOwnerPlayedCard) {
+              next = h.onOwnerPlayedCard({
+                state: next,
+                self: latestWatcher.instance,
+                owner: item.actor,
+                playedInst: inst,
+                api,
+              });
+            }
+            if (latestWatcher.instance.controller === oppId && h.onOpponentPlayedCard) {
+              next = h.onOpponentPlayedCard({
+                state: next,
+                self: latestWatcher.instance,
+                owner: oppId,
+                playedInst: inst,
+                api,
+              });
+            }
+          }
+        }
+
+        if (inst.absorbedCards && inst.absorbedCards.length > 0) {
+          for (const absEntry of inst.absorbedCards) {
+            const freshAll = [
+              ...next.players.P1.frontSlots,
+              ...next.players.P1.backSlots,
+              ...next.players.P2.frontSlots,
+              ...next.players.P2.backSlots,
+            ].filter((b) => b !== null && !isBoardCardInactive(b));
+            for (const w of freshAll) {
+              const latestW = findBoardInstance(next, w!.instanceId);
+              if (!latestW) continue;
+              const latestSelf = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
+              for (const h of getEffectiveHooksForInstance(latestW.instance)) {
+                if (h.onCardAbsorbed) {
+                  next = h.onCardAbsorbed({
+                    state: next,
+                    self: latestW.instance,
+                    owner: latestW.instance.controller,
+                    absorberInst: latestSelf,
+                    absorbedCard: absEntry.card,
+                    api,
+                  });
+                }
+              }
+            }
+          }
+        }
+
         next = checkAttachedMpEmptyHook(next, inst.instanceId);
-        const script = getCardScript(item.card);
-        if (script?.onPlay && script.onPlay.length > 0) {
+        const script = getCardScript(resolvedCard);
+        if (
+          !item.playModeFlags?.skipPlayEffects &&
+          !asPurity &&
+          script?.onPlay &&
+          script.onPlay.length > 0 &&
+          !next.pendingPrompt
+        ) {
           next = runEffectOps(
             next,
             script.onPlay,
-            { actor: item.actor, sourceCard: item.card, sourceInstanceId: inst.instanceId },
+            { actor: item.actor, sourceCard: resolvedCard, sourceInstanceId: inst.instanceId },
             cardCatalog
           );
         }
@@ -1757,6 +1943,20 @@ export function runEffectOps(
         if (item.attachedMpOnPlay) {
           for (const mp of item.attachedMpOnPlay) {
             next = sendCardToDiscard(next, item.actor, mp, { forceMp: true });
+          }
+        }
+        if (item.absorbedOnPlay) {
+          for (const abs of item.absorbedOnPlay) {
+            const orphanCard = abs.faceDownHusk
+              ? {
+                  ...abs.card,
+                  originalFace: abs.card.originalFace ?? abs.card,
+                  faceState: 'HUSK' as const,
+                }
+              : abs.card;
+            next = orphanCardsForPlayer(next, abs.originalOwner, [orphanCard], {
+              reason: `${item.card.name} Unique conflict`,
+            });
           }
         }
         next = pushEvent(
@@ -2357,6 +2557,39 @@ export function runEffectOps(
         break;
       }
 
+      case 'FACTION_CUSTOM': {
+        const handler = getCustomOpHandler(op.handlerId);
+        if (!handler) {
+          next = pushEvent(
+            next,
+            context.actor,
+            'ERROR',
+            `Missing custom effect handler "${op.handlerId}" for ${context.sourceCard.name}.`
+          );
+          break;
+        }
+        next = handler.run({
+          state: next,
+          op,
+          remainingOps,
+          context,
+          cardCatalog,
+          api,
+        });
+        if (next.pendingPrompt || next.stage === 'GAME_OVER') {
+          return next;
+        }
+        break;
+      }
+
+      case 'RESOLVE_ZERO_DUR_ENTRY': {
+        if (registeredZeroDurEntryRunner) {
+          next = registeredZeroDurEntryRunner(next, op.instanceId, op.targetPlayerId, cardCatalog);
+          if (next.pendingPrompt) return next;
+        }
+        break;
+      }
+
       case 'SHELTER_TARGETS':
       case 'LINK_PROTECT_TARGET':
       case 'CHARGER_PLAY_ATTACK':
@@ -2438,14 +2671,17 @@ export function runEffectOps(
   if (context.sourceInstanceId && !next.pendingPrompt && next.stage !== 'GAME_OVER') {
     const srcFound = findBoardInstance(next, context.sourceInstanceId);
     if (srcFound) {
-      const completeHook = getCardHooks(srcFound.instance.card)?.onEffectPipelineComplete;
-      if (completeHook) {
-        next = completeHook({
-          state: next,
-          self: srcFound.instance,
-          context,
-          api,
-        });
+      for (const h of getEffectiveHooksForInstance(srcFound.instance)) {
+        if (h.onEffectPipelineComplete) {
+          const latestSelf = findBoardInstance(next, context.sourceInstanceId)?.instance;
+          if (!latestSelf) break;
+          next = h.onEffectPipelineComplete({
+            state: next,
+            self: latestSelf,
+            context,
+            api,
+          });
+        }
       }
     }
   }

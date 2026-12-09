@@ -135,7 +135,7 @@ test('Battle Order: — ATK cards cannot attack; — HP cards cannot be attacked
   assert.equal(nonL4FrontNoHp.legal, false, 'Arena L3 player must NOT attack a — HP card');
 });
 
-test('CN028 Chronite Blaster (Play) deals 2 damage and CN057 Respawner G (Auto) returns bottom discard', () => {
+test('CN028 Chronite Blaster (Play) deals 2 damage and CN057 Respawner G (Auto) discards 1 & heralds <=1 avg cost to field exhausted', () => {
   let state = createInitialMatchState(
     { ...createEmptyLoyalty(), Chronites: 4 },
     { ...createEmptyLoyalty(), Kingdom: 4 },
@@ -157,7 +157,7 @@ test('CN028 Chronite Blaster (Play) deals 2 damage and CN057 Respawner G (Auto) 
   );
   assert.equal(state.players.P2.frontSlots[0]?.currentHp, 1, 'Chronite Blaster dealt 2 DMG to Man-At-Arms');
 
-  // Put CN057 Respawner (Past -> Back!) on P1 Back 0 and seed P1 discard with a card
+  // Put CN057 Respawner (Past -> Back!) on P1 Back 0 and seed P1 hand with KG030 (LV1 -> avg cost 1)
   state = placeSandboxCard(state, 'P1', 'CN057', 'back', 0);
   assert.equal(state.players.P1.backSlots[0]?.card.id, 'CN057');
   state = {
@@ -169,16 +169,30 @@ test('CN028 Chronite Blaster (Play) deals 2 damage and CN057 Respawner G (Auto) 
       ...state.players,
       P1: {
         ...state.players.P1,
-        discard: [cardById('KG025')],
+        hand: [cardById('KG030')],
+        discard: [],
       },
     },
   };
 
-  // Advance D -> G: G (Auto) must fire automatically for Respawner!
+  // Advance D -> G: G (Auto) must fire for Respawner -> prompt Discard 1, then Herald <=1 avg cost to field exhausted
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
   assert.equal(state.phase, 'G');
-  assert.equal(state.players.P1.discard.length, 0, 'Respawner G (Auto) removed bottom card from discard');
-  assert.equal(state.players.P1.hand.some((c) => c.id === 'KG025'), true, 'Respawner returned card to hand');
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [state.pendingPrompt.candidates[0].id] },
+    catalog
+  );
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [state.pendingPrompt.candidates[0].id] },
+    catalog
+  );
+  assert.equal(state.players.P1.discard.length, 0, 'Respawner Heralded KG030 out of discard');
+  assert.equal(state.players.P1.frontSlots[1]?.card.id, 'KG030', 'Respawner Heralded KG030 onto field');
+  assert.equal(state.players.P1.frontSlots[1]?.exhausted, true, 'Respawner Heralded card enters exhausted');
 });
 
 /* ============================================================================

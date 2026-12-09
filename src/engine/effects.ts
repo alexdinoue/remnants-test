@@ -1,6 +1,8 @@
 import { getEffectiveBoardAtk, getEffectiveBoardHp, isBoardCardInactive } from './board';
-import { getCardHooks } from './cards';
+import { getEffectiveHooksForInstance } from './cards';
+import { instIsBuilding, instIsMinion, instIsSpell, isSpellCard } from './factions';
 import type {
+  BoardCardInstance,
   EffectContext,
   EffectOp,
   MatchState,
@@ -11,9 +13,15 @@ import type {
 
 export {
   CARD_EFFECT_REGISTRY,
+  CUSTOM_OP_REGISTRY,
   getBoardAbilitiesForCard,
   getCardHooks,
   getCardScript,
+  getCustomOpHandler,
+  getDiscardAbilitiesForCard,
+  getEffectiveAbilitiesForInstance,
+  getEffectiveHooksForInstance,
+  getEffectivePhaseAutoForInstance,
   getHandAbilitiesForCard,
   getOblivionAbilitiesForCard,
   getScriptedCardCount,
@@ -30,52 +38,62 @@ export function isTargetProtectedFromEffect(
   context: EffectContext,
   isDamageEffect: boolean
 ): boolean {
-  const ownerState = state.players[targetOwner];
-  const allOwn = [...ownerState.frontSlots, ...ownerState.backSlots];
-  const targetInst = allOwn.find((c) => c?.instanceId === targetInstanceId);
+  let targetInst: BoardCardInstance | undefined;
+  const allControlledByOwner: BoardCardInstance[] = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = state.players[pid];
+    for (const c of [...p.frontSlots, ...p.backSlots]) {
+      if (!c) continue;
+      if (c.instanceId === targetInstanceId) targetInst = c;
+      if (c.controller === targetOwner) allControlledByOwner.push(c);
+      for (const att of c.attachedActiveCards ?? []) {
+        if (att.instanceId === targetInstanceId) targetInst = att;
+        if (att.controller === targetOwner) allControlledByOwner.push(att);
+      }
+    }
+  }
   if (!targetInst) return false;
 
-  const targetHooks = getCardHooks(targetInst.card);
-  if (
-    targetHooks?.isImmuneToEffects &&
-    targetHooks.isImmuneToEffects({
-      state,
-      self: targetInst,
-      owner: targetOwner,
-      context,
-      isDamageEffect,
-    })
-  ) {
-    return true;
-  }
-
-  const sourceIsSpell = context.sourceCard.type.toLowerCase().includes('spell');
-
-  for (const ally of allOwn) {
-    if (!ally) continue;
-    const allyHooks = getCardHooks(ally.card);
-    if (!allyHooks) continue;
-
+  for (const targetHook of getEffectiveHooksForInstance(targetInst)) {
     if (
-      sourceIsSpell &&
-      allyHooks.protectsShelteredFromSpells &&
-      ally.shelteredIds.includes(targetInstanceId)
-    ) {
-      return true;
-    }
-
-    if (
-      allyHooks.protectsTargetFromEffect &&
-      allyHooks.protectsTargetFromEffect({
+      targetHook.isImmuneToEffects &&
+      targetHook.isImmuneToEffects({
         state,
-        self: ally,
-        targetOwner,
-        targetInstanceId,
+        self: targetInst,
+        owner: targetOwner,
         context,
         isDamageEffect,
       })
     ) {
       return true;
+    }
+  }
+
+  const sourceIsSpell = isSpellCard(context.sourceCard);
+
+  for (const ally of allControlledByOwner) {
+    for (const allyHook of getEffectiveHooksForInstance(ally)) {
+      if (
+        sourceIsSpell &&
+        allyHook.protectsShelteredFromSpells &&
+        ally.shelteredIds.includes(targetInstanceId)
+      ) {
+        return true;
+      }
+
+      if (
+        allyHook.protectsTargetFromEffect &&
+        allyHook.protectsTargetFromEffect({
+          state,
+          self: ally,
+          targetOwner,
+          targetInstanceId,
+          context,
+          isDamageEffect,
+        })
+      ) {
+        return true;
+      }
     }
   }
 
@@ -91,22 +109,25 @@ export function isPlayerProtectedFromEffect(
   context: EffectContext,
   isDamageEffect: boolean
 ): boolean {
-  const p = state.players[targetPlayerId];
-  for (const ally of [...p.frontSlots, ...p.backSlots]) {
-    if (!ally) continue;
-    const allyHooks = getCardHooks(ally.card);
-    if (
-      allyHooks?.protectsTargetFromEffect &&
-      allyHooks.protectsTargetFromEffect({
-        state,
-        self: ally,
-        targetOwner: targetPlayerId,
-        targetInstanceId: null,
-        context,
-        isDamageEffect,
-      })
-    ) {
-      return true;
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = state.players[pid];
+    for (const ally of [...p.frontSlots, ...p.backSlots]) {
+      if (!ally || ally.controller !== targetPlayerId) continue;
+      for (const allyHook of getEffectiveHooksForInstance(ally)) {
+        if (
+          allyHook.protectsTargetFromEffect &&
+          allyHook.protectsTargetFromEffect({
+            state,
+            self: ally,
+            targetOwner: targetPlayerId,
+            targetInstanceId: null,
+            context,
+            isDamageEffect,
+          })
+        ) {
+          return true;
+        }
+      }
     }
   }
   return false;
@@ -131,7 +152,7 @@ export function collectTargetCandidates(
   if (filter === 'STACK_CARD_PLAY' || filter === 'STACK_SPELL_PLAY') {
     for (const item of state.resolutionQueue) {
       if (item.kind !== 'PLAY_CARD') continue;
-      if (filter === 'STACK_SPELL_PLAY' && !item.card.type.toLowerCase().includes('spell')) {
+      if (filter === 'STACK_SPELL_PLAY' && !isSpellCard(item.card)) {
         continue;
       }
       candidates.push({
@@ -166,147 +187,149 @@ export function collectTargetCandidates(
     }
   }
 
-  // Board card targets
+  // Board card targets (including attachedActiveCards; ownership evaluated via inst.controller)
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const p = state.players[pid];
     for (const row of ['front', 'back'] as const) {
       const slots = row === 'front' ? p.frontSlots : p.backSlots;
-      for (const inst of slots) {
-        if (!inst) continue;
+      for (const slotInst of slots) {
+        if (!slotInst) continue;
+        const allAtSlot = [slotInst, ...(slotInst.attachedActiveCards ?? [])];
+        for (const inst of allAtSlot) {
+          if (
+            (filter === 'OTHER_BOARD_CARD' ||
+              filter === 'OWN_OTHER_BOARD_CARD' ||
+              filter === 'OWN_OTHER_FRONT_CARD' ||
+              filter === 'OTHER_MINION' ||
+              filter === 'OWN_OTHER_MINION' ||
+              filter === 'OTHER_SPELL') &&
+            inst.instanceId === context.sourceInstanceId
+          ) {
+            continue;
+          }
 
-        if (
-          (filter === 'OTHER_BOARD_CARD' ||
-            filter === 'OWN_OTHER_BOARD_CARD' ||
-            filter === 'OWN_OTHER_FRONT_CARD' ||
-            filter === 'OTHER_MINION' ||
-            filter === 'OWN_OTHER_MINION' ||
-            filter === 'OTHER_SPELL') &&
-          inst.instanceId === context.sourceInstanceId
-        ) {
-          continue;
-        }
+          const controller = inst.controller;
+          if (
+            (filter === 'OWN_MINION' ||
+              filter === 'OWN_OTHER_MINION' ||
+              filter === 'OWN_BUILDING' ||
+              filter === 'OWN_BOARD_CARD' ||
+              filter === 'OWN_OTHER_BOARD_CARD' ||
+              filter === 'OWN_FRONT_CARD' ||
+              filter === 'OWN_OTHER_FRONT_CARD' ||
+              filter === 'OWN_BACK_CARD') &&
+            controller !== context.actor
+          ) {
+            continue;
+          }
 
-        if (
-          (filter === 'OWN_MINION' ||
-            filter === 'OWN_OTHER_MINION' ||
-            filter === 'OWN_BUILDING' ||
-            filter === 'OWN_BOARD_CARD' ||
-            filter === 'OWN_OTHER_BOARD_CARD' ||
-            filter === 'OWN_FRONT_CARD' ||
-            filter === 'OWN_OTHER_FRONT_CARD' ||
-            filter === 'OWN_BACK_CARD') &&
-          pid !== context.actor
-        ) {
-          continue;
-        }
+          if (
+            (filter === 'ENEMY_FRONT_CARD' ||
+              filter === 'ENEMY_MINION_OR_BUILDING' ||
+              filter === 'OPPONENT_BOARD_CARD' ||
+              filter === 'OPPONENT_BACK_CARD') &&
+            controller === context.actor
+          ) {
+            continue;
+          }
 
-        if (
-          (filter === 'ENEMY_FRONT_CARD' ||
-            filter === 'ENEMY_MINION_OR_BUILDING' ||
-            filter === 'OPPONENT_BOARD_CARD' ||
-            filter === 'OPPONENT_BACK_CARD') &&
-          pid === context.actor
-        ) {
-          continue;
-        }
+          const isMinion = instIsMinion(inst);
+          const isSpell = instIsSpell(inst);
+          const isBuilding = instIsBuilding(inst);
 
-        const typeLower = inst.card.type.toLowerCase();
-        const isMinion = typeLower.includes('minion');
-        const isSpell = typeLower.includes('spell');
-        const isBuilding = typeLower.includes('building');
+          if (
+            (filter === 'ANY_MINION' ||
+              filter === 'OTHER_MINION' ||
+              filter === 'OWN_MINION' ||
+              filter === 'OWN_OTHER_MINION' ||
+              filter === 'FRONT_MINION' ||
+              filter === 'UNEXHAUSTED_MINION') &&
+            !isMinion
+          ) {
+            continue;
+          }
+          if (filter === 'UNEXHAUSTED_MINION' && inst.exhausted) {
+            continue;
+          }
+          if (
+            (filter === 'FRONT_MINION' ||
+              filter === 'ENEMY_FRONT_CARD' ||
+              filter === 'OWN_FRONT_CARD' ||
+              filter === 'OWN_OTHER_FRONT_CARD' ||
+              filter === 'ANY_FRONT_CARD' ||
+              filter === 'ANY_FRONT_WITH_HP') &&
+            row !== 'front'
+          ) {
+            continue;
+          }
+          if (
+            (filter === 'OWN_BACK_CARD' ||
+              filter === 'OPPONENT_BACK_CARD' ||
+              filter === 'ANY_BACK_CARD') &&
+            row !== 'back'
+          ) {
+            continue;
+          }
+          if (filter === 'ENEMY_MINION_OR_BUILDING' && !isMinion && !isBuilding) {
+            continue;
+          }
+          if ((filter === 'ANY_SPELL' || filter === 'OTHER_SPELL') && !isSpell) {
+            continue;
+          }
+          if ((filter === 'ANY_BUILDING' || filter === 'OWN_BUILDING') && !isBuilding) {
+            continue;
+          }
 
-        if (
-          (filter === 'ANY_MINION' ||
-            filter === 'OTHER_MINION' ||
-            filter === 'OWN_MINION' ||
-            filter === 'OWN_OTHER_MINION' ||
-            filter === 'FRONT_MINION' ||
-            filter === 'UNEXHAUSTED_MINION') &&
-          !isMinion
-        ) {
-          continue;
-        }
-        if (filter === 'UNEXHAUSTED_MINION' && inst.exhausted) {
-          continue;
-        }
-        if (
-          (filter === 'FRONT_MINION' ||
-            filter === 'ENEMY_FRONT_CARD' ||
-            filter === 'OWN_FRONT_CARD' ||
-            filter === 'OWN_OTHER_FRONT_CARD' ||
-            filter === 'ANY_FRONT_CARD' ||
-            filter === 'ANY_FRONT_WITH_HP') &&
-          row !== 'front'
-        ) {
-          continue;
-        }
-        if (
-          (filter === 'OWN_BACK_CARD' ||
-            filter === 'OPPONENT_BACK_CARD' ||
-            filter === 'ANY_BACK_CARD') &&
-          row !== 'back'
-        ) {
-          continue;
-        }
-        if (filter === 'ENEMY_MINION_OR_BUILDING' && !isMinion && !isBuilding) {
-          continue;
-        }
-        if ((filter === 'ANY_SPELL' || filter === 'OTHER_SPELL') && !isSpell) {
-          continue;
-        }
-        if ((filter === 'ANY_BUILDING' || filter === 'OWN_BUILDING') && !isBuilding) {
-          continue;
-        }
+          const effHp = getEffectiveBoardHp(inst);
+          const effAtk = getEffectiveBoardAtk(state, controller, inst);
 
-        const effHp = getEffectiveBoardHp(inst);
-        const effAtk = getEffectiveBoardAtk(state, pid, inst);
+          // Keyword #36: Inactive cards have disabled stats and cannot be targeted by stat-interacting effects
+          if (
+            isBoardCardInactive(inst) &&
+            (options?.requireHpStat ||
+              options?.requireAtkStat ||
+              options?.maxHp !== undefined ||
+              options?.requireDurStat ||
+              filter === 'ANY_FRONT_WITH_HP')
+          ) {
+            continue;
+          }
 
-        // Keyword #36: Inactive cards have disabled stats and cannot be targeted by stat-interacting effects
-        if (
-          isBoardCardInactive(inst) &&
-          (options?.requireHpStat ||
-            options?.requireAtkStat ||
-            options?.maxHp !== undefined ||
-            options?.requireDurStat ||
-            filter === 'ANY_FRONT_WITH_HP')
-        ) {
-          continue;
-        }
+          if ((options?.requireHpStat || filter === 'ANY_FRONT_WITH_HP') && effHp === null) {
+            continue;
+          }
+          if (options?.requireAtkStat && effAtk === null) {
+            continue;
+          }
+          if (options?.maxHp !== undefined) {
+            if (effHp === null || effHp > options.maxHp) continue;
+          }
+          if (options?.requireDurStat && inst.currentDur === null) {
+            continue;
+          }
+          if (
+            !options?.bypassProtection &&
+            isTargetProtectedFromEffect(
+              state,
+              controller,
+              inst.instanceId,
+              context,
+              Boolean(options?.isDamageEffect)
+            )
+          ) {
+            continue;
+          }
 
-        if ((options?.requireHpStat || filter === 'ANY_FRONT_WITH_HP') && effHp === null) {
-          continue;
+          candidates.push({
+            id: `board:${inst.instanceId}`,
+            label: `${inst.card.name} (${pid} ${row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1}${inst.instanceId !== slotInst.instanceId ? ' [Att]' : ''})`,
+            sublabel:
+              effHp !== null
+                ? `${effAtk ?? '—'}/${effHp} HP${inst.currentDur !== null ? ` · DUR ${inst.currentDur}` : ''}${inst.exhausted ? ' · Exh' : ''}`
+                : `${inst.card.type}${inst.currentDur !== null ? ` · DUR ${inst.currentDur}` : ''}${inst.exhausted ? ' · Exh' : ''}`,
+            ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
+          });
         }
-        if (options?.requireAtkStat && effAtk === null) {
-          continue;
-        }
-        if (options?.maxHp !== undefined) {
-          if (effHp === null || effHp > options.maxHp) continue;
-        }
-        if (options?.requireDurStat && inst.currentDur === null) {
-          continue;
-        }
-        if (
-          !options?.bypassProtection &&
-          isTargetProtectedFromEffect(
-            state,
-            pid,
-            inst.instanceId,
-            context,
-            Boolean(options?.isDamageEffect)
-          )
-        ) {
-          continue;
-        }
-
-        candidates.push({
-          id: `board:${inst.instanceId}`,
-          label: `${inst.card.name} (${pid} ${row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1})`,
-          sublabel:
-            effHp !== null
-              ? `${effAtk ?? '—'}/${effHp} HP${inst.currentDur !== null ? ` · DUR ${inst.currentDur}` : ''}${inst.exhausted ? ' · Exh' : ''}`
-              : `${inst.card.type}${inst.currentDur !== null ? ` · DUR ${inst.currentDur}` : ''}${inst.exhausted ? ' · Exh' : ''}`,
-          ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
-        });
       }
     }
   }
@@ -536,6 +559,16 @@ export function describeEffectOp(op: EffectOp, sourceName: string): { title: str
       return {
         title: `${sourceName} — Attach Stolen MP`,
         description: `Choose a card on your field to attach ${op.stolenCards.map((c) => c.name).join(', ')} (as MP) to.`,
+      };
+    case 'RESOLVE_ZERO_DUR_ENTRY':
+      return {
+        title: `${sourceName} — 0-DUR Chronites Order`,
+        description: 'Resolve selected 0-DUR Chronites Age/Revert flip.',
+      };
+    case 'FACTION_CUSTOM':
+      return {
+        title: op.label ? `${sourceName} — ${op.label}` : sourceName,
+        description: op.label ?? 'Resolve faction card effect.',
       };
     default:
       return {

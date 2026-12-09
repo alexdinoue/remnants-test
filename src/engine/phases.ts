@@ -14,20 +14,92 @@ import {
   sendCardToDiscard,
   updateBoardInstance,
 } from './board';
-import { getCardHooks, getCardScript } from './cards';
-import { checkAttachedMpEmptyHook, destroyBoardCard, getEngineOpsApi } from './damage';
-import { runEffectOps } from './effectRunner';
+import {
+  getCardHooks,
+  getCardScript,
+  getEffectiveHooksForInstance,
+  getEffectivePhaseAutoForInstance,
+} from './cards';
+import { resolveChroniteZeroDurFlip } from './chronites';
+import {
+  checkAttachedMpEmptyHook,
+  destroyBoardCard,
+  destroyBoardCardByInstanceId,
+  getEngineOpsApi,
+} from './damage';
+import { registerZeroDurEntryRunner, runEffectOps } from './effectRunner';
 import { expireGrantedFactionRulesOnStart, hasFactionAccess } from './factionAccess';
-import { getEndPhaseHandLimit } from './factions';
+import { getPlayerFactionEffects } from './factionEffects';
+import { cardHasFaction, getEndPhaseHandLimit, isMinionCard } from './factions';
+import { runMachinesDrawPhaseAuto } from './machines';
+import { applyZalGsDeckSetup } from './zal';
 import type {
   BoardCardInstance,
   BoardRow,
   CardDefinition,
+  FactionRuleActionId,
   MatchState,
   PlayerId,
   PromptCandidate,
   TurnPhase,
 } from './types';
+
+// eslint-disable-next-line no-var
+var registeredForcedRuleRunner:
+  | ((
+      state: MatchState,
+      playerId: PlayerId,
+      ruleId: FactionRuleActionId,
+      cardCatalog?: Map<string, CardDefinition>
+    ) => MatchState)
+  | undefined;
+
+export function registerForcedRuleRunner(
+  runner: NonNullable<typeof registeredForcedRuleRunner>
+): void {
+  registeredForcedRuleRunner = runner;
+}
+
+function tryTriggerForcedOpponentRule(
+  state: MatchState,
+  playerId: PlayerId,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  if (
+    state.mode !== 'MATCH' ||
+    state.stage !== 'ACTIVE' ||
+    state.pendingPrompt ||
+    state.replyChain.active ||
+    !registeredForcedRuleRunner
+  ) {
+    return state;
+  }
+  const p = state.players[playerId];
+  const forced = p.forcedOpponentRuleActivation;
+  if (!forced) return state;
+  const ready = getPlayerFactionEffects(state, playerId).some(
+    (e) => e.actionRuleId === forced.ruleId && e.status === 'READY'
+  );
+  if (!ready) return state;
+
+  const cleared: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [playerId]: {
+        ...p,
+        forcedOpponentRuleActivation: null,
+      },
+    },
+  };
+  const logged = pushEvent(
+    cleared,
+    playerId,
+    'EFFECT',
+    `Manipulate: ${p.name} was forced to activate ${forced.ruleId}!`
+  );
+  return registeredForcedRuleRunner(logged, playerId, forced.ruleId, cardCatalog);
+}
 
 /**
  * Advances Game Start (GS) opening hand setup, pausing for any Sorcerers L2+ player
@@ -41,7 +113,7 @@ export function advanceGsOpeningSetup(state: MatchState): MatchState {
     const p = next.players[pid];
     if (p.gsStartChoiceDone) continue;
 
-    if (hasFactionAccess(p, 'Sorcerers', 2) && p.deck.length > 0) {
+    if (hasFactionAccess(p, 'Sorcerers', 2, undefined, next) && p.deck.length > 0) {
       const grouped = new Map<string, { firstIndex: number; card: CardDefinition; count: number }>();
       p.deck.forEach((card, idx) => {
         const existing = grouped.get(card.id);
@@ -109,6 +181,21 @@ export function advanceGsOpeningSetup(state: MatchState): MatchState {
     );
   }
 
+  // Run GS reveal hooks (e.g. Purity) and Zal GS setup once both players finished GS_SETUP draws
+  for (const pid of order) {
+    const p = next.players[pid];
+    const seenIds = new Set<string>();
+    for (const c of [...p.hand, ...p.deck]) {
+      if (seenIds.has(c.id)) continue;
+      seenIds.add(c.id);
+      const hook = getCardScript(c)?.gsRevealHook;
+      if (hook) {
+        next = hook({ state: next, playerId: pid, card: c });
+      }
+    }
+  }
+  next = applyZalGsDeckSetup(next);
+
   next = {
     ...next,
     stage: 'MULLIGAN',
@@ -128,157 +215,258 @@ export function decrementDurForPlayer(
   state: MatchState,
   targetPlayerId: PlayerId
 ): MatchState {
-  const player = state.players[targetPlayerId];
   let tickedCount = 0;
+  const zeroReachedIds: string[] = [];
+
+  const tickInst = (inst: BoardCardInstance): BoardCardInstance => {
+    let updated = inst;
+    if (inst.controller === targetPlayerId && inst.currentDur !== null && inst.currentDur > 0) {
+      tickedCount += 1;
+      const nextDur = Math.max(0, inst.currentDur - 1);
+      if (nextDur === 0) zeroReachedIds.push(inst.instanceId);
+      updated = { ...updated, currentDur: nextDur };
+    }
+    if ((updated.attachedActiveCards ?? []).length > 0) {
+      updated = {
+        ...updated,
+        attachedActiveCards: updated.attachedActiveCards.map(tickInst),
+      };
+    }
+    return updated;
+  };
 
   const tickRow = (slots: Array<BoardCardInstance | null>) =>
-    slots.map((inst) => {
-      if (!inst || inst.currentDur === null || inst.currentDur <= 0) return inst;
-      tickedCount += 1;
-      return { ...inst, currentDur: Math.max(0, inst.currentDur - 1) };
-    });
+    slots.map((inst) => (inst ? tickInst(inst) : null));
 
-  const nextFront = tickRow(player.frontSlots);
-  const nextBack = tickRow(player.backSlots);
-
-  if (tickedCount === 0) return state;
-
-  const next: MatchState = {
+  let next: MatchState = {
     ...state,
     players: {
-      ...state.players,
-      [targetPlayerId]: {
-        ...player,
-        frontSlots: nextFront,
-        backSlots: nextBack,
+      P1: {
+        ...state.players.P1,
+        frontSlots: tickRow(state.players.P1.frontSlots),
+        backSlots: tickRow(state.players.P1.backSlots),
+      },
+      P2: {
+        ...state.players.P2,
+        frontSlots: tickRow(state.players.P2.frontSlots),
+        backSlots: tickRow(state.players.P2.backSlots),
       },
     },
   };
 
-  return pushEvent(
+  if (tickedCount === 0) return state;
+
+  next = pushEvent(
     next,
     targetPlayerId,
     'DUR',
-    `Start phase DUR tick: reduced DUR by 1 on ${tickedCount} card${tickedCount > 1 ? 's' : ''} controlled by ${player.name}.`
+    `Start phase DUR tick: reduced DUR by 1 on ${tickedCount} card${tickedCount > 1 ? 's' : ''} controlled by ${state.players[targetPlayerId].name}.`
+  );
+
+  // Immediate onZeroDurOverride check (e.g. Altar of Desire loses game at 0 DUR)
+  if (zeroReachedIds.length > 0) {
+    const api = getEngineOpsApi();
+    for (const id of zeroReachedIds) {
+      if (next.stage === 'GAME_OVER') break;
+      const found = findBoardInstance(next, id);
+      if (!found) continue;
+      for (const h of getEffectiveHooksForInstance(found.instance)) {
+        if (h.onZeroDurOverride) {
+          const res = h.onZeroDurOverride({
+            state: next,
+            self: found.instance,
+            owner: found.instance.controller,
+            api,
+          });
+          next = res.state;
+        }
+      }
+    }
+  }
+
+  return next;
+}
+
+export function resolveSingleZeroDurEntry(
+  state: MatchState,
+  instanceId: string,
+  _targetPlayerId: PlayerId,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  if (state.stage === 'GAME_OVER') return state;
+  const found = findBoardInstance(state, instanceId);
+  if (!found) return state;
+  const current = found.instance;
+  if (current.currentDur === null || current.currentDur > 0) return state;
+
+  let next = state;
+  const api = getEngineOpsApi();
+  let overridden = false;
+  for (const h of getEffectiveHooksForInstance(current)) {
+    if (h.onZeroDurOverride) {
+      const res = h.onZeroDurOverride({
+        state: next,
+        self: current,
+        owner: current.controller,
+        api,
+      });
+      next = res.state;
+      if (res.handled) {
+        overridden = true;
+        break;
+      }
+    }
+  }
+  if (overridden) return next;
+
+  const p = next.players[found.playerId];
+  const slotInst = (found.row === 'front' ? p.frontSlots : p.backSlots)[found.slotIndex];
+  const isAttached = !slotInst || slotInst.instanceId !== current.instanceId;
+
+  if (
+    !isAttached &&
+    cardHasFaction(current.card, 'Chronites') &&
+    current.card.linkedCardId &&
+    cardCatalog?.has(current.card.linkedCardId)
+  ) {
+    const flippedDef = cardCatalog.get(current.card.linkedCardId)!;
+    return resolveChroniteZeroDurFlip(
+      next,
+      found.playerId,
+      { row: found.row, slotIndex: found.slotIndex, inst: current },
+      flippedDef,
+      makeBoardInstance
+    );
+  }
+  return destroyBoardCardByInstanceId(
+    next,
+    current.instanceId,
+    'SYSTEM',
+    'DUR reached 0'
   );
 }
+
+registerZeroDurEntryRunner(resolveSingleZeroDurEntry);
 
 export function resolveZeroDurForPlayer(
   state: MatchState,
   targetPlayerId: PlayerId,
-  cardCatalog?: Map<string, CardDefinition>
+  cardCatalog?: Map<string, CardDefinition>,
+  options?: {
+    promptOnMultipleChronites?: boolean;
+    orderInstanceIds?: string[];
+    skipOrderPrompt?: boolean;
+  }
 ): MatchState {
   let next = state;
-  const zeroList: Array<{ row: BoardRow; slotIndex: number; inst: BoardCardInstance }> = [];
-  const playerBefore = next.players[targetPlayerId];
+  const zeroList: Array<{
+    boardOwner: PlayerId;
+    row: BoardRow;
+    slotIndex: number;
+    inst: BoardCardInstance;
+    isAttached: boolean;
+  }> = [];
 
-  for (const row of ['front', 'back'] as BoardRow[]) {
-    const slots = row === 'front' ? playerBefore.frontSlots : playerBefore.backSlots;
-    slots.forEach((inst, idx) => {
-      if (inst && inst.currentDur !== null && inst.currentDur <= 0) {
-        zeroList.push({ row, slotIndex: idx, inst });
-      }
-    });
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = next.players[pid];
+    for (const row of ['front', 'back'] as BoardRow[]) {
+      const slots = row === 'front' ? p.frontSlots : p.backSlots;
+      slots.forEach((inst, idx) => {
+        if (!inst) return;
+        if (inst.controller === targetPlayerId && inst.currentDur !== null && inst.currentDur <= 0) {
+          zeroList.push({ boardOwner: pid, row, slotIndex: idx, inst, isAttached: false });
+        }
+        for (const att of inst.attachedActiveCards ?? []) {
+          if (att.controller === targetPlayerId && att.currentDur !== null && att.currentDur <= 0) {
+            zeroList.push({ boardOwner: pid, row, slotIndex: idx, inst: att, isAttached: true });
+          }
+        }
+      });
+    }
   }
 
-  for (const entry of zeroList) {
-    const latestPlayer = next.players[targetPlayerId];
-    const sourceSlots =
-      entry.row === 'front' ? [...latestPlayer.frontSlots] : [...latestPlayer.backSlots];
-    const current = sourceSlots[entry.slotIndex];
-    if (!current || current.currentDur === null || current.currentDur > 0) continue;
-
-    if (
-      current.card.faction === 'Chronites' &&
-      current.card.linkedCardId &&
-      cardCatalog?.has(current.card.linkedCardId)
-    ) {
-      const flippedDef = cardCatalog.get(current.card.linkedCardId)!;
-      const destRow: BoardRow =
-        flippedDef.region === 'Future' || flippedDef.region === 'Front'
-          ? 'front'
-          : 'back';
-      const actionVerb = destRow === 'front' ? 'Aged (Past → Future)' : 'Reverted (Future → Past)';
-
-      sourceSlots[entry.slotIndex] = null;
-
-      const destSlots =
-        destRow === entry.row
-          ? sourceSlots
-          : destRow === 'front'
-            ? [...latestPlayer.frontSlots]
-            : [...latestPlayer.backSlots];
-
-      const openIdx = destSlots.findIndex((s) => s === null);
-      if (openIdx === -1) {
-        next = {
-          ...next,
-          players: {
-            ...next.players,
-            [targetPlayerId]: {
-              ...latestPlayer,
-              frontSlots: entry.row === 'front' ? sourceSlots : latestPlayer.frontSlots,
-              backSlots: entry.row === 'back' ? sourceSlots : latestPlayer.backSlots,
-              discard: [current.card, ...latestPlayer.discard],
-            },
+  if (options?.orderInstanceIds && options.orderInstanceIds.length > 0) {
+    const orderMap = new Map(options.orderInstanceIds.map((id, i) => [id, i]));
+    zeroList.sort((a, b) => {
+      const ia = orderMap.get(a.inst.instanceId) ?? Number.MAX_SAFE_INTEGER;
+      const ib = orderMap.get(b.inst.instanceId) ?? Number.MAX_SAFE_INTEGER;
+      return ia - ib;
+    });
+  } else if (
+    options?.promptOnMultipleChronites &&
+    !options?.skipOrderPrompt &&
+    !next.pendingPrompt
+  ) {
+    const chroniteFlips = zeroList.filter(
+      (entry) =>
+        !entry.isAttached &&
+        cardHasFaction(entry.inst.card, 'Chronites') &&
+        entry.inst.card.linkedCardId &&
+        cardCatalog?.has(entry.inst.card.linkedCardId)
+    );
+    if (chroniteFlips.length >= 2) {
+      return {
+        ...next,
+        pendingPrompt: {
+          kind: 'CHOOSE_OPTION',
+          player: targetPlayerId,
+          title: '0-DUR Chronites Flip Order',
+          description: `Choose which 0-DUR Chronites card controlled by ${next.players[targetPlayerId].name} flips next.`,
+          options: chroniteFlips.map((entry) => ({
+            label: `Flip ${entry.inst.card.name} (${entry.row === 'front' ? 'Future' : 'Past'} #${entry.slotIndex + 1})`,
+            ops: [
+              {
+                op: 'RESOLVE_ZERO_DUR_ENTRY',
+                instanceId: entry.inst.instanceId,
+                targetPlayerId,
+              },
+            ],
+          })),
+          remainingOps: [],
+          context: {
+            actor: targetPlayerId,
+            sourceCard: chroniteFlips[0].inst.card,
+            sourceInstanceId: chroniteFlips[0].inst.instanceId,
           },
-        };
-        next = pushEvent(
-          next,
-          targetPlayerId,
-          'DUR',
-          `${current.card.name} hit 0 DUR to flip into ${flippedDef.name}, but no open ${destRow === 'front' ? 'Future' : 'Past'} slot remained → destroyed.`
-        );
-      } else {
-        const flippedInstance = makeBoardInstance(
-          `inst-${next.nextInstanceSeq}`,
-          flippedDef,
-          targetPlayerId,
-          destRow,
-          openIdx,
-          false,
-          { flippedFromId: current.card.id }
-        );
-        destSlots[openIdx] = flippedInstance;
-
-        next = {
-          ...next,
-          nextInstanceSeq: next.nextInstanceSeq + 1,
-          players: {
-            ...next.players,
-            [targetPlayerId]: {
-              ...latestPlayer,
-              frontSlots:
-                destRow === 'front'
-                  ? destSlots
-                  : entry.row === 'front'
-                    ? sourceSlots
-                    : latestPlayer.frontSlots,
-              backSlots:
-                destRow === 'back'
-                  ? destSlots
-                  : entry.row === 'back'
-                    ? sourceSlots
-                    : latestPlayer.backSlots,
-            },
+        },
+        resolutionQueue: [
+          ...next.resolutionQueue,
+          {
+            kind: 'CONTINUE_ZERO_DUR',
+            id: `zero-dur-cont-${next.nextEventSeq}`,
+            actor: targetPlayerId,
+            targetPlayerId,
           },
+        ],
+      };
+    }
+  }
+
+  for (let i = 0; i < zeroList.length; i++) {
+    const entry = zeroList[i];
+    if (next.stage === 'GAME_OVER') break;
+    next = resolveSingleZeroDurEntry(next, entry.inst.instanceId, targetPlayerId, cardCatalog);
+    if (next.pendingPrompt) {
+      const hasRemaining = zeroList.slice(i + 1).some((rem) => {
+        const f = findBoardInstance(next, rem.inst.instanceId);
+        return Boolean(f && f.instance.currentDur !== null && f.instance.currentDur <= 0);
+      });
+      if (hasRemaining) {
+        return {
+          ...next,
+          resolutionQueue: [
+            ...next.resolutionQueue,
+            {
+              kind: 'CONTINUE_ZERO_DUR',
+              id: `zero-dur-cont-${next.nextEventSeq}`,
+              actor: targetPlayerId,
+              targetPlayerId,
+              skipOrderPrompt: !options?.promptOnMultipleChronites,
+            },
+          ],
         };
-        next = pushEvent(
-          next,
-          targetPlayerId,
-          'DUR',
-          `Chronites hook: ${current.card.name} at 0 DUR ${actionVerb} into ${flippedDef.name} (${flippedDef.id}, Slot ${openIdx + 1}).`
-        );
       }
-    } else {
-      next = destroyBoardCard(
-        next,
-        targetPlayerId,
-        entry.row,
-        entry.slotIndex,
-        'SYSTEM',
-        'DUR reached 0'
-      );
+      return next;
     }
   }
 
@@ -291,8 +479,18 @@ export function tickDurationForPlayer(
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
   const playerBefore = state.players[targetPlayerId];
-  const hasAnyDur = [...playerBefore.frontSlots, ...playerBefore.backSlots].some(
-    (inst) => inst !== null && inst.currentDur !== null
+  const hasAnyDur = [
+    ...state.players.P1.frontSlots,
+    ...state.players.P1.backSlots,
+    ...state.players.P2.frontSlots,
+    ...state.players.P2.backSlots,
+  ].some(
+    (inst) =>
+      inst !== null &&
+      ((inst.controller === targetPlayerId && inst.currentDur !== null) ||
+        (inst.attachedActiveCards ?? []).some(
+          (a) => a.controller === targetPlayerId && a.currentDur !== null
+        ))
   );
   if (!hasAnyDur) {
     return pushEvent(
@@ -313,24 +511,48 @@ export function runBoardPhaseAutoEffects(
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
   let next = state;
-  const p = next.players[playerId];
-  const instances = [...p.frontSlots, ...p.backSlots].filter(
-    (inst): inst is BoardCardInstance => inst !== null
-  );
+  const instances: BoardCardInstance[] = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = next.players[pid];
+    for (const inst of [...p.frontSlots, ...p.backSlots]) {
+      if (!inst) continue;
+      if (inst.controller === playerId) instances.push(inst);
+      for (const att of inst.attachedActiveCards ?? []) {
+        if (att.controller === playerId) instances.push(att);
+      }
+    }
+  }
   for (const inst of instances) {
     if (next.stage === 'GAME_OVER' || next.pendingPrompt) break;
     if (isBoardCardInactive(inst)) continue;
-    const script = getCardScript(inst.card);
-    const autoOps = script?.phaseAuto?.[phase];
-    if (autoOps && autoOps.length > 0) {
+    const autoList = getEffectivePhaseAutoForInstance(inst, phase);
+    for (const entry of autoList) {
+      if (next.stage === 'GAME_OVER' || next.pendingPrompt) break;
       next = runEffectOps(
         next,
-        autoOps,
-        { actor: playerId, sourceCard: inst.card, sourceInstanceId: inst.instanceId },
+        entry.ops,
+        { actor: playerId, sourceCard: entry.sourceCard, sourceInstanceId: inst.instanceId },
         cardCatalog
       );
     }
   }
+
+  // Run discard-zone phaseAutoInDiscard effects for cards in playerId's discard
+  const discardSnapshot = [...next.players[playerId].discard];
+  for (const dCard of discardSnapshot) {
+    if (next.stage === 'GAME_OVER' || next.pendingPrompt) break;
+    if (dCard.isMpCard || dCard.faceState === 'VOID') continue;
+    const autoOps = getCardScript(dCard)?.phaseAutoInDiscard?.[phase];
+    if (autoOps && autoOps.length > 0) {
+      next = runEffectOps(
+        next,
+        autoOps,
+        { actor: playerId, sourceCard: dCard, sourceInstanceId: null },
+        cardCatalog
+      );
+    }
+  }
+
   return next;
 }
 
@@ -351,14 +573,6 @@ export function enterStartPhase(
     ...expiringLocks,
   ];
 
-  // Clear Numb-Hand locks that expire at nextActive's Start phase across BOTH boards
-  const clearHandLocksFor = (slots: Array<BoardCardInstance | null>) =>
-    slots.map((s) =>
-      s && s.lockedUntilStartOfPlayer === nextActive
-        ? { ...s, lockedUntilStartOfPlayer: null }
-        : s
-    );
-
   // Collect any minions locked exhausted by active cards (Mudslide etc.)
   const lockedIds = new Set<string>();
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
@@ -374,55 +588,115 @@ export function enterStartPhase(
   const pendingMarkChecks: Array<{ targetId: string; markerId: string; markerOwner: PlayerId }> =
     [];
 
+  const unexhaustInst = (raw: BoardCardInstance): BoardCardInstance => {
+    let s =
+      raw.lockedUntilStartOfPlayer === nextActive
+        ? { ...raw, lockedUntilStartOfPlayer: null }
+        : raw;
+    if (s.tempStatsUntilStartOf?.expiresOnStartOf === nextActive) {
+      s = {
+        ...s,
+        currentAtk: s.tempStatsUntilStartOf.prevAtk,
+        currentHp: s.tempStatsUntilStartOf.prevHp,
+        maxHp: s.tempStatsUntilStartOf.prevMaxHp,
+        currentDur: s.tempStatsUntilStartOf.prevDur,
+        tempStatsUntilStartOf: null,
+      };
+    }
+    if ((s.attachedActiveCards ?? []).length > 0) {
+      s = {
+        ...s,
+        attachedActiveCards: s.attachedActiveCards.map(unexhaustInst),
+      };
+    }
+    if (!s.exhausted || s.controller !== nextActive) return s;
+    if (
+      lockedIds.has(s.instanceId) ||
+      s.lockedUntilStartOfPlayer !== null ||
+      (s.lockedUntilEndOfPlayer !== null && s.lockedUntilEndOfPlayer !== undefined)
+    ) {
+      return s;
+    }
+    for (const markerId of s.markedByInstanceIds) {
+      const markerFound = findBoardInstance(state, markerId);
+      if (
+        markerFound &&
+        !isBoardCardInactive(markerFound.instance) &&
+        getEffectiveHooksForInstance(markerFound.instance).some((h) =>
+          Boolean(h.onMarkedCardWouldUnexhaust)
+        )
+      ) {
+        pendingMarkChecks.push({
+          targetId: s.instanceId,
+          markerId,
+          markerOwner: markerFound.instance.controller,
+        });
+        return s;
+      }
+    }
+    return { ...s, exhausted: false };
+  };
+
   const unexhaust = (slots: Array<BoardCardInstance | null>) =>
+    slots.map((raw) => (raw ? unexhaustInst(raw) : null));
+
+  const clearHandLocksFor = (slots: Array<BoardCardInstance | null>) =>
     slots.map((raw) => {
       if (!raw) return null;
-      const s =
-        raw.lockedUntilStartOfPlayer === nextActive
-          ? { ...raw, lockedUntilStartOfPlayer: null }
-          : raw;
-      if (!s.exhausted) return s;
-      if (lockedIds.has(s.instanceId) || s.lockedUntilStartOfPlayer !== null) return s;
-      // Check if an active board card marks this card with an unexhaust-intercept hook (e.g. Numb)
-      for (const markerId of s.markedByInstanceIds) {
-        const markerFound = findBoardInstance(state, markerId);
-        if (
-          markerFound &&
-          !isBoardCardInactive(markerFound.instance) &&
-          getCardHooks(markerFound.instance.card)?.onMarkedCardWouldUnexhaust
-        ) {
-          pendingMarkChecks.push({
-            targetId: s.instanceId,
-            markerId,
-            markerOwner: markerFound.playerId,
-          });
-          // Leave exhausted while prompt decides whether to Drain 3 to keep it exhausted
-          return s;
-        }
-      }
-      return { ...s, exhausted: false };
+      const s = unexhaustInst(raw);
+      return s.lockedUntilStartOfPlayer === nextActive
+        ? { ...s, lockedUntilStartOfPlayer: null }
+        : s;
     });
 
+  const expireHandCostDeltas = (hand: CardDefinition[]): CardDefinition[] =>
+    hand.map((c) =>
+      c.tempAvgCostDeltaUntilStartOf?.expiresOnStartOf === nextActive
+        ? { ...c, tempAvgCostDeltaUntilStartOf: null }
+        : c
+    );
+
   const hadPower = incoming.resources.machinePower;
+  const prevState = state.players[prevActive];
   let next: MatchState = {
     ...state,
     turnNumber: nextTurn,
     activePlayer: nextActive,
     priorityPlayer: nextActive,
     phase: 'S',
+    cardsPlayedThisTurn: 0,
+    zoneTransitionCountThisTurn: 0,
     lockedSlots: remainingLocks,
     lastTurnLockedSlots: nextLastTurnLocks,
     players: {
       ...state.players,
       [prevActive]: {
-        ...state.players[prevActive],
-        frontSlots: clearHandLocksFor(state.players[prevActive].frontSlots),
-        backSlots: clearHandLocksFor(state.players[prevActive].backSlots),
+        ...prevState,
+        hand: expireHandCostDeltas(prevState.hand),
+        frontSlots: clearHandLocksFor(prevState.frontSlots),
+        backSlots: clearHandLocksFor(prevState.backSlots),
         playedMaxKingdomLvThisTurn: 0,
         kingdomLeveledThisTurn: false,
         kingdomSkippedBattleAndDraw: false,
         activePayDiscount: null,
         reanimatorHandPlaysThisTurn: 0,
+        livingBuryDrawsThisTurn: 0,
+        extraDiscardCostUntilStartOf:
+          prevState.extraDiscardCostUntilStartOf === nextActive
+            ? null
+            : prevState.extraDiscardCostUntilStartOf,
+        blockCostReductionUntilStartOf:
+          prevState.blockCostReductionUntilStartOf === nextActive
+            ? null
+            : prevState.blockCostReductionUntilStartOf,
+        cannotAttackUntilStartOf:
+          prevState.cannotAttackUntilStartOf === nextActive
+            ? null
+            : prevState.cannotAttackUntilStartOf,
+        buildingCostReductionUntilStartOf:
+          prevState.buildingCostReductionUntilStartOf?.expiresOnStartOf === nextActive
+            ? null
+            : prevState.buildingCostReductionUntilStartOf,
         optUsed: {},
         gainedCheersThisTurn: false,
         sidelinedOrRemovedThisTurn: false,
@@ -431,6 +705,7 @@ export function enterStartPhase(
       },
       [nextActive]: {
         ...incoming,
+        hand: expireHandCostDeltas(incoming.hand),
         frontSlots: unexhaust(incoming.frontSlots),
         backSlots: unexhaust(incoming.backSlots),
         playedMaxKingdomLvThisTurn: 0,
@@ -439,6 +714,23 @@ export function enterStartPhase(
         activePayDiscount: null,
         preventBattleDamageUntilStart: false,
         reanimatorHandPlaysThisTurn: 0,
+        livingBuryDrawsThisTurn: 0,
+        extraDiscardCostUntilStartOf:
+          incoming.extraDiscardCostUntilStartOf === nextActive
+            ? null
+            : incoming.extraDiscardCostUntilStartOf,
+        blockCostReductionUntilStartOf:
+          incoming.blockCostReductionUntilStartOf === nextActive
+            ? null
+            : incoming.blockCostReductionUntilStartOf,
+        cannotAttackUntilStartOf:
+          incoming.cannotAttackUntilStartOf === nextActive
+            ? null
+            : incoming.cannotAttackUntilStartOf,
+        buildingCostReductionUntilStartOf:
+          incoming.buildingCostReductionUntilStartOf?.expiresOnStartOf === nextActive
+            ? null
+            : incoming.buildingCostReductionUntilStartOf,
         optUsed: {},
         gainedCheersThisTurn: false,
         sidelinedOrRemovedThisTurn: false,
@@ -477,27 +769,43 @@ export function enterStartPhase(
 
   // Trigger opponent-side onOpponentPhaseStart hooks for Start phase (e.g. Spoilsport +1 Boo)
   const oppOfNext = otherPlayer(nextActive);
-  for (const inst of [...next.players[oppOfNext].frontSlots, ...next.players[oppOfNext].backSlots]) {
-    if (!inst || isCrowdMember(inst)) continue;
-    const hook = getCardHooks(inst.card)?.onOpponentPhaseStart;
-    if (hook) {
-      next = hook({
-        state: next,
-        self: inst,
-        owner: oppOfNext,
-        phase: 'S',
-        api: getEngineOpsApi(),
-      });
+  const startOppWatcherIds: string[] = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    for (const inst of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
+      if (!inst) continue;
+      if (inst.controller === oppOfNext && !isCrowdMember(inst) && !isBoardCardInactive(inst)) {
+        startOppWatcherIds.push(inst.instanceId);
+      }
+      for (const att of inst.attachedActiveCards ?? []) {
+        if (att.controller === oppOfNext && !isCrowdMember(att) && !isBoardCardInactive(att)) {
+          startOppWatcherIds.push(att.instanceId);
+        }
+      }
+    }
+  }
+  for (const wId of startOppWatcherIds) {
+    const fresh = findBoardInstance(next, wId);
+    if (!fresh) continue;
+    for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+      if (h.onOpponentPhaseStart) {
+        next = h.onOpponentPhaseStart({
+          state: next,
+          self: fresh.instance,
+          owner: oppOfNext,
+          phase: 'S',
+          api: getEngineOpsApi(),
+        });
+      }
     }
   }
 
   if (next.mode === 'MATCH') {
-    if (hasFactionAccess(next.players[nextActive], 'Kingdom', 4)) {
+    if (hasFactionAccess(next.players[nextActive], 'Kingdom', 4, undefined, next)) {
       next = drawCardsForPlayer(next, nextActive, 1, 'Kingdom L4 S (Auto)');
     }
     if (
       nextTurn === 1 &&
-      hasFactionAccess(next.players[nextActive], 'Reanimators', 2) &&
+      hasFactionAccess(next.players[nextActive], 'Reanimators', 2, undefined, next) &&
       next.players[nextActive].hand.length > 0
     ) {
       const p = next.players[nextActive];
@@ -509,10 +817,10 @@ export function enterStartPhase(
           [nextActive]: {
             ...p,
             hand: p.hand.slice(0, -1),
-            discard: [discarded, ...p.discard],
           },
         },
       };
+      next = sendCardToDiscard(next, nextActive, discarded, { fromHand: true });
       next = pushEvent(
         next,
         nextActive,
@@ -534,20 +842,29 @@ export function enterStartPhase(
         next = updateBoardInstance(next, check.targetId, (inst) => ({ ...inst, exhausted: false }));
         continue;
       }
-      const hook = getCardHooks(markerFound.instance.card)?.onMarkedCardWouldUnexhaust;
-      if (!hook) {
+      const markHooks = getEffectiveHooksForInstance(markerFound.instance).filter((h) =>
+        Boolean(h.onMarkedCardWouldUnexhaust)
+      );
+      if (markHooks.length === 0) {
         next = updateBoardInstance(next, check.targetId, (inst) => ({ ...inst, exhausted: false }));
         continue;
       }
-      const prompted = hook({
-        state: next,
-        self: markerFound.instance,
-        owner: markerFound.playerId,
-        markedTarget: targetFound.instance,
-        api,
-      });
-      if (prompted) {
-        next = prompted;
+      let promptedState: MatchState | null = null;
+      for (const h of markHooks) {
+        const res = h.onMarkedCardWouldUnexhaust!({
+          state: next,
+          self: markerFound.instance,
+          owner: markerFound.instance.controller,
+          markedTarget: targetFound.instance,
+          api,
+        });
+        if (res) {
+          promptedState = res;
+          break;
+        }
+      }
+      if (promptedState) {
+        next = promptedState;
         break;
       } else {
         // Marker couldn't pay Drain 3 — unexhaust the target normally
@@ -556,7 +873,7 @@ export function enterStartPhase(
     }
   }
 
-  return next;
+  return tryTriggerForcedOpponentRule(next, next.activePlayer, cardCatalog);
 }
 
 export function resolveOrphansForPlayer(state: MatchState, playerId: PlayerId): MatchState {
@@ -593,9 +910,37 @@ export function finalizeEndPhaseAndStartNextTurn(
   const active = next.activePlayer;
   const opp = otherPlayer(active);
 
-  next = resolveZeroDurForPlayer(next, active, cardCatalog);
-  if (!hasFactionAccess(next.players[opp], 'Chronites', 4)) {
-    next = resolveZeroDurForPlayer(next, opp, cardCatalog);
+  next = resolveZeroDurForPlayer(next, active, cardCatalog, { promptOnMultipleChronites: true });
+  if (next.pendingPrompt) {
+    return {
+      ...next,
+      resolutionQueue: [
+        ...next.resolutionQueue,
+        {
+          kind: 'CONTINUE_END_PHASE',
+          id: `end-cont-${next.nextEventSeq}`,
+          actor: active,
+          step: 'OPP_ZERO_DUR',
+        },
+      ],
+    };
+  }
+  if (!hasFactionAccess(next.players[opp], 'Chronites', 4, undefined, next)) {
+    next = resolveZeroDurForPlayer(next, opp, cardCatalog, { promptOnMultipleChronites: true });
+    if (next.pendingPrompt) {
+      return {
+        ...next,
+        resolutionQueue: [
+          ...next.resolutionQueue,
+          {
+            kind: 'CONTINUE_END_PHASE',
+            id: `end-cont-${next.nextEventSeq}`,
+            actor: active,
+            step: 'ORPHANS_AND_NEXT_TURN',
+          },
+        ],
+      };
+    }
   } else {
     const oppHasZero = [...next.players[opp].frontSlots, ...next.players[opp].backSlots].some(
       (s) => s !== null && s.currentDur !== null && s.currentDur <= 0
@@ -656,6 +1001,7 @@ export function advancePhase(
     );
 
     if (nextPhase === 'D') {
+      next = runMachinesDrawPhaseAuto(next, state.activePlayer);
       const ap = next.players[state.activePlayer];
       if (next.mode === 'MATCH') {
         if (ap.kingdomSkippedBattleAndDraw) {
@@ -667,10 +1013,10 @@ export function advancePhase(
           );
         } else {
           let drawCount = 1;
-          if (hasFactionAccess(ap, 'Machines', 3)) drawCount += 1;
-          if (hasFactionAccess(ap, 'Arena', 3)) drawCount += 1;
-          if (hasFactionAccess(ap, 'Chronites', 2)) drawCount += 1;
-          if (hasFactionAccess(ap, 'Sorcerers', 3)) drawCount -= 1;
+          if (hasFactionAccess(ap, 'Machines', 3, undefined, next)) drawCount += 1;
+          if (hasFactionAccess(ap, 'Arena', 3, undefined, next)) drawCount += 1;
+          if (hasFactionAccess(ap, 'Chronites', 2, undefined, next)) drawCount += 1;
+          if (hasFactionAccess(ap, 'Sorcerers', 3, undefined, next)) drawCount -= 1;
           if (drawCount > 0) {
             next = drawCardsForPlayer(next, state.activePlayer, drawCount, 'Draw phase');
           } else {
@@ -687,7 +1033,7 @@ export function advancePhase(
       // Sorcerers [L1] D (Auto): return ALL MP cards from Discard to Hand!
       if (
         next.stage !== 'GAME_OVER' &&
-        hasFactionAccess(next.players[state.activePlayer], 'Sorcerers', 1)
+        hasFactionAccess(next.players[state.activePlayer], 'Sorcerers', 1, undefined, next)
       ) {
         const pCur = next.players[state.activePlayer];
         const mpInDiscard = pCur.discard.filter((c) => Boolean(c.isMpCard));
@@ -717,13 +1063,45 @@ export function advancePhase(
 
       if (
         next.stage !== 'GAME_OVER' &&
-        hasFactionAccess(next.players[state.activePlayer], 'Chronites', 2)
+        hasFactionAccess(next.players[state.activePlayer], 'Chronites', 2, undefined, next)
       ) {
-        next = resolveZeroDurForPlayer(next, state.activePlayer, cardCatalog);
+        next = resolveZeroDurForPlayer(next, state.activePlayer, cardCatalog, {
+          promptOnMultipleChronites: true,
+        });
       }
     }
 
     if (nextPhase === 'E') {
+      // Clear Emergency Protocol end-of-turn unexhaust locks for activePlayer
+      const clearEndLockInst = (inst: BoardCardInstance): BoardCardInstance => {
+        let updated =
+          inst.lockedUntilEndOfPlayer === state.activePlayer
+            ? { ...inst, lockedUntilEndOfPlayer: null }
+            : inst;
+        if ((updated.attachedActiveCards ?? []).length > 0) {
+          updated = {
+            ...updated,
+            attachedActiveCards: updated.attachedActiveCards.map(clearEndLockInst),
+          };
+        }
+        return updated;
+      };
+      next = {
+        ...next,
+        players: {
+          P1: {
+            ...next.players.P1,
+            frontSlots: next.players.P1.frontSlots.map((s) => (s ? clearEndLockInst(s) : null)),
+            backSlots: next.players.P1.backSlots.map((s) => (s ? clearEndLockInst(s) : null)),
+          },
+          P2: {
+            ...next.players.P2,
+            frontSlots: next.players.P2.frontSlots.map((s) => (s ? clearEndLockInst(s) : null)),
+            backSlots: next.players.P2.backSlots.map((s) => (s ? clearEndLockInst(s) : null)),
+          },
+        },
+      };
+
       // Expire Void Anchor Discard-to-Oblivion auras scheduled to end at start of activePlayer's End phase
       if (next.discardToOblivionAuras.some((a) => a.expiresOnEndOf === state.activePlayer)) {
         next = {
@@ -759,7 +1137,7 @@ export function advancePhase(
                 ? [...ownerState.frontSlots]
                 : [...ownerState.backSlots];
             if (rowSlots[entry.originalSlotIndex] === null) {
-              const isMinion = entry.card.type.toLowerCase().includes('minion');
+              const isMinion = isMinionCard(entry.card);
               const replayed = makeBoardInstance(
                 `inst-${next.nextInstanceSeq}`,
                 entry.card,
@@ -813,7 +1191,7 @@ export function advancePhase(
 
       const ap = next.players[state.activePlayer];
       if (
-        hasFactionAccess(ap, 'Kingdom', 0) &&
+        hasFactionAccess(ap, 'Kingdom', 0, undefined, next) &&
         ap.playedMaxKingdomLvThisTurn >= ap.resources.kingdomLv
       ) {
         const newLv = ap.resources.kingdomLv + 1;
@@ -838,20 +1216,33 @@ export function advancePhase(
 
       // Trigger opponent-side onOpponentPhaseStart hooks for End phase (e.g. Spoilsport +1 Boo)
       const oppOfActive = otherPlayer(state.activePlayer);
-      for (const inst of [
-        ...next.players[oppOfActive].frontSlots,
-        ...next.players[oppOfActive].backSlots,
-      ]) {
-        if (!inst || isCrowdMember(inst)) continue;
-        const hook = getCardHooks(inst.card)?.onOpponentPhaseStart;
-        if (hook) {
-          next = hook({
-            state: next,
-            self: inst,
-            owner: oppOfActive,
-            phase: 'E',
-            api: getEngineOpsApi(),
-          });
+      const endOppWatcherIds: string[] = [];
+      for (const pid of ['P1', 'P2'] as PlayerId[]) {
+        for (const inst of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
+          if (!inst) continue;
+          if (inst.controller === oppOfActive && !isCrowdMember(inst) && !isBoardCardInactive(inst)) {
+            endOppWatcherIds.push(inst.instanceId);
+          }
+          for (const att of inst.attachedActiveCards ?? []) {
+            if (att.controller === oppOfActive && !isCrowdMember(att) && !isBoardCardInactive(att)) {
+              endOppWatcherIds.push(att.instanceId);
+            }
+          }
+        }
+      }
+      for (const wId of endOppWatcherIds) {
+        const fresh = findBoardInstance(next, wId);
+        if (!fresh) continue;
+        for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+          if (h.onOpponentPhaseStart) {
+            next = h.onOpponentPhaseStart({
+              state: next,
+              self: fresh.instance,
+              owner: oppOfActive,
+              phase: 'E',
+              api: getEngineOpsApi(),
+            });
+          }
         }
       }
 
@@ -862,12 +1253,16 @@ export function advancePhase(
       next = runBoardPhaseAutoEffects(next, state.activePlayer, nextPhase, cardCatalog);
     }
 
+    if (next.stage !== 'GAME_OVER') {
+      next = tryTriggerForcedOpponentRule(next, next.activePlayer, cardCatalog);
+    }
+
     return next;
   }
 
   // Ending End phase (E): Step 30 Hand Size Limit check before Step 31 0-DUR cleanup
   const ap = next.players[state.activePlayer];
-  const handLimit = getEndPhaseHandLimit(ap);
+  const handLimit = getEndPhaseHandLimit(ap, next);
   if (next.mode === 'MATCH' && ap.hand.length > handLimit) {
     const requiredCount = ap.hand.length - handLimit;
     next = {

@@ -29,17 +29,25 @@ export type TurnPhase = 'S' | 'D' | 'G' | 'C' | 'R' | 'E';
 
 export type MatchMode = 'MATCH' | 'SANDBOX';
 
-export type MatchStage = 'PRE_GAME' | 'GS_SETUP' | 'MULLIGAN' | 'ACTIVE' | 'GAME_OVER';
+export type MatchStage = 'PRE_GAME' | 'GS_SETUP' | 'MULLIGAN' | 'GS_USE' | 'ACTIVE' | 'GAME_OVER';
 
 export type FactionRuleActionId =
   | 'KINGDOM_S_LEVEL_UP'
   | 'KINGDOM_E_DISCARD_LEVEL'
   | 'MACHINES_S_GENERATE'
+  | 'MACHINES_D_RECYCLE'
+  | 'MACHINES_G_EXHAUST_FOR_POWER'
+  | 'MACHINES_R_DISCHARGE_SPELL'
+  | 'MACHINES_E_DISCARD_DRONE'
   | 'ARENA_D_SIDELINE'
   | 'ARENA_D_HEADLINE'
   | 'ARENA_GR_BOOS_TO_CHEER'
   | 'ARENA_GR_CHEERS_TO_BOO'
-  | 'SORCERERS_GR_DISCARD_3MP_DRAW_1';
+  | 'SORCERERS_GR_DISCARD_3MP_DRAW_1'
+  | 'CHRONITES_L4_GS_SET_ASIDE'
+  | 'GENE_GR_HAND_TO_HUSK'
+  | 'GENE_GR_ABSORB_BOARD'
+  | 'GENE_L3_MOVE_ANY';
 
 export type PayTargetFilter = 'ANY' | 'MINION' | 'BUILDING' | 'SPELL' | 'MINION_OR_BUILDING';
 
@@ -70,8 +78,20 @@ export interface CardDefinition {
   isMpCard?: boolean;
   /** Original deck owner (Player who started the game with this physical card; GA #7) */
   originalOwner?: PlayerId;
-  /** Optional runtime face state for flipped/transformed cards (MP, Husk, Void, Crowd Member) */
-  faceState?: 'NORMAL' | 'MP' | 'HUSK' | 'VOID' | 'CROWD_MEMBER';
+  /** Optional runtime face state for flipped/transformed cards (MP, Husk, Void, Crowd Member, Drone) */
+  faceState?: 'NORMAL' | 'MP' | 'HUSK' | 'VOID' | 'CROWD_MEMBER' | 'DRONE';
+  /** Original printed card preserved across face replacements (Drone, Husk, Crowd Member, Void Card, overlays) */
+  originalFace?: CardDefinition;
+  /** Reanimators Living status (triggers free draw when Buried on own turn) */
+  hasLiving?: boolean;
+  /** Machines: tracks whether the card was destroyed before entering discard */
+  destroyedBeforeDiscard?: boolean;
+  /** Zal: treats card as L0 for all factions while true */
+  l0Override?: boolean;
+  /** Tracks whether this card is currently revealed in hand */
+  revealedInHand?: boolean;
+  /** Temporary average-cost delta on this physical card in hand until specified player's next Start phase */
+  tempAvgCostDeltaUntilStartOf?: { delta: number; expiresOnStartOf: PlayerId } | null;
   /** Permanent game-long stat bonuses applied directly to this physical card (e.g. Give Prize) */
   permAtkBonus?: number;
   permHpBonus?: number;
@@ -109,6 +129,14 @@ export interface PlayerResources {
   chroniteCn: number;
 }
 
+export interface AbsorbedCardEntry {
+  card: CardDefinition;
+  faceDownHusk: boolean;
+  allEffectsAsGene?: boolean;
+  originalOwner: PlayerId;
+  attachedAtSeq: number;
+}
+
 export interface BoardCardInstance {
   instanceId: string;
   card: CardDefinition;
@@ -124,16 +152,42 @@ export interface BoardCardInstance {
   currentDur: number | null;
   exhausted: boolean;
   flippedFromId: string | null;
+  /** Chronites: stats of the previous face when Aged or Reverted */
+  flippedFromStats?: {
+    reason: 'AGE' | 'REVERT';
+    atk: number | null;
+    hp: number | null;
+    spd: number | null;
+    dur: number | null;
+  } | null;
   /** Temporary ATK override (reverted at specified phase or end of turn) */
   tempAtkRestore: { prevAtk: number | null; untilPhase: TurnPhase | 'END_OF_TURN' } | null;
   /** Temporary ATK delta reverted at End of Turn (e.g. Inhibitor / Puppeted Golem) */
   tempAtkDeltaUntilEot: number;
   /** Temporary ATK delta reverted when exiting Combat phase (e.g. Enforcer) */
   tempAtkDeltaUntilCombatEnd: number;
+  /** Temporary stat override restored at the start of the specified player's next Start phase */
+  tempStatsUntilStartOf?: {
+    expiresOnStartOf: PlayerId;
+    prevAtk: number | null;
+    prevHp: number | null;
+    prevMaxHp: number | null;
+    prevDur: number | null;
+  } | null;
   /** Kingdom Shelter: instanceIds of own minions currently sheltered by this building */
   shelteredIds: string[];
   /** Sorcerers real MP cards attached underneath this board card */
   attachedMp: CardDefinition[];
+  /** Gene Hunters: absorbed cards attached underneath this board card */
+  absorbedCards: AbsorbedCardEntry[];
+  /** Machines Merger: absorbed/merged card definitions whose text/type/stats are inherited */
+  mergedCards: CardDefinition[];
+  /** Machines Oblivion Virus: active board cards attached to this host card */
+  attachedActiveCards: BoardCardInstance[];
+  /** Zal Mirror: copied field card whose effects this instance inherits until next Start */
+  copiedEffectCard?: CardDefinition | null;
+  /** True when this card's effects are disabled until it leaves the field */
+  effectsDisabled?: boolean;
   /** Linked board card instance (Barrier protection target / Repair target) */
   linkedTargetInstanceId: string | null;
   /** Linked player target (Barrier protecting a player) */
@@ -142,6 +196,8 @@ export interface BoardCardInstance {
   lockedExhaustedIds: string[];
   /** Prevent unexhausting until the start of the specified player's next Start phase (Numb Hand) */
   lockedUntilStartOfPlayer: PlayerId | null;
+  /** Prevent unexhausting until the start of the specified player's next End phase (Emergency Protocol) */
+  lockedUntilEndOfPlayer?: PlayerId | null;
   /** InstanceIds of board cards marking this card (Numb Field mark) */
   markedByInstanceIds: string[];
   /** Original printed card when this instance is currently mimicking another card (Mimic) */
@@ -170,6 +226,8 @@ export interface BoardCardInstance {
   customCounters: Record<string, number>;
   /** Generic card-scoped boolean flags for extensible card scripts without bloating core types */
   customFlags: Record<string, boolean>;
+  /** Generic card-scoped string flags for extensible card scripts without bloating core types */
+  customStringFlags?: Record<string, string>;
 }
 
 export interface GrantedFactionRule {
@@ -200,15 +258,51 @@ export interface PlayerState {
   oblivion: CardDefinition[];
   /** Inactive orphaned cards set aside without taking slots; moved to Discard at End phase Step 31 */
   orphans: CardDefinition[];
+  /** Cards permanently removed from the game */
+  removedFromGame: CardDefinition[];
+  /** Chronites L4 GS set-aside cards usable as 1 CN each */
+  chroniteSetAsideCards: CardDefinition[];
+  /** Permanent slot capacity deltas (e.g. Expand / Collapse) */
+  permanentFrontSlotDelta: number;
+  permanentBackSlotDelta: number;
   resources: PlayerResources;
   playedMaxKingdomLvThisTurn: number;
   kingdomLeveledThisTurn: boolean;
   kingdomSkippedBattleAndDraw: boolean;
   /** Active Kingdom (Use)/(Exh) Pay discount waiting to be spent on next eligible card play */
   activePayDiscount: PayDiscount | null;
-  /** SR027 Enshroud: prevent battle damage to this player until their next Start phase */
+  /** Enshroud: prevent battle damage to this player until their next Start phase */
   preventBattleDamageUntilStart: boolean;
   reanimatorHandPlaysThisTurn: number;
+  livingBuryDrawsThisTurn: number;
+  pendingSpdModifier: number;
+  pendingCostReduction: {
+    amount: number;
+    filter: 'CHRONITES' | 'NON_CHRONITES' | 'ANY';
+    remainingTurns?: number;
+  } | null;
+  buildingCostReductionUntilStartOf?: {
+    amount: number;
+    requiresNoNonZalOnOwnField?: boolean;
+    expiresOnStartOf: PlayerId;
+  } | null;
+  extraDiscardCostUntilStartOf: PlayerId | null;
+  blockCostReductionUntilStartOf: PlayerId | null;
+  cannotAttackUntilStartOf: PlayerId | null;
+  replyLockedForChain: boolean;
+  suppressedFactionTiers: Array<{
+    faction: NonZalFactionId;
+    tier: number;
+    sourceInstanceId?: string;
+    expiresOnStartOf?: PlayerId;
+  }>;
+  suppressAllLr0AndGrantedRules: boolean;
+  allFactionsL0: boolean;
+  forcedOpponentRuleActivation: {
+    ruleId: FactionRuleActionId;
+    controller: PlayerId;
+    expiresOnStartOf: PlayerId;
+  } | null;
   optUsed: Record<string, number>;
   /** Arena turn-scoped flags */
   gainedCheersThisTurn: boolean;
@@ -470,9 +564,16 @@ export type EffectOp =
   | { op: 'HALFTIME_SHOW_MODAL'; firstChosenIndex?: number }
   | { op: 'EXHAUST_SELF_AND_LOCK_ATTACK_THIS_TURN' }
   | { op: 'PLAY_CROWD_MEMBERS_FROM_DISCARD'; count: number }
-  | { op: 'GRANT_COMBAT_ATK_BUFF'; amount: number; filter: TargetFilter };
+  | { op: 'GRANT_COMBAT_ATK_BUFF'; amount: number; filter: TargetFilter }
+  | { op: 'RESOLVE_ZERO_DUR_ENTRY'; instanceId: string; targetPlayerId: PlayerId }
+  | {
+      op: 'FACTION_CUSTOM';
+      handlerId: string;
+      label?: string;
+      payload?: Record<string, unknown>;
+    };
 
-export type AbilityActivationType = 'USE' | 'EXH' | 'HAND' | 'OBL';
+export type AbilityActivationType = 'USE' | 'EXH' | 'HAND' | 'OBL' | 'DIS';
 
 export interface CardAbilityDefinition {
   abilityId: string;
@@ -503,6 +604,7 @@ export interface CardAbilityDefinition {
 export interface DamageOptions {
   isSpellDamage?: boolean;
   isFrontSource?: boolean;
+  isBackSource?: boolean;
   isBattleDamage?: boolean;
   /** Battle Order Step 5: apply damage and run Step 5 triggers without prematurely sending 0-HP cards to Discard before Step 6 */
   deferZeroHpDestroy?: boolean;
@@ -510,6 +612,7 @@ export interface DamageOptions {
   allowTemporaryArenaHp?: boolean;
   trackDestroySourceInstanceId?: string;
   sourceInstanceId?: string;
+  sourceCard?: CardDefinition;
   bypassPuppetedPrompt?: boolean;
   bypassDeconstructorPrompt?: boolean;
 }
@@ -545,7 +648,7 @@ export interface EngineOpsApi {
     state: MatchState,
     owner: PlayerId,
     card: CardDefinition,
-    options?: { forceMp?: boolean; forceRevert?: boolean }
+    options?: { forceMp?: boolean; forceRevert?: boolean; fromHand?: boolean; destinationOverride?: PlayerId }
   ) => MatchState;
   drainAttachedMp: (
     state: MatchState,
@@ -606,6 +709,84 @@ export interface EngineOpsApi {
     handIndex: number,
     options?: { unexhausted?: boolean; reason?: string }
   ) => MatchState;
+  runEffectOps: (
+    state: MatchState,
+    ops: EffectOp[],
+    context: EffectContext,
+    cardCatalog?: Map<string, CardDefinition>
+  ) => MatchState;
+  promptZoneSelection: (
+    state: MatchState,
+    op: EffectOp,
+    remainingOps: EffectOp[],
+    context: EffectContext,
+    candidates: PromptCandidate[],
+    emptyMessage: string,
+    options?: {
+      player?: PlayerId;
+      minTargets?: number;
+      maxTargets?: number;
+      title?: string;
+      description?: string;
+    }
+  ) => { paused: true; state: MatchState } | { paused: false; state: MatchState };
+  collectTargetCandidates: (
+    state: MatchState,
+    filter: TargetFilter,
+    context: EffectContext,
+    options?: {
+      maxHp?: number;
+      requireDurStat?: boolean;
+      requireHpStat?: boolean;
+      requireAtkStat?: boolean;
+      isDamageEffect?: boolean;
+      bypassProtection?: boolean;
+    }
+  ) => PromptCandidate[];
+  obliterateBoardCard: (
+    state: MatchState,
+    owner: PlayerId,
+    row: BoardRow,
+    slotIndex: number,
+    destroyer: PlayerId | 'SYSTEM',
+    reason: string,
+    options?: { bypassSave?: boolean; fromCardOrFactionEffect?: boolean }
+  ) => MatchState;
+  transferBoardCardControl: (
+    state: MatchState,
+    instanceId: string,
+    newController: PlayerId,
+    options?: { targetRow?: BoardRow; targetSlotIndex?: number; reason?: string }
+  ) => { state: MatchState; transferred: boolean; reason?: string };
+  stealCardToHand: (
+    state: MatchState,
+    fromPlayer: PlayerId,
+    fromZone: 'hand' | 'discard' | 'oblivion',
+    cardIndex: number,
+    toPlayer: PlayerId,
+    reason?: string
+  ) => { state: MatchState; stolenCard: CardDefinition | null };
+  orphanCardsForPlayer: (
+    state: MatchState,
+    owner: PlayerId,
+    cards: CardDefinition[],
+    options?: { forceMp?: boolean; reason?: string }
+  ) => MatchState;
+  enqueueAttackOnChain: (
+    state: MatchState,
+    attackerOwner: PlayerId,
+    attackerInstanceId: string,
+    targetPlayer: PlayerId,
+    targetInstanceId: string | null
+  ) => MatchState;
+  replayBoardCardInstance: (
+    state: MatchState,
+    found: NonNullable<ReturnType<EngineOpsApi['findBoardInstance']>>,
+    actor: PlayerId,
+    sourceCardName: string,
+    skipPlayTrigger: boolean,
+    cardCatalog?: Map<string, CardDefinition>
+  ) => MatchState;
 }
 
 /**
@@ -614,25 +795,25 @@ export interface EngineOpsApi {
  * alongside its declarative onPlay / phaseAuto / abilities definitions.
  */
 export interface CardHooks {
-  /** Override inactivity check (e.g. SR007 Immortal Construct inactive at 0 attached MP) */
+  /** Override inactivity check (e.g. Immortal Construct inactive at 0 attached MP) */
   isInactive?: (inst: BoardCardInstance) => boolean;
-  /** Override dynamic base ATK/HP before temporary modifiers (e.g. SR007 = attachedMp + 1) */
+  /** Override dynamic base ATK/HP before temporary modifiers (e.g. Immortal Construct = attachedMp + 1) */
   getBaseStats?: (inst: BoardCardInstance) => { atk: number | null; hp: number | null };
-  /** Bonus ATK granted by this board card to an allied board card (e.g. KG011 Keep +2 to textless Front) */
+  /** Bonus ATK granted by this board card to an allied board card (e.g. Keep +2 to textless Front) */
   modifyAllyAtk?: (args: {
     state: MatchState;
     self: BoardCardInstance;
     ally: BoardCardInstance;
     owner: PlayerId;
   }) => number;
-  /** Passive Kingdom Pay discount granted while this card is on board (e.g. KG016 Noble, KG018 Wizard) */
+  /** Passive Kingdom Pay discount granted while this card is on board (e.g. Noble, Wizard) */
   getPassivePayDiscount?: (args: {
     self: BoardCardInstance;
     targetCard: CardDefinition;
   }) => number;
-  /** Bonus Pay added when this card is played from hand and already has a Pay discount (e.g. KG017 Mercenary) */
+  /** Bonus Pay added when this card is played from hand and already has a Pay discount (e.g. Mercenary) */
   getHandPayBonus?: (args: { card: CardDefinition; currentDiscount: number }) => number;
-  /** Reserve MP pool provided by this board card (e.g. SR003 Mana Battery HP usable as MP) */
+  /** Reserve MP pool provided by this board card (e.g. Mana Battery HP usable as MP) */
   getReserveMp?: (inst: BoardCardInstance) => number;
   /** Display label for each unit of reserve MP in cost-selection prompts */
   getReserveMpLabel?: (
@@ -640,7 +821,7 @@ export interface CardHooks {
     unitIndex: number,
     total: number
   ) => { label: string; sublabel: string };
-  /** Spend reserve MP from this board card (e.g. SR003 subtracts HP and destroys self at 0) */
+  /** Spend reserve MP from this board card (e.g. Mana Battery subtracts HP and destroys self at 0) */
   spendReserveMp?: (args: {
     state: MatchState;
     self: BoardCardInstance;
@@ -649,7 +830,7 @@ export interface CardHooks {
     reason: string;
     api: EngineOpsApi;
   }) => { state: MatchState; spent: number };
-  /** Whether this card is immune to spells / activatable effects (e.g. KG010 Tower) */
+  /** Whether this card is immune to spells / activatable effects (e.g. Tower) */
   isImmuneToEffects?: (args: {
     state: MatchState;
     self: BoardCardInstance;
@@ -657,13 +838,15 @@ export interface CardHooks {
     context: EffectContext;
     isDamageEffect: boolean;
   }) => boolean;
-  /** If true, minions sheltered by this building are immune to spells (e.g. KG010 Tower) */
+  /** If true, minions sheltered by this building are immune to spells (e.g. Tower) */
   protectsShelteredFromSpells?: boolean;
-  /** If true, minions sheltered by this building cannot initiate battles (e.g. KG010 Tower) */
+  /** If true, minions sheltered by this building cannot initiate battles (e.g. Tower) */
   shelteredCannotAttack?: boolean;
-  /** If true, this Front card does not physically block attacks against Back/Player (e.g. ZL015) */
+  /** If true, this Front card does not physically block attacks against Back/Player */
   doesNotBlockFront?: boolean;
-  /** If true, this attacker may bypass opponent's Front row to attack target (e.g. KG019 Sapper vs Buildings) */
+  /** If true, this card cannot be attacked */
+  cannotBeAttacked?: boolean;
+  /** If true, this attacker may bypass opponent's Front row to attack target (e.g. Sapper vs Buildings) */
   canBypassFrontToAttack?: (args: { self: BoardCardInstance; target: BoardCardInstance }) => boolean;
   /** Whether this board card protects target (board card or player) from an incoming effect (e.g. Barrier) */
   protectsTargetFromEffect?: (args: {
@@ -683,6 +866,14 @@ export interface CardHooks {
   /** Flat reduction applied to incoming damage on this board card (e.g. Castle, Wizard, Charger) */
   getIncomingDamageReduction?: (args: {
     self: BoardCardInstance;
+    options?: DamageOptions;
+  }) => number;
+  /** Flat reduction applied to incoming damage on allied board cards */
+  getAllyIncomingDamageReduction?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    target: BoardCardInstance;
     options?: DamageOptions;
   }) => number;
   /** Fires on the damage-dealing card right before dealing damage to a board card (e.g. Deconstructor +3 vs building) */
@@ -722,6 +913,7 @@ export interface CardHooks {
     self: BoardCardInstance;
     owner: PlayerId;
     destroyer: PlayerId | 'SYSTEM';
+    destroyerInstanceId?: string;
     reason: string;
     bypassSave?: boolean;
     isObliterate?: boolean;
@@ -743,7 +935,40 @@ export interface CardHooks {
     self: BoardCardInstance;
     owner: PlayerId;
     destroyer: PlayerId | 'SYSTEM';
+    destroyerInstanceId?: string;
     reason: string;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires on active board cards whenever any card on the field is destroyed */
+  onAnyCardDestroyed?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    destroyedInst: BoardCardInstance;
+    destroyer: PlayerId | 'SYSTEM';
+    destroyerInstanceId?: string;
+    reason: string;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires on active board cards whenever a card controlled by the same controller is destroyed */
+  onControlledCardDestroyed?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    destroyedInst: BoardCardInstance;
+    destroyer: PlayerId | 'SYSTEM';
+    destroyerInstanceId?: string;
+    reason: string;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires on active board cards whenever a card is discarded from hand */
+  onCardDiscarded?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    discardedCard: CardDefinition;
+    fromPlayer: PlayerId;
+    fromZone: string;
     api: EngineOpsApi;
   }) => MatchState;
   /** Fires on active board cards owned by the destroyer whenever they destroy a board card */
@@ -920,13 +1145,22 @@ export interface CardHooks {
   blocksDirectAttackWhileDefenderHasHpCards?: boolean;
   /** If true, this card is immune to destroy effects (e.g. Desperation Dinosaur) */
   immuneToDestroyEffects?: boolean;
-  /** Fires when this card attacks a board target, before battle damage exchanges (e.g. Cheap Shotter) */
+  /** Fires when this card enters battle with another card, before battle damage exchanges */
   onAttackBegins?: (args: {
     state: MatchState;
     self: BoardCardInstance;
     attackerOwner: PlayerId;
     target: BoardCardInstance;
     targetOwner: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when this card begins a direct attack against an opponent player */
+  onDirectAttackBegins?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    attacker: BoardCardInstance;
+    attackerOwner: PlayerId;
     api: EngineOpsApi;
   }) => MatchState;
   /** Fires when this attacker deals > 0 battle damage to a Player (e.g. Opening Combatant, Desperation Dinosaur) */
@@ -954,14 +1188,259 @@ export interface CardHooks {
     target: BoardCardInstance;
     targetOwner: PlayerId;
   }) => number;
+  /** Optional playability restriction when played from hand (returns error message or null) */
+  canPlayFromHand?: (args: {
+    state: MatchState;
+    playerId: PlayerId;
+    card: CardDefinition;
+  }) => string | null;
+  /** Machines Store X capacity */
+  getStoreCapacity?: (inst: BoardCardInstance) => number;
+  /** Dynamic SPD modifier in current MatchState */
+  getDynamicCardSpd?: (args: {
+    state: MatchState;
+    card: CardDefinition;
+    owner: PlayerId;
+    self?: BoardCardInstance;
+  }) => number;
+  /** Passive slot grant delta (e.g. +1 Front / +1 Back) */
+  getSlotGrantDelta?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+  }) => { front: number; back: number };
+  /** True if this board card does not count toward row slot limits */
+  ignoreSlotLimit?: (inst: BoardCardInstance) => boolean;
+  /** True if this card is treated as matching all card names (e.g. Mirror) */
+  matchesAllNames?: boolean;
+  /** True if this card converts all costs of controlled cards to Absorb floor(avgCost) */
+  convertsAllControlledCostsToAbsorb?: boolean;
+  /** Global SPD modifier applied by this active board card to target cards */
+  modifyGlobalCardSpd?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    selfOwner: PlayerId;
+    card: CardDefinition;
+    cardOwner: PlayerId;
+  }) => number;
+  /** Global ATK modifier applied by this active board card to any card (e.g. Zal Monolith / Desecrated Grounds) */
+  modifyGlobalBoardAtk?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    selfOwner: PlayerId;
+    target: BoardCardInstance;
+    targetOwner: PlayerId;
+  }) => number;
+  /** True if this card cannot initiate attacks naturally */
+  cannotAttackNaturally?: boolean;
+  /** True if this card blocks its controller's own natural attacks */
+  blocksOwnNaturalAttacks?: boolean;
+  /** True if this card may target Spells in battle */
+  canAttackSpells?: boolean;
+  /** True if controller's Aged plays do not trigger Reply Opportunity */
+  suppressesReplyOnAge?: boolean;
+  /** True if this card suppresses Gene effects on/absorbed by itself */
+  suppressesGeneEffects?: (inst: BoardCardInstance) => boolean;
+  /** Alternate hand play cost hook (e.g. Bury or Absorb floor(avgCost)) */
+  getAlternateHandCost?: (args: {
+    state: MatchState;
+    playerId: PlayerId;
+    card: CardDefinition;
+  }) => { kind: 'BURY' | 'ABSORB'; amount: number } | null;
+  /** Fires on active board cards before an attacker joins battle */
+  onBeforeJoinBattle?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    attacker: BoardCardInstance;
+    attackerOwner: PlayerId;
+    target?: BoardCardInstance | null;
+    targetOwner?: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires right before this board card leaves the field */
+  onBeforeLeaveField?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    destroyerInstanceId?: string;
+    reason: string;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when a card is Heralded */
+  onCardHeralded?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    heraldedCard: CardDefinition;
+    toZone: string;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when a Chronites card Ages or Reverts */
+  onCardAgedOrReverted?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    targetInst: BoardCardInstance;
+    direction: 'AGE' | 'REVERT';
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when a card is Buried */
+  onCardBuried?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    buriedCard: CardDefinition;
+    fromZone: string;
+    byPlayer: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when a card is Absorbed */
+  onCardAbsorbed?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    absorberInst: BoardCardInstance;
+    absorbedCard: CardDefinition;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when an allied card is targeted by an effect */
+  onAllyTargetedByEffect?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    targetInst: BoardCardInstance;
+    activeOp: EffectOp;
+    remainingOps: EffectOp[];
+    originalContext: EffectContext;
+    hasOtherLegalTarget: boolean;
+    api: EngineOpsApi;
+  }) => MatchState | null;
+  /** Non-intercepting hook that fires when an opponent card's effect targets or damages this board card */
+  onAffectedByEffect?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    actor: PlayerId;
+    sourceCard: CardDefinition;
+    sourceInstanceId: string | null;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when an allied card is targeted by an attack declaration */
+  onAllyTargetedByAttack?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    targetInst: BoardCardInstance;
+    attackerInstanceId: string;
+    attackerOwner: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState | null;
+  /** Fires when a board card moves slots */
+  onCardMoved?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    movedInst: BoardCardInstance;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when a card effect is activated */
+  onCardActivatedEffect?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    sourceInstanceId: string | null;
+    actor: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Intercepts 0 DUR destruction/flip */
+  onZeroDurOverride?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    api: EngineOpsApi;
+  }) => { state: MatchState; handled: boolean };
+  /** Intercepts Return from discard */
+  onReturnFromDiscardIntercept?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    returnedCard: CardDefinition;
+    api: EngineOpsApi;
+  }) => { state: MatchState; toHandInstead: boolean } | null;
+  /** Fires when any player takes damage */
+  onPlayerTookDamage?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    damagedPlayer: PlayerId;
+    amount: number;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires on active board cards when an opponent plays a card */
+  onOpponentPlayedCard?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    playedInst: BoardCardInstance;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when owner draws a card */
+  onOwnerDrewCard?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    drawnCard: CardDefinition;
+    api: EngineOpsApi;
+  }) => MatchState;
+}
+
+export interface CustomOpContext {
+  state: MatchState;
+  op: Extract<EffectOp, { op: 'FACTION_CUSTOM' }>;
+  remainingOps: EffectOp[];
+  context: EffectContext;
+  cardCatalog?: Map<string, CardDefinition>;
+  api: EngineOpsApi;
+}
+
+export interface CustomTargetOpContext extends CustomOpContext {
+  refs: TargetRef[];
+}
+
+export interface CustomCostContinuationContext {
+  state: MatchState;
+  continuation: Extract<CostChoiceContinuation, { kind: 'FACTION_CUSTOM' }>;
+  selectedIds: string[];
+  candidates: PromptCandidate[];
+  cardCatalog?: Map<string, CardDefinition>;
+  api: EngineOpsApi;
+}
+
+export interface CustomOpHandler {
+  run: (ctx: CustomOpContext) => MatchState;
+  applyTargets?: (ctx: CustomTargetOpContext) => MatchState;
+  completeCost?: (ctx: CustomCostContinuationContext) => MatchState;
 }
 
 export interface CardScriptDefinition {
   cardId: string;
   onPlay?: EffectOp[];
   phaseAuto?: Partial<Record<TurnPhase, EffectOp[]>>;
+  phaseAutoInDiscard?: Partial<Record<TurnPhase, EffectOp[]>>;
   abilities?: CardAbilityDefinition[];
   hooks?: CardHooks;
+  gene?: {
+    phaseAuto?: Partial<Record<TurnPhase, EffectOp[]>>;
+    abilities?: CardAbilityDefinition[];
+    hooks?: CardHooks;
+  };
+  isLivingOnDraw?: boolean;
+  gsRevealHook?: (args: {
+    state: MatchState;
+    playerId: PlayerId;
+    card: CardDefinition;
+  }) => MatchState;
 }
 
 export interface EffectContext {
@@ -999,6 +1478,13 @@ export interface PlayCardStackItem {
   isReply: boolean;
   fromHand: boolean;
   attachedMpOnPlay?: CardDefinition[];
+  absorbedOnPlay?: AbsorbedCardEntry[];
+  playModeFlags?: {
+    free?: boolean;
+    skipPlayEffects?: boolean;
+    asPurityToken?: boolean;
+    asAlternateBury?: boolean;
+  };
   firestormSelfFinalHit?: boolean;
 }
 
@@ -1012,6 +1498,8 @@ export interface AttackStackItem {
   targetInstanceId: string | null;
   targetName: string;
   spd: number;
+  returnDestroyedToHand?: boolean;
+  completedJoinBattleWatcherIds?: string[];
 }
 
 export interface FactionRuleStackItem {
@@ -1051,6 +1539,22 @@ export interface FinalizeBattleStackItem {
   targetDeathtouchUntilEot?: boolean;
   targetCheckedStep6?: boolean;
   attackerCheckedStep6?: boolean;
+  returnDestroyedToHand?: boolean;
+}
+
+export interface ContinueZeroDurStackItem {
+  kind: 'CONTINUE_ZERO_DUR';
+  id: string;
+  actor: PlayerId;
+  targetPlayerId: PlayerId;
+  skipOrderPrompt?: boolean;
+}
+
+export interface ContinueEndPhaseStackItem {
+  kind: 'CONTINUE_END_PHASE';
+  id: string;
+  actor: PlayerId;
+  step: 'OPP_ZERO_DUR' | 'ORPHANS_AND_NEXT_TURN';
 }
 
 export type StackItem =
@@ -1058,7 +1562,9 @@ export type StackItem =
   | AttackStackItem
   | FactionRuleStackItem
   | CardEffectStackItem
-  | FinalizeBattleStackItem;
+  | FinalizeBattleStackItem
+  | ContinueZeroDurStackItem
+  | ContinueEndPhaseStackItem;
 
 export interface ReplyChainState {
   active: boolean;
@@ -1147,6 +1653,21 @@ export type CostChoiceContinuation =
       action: Extract<MatchAction, { type: 'PLAY_FROM_HAND' }>;
     }
   | {
+      kind: 'PLAY_FROM_HAND_BURY';
+      action: Extract<MatchAction, { type: 'PLAY_FROM_HAND' }>;
+    }
+  | {
+      kind: 'PLAY_FROM_HAND_ABSORB';
+      action: Extract<MatchAction, { type: 'PLAY_FROM_HAND' }>;
+    }
+  | {
+      kind: 'FACTION_CUSTOM';
+      handlerId: string;
+      sourceInstanceId?: string | null;
+      payload?: Record<string, unknown>;
+      context: EffectContext;
+    }
+  | {
       kind: 'DRAIN_SOURCES';
       sourceInstanceId: string;
       amount: number;
@@ -1231,6 +1752,10 @@ export interface MatchState {
   lastError: string | null;
   nextInstanceSeq: number;
   nextEventSeq: number;
+  cardsPlayedThisTurn: number;
+  zoneTransitionCountThisTurn: number;
+  revealedTopDeck: Record<PlayerId, boolean>;
+  removedSlotCount: Record<PlayerId, { front: number; back: number }>;
   history: Array<Omit<MatchState, 'history'>>;
   /** When true, skips undo history cloning and verbose actionLog entries for fast headless simulation */
   fastSim?: boolean;
@@ -1322,6 +1847,16 @@ export type MatchAction =
       mpCostSources?: string[];
       /** Sorcerers SRR01: attach MP cards from hand to this card as you play it */
       attachMpHandIndices?: number[];
+      /** Gene Hunters A#: board instanceIds absorbed as play cost */
+      absorbTargetInstanceIds?: string[];
+      /** Reanimators B#: hand indices buried as play cost */
+      buryCostIndices?: number[];
+      /** Chronites L4 GS set-aside CN cards used to pay CN cost */
+      useChroniteSetAsideCount?: number;
+      /** Alternate play cost mode (e.g. Bury floor(avgCost) or Absorb floor(avgCost)) */
+      useAlternateCost?: boolean;
+      /** Play VOID or off-faction L2+ card as a 1/1 textless Purity Token in Front */
+      asPurityToken?: boolean;
     }
   | {
       type: 'CONVERT_HAND_CARD_TO_MP';
@@ -1364,6 +1899,9 @@ export type MatchAction =
       discardHandIndex?: number;
       mpCostSources?: string[];
       targetInstanceId?: string;
+      sourceInstanceId?: string;
+      handIndex?: number;
+      mode?: string;
     }
   | {
       type: 'EXHAUST_CROWD_MEMBER';
@@ -1394,6 +1932,20 @@ export type MatchAction =
       oblivionIndex: number;
       abilityId: string;
     }
+  | {
+      type: 'ACTIVATE_DISCARD_ABILITY';
+      player: PlayerId;
+      discardIndex: number;
+      abilityId: string;
+    }
+  | {
+      type: 'TRANSFER_MACHINE_POWER';
+      player: PlayerId;
+      fromInstanceId: string | 'POOL';
+      toInstanceId: string | 'POOL';
+      amount: number;
+    }
+  | { type: 'PASS_GS_USE'; player: PlayerId }
   | {
       type: 'RESOLVE_EFFECT_PROMPT';
       player: PlayerId;

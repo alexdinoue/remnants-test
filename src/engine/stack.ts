@@ -4,16 +4,32 @@ import {
   findBoardInstance,
   isBoardCardInactive,
   makeBoardInstance,
+  orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
   sendCardToDiscard,
 } from './board';
-import { getCardHooks, getCardScript } from './cards';
+import { getCardHooks, getCardScript, getEffectiveHooksForInstance } from './cards';
+import { resolveChronitesFactionRule } from './chronites';
 import { resolveAttackStackItem, resolveFinalizeBattleItem } from './combat';
 import { checkAttachedMpEmptyHook, getEngineOpsApi } from './damage';
 import { runEffectOps } from './effectRunner';
 import { hasFactionAccess } from './factionAccess';
-import { parseKingdomLevelCost } from './factions';
+import {
+  cardHasFaction,
+  cardMatchesName,
+  getRowSlotCapacity,
+  isCardUnique,
+  isMinionCard,
+  parseKingdomLevelCost,
+} from './factions';
+import { resolveGeneHuntersFactionRule } from './geneHunters';
+import { grantMachinePower, resolveMachinesFactionRule } from './machines';
+import {
+  enterStartPhase,
+  resolveOrphansForPlayer,
+  resolveZeroDurForPlayer,
+} from './phases';
 import type {
   CardDefinition,
   MatchState,
@@ -67,13 +83,13 @@ export function resolveSingleStackItem(
   if (state.stage === 'GAME_OVER') return state;
 
   if (item.kind === 'ACTIVATE_CARD_EFFECT') {
-    const next = pushEvent(
+    let next = pushEvent(
       state,
       item.actor,
       'RESOLVE',
       `Resolving ${item.sourceCard.name} — ${item.label}.`
     );
-    return runEffectOps(
+    next = runEffectOps(
       next,
       item.ops,
       {
@@ -83,6 +99,31 @@ export function resolveSingleStackItem(
       },
       cardCatalog
     );
+    if (!next.pendingPrompt && next.stage !== 'GAME_OVER') {
+      const api = getEngineOpsApi();
+      for (const pid of ['P1', 'P2'] as PlayerId[]) {
+        const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
+          (b) => b !== null && !isBoardCardInactive(b)
+        );
+        for (const w of watchers) {
+          const fresh = findBoardInstance(next, w!.instanceId);
+          if (!fresh) continue;
+          for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+            if (h.onCardActivatedEffect) {
+              next = h.onCardActivatedEffect({
+                state: next,
+                self: fresh.instance,
+                owner: fresh.instance.controller,
+                sourceInstanceId: item.sourceInstanceId,
+                actor: item.actor,
+                api,
+              });
+            }
+          }
+        }
+      }
+    }
+    return next;
   }
 
   if (item.kind === 'ACTIVATE_FACTION_RULE') {
@@ -133,7 +174,8 @@ export function resolveSingleStackItem(
         return drawCardsForPlayer(state, item.actor, 1, 'Sorcerers G/R (Use): 3 MP → Draw 1');
       }
       case 'MACHINES_S_GENERATE': {
-        const next: MatchState = {
+        const nextMat = actor.resources.machineMaterial + 1;
+        let next: MatchState = {
           ...state,
           players: {
             ...state.players,
@@ -141,18 +183,18 @@ export function resolveSingleStackItem(
               ...actor,
               resources: {
                 ...actor.resources,
-                machineMaterial: actor.resources.machineMaterial + 1,
-                machinePower: actor.resources.machinePower + 4,
+                machineMaterial: nextMat,
               },
             },
           },
         };
-        return pushEvent(
+        next = pushEvent(
           next,
           item.actor,
           'RESOLVE',
-          `Resolved Machines S (Use): +1 Material (${actor.resources.machineMaterial + 1}M) & +4 Power (${actor.resources.machinePower + 4}P).`
+          `Resolved Machines S (Use): +1 Material (${nextMat}M) & +4 Power.`
         );
+        return grantMachinePower(next, item.actor, 4, 'Machines S (Use)');
       }
       case 'ARENA_D_SIDELINE': {
         const actorP = state.players[item.actor];
@@ -270,6 +312,20 @@ export function resolveSingleStackItem(
           getEngineOpsApi()
         );
       }
+      case 'CHRONITES_L4_GS_SET_ASIDE': {
+        return resolveChronitesFactionRule(state, item, cardCatalog);
+      }
+      case 'MACHINES_D_RECYCLE':
+      case 'MACHINES_G_EXHAUST_FOR_POWER':
+      case 'MACHINES_R_DISCHARGE_SPELL':
+      case 'MACHINES_E_DISCARD_DRONE': {
+        return resolveMachinesFactionRule(state, item, cardCatalog);
+      }
+      case 'GENE_GR_HAND_TO_HUSK':
+      case 'GENE_GR_ABSORB_BOARD':
+      case 'GENE_L3_MOVE_ANY': {
+        return resolveGeneHuntersFactionRule(state, item, cardCatalog);
+      }
     }
   }
 
@@ -277,9 +333,18 @@ export function resolveSingleStackItem(
     const actorState = state.players[item.actor];
 
     // Keyword #66 (Unique): only one card with the exact same Unique name per player on field
-    if (item.card.type.toLowerCase().includes('unique')) {
-      const existingUnique = [...actorState.frontSlots, ...actorState.backSlots].find(
-        (b) => b !== null && b.card.name === item.card.name
+    if (isCardUnique(item.card) && !item.playModeFlags?.asPurityToken) {
+      const allControlled = [
+        ...state.players.P1.frontSlots,
+        ...state.players.P1.backSlots,
+        ...state.players.P2.frontSlots,
+        ...state.players.P2.backSlots,
+      ].filter((b) => b !== null && b.controller === item.actor);
+      const existingUnique = allControlled.find(
+        (b) =>
+          b !== null &&
+          isCardUnique(b.card) &&
+          (cardMatchesName(b.card, item.card.name) || cardMatchesName(item.card, b.card.name))
       );
       if (existingUnique) {
         return {
@@ -318,21 +383,52 @@ export function resolveSingleStackItem(
 
     const targetSlots =
       item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
-    while (
-      item.targetRow === 'back' &&
-      item.card.faction === 'Arena' &&
-      targetSlots.length <= item.targetSlotIndex
-    ) {
+    const rowCap = getRowSlotCapacity(state, actorState, item.targetRow);
+    const previewInst = makeBoardInstance(
+      'preview',
+      item.card,
+      item.actor,
+      item.targetRow,
+      item.targetSlotIndex,
+      false
+    );
+    const cardIgnoresLimit = Boolean(
+      item.card.faceState === 'DRONE' ||
+        getCardHooks(item.card)?.ignoreSlotLimit?.(previewInst)
+    );
+    const nonIgnoredOccupied = targetSlots.filter(
+      (s) =>
+        s !== null &&
+        !getEffectiveHooksForInstance(s).some((h) => h.ignoreSlotLimit?.(s)) &&
+        s.card.faceState !== 'DRONE'
+    ).length;
+    const allowExpand =
+      (item.targetRow === 'back' && cardHasFaction(item.card, 'Arena')) ||
+      cardIgnoresLimit ||
+      nonIgnoredOccupied < rowCap;
+    while (allowExpand && targetSlots.length <= item.targetSlotIndex) {
       targetSlots.push(null);
     }
 
-    if (targetSlots[item.targetSlotIndex] !== null) {
+    if (item.targetSlotIndex >= targetSlots.length || targetSlots[item.targetSlotIndex] !== null) {
       let fizzled = state;
       if (item.fromHand) {
         fizzled = sendCardToDiscard(fizzled, item.actor, item.card);
       }
       for (const mp of item.attachedMpOnPlay ?? []) {
         fizzled = sendCardToDiscard(fizzled, item.actor, mp, { forceMp: true });
+      }
+      for (const abs of item.absorbedOnPlay ?? []) {
+        const orphanCard = abs.faceDownHusk
+          ? {
+              ...abs.card,
+              originalFace: abs.card.originalFace ?? abs.card,
+              faceState: 'HUSK' as const,
+            }
+          : abs.card;
+        fizzled = orphanCardsForPlayer(fizzled, abs.originalOwner, [orphanCard], {
+          reason: `${item.card.name} fizzled`,
+        });
       }
       return pushEvent(
         fizzled,
@@ -342,19 +438,42 @@ export function resolveSingleStackItem(
       );
     }
 
+    const asPurity = Boolean(item.playModeFlags?.asPurityToken);
+    const resolvedCard: CardDefinition = asPurity
+      ? {
+          ...item.card,
+          originalFace: item.card.originalFace ?? item.card,
+          faceState: 'NORMAL',
+          type: 'Minion',
+          region: 'Front',
+          cost: '0',
+          atk: 1,
+          hp: 1,
+          dur: null,
+          effects: '',
+        }
+      : item.card;
+
     const arenaL2Unexhausted =
-      item.card.faction === 'Arena' && hasFactionAccess(actorState, 'Arena', 2);
+      cardHasFaction(resolvedCard, 'Arena') &&
+      hasFactionAccess(actorState, 'Arena', 2, undefined, state);
+    const droneL3Unexhausted =
+      resolvedCard.faceState === 'DRONE' &&
+      hasFactionAccess(actorState, 'Machines', 3, undefined, state);
 
     const instance = makeBoardInstance(
       `inst-${state.nextInstanceSeq}`,
-      item.card,
+      resolvedCard,
       item.actor,
       item.targetRow,
       item.targetSlotIndex,
-      item.card.type.toLowerCase().includes('minion') ? !arenaL2Unexhausted : false,
+      isMinionCard(resolvedCard) ? !(arenaL2Unexhausted || droneL3Unexhausted) : false,
       {
         attachedMp: item.attachedMpOnPlay ? [...item.attachedMpOnPlay] : [],
+        absorbedCards: item.absorbedOnPlay ? [...item.absorbedOnPlay] : [],
+        effectsDisabled: asPurity,
         firestormSelfFinalHit: Boolean(item.firestormSelfFinalHit),
+        customFlags: item.playModeFlags?.free ? { playedForFree: true } : {},
       }
     );
 
@@ -362,11 +481,14 @@ export function resolveSingleStackItem(
 
     // Kingdom: Pay temporarily reduces LV when playing, then LV reverts to printed cost after play
     const kingdomLv =
-      item.card.faction === 'Kingdom' ? parseKingdomLevelCost(item.card.cost) ?? 0 : 0;
+      resolvedCard.faction === 'Kingdom' && !asPurity
+        ? parseKingdomLevelCost(resolvedCard.cost) ?? 0
+        : 0;
 
     let next: MatchState = {
       ...state,
       nextInstanceSeq: state.nextInstanceSeq + 1,
+      cardsPlayedThisTurn: (state.cardsPlayedThisTurn ?? 0) + 1,
       players: {
         ...state.players,
         [item.actor]: {
@@ -386,35 +508,71 @@ export function resolveSingleStackItem(
       next,
       item.actor,
       'RESOLVE',
-      `Resolved ${item.card.name} (SPD ${item.spd}) into ${actorState.name} ${rowLabel} Slot ${item.targetSlotIndex + 1}${
+      `Resolved ${resolvedCard.name} (SPD ${item.spd}) into ${actorState.name} ${rowLabel} Slot ${item.targetSlotIndex + 1}${
         instance.attachedMp.length > 0 ? ` with ${instance.attachedMp.length} attached MP` : ''
-      }.`
+      }${instance.absorbedCards.length > 0 ? ` with ${instance.absorbedCards.length} absorbed` : ''}.`
     );
 
-    // Invoke active board hooks for onOwnerPlayedCard (e.g. Keep draws 1 when playing a textless card)
+    // Invoke active board hooks for onOwnerPlayedCard and onOpponentPlayedCard
     const api = getEngineOpsApi();
-    const playWatchers = [
-      ...next.players[item.actor].frontSlots,
-      ...next.players[item.actor].backSlots,
-    ].filter(
-      (b) =>
-        b !== null &&
-        b.instanceId !== instance.instanceId &&
-        !isBoardCardInactive(b) &&
-        Boolean(getCardHooks(b.card)?.onOwnerPlayedCard)
-    );
-    for (const watcher of playWatchers) {
+    const oppId = otherPlayer(item.actor);
+    const allWatchers = [
+      ...next.players.P1.frontSlots,
+      ...next.players.P1.backSlots,
+      ...next.players.P2.frontSlots,
+      ...next.players.P2.backSlots,
+    ].filter((b) => b !== null && b.instanceId !== instance.instanceId && !isBoardCardInactive(b));
+
+    for (const watcher of allWatchers) {
       const latestWatcher = findBoardInstance(next, watcher!.instanceId);
       if (!latestWatcher) continue;
-      const hook = getCardHooks(latestWatcher.instance.card)?.onOwnerPlayedCard;
-      if (hook) {
-        next = hook({
-          state: next,
-          self: latestWatcher.instance,
-          owner: item.actor,
-          playedInst: instance,
-          api,
-        });
+      for (const h of getEffectiveHooksForInstance(latestWatcher.instance)) {
+        if (latestWatcher.instance.controller === item.actor && h.onOwnerPlayedCard) {
+          next = h.onOwnerPlayedCard({
+            state: next,
+            self: latestWatcher.instance,
+            owner: item.actor,
+            playedInst: instance,
+            api,
+          });
+        }
+        if (latestWatcher.instance.controller === oppId && h.onOpponentPlayedCard) {
+          next = h.onOpponentPlayedCard({
+            state: next,
+            self: latestWatcher.instance,
+            owner: oppId,
+            playedInst: instance,
+            api,
+          });
+        }
+      }
+    }
+
+    if (instance.absorbedCards && instance.absorbedCards.length > 0) {
+      for (const absEntry of instance.absorbedCards) {
+        const freshAll = [
+          ...next.players.P1.frontSlots,
+          ...next.players.P1.backSlots,
+          ...next.players.P2.frontSlots,
+          ...next.players.P2.backSlots,
+        ].filter((b) => b !== null && !isBoardCardInactive(b));
+        for (const w of freshAll) {
+          const latestW = findBoardInstance(next, w!.instanceId);
+          if (!latestW) continue;
+          const latestSelf = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
+          for (const h of getEffectiveHooksForInstance(latestW.instance)) {
+            if (h.onCardAbsorbed) {
+              next = h.onCardAbsorbed({
+                state: next,
+                self: latestW.instance,
+                owner: latestW.instance.controller,
+                absorberInst: latestSelf,
+                absorbedCard: absEntry.card,
+                api,
+              });
+            }
+          }
+        }
       }
     }
 
@@ -422,14 +580,20 @@ export function resolveSingleStackItem(
     next = checkAttachedMpEmptyHook(next, instance.instanceId);
 
     // Fire declarative (Play) EffectOps if registered for this card
-    const script = getCardScript(item.card);
-    if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
+    const script = getCardScript(resolvedCard);
+    if (
+      !item.playModeFlags?.skipPlayEffects &&
+      !asPurity &&
+      script?.onPlay &&
+      script.onPlay.length > 0 &&
+      !next.pendingPrompt
+    ) {
       next = runEffectOps(
         next,
         script.onPlay,
         {
           actor: item.actor,
-          sourceCard: item.card,
+          sourceCard: resolvedCard,
           sourceInstanceId: instance.instanceId,
         },
         cardCatalog
@@ -441,6 +605,56 @@ export function resolveSingleStackItem(
 
   if (item.kind === 'FINALIZE_BATTLE') {
     return resolveFinalizeBattleItem(state, item);
+  }
+
+  if (item.kind === 'CONTINUE_ZERO_DUR') {
+    return resolveZeroDurForPlayer(state, item.targetPlayerId, cardCatalog, {
+      promptOnMultipleChronites: !item.skipOrderPrompt,
+    });
+  }
+
+  if (item.kind === 'CONTINUE_END_PHASE') {
+    let next = state;
+    const active = item.actor;
+    const opp = otherPlayer(active);
+    if (item.step === 'OPP_ZERO_DUR') {
+      if (!hasFactionAccess(next.players[opp], 'Chronites', 4, undefined, next)) {
+        next = resolveZeroDurForPlayer(next, opp, cardCatalog, {
+          promptOnMultipleChronites: true,
+        });
+        if (next.pendingPrompt) {
+          return {
+            ...next,
+            resolutionQueue: [
+              ...next.resolutionQueue,
+              {
+                kind: 'CONTINUE_END_PHASE',
+                id: `end-cont-${next.nextEventSeq}`,
+                actor: active,
+                step: 'ORPHANS_AND_NEXT_TURN',
+              },
+            ],
+          };
+        }
+      } else {
+        const oppHasZero = [...next.players[opp].frontSlots, ...next.players[opp].backSlots].some(
+          (s) => s !== null && s.currentDur !== null && s.currentDur <= 0
+        );
+        if (oppHasZero) {
+          next = pushEvent(
+            next,
+            opp,
+            'DUR',
+            `Chronites L4: ${next.players[opp].name}'s 0 DUR cards are protected during opponent's End phase.`
+          );
+        }
+      }
+    }
+    next = resolveOrphansForPlayer(next, active);
+    next = resolveOrphansForPlayer(next, opp);
+    const nextActive = opp;
+    const nextTurn = nextActive === next.firstPlayer ? next.turnNumber + 1 : next.turnNumber;
+    return enterStartPhase(next, nextActive, nextTurn, cardCatalog);
   }
 
   return resolveAttackStackItem(state, item);
@@ -459,6 +673,24 @@ export function drainResolutionQueue(
     const [head, ...rest] = next.resolutionQueue;
     next = { ...next, resolutionQueue: rest };
     next = resolveSingleStackItem(next, head, cardCatalog);
+  }
+  if (
+    next.resolutionQueue.length === 0 &&
+    !next.pendingPrompt &&
+    !next.replyChain.active &&
+    (next.players.P1.replyLockedForChain || next.players.P2.replyLockedForChain)
+  ) {
+    next = {
+      ...next,
+      players: {
+        P1: next.players.P1.replyLockedForChain
+          ? { ...next.players.P1, replyLockedForChain: false }
+          : next.players.P1,
+        P2: next.players.P2.replyLockedForChain
+          ? { ...next.players.P2, replyLockedForChain: false }
+          : next.players.P2,
+      },
+    };
   }
   return next;
 }

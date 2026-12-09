@@ -1,8 +1,22 @@
-import type { CardAbilityDefinition, CardDefinition, CardHooks, CardScriptDefinition } from '../types';
+import type {
+  BoardCardInstance,
+  CardAbilityDefinition,
+  CardDefinition,
+  CardHooks,
+  CardScriptDefinition,
+  CustomOpHandler,
+  EffectOp,
+  TurnPhase,
+} from '../types';
 import { ARENA_CARDS } from './arena';
+import { CHRONITES_CARDS, CHRONITES_CUSTOM_OPS } from './chronites';
+import { GENE_HUNTERS_CARDS, GENE_HUNTERS_CUSTOM_OPS } from './geneHunters';
 import { KINGDOM_CARDS } from './kingdom';
+import { MACHINES_CARDS, MACHINES_CUSTOM_OPS } from './machines';
 import { OTHER_FACTION_CARDS } from './otherFactions';
+import { REANIMATORS_CARDS, REANIMATORS_CUSTOM_OPS } from './reanimators';
 import { SORCERERS_CARDS } from './sorcerers';
+import { ZAL_CARDS, ZAL_CUSTOM_OPS } from './zal';
 
 /**
  * Unified Card Registry assembled from self-contained per-faction modules.
@@ -14,7 +28,24 @@ export const CARD_EFFECT_REGISTRY: Record<string, CardScriptDefinition> = {
   ...SORCERERS_CARDS,
   ...ARENA_CARDS,
   ...OTHER_FACTION_CARDS,
+  ...CHRONITES_CARDS,
+  ...REANIMATORS_CARDS,
+  ...MACHINES_CARDS,
+  ...GENE_HUNTERS_CARDS,
+  ...ZAL_CARDS,
 };
+
+export const CUSTOM_OP_REGISTRY: Record<string, CustomOpHandler> = {
+  ...CHRONITES_CUSTOM_OPS,
+  ...REANIMATORS_CUSTOM_OPS,
+  ...MACHINES_CUSTOM_OPS,
+  ...GENE_HUNTERS_CUSTOM_OPS,
+  ...ZAL_CUSTOM_OPS,
+};
+
+export function getCustomOpHandler(handlerId: string): CustomOpHandler | null {
+  return CUSTOM_OP_REGISTRY[handlerId] ?? null;
+}
 
 export function getCardScript(card: CardDefinition | string): CardScriptDefinition | null {
   const id = typeof card === 'string' ? card : card.id;
@@ -47,4 +78,155 @@ export function getOblivionAbilitiesForCard(card: CardDefinition): CardAbilityDe
   const script = getCardScript(card);
   if (!script?.abilities) return [];
   return script.abilities.filter((a) => a.activationType === 'OBL');
+}
+
+export function getDiscardAbilitiesForCard(card: CardDefinition): CardAbilityDefinition[] {
+  const script = getCardScript(card);
+  if (!script?.abilities) return [];
+  return script.abilities.filter((a) => a.activationType === 'DIS');
+}
+
+export function areInstanceGeneEffectsSuppressed(inst: BoardCardInstance): boolean {
+  if (inst.effectsDisabled) return true;
+  const baseHooks = getCardHooks(inst.card);
+  if (baseHooks?.suppressesGeneEffects?.(inst)) return true;
+  for (const entry of inst.absorbedCards ?? []) {
+    if (entry.faceDownHusk) continue;
+    const sc = getCardScript(entry.card);
+    if (sc?.gene?.hooks?.suppressesGeneEffects?.(inst)) return true;
+    if (entry.allEffectsAsGene && sc?.hooks?.suppressesGeneEffects?.(inst)) return true;
+  }
+  return false;
+}
+
+export function getEffectiveHooksForInstance(inst: BoardCardInstance): CardHooks[] {
+  if (inst.effectsDisabled) return [];
+  const hooks: CardHooks[] = [];
+  const base = getCardHooks(inst.card);
+  if (base) hooks.push(base);
+
+  const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
+  if (!geneSuppressed) {
+    for (const entry of inst.absorbedCards ?? []) {
+      if (entry.faceDownHusk) continue;
+      const sc = getCardScript(entry.card);
+      if (!sc) continue;
+      if (sc.gene?.hooks) hooks.push(sc.gene.hooks);
+      if (entry.allEffectsAsGene && sc.hooks) hooks.push(sc.hooks);
+    }
+  }
+
+  for (const merged of inst.mergedCards ?? []) {
+    const mh = getCardHooks(merged);
+    if (mh) hooks.push(mh);
+  }
+
+  if (inst.copiedEffectCard) {
+    const ch = getCardHooks(inst.copiedEffectCard);
+    if (ch) hooks.push(ch);
+  }
+
+  return hooks;
+}
+
+export function getEffectiveAbilitiesForInstance(
+  inst: BoardCardInstance
+): CardAbilityDefinition[] {
+  if (inst.effectsDisabled) return [];
+  const abilities: CardAbilityDefinition[] = [];
+  const seenIds = new Set<string>();
+
+  const pushAbility = (a: CardAbilityDefinition, suffix?: string | number) => {
+    if (a.activationType !== 'USE' && a.activationType !== 'EXH') return;
+    let id = a.abilityId;
+    if (seenIds.has(id)) {
+      id = `${id}#${suffix ?? seenIds.size}`;
+    }
+    seenIds.add(id);
+    abilities.push(id === a.abilityId ? a : { ...a, abilityId: id });
+  };
+
+  for (const a of getBoardAbilitiesForCard(inst.card)) {
+    pushAbility(a);
+  }
+
+  const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
+  if (!geneSuppressed) {
+    for (const entry of inst.absorbedCards ?? []) {
+      if (entry.faceDownHusk) continue;
+      const sc = getCardScript(entry.card);
+      if (!sc) continue;
+      for (const a of sc.gene?.abilities ?? []) {
+        pushAbility(a, entry.attachedAtSeq);
+      }
+      if (entry.allEffectsAsGene) {
+        for (const a of sc.abilities ?? []) {
+          pushAbility(a, entry.attachedAtSeq);
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < (inst.mergedCards?.length ?? 0); i++) {
+    const merged = inst.mergedCards[i];
+    for (const a of getBoardAbilitiesForCard(merged)) {
+      pushAbility(a, `m${i}`);
+    }
+  }
+
+  if (inst.copiedEffectCard) {
+    for (const a of getBoardAbilitiesForCard(inst.copiedEffectCard)) {
+      pushAbility(a, 'copy');
+    }
+  }
+
+  return abilities;
+}
+
+export function getEffectivePhaseAutoForInstance(
+  inst: BoardCardInstance,
+  phase: TurnPhase
+): Array<{ ops: EffectOp[]; sourceCard: CardDefinition }> {
+  if (inst.effectsDisabled) return [];
+  const list: Array<{ ops: EffectOp[]; sourceCard: CardDefinition }> = [];
+
+  const baseAuto = getCardScript(inst.card)?.phaseAuto?.[phase];
+  if (baseAuto && baseAuto.length > 0) {
+    list.push({ ops: baseAuto, sourceCard: inst.card });
+  }
+
+  const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
+  if (!geneSuppressed) {
+    for (const entry of inst.absorbedCards ?? []) {
+      if (entry.faceDownHusk) continue;
+      const sc = getCardScript(entry.card);
+      if (!sc) continue;
+      const gAuto = sc.gene?.phaseAuto?.[phase];
+      if (gAuto && gAuto.length > 0) {
+        list.push({ ops: gAuto, sourceCard: entry.card });
+      }
+      if (entry.allEffectsAsGene) {
+        const sAuto = sc.phaseAuto?.[phase];
+        if (sAuto && sAuto.length > 0) {
+          list.push({ ops: sAuto, sourceCard: entry.card });
+        }
+      }
+    }
+  }
+
+  for (const merged of inst.mergedCards ?? []) {
+    const mAuto = getCardScript(merged)?.phaseAuto?.[phase];
+    if (mAuto && mAuto.length > 0) {
+      list.push({ ops: mAuto, sourceCard: merged });
+    }
+  }
+
+  if (inst.copiedEffectCard) {
+    const cAuto = getCardScript(inst.copiedEffectCard)?.phaseAuto?.[phase];
+    if (cAuto && cAuto.length > 0) {
+      list.push({ ops: cAuto, sourceCard: inst.copiedEffectCard });
+    }
+  }
+
+  return list;
 }

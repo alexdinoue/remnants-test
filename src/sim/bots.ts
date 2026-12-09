@@ -1,6 +1,8 @@
 import { isCrowdMember } from '../engine/arena';
 import { getCardScript } from '../engine/cards';
-import { getHandMpCardsCount } from '../engine/factions';
+import { getEffectivePlayCost, getHandMpCardsCount, isMinionCard } from '../engine/factions';
+import { getAbsorbableUnitCountForInstance } from '../engine/geneHunters';
+import { canReanimateCard } from '../engine/reanimators';
 import {
   findBoardInstance,
   getEffectiveBoardAtk,
@@ -159,13 +161,30 @@ function scorePromptCandidate(
   return 5;
 }
 
+function hasDistinctSelfSacReanimateTarget(
+  state: MatchState,
+  actor: PlayerId,
+  selfCard: CardDefinition
+): boolean {
+  const maxHp = selfCard.hp ?? 1;
+  return state.players[actor].discard.some(
+    (c) =>
+      !c.isMpCard &&
+      isMinionCard(c) &&
+      c.hp !== null &&
+      c.hp <= maxHp &&
+      c.id !== selfCard.id &&
+      canReanimateCard(state, actor, c).legal
+  );
+}
+
 /**
  * Tier 1 Bot: Seeded Random Fuzzer.
  * Great for stress-testing rules invariants, prompts, Reply chains, and edge cases.
  */
 export const randomBot: SimBot = {
   name: 'random',
-  chooseAction(state, legalActions, _actor, rng) {
+  chooseAction(state, legalActions, actor, rng) {
     if (legalActions.length === 1) return legalActions[0];
 
     // Avoid ping-ponging CANCEL_COST_PROMPT when real cost resolutions exist
@@ -178,11 +197,25 @@ export const randomBot: SimBot = {
       if (passAct && rng() < 0.6) return passAct;
     }
 
-    // Avoid infinite zero-cost Shelter swapping loops in random fuzzing
+    // Avoid infinite zero-cost loops in random fuzzing (Shelter swap, repeatable Gene L3 move, self-sac reanimate)
     const filtered = pool.filter((a) => {
-      if (a.type === 'ACTIVATE_BOARD_ABILITY' && a.abilityId.includes('shelter')) {
+      if (a.type === 'ACTIVATE_BOARD_ABILITY') {
         const found = findBoardInstance(state, a.instanceId);
-        if (found && found.instance.shelteredIds.length > 0) return false;
+        if (a.abilityId.includes('shelter') && found && found.instance.shelteredIds.length > 0) {
+          return false;
+        }
+        const label = found?.instance.card.effects.toLowerCase() ?? '';
+        if (
+          (a.abilityId === 'ra006-r-sac' ||
+            (label.includes('bury this card') && label.includes('reanimate'))) &&
+          found &&
+          !hasDistinctSelfSacReanimateTarget(state, actor, found.instance.card)
+        ) {
+          return false;
+        }
+      }
+      if (a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'GENE_L3_MOVE_ANY') {
+        return false;
       }
       return true;
     });
@@ -200,7 +233,7 @@ export const randomBot: SimBot = {
  */
 export const heuristicBot: SimBot = {
   name: 'heuristic',
-  chooseAction(state, legalActions, actor, rng) {
+  chooseAction(state, legalActions, actor, rng, cardCatalog) {
     if (legalActions.length === 1) return legalActions[0];
 
     const p = state.players[actor];
@@ -258,19 +291,33 @@ export const heuristicBot: SimBot = {
           } else if (prompt.kind === 'CHOOSE_TARGETS') {
             const ids = action.selectedTargetIds ?? [];
             const harmful = isHarmfulOp(prompt.activeOp);
+            const isSelfReanimate =
+              prompt.activeOp.op === 'FACTION_CUSTOM' &&
+              prompt.activeOp.handlerId === 'RA_REANIMATE_FILTER';
             if (ids.length === 0) {
               score += 0; // neutral baseline for skipping optional harmful/helpful targets
             } else {
               let sum = 0;
               for (const id of ids) {
                 const cand = prompt.candidates.find((c) => c.id === id);
-                if (cand) sum += scorePromptCandidate(state, actor, cand, harmful);
+                if (cand) {
+                  sum += scorePromptCandidate(state, actor, cand, harmful);
+                  if (
+                    isSelfReanimate &&
+                    cand.ref.kind === 'DISCARD_INDEX' &&
+                    state.players[cand.ref.owner].discard[cand.ref.index]?.id ===
+                      prompt.context.sourceCard.id
+                  ) {
+                    sum -= 60; // avoid reanimating the self-buried card in a 0-cost loop
+                  }
+                }
               }
               score += sum;
             }
           } else if (prompt.kind === 'CHOOSE_COST_CARDS') {
             const ids = action.selectedTargetIds ?? [];
             let costPenalty = 0;
+            let totalAbsorbUnits = 0;
             for (const id of ids) {
               const cand = prompt.candidates.find((c) => c.id === id);
               if (!cand) continue;
@@ -279,8 +326,37 @@ export const heuristicBot: SimBot = {
                 if (card) costPenalty += estimateCardHandValue(card, state, actor);
               } else if (cand.id.startsWith('mp-bat:')) {
                 costPenalty += 2.5; // prefer spending Hand MP slightly over Mana Battery HP
+              } else if (
+                prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB' &&
+                cand.ref.kind === 'BOARD_CARD'
+              ) {
+                const found = findBoardInstance(state, cand.ref.instanceId);
+                totalAbsorbUnits += found ? getAbsorbableUnitCountForInstance(found.instance) : 1;
+                costPenalty += 1.5;
               } else {
                 costPenalty += 1.5;
+              }
+            }
+            if (prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB') {
+              const contAct = prompt.continuation.action;
+              const baseCard = p.hand[contAct.handIndex];
+              const cardToPlay =
+                contAct.playFutureSide &&
+                baseCard?.linkedCardId &&
+                cardCatalog?.has(baseCard.linkedCardId)
+                  ? cardCatalog.get(baseCard.linkedCardId)!
+                  : baseCard;
+              const titleMatch = /\(A(\d+)\)/.exec(prompt.title);
+              const reqAbs = cardToPlay
+                ? getEffectivePlayCost(state, p, cardToPlay, {
+                    useAlternateCost: contAct.useAlternateCost,
+                    asPurityToken: contAct.asPurityToken,
+                  }).geneAbsorb
+                : titleMatch
+                  ? parseInt(titleMatch[1], 10)
+                  : prompt.maxTargets;
+              if (totalAbsorbUnits < reqAbs) {
+                score -= 200;
               }
             }
             score += 40 - costPenalty;
@@ -537,9 +613,25 @@ export const heuristicBot: SimBot = {
               const handMp = getHandMpCardsCount(p);
               const faceupCount = p.hand.filter((c) => !c.isMpCard).length;
               score += handMp >= 5 || (handMp >= 3 && faceupCount <= 1) ? 24 : -5;
+            } else if (action.ruleId === 'CHRONITES_L4_GS_SET_ASIDE') {
+              score += 30;
+            } else if (action.ruleId === 'MACHINES_R_DISCHARGE_SPELL') {
+              score += 12;
+            } else if (action.ruleId === 'GENE_L3_MOVE_ANY') {
+              score += -25;
             } else {
               score += 10;
             }
+            break;
+          }
+
+          case 'PASS_GS_USE': {
+            score += 5;
+            break;
+          }
+
+          case 'TRANSFER_MACHINE_POWER': {
+            score += action.fromInstanceId === 'POOL' && action.toInstanceId !== 'POOL' ? 28 : -20;
             break;
           }
 
@@ -553,6 +645,18 @@ export const heuristicBot: SimBot = {
                 (b) => b !== null && b.card.type.toLowerCase().includes('minion')
               );
               score += !alreadySheltering && ownMinions.length > 0 ? 18 : -40;
+            } else if (
+              action.abilityId === 'ra006-r-sac' ||
+              (label.includes('bury this card') && label.includes('reanimate'))
+            ) {
+              const hasOtherTarget =
+                found && hasDistinctSelfSacReanimateTarget(state, actor, found.instance.card);
+              score += hasOtherTarget ? 18 : -50;
+            } else if (
+              action.abilityId === 'zl-gen-spell-gr-use' &&
+              p.pendingCostReduction !== null
+            ) {
+              score += -20;
             } else if (label.includes('pay ') && p.activePayDiscount !== null) {
               score += -15;
             } else if (label.includes('destroy this') && !label.includes('pay')) {
@@ -570,6 +674,11 @@ export const heuristicBot: SimBot = {
 
           case 'ACTIVATE_OBLIVION_ABILITY': {
             score += 22;
+            break;
+          }
+
+          case 'ACTIVATE_DISCARD_ABILITY': {
+            score += 20;
             break;
           }
 

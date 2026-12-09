@@ -11,6 +11,7 @@ import {
   isBoardCardInactive,
   isSlotLocked,
   markPlayerDefeated,
+  orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
   sendCardToDiscard,
@@ -18,11 +19,15 @@ import {
   updateBoardInstance,
 } from './board';
 import {
-  getBoardAbilitiesForCard,
   getCardHooks,
+  getCustomOpHandler,
+  getDiscardAbilitiesForCard,
+  getEffectiveAbilitiesForInstance,
+  getEffectiveHooksForInstance,
   getHandAbilitiesForCard,
   getOblivionAbilitiesForCard,
 } from './cards';
+import { hasPendingChronitesGsUse, validateChronitesFactionRule } from './chronites';
 import { getAttackLegality } from './combat';
 import {
   applyNonHandMpSpend,
@@ -38,6 +43,7 @@ import {
   convertBoardCardToMp,
   destroyBoardCard,
   getEngineOpsApi,
+  releaseBanishedUnder,
 } from './damage';
 import { shuffleCards } from './decks';
 import {
@@ -52,24 +58,38 @@ import {
 } from './effectRunner';
 import { hasFactionAccess } from './factionAccess';
 import {
+  cardHasFaction,
   computePayDiscountForCard,
   createEmptyLoyalty,
   doesCardMatchPayFilter,
-  getEffectiveSpd,
+  getEffectiveLoyalty,
+  getEffectivePlayCost,
+  getEffectiveSpdInState,
   getHandMpCardsCount,
   isCardRepliable,
   normalizeLeadingOrder,
-  parseCardCost,
   parseKingdomLevelCost,
-  parseObliterateCost,
   validateCardPlay,
   validateLoyalty,
 } from './factions';
+import {
+  buildAbsorbedEntry,
+  getAbsorbableUnitCountForInstance,
+  validateGeneHuntersFactionRule,
+} from './geneHunters';
+import {
+  allocatePowerToStores,
+  resolveTransferMachinePower,
+  spendAvailableMachinePower,
+  validateMachinesFactionRule,
+} from './machines';
+import { buryCard } from './reanimators';
 import {
   advanceGsOpeningSetup,
   advancePhase,
   enterStartPhase,
   finalizeEndPhaseAndStartNextTurn,
+  registerForcedRuleRunner,
   tickDurationForPlayer,
 } from './phases';
 import {
@@ -77,8 +97,10 @@ import {
   drainResolutionQueue,
   pushStackItem,
   resolveReplyChain,
+  resolveSingleStackItem,
 } from './stack';
 import type {
+  AbsorbedCardEntry,
   BoardRow,
   CardDefinition,
   DeckList,
@@ -88,6 +110,7 @@ import type {
   MatchState,
   PlayerId,
   PlayerResources,
+  PlayerState,
   PromptCandidate,
   StackItem,
   TargetRef,
@@ -165,10 +188,31 @@ function enqueueCardPlay(args: {
   isReply: boolean;
   fromHand: boolean;
   attachedMpOnPlay?: CardDefinition[];
+  absorbedOnPlay?: AbsorbedCardEntry[];
+  playModeFlags?: {
+    free?: boolean;
+    skipPlayEffects?: boolean;
+    asPurityToken?: boolean;
+    asAlternateBury?: boolean;
+  };
   costNote?: string;
+  cardCatalog?: Map<string, CardDefinition>;
 }): MatchState {
-  const { state, player, card, row, slotIndex, spd, isReply, fromHand, attachedMpOnPlay, costNote } =
-    args;
+  const {
+    state,
+    player,
+    card,
+    row,
+    slotIndex,
+    spd,
+    isReply,
+    fromHand,
+    attachedMpOnPlay,
+    absorbedOnPlay,
+    playModeFlags,
+    costNote,
+    cardCatalog,
+  } = args;
   const actorName = state.players[player].name;
   const newSpeedFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
   const stackItem: StackItem = {
@@ -182,10 +226,51 @@ function enqueueCardPlay(args: {
     isReply,
     fromHand,
     attachedMpOnPlay: attachedMpOnPlay && attachedMpOnPlay.length > 0 ? attachedMpOnPlay : undefined,
+    absorbedOnPlay: absorbedOnPlay && absorbedOnPlay.length > 0 ? absorbedOnPlay : undefined,
+    playModeFlags,
   };
-  const next = pushStackItem(state, player, stackItem, newSpeedFloor);
   const handTag = fromHand ? ' from hand' : '';
   const suffix = costNote ?? '';
+
+  const playerHasSuppressReplyOnAge =
+    !isReply &&
+    !state.replyChain.active &&
+    cardHasFaction(card, 'Chronites') &&
+    (card.region === 'Future' || row === 'front') &&
+    [
+      ...state.players.P1.frontSlots,
+      ...state.players.P1.backSlots,
+      ...state.players.P2.frontSlots,
+      ...state.players.P2.backSlots,
+    ].some((b) => {
+      if (!b) return false;
+      if (
+        b.controller === player &&
+        !isBoardCardInactive(b) &&
+        getEffectiveHooksForInstance(b).some((h) => h.suppressesReplyOnAge === true)
+      ) {
+        return true;
+      }
+      return (b.attachedActiveCards ?? []).some(
+        (att) =>
+          att.controller === player &&
+          !isBoardCardInactive(att) &&
+          getEffectiveHooksForInstance(att).some((h) => h.suppressesReplyOnAge === true)
+      );
+    });
+
+  if (playerHasSuppressReplyOnAge) {
+    let resolved = pushEvent(
+      { ...state, lastError: null },
+      player,
+      'PLAY',
+      `${actorName} played ${card.name}${handTag}${suffix} (SPD ${spd}) targeting ${row === 'front' ? 'Front' : 'Back'} Slot ${slotIndex + 1} (Reply suppressed on Future/Aged play — resolving immediately).`
+    );
+    resolved = resolveSingleStackItem(resolved, stackItem, cardCatalog);
+    return resolved.pendingPrompt ? resolved : drainResolutionQueue(resolved, cardCatalog);
+  }
+
+  const next = pushStackItem(state, player, stackItem, newSpeedFloor);
   return pushEvent(
     next,
     player,
@@ -238,6 +323,10 @@ export function createInitialMatchState(
     lastError: null,
     nextInstanceSeq: 1,
     nextEventSeq: 1,
+    cardsPlayedThisTurn: 0,
+    zoneTransitionCountThisTurn: 0,
+    revealedTopDeck: { P1: false, P2: false },
+    removedSlotCount: { P1: { front: 0, back: 0 }, P2: { front: 0, back: 0 } },
     history: [],
   };
 
@@ -337,6 +426,10 @@ export function dispatchMatchAction(
         lastError: null,
         nextInstanceSeq: 1,
         nextEventSeq: 1,
+        cardsPlayedThisTurn: 0,
+        zoneTransitionCountThisTurn: 0,
+        revealedTopDeck: { P1: false, P2: false },
+        removedSlotCount: { P1: { front: 0, back: 0 }, P2: { front: 0, back: 0 } },
         history: [],
         fastSim: action.fastSim ?? state.fastSim,
       };
@@ -427,6 +520,52 @@ export function dispatchMatchAction(
         );
       }
 
+      const pendingGsUsePlayer = hasPendingChronitesGsUse(next);
+      if (pendingGsUsePlayer !== null) {
+        next = {
+          ...next,
+          stage: 'GS_USE',
+          priorityPlayer: pendingGsUsePlayer,
+        };
+        return pushEvent(
+          next,
+          pendingGsUsePlayer,
+          'INFO',
+          `GS (Use): ${next.players[pendingGsUsePlayer].name} may use Chronites L4 GS set-aside or pass into Turn 1.`
+        );
+      }
+
+      return enterStartPhase({ ...next, stage: 'ACTIVE' }, next.firstPlayer, 1, cardCatalog);
+    }
+
+    case 'PASS_GS_USE': {
+      if (state.stage !== 'GS_USE') {
+        return failAction(state, action.player, 'GS (Use) pass is only valid during the post-Mulligan GS_USE stage.');
+      }
+      if (state.pendingPrompt || state.replyChain.active) {
+        return failAction(state, action.player, 'Resolve pending prompts and Reply Chains first.');
+      }
+      if (action.player !== state.priorityPlayer) {
+        return failAction(state, action.player, `Waiting on ${state.players[state.priorityPlayer].name} for GS (Use).`);
+      }
+      const p = state.players[action.player];
+      let next: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        lastError: null,
+        players: {
+          ...state.players,
+          [action.player]: {
+            ...p,
+            optUsed: { ...p.optUsed, CHRONITES_L4_GS_SET_ASIDE: 1 },
+          },
+        },
+      };
+      next = pushEvent(next, action.player, 'INFO', `${p.name} passed GS (Use).`);
+      const remainingGsUse = hasPendingChronitesGsUse(next);
+      if (remainingGsUse !== null) {
+        return { ...next, priorityPlayer: remainingGsUse };
+      }
       return enterStartPhase({ ...next, stage: 'ACTIVE' }, next.firstPlayer, 1, cardCatalog);
     }
 
@@ -509,7 +648,7 @@ export function dispatchMatchAction(
       const target = state.players[action.player];
       const minVal = action.key === 'kingdomLv' ? 1 : 0;
       const nextVal = Math.max(minVal, target.resources[action.key] + action.delta);
-      return {
+      let next: MatchState = {
         ...state,
         history: snapshotHistory(state),
         lastError: null,
@@ -521,6 +660,10 @@ export function dispatchMatchAction(
           },
         },
       };
+      if (action.key === 'machinePower' && action.delta > 0) {
+        next = allocatePowerToStores(next, action.player);
+      }
+      return next;
     }
 
     case 'ADJUST_LIFE': {
@@ -623,7 +766,7 @@ export function dispatchMatchAction(
         return failAction(state, action.player, cardLegality.reason ?? 'Card play is illegal.');
       }
 
-      const spd = getEffectiveSpd(action.card, actorState.loyalty);
+      const spd = getEffectiveSpdInState(state, action.card, action.player);
       const speedCheck = canReplyWithSpeed(state, spd);
       if (!speedCheck.legal) {
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
@@ -651,12 +794,17 @@ export function dispatchMatchAction(
       const withHistory: MatchState = {
         ...state,
         history: snapshotHistory(state),
-        players: spentPay
-          ? {
-              ...state.players,
-              [action.player]: { ...actorState, activePayDiscount: null },
-            }
-          : state.players,
+        players:
+          spentPay || (actorState.pendingSpdModifier ?? 0) !== 0
+            ? {
+                ...state.players,
+                [action.player]: {
+                  ...actorState,
+                  activePayDiscount: spentPay ? null : actorState.activePayDiscount,
+                  pendingSpdModifier: 0,
+                },
+              }
+            : state.players,
       };
       return enqueueCardPlay({
         state: withHistory,
@@ -667,6 +815,7 @@ export function dispatchMatchAction(
         spd,
         isReply: state.replyChain.active,
         fromHand: false,
+        cardCatalog,
       });
     }
 
@@ -687,7 +836,7 @@ export function dispatchMatchAction(
       let cardToPlay = handCard;
 
       if (action.playFutureSide) {
-        if (!hasFactionAccess(actorState, 'Chronites', 2)) {
+        if (!hasFactionAccess(actorState, 'Chronites', 2, undefined, state)) {
           return failAction(
             state,
             action.player,
@@ -695,7 +844,7 @@ export function dispatchMatchAction(
           );
         }
         if (
-          handCard.faction !== 'Chronites' ||
+          !cardHasFaction(handCard, 'Chronites') ||
           !handCard.linkedCardId ||
           !cardCatalog?.has(handCard.linkedCardId)
         ) {
@@ -706,6 +855,46 @@ export function dispatchMatchAction(
           );
         }
         cardToPlay = cardCatalog.get(handCard.linkedCardId)!;
+      }
+
+      const asPurityToken = Boolean(action.asPurityToken);
+      if (asPurityToken) {
+        const hasPurityGranter = [
+          ...state.players.P1.frontSlots,
+          ...state.players.P1.backSlots,
+          ...state.players.P2.frontSlots,
+          ...state.players.P2.backSlots,
+        ].some(
+          (inst) =>
+            inst &&
+            inst.controller === action.player &&
+            !inst.effectsDisabled &&
+            !isBoardCardInactive(inst) &&
+            Boolean(inst.customFlags?.grantsPurityTokenPlay)
+        );
+        if (!hasPurityGranter) {
+          return failAction(state, action.player, 'No active Purity Token converter on your field.');
+        }
+        const offFactionL2 =
+          cardToPlay.faction !== 'Zal' &&
+          (cardToPlay.loyaltyLevel ?? 0) >= 2 &&
+          !hasFactionAccess(
+            actorState,
+            cardToPlay.faction,
+            cardToPlay.loyaltyLevel ?? 0,
+            undefined,
+            state
+          );
+        if (cardToPlay.faceState !== 'VOID' && !offFactionL2) {
+          return failAction(
+            state,
+            action.player,
+            `${cardToPlay.name} is not eligible to be played as a Purity Token.`
+          );
+        }
+        if (action.row !== 'front') {
+          return failAction(state, action.player, 'Purity Tokens must be played into a Front slot.');
+        }
       }
 
       const isReply = state.replyChain.active;
@@ -731,6 +920,13 @@ export function dispatchMatchAction(
             `Priority belongs to ${state.players[state.priorityPlayer].name}.`
           );
         }
+        if (actorState.replyLockedForChain) {
+          return failAction(
+            state,
+            action.player,
+            'You are locked out from further Replies in this Reply Chain.'
+          );
+        }
         if (!isCardRepliable(cardToPlay)) {
           return failAction(
             state,
@@ -753,13 +949,18 @@ export function dispatchMatchAction(
         actorState,
         action.row,
         action.slotIndex,
-        { fromHand: true }
+        {
+          fromHand: true,
+          state,
+          useAlternateCost: action.useAlternateCost,
+          asPurityToken,
+        }
       );
       if (!cardLegality.legal) {
         return failAction(state, action.player, cardLegality.reason ?? 'Card play is illegal.');
       }
 
-      const spd = getEffectiveSpd(cardToPlay, actorState.loyalty);
+      const spd = getEffectiveSpdInState(state, cardToPlay, action.player);
       const speedCheck = canReplyWithSpeed(state, spd);
       if (!speedCheck.legal) {
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
@@ -780,10 +981,11 @@ export function dispatchMatchAction(
         );
       }
 
-      const loyaltyInfo = validateLoyalty(actorState.loyalty);
-      const parsedCost = parseCardCost(cardToPlay, loyaltyInfo.zalTax);
+      const effCost = getEffectivePlayCost(state, actorState, cardToPlay, {
+        useAlternateCost: action.useAlternateCost,
+        asPurityToken,
+      });
       const payDiscount = computePayDiscountForCard(actorState, cardToPlay);
-      const crossFactionPay = hasFactionAccess(actorState, 'Kingdom', 2) ? payDiscount : 0;
 
       const attachIndices = Array.from(new Set(action.attachMpHandIndices ?? [])).filter(
         (idx) =>
@@ -799,19 +1001,23 @@ export function dispatchMatchAction(
       const reservedSet = new Set<number>([action.handIndex, ...attachIndices]);
 
       let cnFromPool = 0;
-      let requiredHandDiscards = 0;
-      if (cardToPlay.faction === 'Chronites' && parsedCost.chroniteCn > 0) {
-        const reqCn = Math.max(0, parsedCost.chroniteCn - crossFactionPay);
-        cnFromPool = Math.min(actorState.resources.chroniteCn, reqCn);
-        requiredHandDiscards = reqCn - cnFromPool;
-      } else if (cardToPlay.faction === 'Zal' && (parsedCost.zalTax ?? 0) > 0) {
-        requiredHandDiscards = Math.max(0, parsedCost.zalTax! - crossFactionPay);
+      let setAsideUsed = 0;
+      let cnUnpaid = 0;
+      if (effCost.chroniteCn > 0) {
+        const maxSetAside = Math.min(actorState.chroniteSetAsideCards.length, effCost.chroniteCn);
+        setAsideUsed = Math.max(
+          0,
+          Math.min(maxSetAside, action.useChroniteSetAsideCount ?? maxSetAside)
+        );
+        const remainingCn = effCost.chroniteCn - setAsideUsed;
+        cnFromPool = Math.min(actorState.resources.chroniteCn, remainingCn);
+        cnUnpaid = remainingCn - cnFromPool;
       }
 
-      const requiredObliterates =
-        cardToPlay.faction === 'Sorcerers'
-          ? Math.max(0, parseObliterateCost(cardToPlay.cost) - crossFactionPay)
-          : 0;
+      const requiredHandDiscards = cnUnpaid + (effCost.zalTax ?? 0) + effCost.extraDiscard;
+      const requiredObliterates = effCost.sorcererObliterate;
+      const requiredBuries = effCost.reanimatorBury;
+      const requiredAbsorbs = effCost.geneAbsorb;
 
       const availableOtherIndices = actorState.hand
         .map((_, idx) => idx)
@@ -907,11 +1113,156 @@ export function dispatchMatchAction(
         obliterateIndices.forEach((idx) => reservedSet.add(idx));
       }
 
-      const reqMachineP = Math.max(0, parsedCost.machinePower - crossFactionPay);
-      let reqArenaC = Math.max(0, parsedCost.arenaCheers - crossFactionPay);
-      let reqArenaB = Math.max(0, parsedCost.arenaBoos - crossFactionPay);
-      if (parsedCost.arenaEitherCheerOrBoo > 0) {
-        const reqEither = Math.max(0, parsedCost.arenaEitherCheerOrBoo - crossFactionPay);
+      let buryIndices: number[] = [];
+      if (requiredBuries > 0) {
+        const buryPool = actorState.hand
+          .map((_, idx) => idx)
+          .filter((idx) => !reservedSet.has(idx));
+        if (action.buryCostIndices) {
+          const cleaned = Array.from(new Set(action.buryCostIndices)).filter(
+            (idx) => !reservedSet.has(idx) && idx >= 0 && idx < actorState.hand.length
+          );
+          if (cleaned.length !== requiredBuries) {
+            return failAction(
+              state,
+              action.player,
+              `${cardToPlay.name} requires burying ${requiredBuries} other card(s) from hand (B${requiredBuries}).`
+            );
+          }
+          buryIndices = cleaned;
+        } else {
+          if (buryPool.length < requiredBuries) {
+            return failAction(
+              state,
+              action.player,
+              `${cardToPlay.name} requires burying ${requiredBuries} other card(s) from hand (B${requiredBuries}).`
+            );
+          }
+          return {
+            ...state,
+            lastError: null,
+            pendingPrompt: {
+              kind: 'CHOOSE_COST_CARDS',
+              player: action.player,
+              title: `${cardToPlay.name} — Choose Bury Cost (B${requiredBuries})`,
+              description: `Select ${requiredBuries} card${requiredBuries > 1 ? 's' : ''} from your hand to Bury as cost for playing ${cardToPlay.name}.`,
+              minTargets: requiredBuries,
+              maxTargets: requiredBuries,
+              candidates: buildHandCostCandidates(actorState, buryPool, 'cost-hand'),
+              continuation: {
+                kind: 'PLAY_FROM_HAND_BURY',
+                action: {
+                  ...action,
+                  discardCostIndices:
+                    discardIndices.length > 0 ? discardIndices : action.discardCostIndices,
+                  obliterateCostIndices:
+                    obliterateIndices.length > 0
+                      ? obliterateIndices
+                      : action.obliterateCostIndices,
+                },
+              },
+            },
+          };
+        }
+        buryIndices.forEach((idx) => reservedSet.add(idx));
+      }
+
+      let absorbTargetIds: string[] = [];
+      if (requiredAbsorbs > 0) {
+        const controlledInstances: Array<{
+          playerId: PlayerId;
+          inst: NonNullable<PlayerState['frontSlots'][number]>;
+          units: number;
+        }> = [];
+        for (const pid of ['P1', 'P2'] as PlayerId[]) {
+          const p = state.players[pid];
+          for (const inst of [...p.frontSlots, ...p.backSlots]) {
+            if (!inst || inst.controller !== action.player) continue;
+            controlledInstances.push({
+              playerId: pid,
+              inst,
+              units: getAbsorbableUnitCountForInstance(inst),
+            });
+          }
+        }
+        const totalUnitsAvailable = controlledInstances.reduce((acc, e) => acc + e.units, 0);
+        if (totalUnitsAvailable < requiredAbsorbs) {
+          return failAction(
+            state,
+            action.player,
+            `${cardToPlay.name} requires absorbing ${requiredAbsorbs} card(s) from your field (only ${totalUnitsAvailable} unit(s) available).`
+          );
+        }
+        if (action.absorbTargetInstanceIds) {
+          const cleanedIds = Array.from(new Set(action.absorbTargetInstanceIds));
+          let chosenUnits = 0;
+          for (const id of cleanedIds) {
+            const match = controlledInstances.find((e) => e.inst.instanceId === id);
+            if (!match) {
+              return failAction(
+                state,
+                action.player,
+                'All Absorb targets must be cards you control on the field.'
+              );
+            }
+            chosenUnits += match.units;
+          }
+          if (chosenUnits < requiredAbsorbs) {
+            return failAction(
+              state,
+              action.player,
+              `${cardToPlay.name} requires absorbing at least ${requiredAbsorbs} unit(s) (selected ${chosenUnits}).`
+            );
+          }
+          absorbTargetIds = cleanedIds;
+        } else {
+          const candidates: PromptCandidate[] = controlledInstances.map(({ playerId, inst, units }) => ({
+            id: `cost-absorb:${inst.instanceId}`,
+            label: `${inst.card.name} (${inst.row} #${inst.slotIndex + 1})`,
+            sublabel: units > 1 ? `Counts as ${units} units` : '1 unit',
+            ref: {
+              kind: 'BOARD_CARD',
+              playerId,
+              row: inst.row,
+              slotIndex: inst.slotIndex,
+              instanceId: inst.instanceId,
+            },
+          }));
+          return {
+            ...state,
+            lastError: null,
+            pendingPrompt: {
+              kind: 'CHOOSE_COST_CARDS',
+              player: action.player,
+              title: `${cardToPlay.name} — Choose Absorb Targets (A${requiredAbsorbs})`,
+              description: `Select controlled board card(s) providing at least ${requiredAbsorbs} Absorb unit(s) for playing ${cardToPlay.name}.`,
+              minTargets: 1,
+              maxTargets: Math.min(candidates.length, requiredAbsorbs),
+              candidates,
+              continuation: {
+                kind: 'PLAY_FROM_HAND_ABSORB',
+                action: {
+                  ...action,
+                  discardCostIndices:
+                    discardIndices.length > 0 ? discardIndices : action.discardCostIndices,
+                  obliterateCostIndices:
+                    obliterateIndices.length > 0
+                      ? obliterateIndices
+                      : action.obliterateCostIndices,
+                  buryCostIndices:
+                    buryIndices.length > 0 ? buryIndices : action.buryCostIndices,
+                },
+              },
+            },
+          };
+        }
+      }
+
+      const reqMachineP = effCost.machinePower;
+      let reqArenaC = effCost.arenaCheers;
+      let reqArenaB = effCost.arenaBoos;
+      if (effCost.arenaEitherCheerOrBoo > 0) {
+        const reqEither = effCost.arenaEitherCheerOrBoo;
         if (
           actorState.resources.arenaCheers >= reqEither &&
           actorState.resources.arenaCheers >= actorState.resources.arenaBoos
@@ -923,7 +1274,7 @@ export function dispatchMatchAction(
           reqArenaC = reqEither;
         }
       }
-      const reqSorcererMp = Math.max(0, parsedCost.sorcererMp - crossFactionPay);
+      const reqSorcererMp = effCost.sorcererMp;
 
       let mpHandIndices: number[] = [];
       let mpPoolCount = 0;
@@ -969,6 +1320,10 @@ export function dispatchMatchAction(
                     discardIndices.length > 0 ? discardIndices : action.discardCostIndices,
                   obliterateCostIndices:
                     obliterateIndices.length > 0 ? obliterateIndices : action.obliterateCostIndices,
+                  buryCostIndices:
+                    buryIndices.length > 0 ? buryIndices : action.buryCostIndices,
+                  absorbTargetInstanceIds:
+                    absorbTargetIds.length > 0 ? absorbTargetIds : action.absorbTargetInstanceIds,
                 },
               },
             },
@@ -987,19 +1342,37 @@ export function dispatchMatchAction(
 
       const nextHandAfterBase = actorState.hand.filter((_, idx) => !reservedSet.has(idx));
       const costDiscardedCards = discardIndices.map((idx) => actorState.hand[idx]);
+      const costBuriedCards = buryIndices.map((idx) => actorState.hand[idx]);
       const costObliteratedCards = obliterateIndices.map((idx) => ({
         ...actorState.hand[idx],
         isMpCard: false,
       }));
       const costMpHandCards = mpHandIndices.map((idx) => actorState.hand[idx]);
 
+      const usedSetAsideCards =
+        setAsideUsed > 0 ? actorState.chroniteSetAsideCards.slice(0, setAsideUsed) : [];
+      const remainingSetAsideCards =
+        setAsideUsed > 0
+          ? actorState.chroniteSetAsideCards.slice(setAsideUsed)
+          : actorState.chroniteSetAsideCards;
+
       const consumedActivePay =
+        !effCost.costReductionBlocked &&
         actorState.activePayDiscount !== null &&
         doesCardMatchPayFilter(cardToPlay, actorState.activePayDiscount.filter);
 
+      const consumedPendingCostRed =
+        !effCost.costReductionBlocked &&
+        actorState.pendingCostReduction !== null &&
+        actorState.pendingCostReduction.remainingTurns === undefined &&
+        (actorState.pendingCostReduction.filter === 'ANY' ||
+          (actorState.pendingCostReduction.filter === 'CHRONITES' &&
+            cardHasFaction(cardToPlay, 'Chronites')) ||
+          (actorState.pendingCostReduction.filter === 'NON_CHRONITES' &&
+            !cardHasFaction(cardToPlay, 'Chronites')));
+
       const nextResources: PlayerResources = {
         ...actorState.resources,
-        machinePower: Math.max(0, actorState.resources.machinePower - reqMachineP),
         arenaCheers: Math.max(0, actorState.resources.arenaCheers - reqArenaC),
         arenaBoos: Math.max(0, actorState.resources.arenaBoos - reqArenaB),
         chroniteCn: Math.max(0, actorState.resources.chroniteCn - cnFromPool),
@@ -1014,21 +1387,98 @@ export function dispatchMatchAction(
             ...actorState,
             hand: nextHandAfterBase,
             oblivion: [...costObliteratedCards.reverse(), ...actorState.oblivion],
+            chroniteSetAsideCards: remainingSetAsideCards,
+            removedFromGame: [...actorState.removedFromGame, ...usedSetAsideCards],
             resources: nextResources,
             activePayDiscount: consumedActivePay ? null : actorState.activePayDiscount,
-            reanimatorHandPlaysThisTurn:
-              cardToPlay.faction === 'Reanimators'
-                ? actorState.reanimatorHandPlaysThisTurn + 1
-                : actorState.reanimatorHandPlaysThisTurn,
+            pendingCostReduction: consumedPendingCostRed
+              ? null
+              : actorState.pendingCostReduction,
+            pendingSpdModifier: 0,
+            reanimatorHandPlaysThisTurn: cardHasFaction(cardToPlay, 'Reanimators')
+              ? actorState.reanimatorHandPlaysThisTurn + 1
+              : actorState.reanimatorHandPlaysThisTurn,
           },
         },
       };
 
+      if (reqMachineP > 0) {
+        workingState = spendAvailableMachinePower(workingState, action.player, reqMachineP).state;
+      }
+
       for (const dc of costDiscardedCards) {
-        workingState = sendCardToDiscard(workingState, action.player, dc);
+        workingState = sendCardToDiscard(workingState, action.player, dc, { fromHand: true });
+      }
+      for (const bc of costBuriedCards) {
+        if (workingState.stage === 'GAME_OVER') break;
+        workingState = buryCard(workingState, action.player, bc, 'HAND', getEngineOpsApi());
+      }
+      if (workingState.stage === 'GAME_OVER') {
+        return workingState;
       }
       for (const mpCard of costMpHandCards) {
-        workingState = sendCardToDiscard(workingState, action.player, mpCard, { forceMp: true });
+        workingState = sendCardToDiscard(workingState, action.player, mpCard, {
+          forceMp: true,
+          fromHand: true,
+        });
+      }
+
+      const absorbedOnPlay: AbsorbedCardEntry[] = [];
+      for (const absId of absorbTargetIds) {
+        let foundAbs = findBoardInstance(workingState, absId);
+        if (!foundAbs) continue;
+        for (const h of getEffectiveHooksForInstance(foundAbs.instance)) {
+          if (h.onBeforeLeaveField) {
+            const latestSelf = findBoardInstance(workingState, absId)?.instance ?? foundAbs.instance;
+            workingState = h.onBeforeLeaveField({
+              state: workingState,
+              self: latestSelf,
+              owner: latestSelf.controller,
+              reason: `${cardToPlay.name} Absorb cost`,
+              api: getEngineOpsApi(),
+            });
+          }
+        }
+        foundAbs = findBoardInstance(workingState, absId);
+        if (!foundAbs) continue;
+        const absInst = foundAbs.instance;
+        const absOwner = foundAbs.playerId;
+        const ownerP = workingState.players[absOwner];
+        const nextFront =
+          foundAbs.row === 'front'
+            ? ownerP.frontSlots.map((s, idx) => (idx === foundAbs.slotIndex ? null : s))
+            : ownerP.frontSlots;
+        const nextBack =
+          foundAbs.row === 'back'
+            ? ownerP.backSlots.map((s, idx) => (idx === foundAbs.slotIndex ? null : s))
+            : ownerP.backSlots;
+        workingState = {
+          ...workingState,
+          players: {
+            ...workingState.players,
+            [absOwner]: {
+              ...ownerP,
+              frontSlots: nextFront,
+              backSlots: nextBack,
+            },
+          },
+        };
+        if (absInst.attachedMp.length > 0) {
+          workingState = orphanCardsForPlayer(workingState, absInst.owner, absInst.attachedMp, {
+            forceMp: true,
+            reason: `${absInst.card.name} was Absorbed`,
+          });
+        }
+        for (const att of absInst.attachedActiveCards ?? []) {
+          workingState = sendCardToDiscard(workingState, att.owner, att.card);
+        }
+        workingState = releaseBanishedUnder(workingState, absInst, `${absInst.card.name} Absorbed`);
+        absorbedOnPlay.push(
+          buildAbsorbedEntry(absInst.card, absInst.owner, workingState.nextEventSeq)
+        );
+        for (const sub of absInst.absorbedCards ?? []) {
+          absorbedOnPlay.push(sub);
+        }
       }
 
       let mpNote = '';
@@ -1048,15 +1498,28 @@ export function dispatchMatchAction(
       if (costDiscardedCards.length > 0) {
         notes.push(`discarded ${costDiscardedCards.map((c) => c.name).join(', ')}`);
       }
+      if (costBuriedCards.length > 0) {
+        notes.push(`buried ${costBuriedCards.map((c) => c.name).join(', ')}`);
+      }
       if (costObliteratedCards.length > 0) {
         notes.push(`obliterated ${costObliteratedCards.map((c) => c.name).join(', ')}`);
       }
+      if (absorbedOnPlay.length > 0) {
+        notes.push(`absorbed ${absorbedOnPlay.length} card(s)`);
+      }
+      if (usedSetAsideCards.length > 0) {
+        notes.push(`used ${usedSetAsideCards.length} set-aside CN`);
+      }
       if (mpNote) notes.push(`paid ${mpNote}`);
       if (attachedMpOnPlay.length > 0) notes.push(`attached ${attachedMpOnPlay.length} MP`);
+      if (asPurityToken) notes.push('played as Purity Token');
+      if (effCost.usedAlternateCost) notes.push('alternate cost');
       if (consumedActivePay && actorState.activePayDiscount) {
         notes.push(
           `consumed ${actorState.activePayDiscount.sourceName} Pay ${actorState.activePayDiscount.amount}`
         );
+      } else if (payDiscount > 0 && !effCost.costReductionBlocked) {
+        notes.push(`Pay ${payDiscount} discount`);
       }
       const costNote = notes.length > 0 ? ` (${notes.join('; ')})` : '';
 
@@ -1070,7 +1533,13 @@ export function dispatchMatchAction(
         isReply,
         fromHand: true,
         attachedMpOnPlay,
+        absorbedOnPlay,
+        playModeFlags:
+          asPurityToken || effCost.usedAlternateCost
+            ? { asPurityToken, asAlternateBury: effCost.usedAlternateCost }
+            : undefined,
         costNote,
+        cardCatalog,
       });
     }
 
@@ -1083,7 +1552,7 @@ export function dispatchMatchAction(
         );
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
         return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to convert cards into MP.');
       }
       if (
@@ -1102,6 +1571,9 @@ export function dispatchMatchAction(
       const target = actor.hand[action.handIndex];
       if (target.isMpCard) {
         return failAction(state, action.player, `${target.name} is already a facedown MP card.`);
+      }
+      if (target.faceState === 'VOID') {
+        return failAction(state, action.player, 'Void Cards cannot be turned into MP (GA #67).');
       }
       const nextHand = actor.hand.map((c, idx) =>
         idx === action.handIndex ? { ...c, isMpCard: true } : c
@@ -1132,7 +1604,7 @@ export function dispatchMatchAction(
         );
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
         return failAction(
           state,
           action.player,
@@ -1150,7 +1622,7 @@ export function dispatchMatchAction(
         );
       }
       const optKey = 'SORCERERS_FIELD_TO_MP';
-      const isRepeatable = hasFactionAccess(actor, 'Sorcerers', 4);
+      const isRepeatable = hasFactionAccess(actor, 'Sorcerers', 4, undefined, state);
       if (!isRepeatable && (actor.optUsed[optKey] ?? 0) >= 1) {
         return failAction(
           state,
@@ -1159,7 +1631,7 @@ export function dispatchMatchAction(
         );
       }
       const found = findBoardInstance(state, action.instanceId);
-      if (!found || found.playerId !== action.player) {
+      if (!found || found.instance.controller !== action.player) {
         return failAction(
           state,
           action.player,
@@ -1175,7 +1647,7 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
         return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
@@ -1200,7 +1672,7 @@ export function dispatchMatchAction(
         );
       }
       const targetFound = findBoardInstance(state, action.targetInstanceId);
-      if (!targetFound || targetFound.playerId !== action.player) {
+      if (!targetFound || targetFound.instance.controller !== action.player) {
         return failAction(state, action.player, 'You can only attach MP to your own board cards.');
       }
       if (targetFound.instance.card.faction !== 'Sorcerers') {
@@ -1243,7 +1715,7 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
         return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
@@ -1257,7 +1729,7 @@ export function dispatchMatchAction(
         );
       }
       const targetFound = findBoardInstance(state, action.targetInstanceId);
-      if (!targetFound || targetFound.playerId !== action.player) {
+      if (!targetFound || targetFound.instance.controller !== action.player) {
         return failAction(state, action.player, 'You can only attach MP to your own board cards.');
       }
       if (targetFound.instance.card.faction !== 'Sorcerers') {
@@ -1298,7 +1770,7 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
         return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
@@ -1312,7 +1784,7 @@ export function dispatchMatchAction(
         );
       }
       const targetFound = findBoardInstance(state, action.targetInstanceId);
-      if (!targetFound || targetFound.playerId !== action.player) {
+      if (!targetFound || targetFound.instance.controller !== action.player) {
         return failAction(state, action.player, 'You can only attach MP to your own board cards.');
       }
       if (targetFound.instance.card.faction !== 'Sorcerers') {
@@ -1367,7 +1839,7 @@ export function dispatchMatchAction(
       }
 
       const found = findBoardInstance(state, action.instanceId);
-      if (!found || found.playerId !== action.player) {
+      if (!found || found.instance.controller !== action.player) {
         return failAction(state, action.player, 'You can only activate abilities on cards you control.');
       }
       if (isBoardCardInactive(found.instance)) {
@@ -1378,7 +1850,7 @@ export function dispatchMatchAction(
         );
       }
 
-      const ability = getBoardAbilitiesForCard(found.instance.card).find(
+      const ability = getEffectiveAbilitiesForInstance(found.instance).find(
         (a) => a.abilityId === action.abilityId
       );
       if (!ability) {
@@ -1420,6 +1892,13 @@ export function dispatchMatchAction(
             `Priority belongs to ${state.players[state.priorityPlayer].name}.`
           );
         }
+        if (actor.replyLockedForChain) {
+          return failAction(
+            state,
+            action.player,
+            'You are locked out from further Replies in this Reply Chain.'
+          );
+        }
         if (!ability.repliable) {
           return failAction(
             state,
@@ -1457,7 +1936,7 @@ export function dispatchMatchAction(
         }
       }
 
-      const spd = getEffectiveSpd(found.instance.card, actor.loyalty);
+      const spd = getEffectiveSpdInState(state, found.instance.card, action.player, found.instance);
       const speedCheck = canReplyWithSpeed(state, spd);
       if (!speedCheck.legal) {
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
@@ -1483,7 +1962,7 @@ export function dispatchMatchAction(
           exhausted: true,
         }));
       }
-      if (ability.opt) {
+      if (ability.opt || (next.players[action.player].pendingSpdModifier ?? 0) !== 0) {
         const latestActor = next.players[action.player];
         next = {
           ...next,
@@ -1491,7 +1970,10 @@ export function dispatchMatchAction(
             ...next.players,
             [action.player]: {
               ...latestActor,
-              optUsed: { ...latestActor.optUsed, [optKey]: 1 },
+              pendingSpdModifier: 0,
+              optUsed: ability.opt
+                ? { ...latestActor.optUsed, [optKey]: 1 }
+                : latestActor.optUsed,
             },
           },
         };
@@ -1535,19 +2017,40 @@ export function dispatchMatchAction(
       if (card.isMpCard) {
         return failAction(state, action.player, 'Facedown MP cards cannot activate hand abilities.');
       }
-      const ability = getHandAbilitiesForCard(card).find((a) => a.abilityId === action.abilityId);
+      if (card.faceState === 'VOID') {
+        return failAction(state, action.player, 'Void Cards have no abilities.');
+      }
+      let effectiveCard = card;
+      let ability = getHandAbilitiesForCard(card).find((a) => a.abilityId === action.abilityId);
+      if (
+        !ability &&
+        cardHasFaction(card, 'Chronites') &&
+        card.linkedCardId &&
+        hasFactionAccess(actor, 'Chronites', 2, undefined, state)
+      ) {
+        const linked = cardCatalog?.get(card.linkedCardId);
+        if (linked) {
+          const linkedAbility = getHandAbilitiesForCard(linked).find(
+            (a) => a.abilityId === action.abilityId
+          );
+          if (linkedAbility) {
+            ability = linkedAbility;
+            effectiveCard = linked;
+          }
+        }
+      }
       if (!ability) {
         return failAction(state, action.player, `Hand ability "${action.abilityId}" not found on ${card.name}.`);
       }
 
-      if (card.faction !== 'Zal') {
-        const declared = actor.loyalty[card.faction] ?? 0;
-        const req = card.loyaltyLevel ?? 0;
-        if (req > declared) {
+      if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
+        const req = effectiveCard.loyaltyLevel ?? 0;
+        if (req > 0 && !hasFactionAccess(actor, effectiveCard.faction, req, undefined, state)) {
+          const effectiveTier = getEffectiveLoyalty(actor, effectiveCard.faction);
           return failAction(
             state,
             action.player,
-            `Requires ${card.faction} Loyalty ${req} (declared: ${declared}).`
+            `Requires ${effectiveCard.faction} Loyalty ${req} (effective: ${effectiveTier}).`
           );
         }
       }
@@ -1556,8 +2059,8 @@ export function dispatchMatchAction(
         const err = ability.preValidate({
           state,
           playerId: action.player,
-          card,
-          payDiscount: computePayDiscountForCard(actor, card),
+          card: effectiveCard,
+          payDiscount: computePayDiscountForCard(actor, effectiveCard),
         });
         if (err) return failAction(state, action.player, err);
       }
@@ -1571,8 +2074,15 @@ export function dispatchMatchAction(
             `Priority belongs to ${state.players[state.priorityPlayer].name}.`
           );
         }
+        if (actor.replyLockedForChain) {
+          return failAction(
+            state,
+            action.player,
+            'You are locked out from further Replies in this Reply Chain.'
+          );
+        }
         if (!ability.repliable) {
-          return failAction(state, action.player, `${card.name} (${ability.label}) is not Repliable.`);
+          return failAction(state, action.player, `${effectiveCard.name} (${ability.label}) is not Repliable.`);
         }
         if (
           state.mode === 'MATCH' &&
@@ -1591,8 +2101,8 @@ export function dispatchMatchAction(
             state,
             action.player,
             ability.repliable
-              ? `${card.name} (${ability.label}) is Repliable — on an opponent's turn it can only be activated in response to a Reply Opportunity.`
-              : `${card.name} (${ability.label}) requires your turn.`
+              ? `${effectiveCard.name} (${ability.label}) is Repliable — on an opponent's turn it can only be activated in response to a Reply Opportunity.`
+              : `${effectiveCard.name} (${ability.label}) requires your turn.`
           );
         }
         if (!ability.allowedPhases.includes(state.phase)) {
@@ -1604,7 +2114,7 @@ export function dispatchMatchAction(
         }
       }
 
-      const spd = getEffectiveSpd(card, actor.loyalty);
+      const spd = getEffectiveSpdInState(state, effectiveCard, action.player);
       const speedCheck = canReplyWithSpeed(state, spd);
       if (!speedCheck.legal) {
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
@@ -1661,11 +2171,17 @@ export function dispatchMatchAction(
         history: snapshotHistory(state),
         players: {
           ...state.players,
-          [action.player]: { ...actor, hand: nextHand, deck: nextDeck, oblivion: nextOblivion },
+          [action.player]: {
+            ...actor,
+            hand: nextHand,
+            deck: nextDeck,
+            oblivion: nextOblivion,
+            pendingSpdModifier: 0,
+          },
         },
       };
       if (discardCardOnCost) {
-        withCostPaid = sendCardToDiscard(withCostPaid, action.player, card);
+        withCostPaid = sendCardToDiscard(withCostPaid, action.player, card, { fromHand: true });
       }
 
       const next = pushStackItem(withCostPaid, action.player, stackItem, newFloor);
@@ -1689,18 +2205,39 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Selected card is no longer in Oblivion.');
       }
       const card = actor.oblivion[action.oblivionIndex];
-      const ability = getOblivionAbilitiesForCard(card).find((a) => a.abilityId === action.abilityId);
+      if (card.faceState === 'VOID') {
+        return failAction(state, action.player, 'Void Cards have no abilities.');
+      }
+      let effectiveCard = card;
+      let ability = getOblivionAbilitiesForCard(card).find((a) => a.abilityId === action.abilityId);
+      if (
+        !ability &&
+        cardHasFaction(card, 'Chronites') &&
+        card.linkedCardId &&
+        hasFactionAccess(actor, 'Chronites', 2, undefined, state)
+      ) {
+        const linked = cardCatalog?.get(card.linkedCardId);
+        if (linked) {
+          const linkedAbility = getOblivionAbilitiesForCard(linked).find(
+            (a) => a.abilityId === action.abilityId
+          );
+          if (linkedAbility) {
+            ability = linkedAbility;
+            effectiveCard = linked;
+          }
+        }
+      }
       if (!ability) {
         return failAction(state, action.player, `Oblivion ability "${action.abilityId}" not found on ${card.name}.`);
       }
-      if (card.faction !== 'Zal') {
-        const declared = actor.loyalty[card.faction] ?? 0;
-        const req = card.loyaltyLevel ?? 0;
-        if (req > declared) {
+      if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
+        const req = effectiveCard.loyaltyLevel ?? 0;
+        if (req > 0 && !hasFactionAccess(actor, effectiveCard.faction, req, undefined, state)) {
+          const effectiveTier = getEffectiveLoyalty(actor, effectiveCard.faction);
           return failAction(
             state,
             action.player,
-            `Requires ${card.faction} Loyalty ${req} (declared: ${declared}).`
+            `Requires ${effectiveCard.faction} Loyalty ${req} (effective: ${effectiveTier}).`
           );
         }
       }
@@ -1708,8 +2245,8 @@ export function dispatchMatchAction(
         const err = ability.preValidate({
           state,
           playerId: action.player,
-          card,
-          payDiscount: computePayDiscountForCard(actor, card),
+          card: effectiveCard,
+          payDiscount: computePayDiscountForCard(actor, effectiveCard),
         });
         if (err) return failAction(state, action.player, err);
       }
@@ -1719,8 +2256,15 @@ export function dispatchMatchAction(
         if (action.player !== state.priorityPlayer) {
           return failAction(state, action.player, `Priority belongs to ${state.players[state.priorityPlayer].name}.`);
         }
+        if (actor.replyLockedForChain) {
+          return failAction(
+            state,
+            action.player,
+            'You are locked out from further Replies in this Reply Chain.'
+          );
+        }
         if (!ability.repliable) {
-          return failAction(state, action.player, `${card.name} (${ability.label}) is not Repliable.`);
+          return failAction(state, action.player, `${effectiveCard.name} (${ability.label}) is not Repliable.`);
         }
         if (
           state.mode === 'MATCH' &&
@@ -1739,8 +2283,8 @@ export function dispatchMatchAction(
             state,
             action.player,
             ability.repliable
-              ? `${card.name} (${ability.label}) is Repliable — on an opponent's turn it can only be activated in response to a Reply Opportunity.`
-              : `${card.name} (${ability.label}) requires your turn.`
+              ? `${effectiveCard.name} (${ability.label}) is Repliable — on an opponent's turn it can only be activated in response to a Reply Opportunity.`
+              : `${effectiveCard.name} (${ability.label}) requires your turn.`
           );
         }
         if (!ability.allowedPhases.includes(state.phase)) {
@@ -1752,7 +2296,7 @@ export function dispatchMatchAction(
         }
       }
 
-      const spd = getEffectiveSpd(card, actor.loyalty);
+      const spd = getEffectiveSpdInState(state, effectiveCard, action.player);
       const speedCheck = canReplyWithSpeed(state, spd);
       if (!speedCheck.legal) {
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
@@ -1787,14 +2331,15 @@ export function dispatchMatchAction(
       };
 
       let workingState: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
-      if (ability.opt) {
+      if (ability.opt || (actor.pendingSpdModifier ?? 0) !== 0) {
         workingState = {
           ...workingState,
           players: {
             ...workingState.players,
             [action.player]: {
               ...actor,
-              optUsed: { ...actor.optUsed, [optKey]: 1 },
+              pendingSpdModifier: 0,
+              optUsed: ability.opt ? { ...actor.optUsed, [optKey]: 1 } : actor.optUsed,
             },
           },
         };
@@ -1805,6 +2350,175 @@ export function dispatchMatchAction(
         action.player,
         isReply ? 'REPLY' : 'PLAY',
         `${actor.name} activated ${card.name} from Oblivion — ${ability.label} (SPD ${spd}, Speed Floor ${newFloor}).`
+      );
+    }
+
+    case 'ACTIVATE_DISCARD_ABILITY': {
+      if (state.stage !== 'ACTIVE') {
+        return failAction(state, action.player, 'Discard abilities can only be activated during an active match.');
+      }
+      if (state.pendingPrompt) {
+        return failAction(state, action.player, 'Resolve the pending prompt before activating Discard abilities.');
+      }
+      const actor = state.players[action.player];
+      if (action.discardIndex < 0 || action.discardIndex >= actor.discard.length) {
+        return failAction(state, action.player, 'Selected card is no longer in Discard.');
+      }
+      const card = actor.discard[action.discardIndex];
+      if (card.isMpCard) {
+        return failAction(state, action.player, 'Facedown MP cards in Discard cannot activate abilities.');
+      }
+      if (card.faceState === 'VOID') {
+        return failAction(state, action.player, 'Void Cards have no abilities.');
+      }
+      let effectiveCard = card;
+      let ability = getDiscardAbilitiesForCard(card).find((a) => a.abilityId === action.abilityId);
+      if (
+        !ability &&
+        cardHasFaction(card, 'Chronites') &&
+        card.linkedCardId &&
+        hasFactionAccess(actor, 'Chronites', 2, undefined, state)
+      ) {
+        const linked = cardCatalog?.get(card.linkedCardId);
+        if (linked) {
+          const linkedAbility = getDiscardAbilitiesForCard(linked).find(
+            (a) => a.abilityId === action.abilityId
+          );
+          if (linkedAbility) {
+            ability = linkedAbility;
+            effectiveCard = linked;
+          }
+        }
+      }
+      if (!ability) {
+        return failAction(state, action.player, `Discard ability "${action.abilityId}" not found on ${card.name}.`);
+      }
+      if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
+        const req = effectiveCard.loyaltyLevel ?? 0;
+        if (req > 0 && !hasFactionAccess(actor, effectiveCard.faction, req, undefined, state)) {
+          const effectiveTier = getEffectiveLoyalty(actor, effectiveCard.faction);
+          return failAction(
+            state,
+            action.player,
+            `Requires ${effectiveCard.faction} Loyalty ${req} (effective: ${effectiveTier}).`
+          );
+        }
+      }
+      if (ability.preValidate) {
+        const err = ability.preValidate({
+          state,
+          playerId: action.player,
+          card: effectiveCard,
+          payDiscount: computePayDiscountForCard(actor, effectiveCard),
+        });
+        if (err) return failAction(state, action.player, err);
+      }
+
+      const isReply = state.replyChain.active;
+      if (isReply) {
+        if (action.player !== state.priorityPlayer) {
+          return failAction(state, action.player, `Priority belongs to ${state.players[state.priorityPlayer].name}.`);
+        }
+        if (actor.replyLockedForChain) {
+          return failAction(
+            state,
+            action.player,
+            'You are locked out from further Replies in this Reply Chain.'
+          );
+        }
+        if (!ability.repliable) {
+          return failAction(state, action.player, `${effectiveCard.name} (${ability.label}) is not Repliable.`);
+        }
+        if (
+          state.mode === 'MATCH' &&
+          ability.allowedPhases.length > 0 &&
+          !ability.allowedPhases.includes(state.phase)
+        ) {
+          return failAction(
+            state,
+            action.player,
+            `${ability.label} can only be used during phase(s): ${ability.allowedPhases.join('/')} (even as a Reply).`
+          );
+        }
+      } else if (state.mode === 'MATCH') {
+        if (action.player !== state.activePlayer) {
+          return failAction(
+            state,
+            action.player,
+            ability.repliable
+              ? `${effectiveCard.name} (${ability.label}) is Repliable — on an opponent's turn it can only be activated in response to a Reply Opportunity.`
+              : `${effectiveCard.name} (${ability.label}) requires your turn.`
+          );
+        }
+        if (!ability.allowedPhases.includes(state.phase)) {
+          return failAction(
+            state,
+            action.player,
+            `${ability.label} is only legal during phase(s): ${ability.allowedPhases.join('/')}.`
+          );
+        }
+      }
+
+      const spd = getEffectiveSpdInState(state, effectiveCard, action.player);
+      const speedCheck = canReplyWithSpeed(state, spd);
+      if (!speedCheck.legal) {
+        return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
+      }
+
+      const optKey = `dis:${effectiveCard.id}:${ability.abilityId}`;
+      if (ability.opt && (actor.optUsed[optKey] ?? 0) >= 1) {
+        return failAction(state, action.player, `${effectiveCard.name} (${ability.label}) is Once Per Turn (OPT).`);
+      }
+
+      const newFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
+      const stackItem: StackItem = {
+        kind: 'ACTIVATE_CARD_EFFECT',
+        id: `stack-${state.nextEventSeq}`,
+        actor: action.player,
+        sourceCard: effectiveCard,
+        sourceInstanceId: null,
+        abilityId: ability.abilityId,
+        label: ability.label,
+        spd,
+        ops: ability.ops,
+      };
+
+      let workingState: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
+      if (ability.opt || (actor.pendingSpdModifier ?? 0) !== 0) {
+        workingState = {
+          ...workingState,
+          players: {
+            ...workingState.players,
+            [action.player]: {
+              ...actor,
+              pendingSpdModifier: 0,
+              optUsed: ability.opt ? { ...actor.optUsed, [optKey]: 1 } : actor.optUsed,
+            },
+          },
+        };
+      }
+      const next = pushStackItem(workingState, action.player, stackItem, newFloor);
+      return pushEvent(
+        next,
+        action.player,
+        isReply ? 'REPLY' : 'PLAY',
+        `${actor.name} activated ${effectiveCard.name} from Discard — ${ability.label} (SPD ${spd}, Speed Floor ${newFloor}).`
+      );
+    }
+
+    case 'TRANSFER_MACHINE_POWER': {
+      if (state.stage !== 'ACTIVE') {
+        return failAction(state, action.player, 'Power transfer requires an active match.');
+      }
+      if (state.pendingPrompt || state.replyChain.active) {
+        return failAction(state, action.player, 'Resolve prompts and Reply Chains before transferring Power.');
+      }
+      if (state.mode === 'MATCH' && (action.player !== state.activePlayer || (state.phase !== 'G' && state.phase !== 'R'))) {
+        return failAction(state, action.player, 'Power transfer is only legal during your Group or Regroup phase.');
+      }
+      return resolveTransferMachinePower(
+        { ...state, history: snapshotHistory(state), lastError: null },
+        action
       );
     }
 
@@ -1824,6 +2538,8 @@ export function dispatchMatchAction(
       if (
         cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
         cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
+        cont.kind === 'PLAY_FROM_HAND_BURY' ||
+        cont.kind === 'PLAY_FROM_HAND_ABSORB' ||
         cont.kind === 'PLAY_FROM_HAND_MP' ||
         cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
         cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
@@ -2043,6 +2759,44 @@ export function dispatchMatchAction(
             cardCatalog
           );
         }
+        if (cont.kind === 'PLAY_FROM_HAND_BURY') {
+          const indices = selectedCands
+            .map((c) => (c.ref.kind === 'HAND_INDEX' ? c.ref.index : -1))
+            .filter((i) => i >= 0);
+          return dispatchMatchAction(
+            cleared,
+            { ...cont.action, buryCostIndices: indices },
+            cardCatalog
+          );
+        }
+        if (cont.kind === 'PLAY_FROM_HAND_ABSORB') {
+          const instanceIds = selectedCands
+            .map((c) => (c.ref.kind === 'BOARD_CARD' ? c.ref.instanceId : ''))
+            .filter((id) => id.length > 0);
+          return dispatchMatchAction(
+            cleared,
+            { ...cont.action, absorbTargetInstanceIds: instanceIds },
+            cardCatalog
+          );
+        }
+        if (cont.kind === 'FACTION_CUSTOM') {
+          const handler = getCustomOpHandler(cont.handlerId);
+          if (handler?.completeCost) {
+            const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
+            const afterCustom = handler.completeCost({
+              state: withHistory,
+              continuation: cont,
+              selectedIds: ids,
+              candidates: prompt.candidates,
+              api: getEngineOpsApi(),
+              cardCatalog,
+            });
+            return afterCustom.pendingPrompt
+              ? afterCustom
+              : drainResolutionQueue(afterCustom, cardCatalog);
+          }
+          return cleared;
+        }
         if (cont.kind === 'DRAIN_SOURCES') {
           const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
           const afterDrain = completeDrainSourcesContinuation(
@@ -2245,34 +2999,75 @@ export function dispatchMatchAction(
         return failAction(state, action.player, legality.reason ?? 'Attack is not legal.');
       }
 
+      if (state.replyChain.active && state.players[action.player].replyLockedForChain) {
+        return failAction(
+          state,
+          action.player,
+          'You are locked out from further Replies in this Reply Chain.'
+        );
+      }
+
       const foundAttacker = findBoardInstance(state, action.attackerInstanceId)!;
-      const spd = getEffectiveSpd(foundAttacker.instance.card, state.players[action.player].loyalty);
+      const spd = getEffectiveSpdInState(
+        state,
+        foundAttacker.instance.card,
+        action.player,
+        foundAttacker.instance
+      );
       const speedCheck = canReplyWithSpeed(state, spd);
       if (!speedCheck.legal) {
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
       }
 
-      // Check onTargetedByAttack hook on defender (e.g. Noble -1 LV redirect)
+      // Check onTargetedByAttack & onAllyTargetedByAttack hooks on defenders
       if (action.targetInstanceId !== null) {
         const foundTarget = findBoardInstance(state, action.targetInstanceId);
         if (foundTarget) {
-          const attackTargetHook = getCardHooks(foundTarget.instance.card)?.onTargetedByAttack;
-          if (attackTargetHook) {
-            const otherLegal = collectLegalAttackTargets(
-              state,
-              action.player,
-              action.attackerInstanceId,
-              action.targetInstanceId
-            );
-            const intercepted = attackTargetHook({
-              state: { ...state, history: snapshotHistory(state), lastError: null },
-              self: foundTarget.instance,
-              owner: foundTarget.playerId,
-              attackerInstanceId: action.attackerInstanceId,
-              attackerOwner: action.player,
-              hasOtherLegalTarget: otherLegal.length > 0,
-            });
-            if (intercepted) return intercepted;
+          for (const h of getEffectiveHooksForInstance(foundTarget.instance)) {
+            if (h.onTargetedByAttack) {
+              const otherLegal = collectLegalAttackTargets(
+                state,
+                action.player,
+                action.attackerInstanceId,
+                action.targetInstanceId
+              );
+              const intercepted = h.onTargetedByAttack({
+                state: { ...state, history: snapshotHistory(state), lastError: null },
+                self: foundTarget.instance,
+                owner: foundTarget.instance.controller,
+                attackerInstanceId: action.attackerInstanceId,
+                attackerOwner: action.player,
+                hasOtherLegalTarget: otherLegal.length > 0,
+              });
+              if (intercepted) return intercepted;
+            }
+          }
+          const defenderController = foundTarget.instance.controller;
+          const allAllyCards = [
+            ...state.players.P1.frontSlots,
+            ...state.players.P1.backSlots,
+            ...state.players.P2.frontSlots,
+            ...state.players.P2.backSlots,
+          ].filter(
+            (b): b is NonNullable<typeof b> =>
+              b !== null && b.controller === defenderController && !isBoardCardInactive(b)
+          );
+          for (const ally of allAllyCards) {
+            if (ally.instanceId === foundTarget.instance.instanceId) continue;
+            for (const h of getEffectiveHooksForInstance(ally)) {
+              if (h.onAllyTargetedByAttack) {
+                const intercepted = h.onAllyTargetedByAttack({
+                  state: { ...state, history: snapshotHistory(state), lastError: null },
+                  self: ally,
+                  owner: defenderController,
+                  targetInst: foundTarget.instance,
+                  attackerInstanceId: action.attackerInstanceId,
+                  attackerOwner: action.player,
+                  api: getEngineOpsApi(),
+                });
+                if (intercepted) return intercepted;
+              }
+            }
           }
         }
       }
@@ -2287,9 +3082,10 @@ export function dispatchMatchAction(
         : spd;
 
       const actorState = state.players[action.player];
-      const actorSlots =
-        foundAttacker.row === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
-      actorSlots[foundAttacker.slotIndex] = { ...foundAttacker.instance, exhausted: true };
+      const boardOwnerState = state.players[foundAttacker.playerId];
+      const boardOwnerSlots =
+        foundAttacker.row === 'front' ? [...boardOwnerState.frontSlots] : [...boardOwnerState.backSlots];
+      boardOwnerSlots[foundAttacker.slotIndex] = { ...foundAttacker.instance, exhausted: true };
 
       const stackItem: StackItem = {
         kind: 'DECLARE_ATTACK',
@@ -2308,10 +3104,10 @@ export function dispatchMatchAction(
         history: snapshotHistory(state),
         players: {
           ...state.players,
-          [action.player]: {
-            ...actorState,
-            frontSlots: foundAttacker.row === 'front' ? actorSlots : actorState.frontSlots,
-            backSlots: foundAttacker.row === 'back' ? actorSlots : actorState.backSlots,
+          [foundAttacker.playerId]: {
+            ...boardOwnerState,
+            frontSlots: foundAttacker.row === 'front' ? boardOwnerSlots : boardOwnerState.frontSlots,
+            backSlots: foundAttacker.row === 'back' ? boardOwnerSlots : boardOwnerState.backSlots,
           },
         },
       };
@@ -2326,7 +3122,9 @@ export function dispatchMatchAction(
     }
 
     case 'ACTIVATE_FACTION_RULE': {
-      if (state.stage !== 'ACTIVE') {
+      const isChroniteGsUse =
+        action.ruleId === 'CHRONITES_L4_GS_SET_ASIDE' && state.stage === 'GS_USE';
+      if (state.stage !== 'ACTIVE' && !isChroniteGsUse) {
         return failAction(state, action.player, 'Faction rules can only be activated during an active match.');
       }
       if (state.pendingPrompt) {
@@ -2339,7 +3137,7 @@ export function dispatchMatchAction(
           'Faction (Use) rules cannot be activated during an active Reply Chain.'
         );
       }
-      if (action.player !== state.activePlayer) {
+      if (!isChroniteGsUse && action.player !== state.activePlayer) {
         return failAction(
           state,
           action.player,
@@ -2357,7 +3155,7 @@ export function dispatchMatchAction(
           if (state.phase !== 'S') {
             return failAction(state, action.player, 'Kingdom L2 S (Use) is only legal during Start (S) phase.');
           }
-          if (!hasFactionAccess(actor, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP')) {
+          if (!hasFactionAccess(actor, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP', state)) {
             return failAction(state, action.player, 'Requires Kingdom Loyalty 2+.');
           }
           if (usedCount >= 1) {
@@ -2377,7 +3175,7 @@ export function dispatchMatchAction(
           if (state.phase !== 'E') {
             return failAction(state, action.player, 'Kingdom E (Use) is only legal during End (E) phase.');
           }
-          if (!hasFactionAccess(actor, 'Kingdom', 0, 'KINGDOM_E_DISCARD_LEVEL')) {
+          if (!hasFactionAccess(actor, 'Kingdom', 0, 'KINGDOM_E_DISCARD_LEVEL', state)) {
             return failAction(state, action.player, 'Requires Kingdom access (LR0+).');
           }
           if (actor.kingdomLeveledThisTurn) {
@@ -2448,7 +3246,7 @@ export function dispatchMatchAction(
               },
             },
           };
-          workingState = sendCardToDiscard(workingState, action.player, card);
+          workingState = sendCardToDiscard(workingState, action.player, card, { fromHand: true });
           label = `Kingdom E (Use): Discard ${card.name} → +1 LV`;
           break;
         }
@@ -2456,10 +3254,10 @@ export function dispatchMatchAction(
           if (state.phase !== 'G' && state.phase !== 'R') {
             return failAction(state, action.player, 'Sorcerers G/R (Use) is only legal during Group or Regroup.');
           }
-          if (!hasFactionAccess(actor, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1')) {
+          if (!hasFactionAccess(actor, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1', state)) {
             return failAction(state, action.player, 'Requires Sorcerers Loyalty 1+.');
           }
-          const repeatable = hasFactionAccess(actor, 'Sorcerers', 3);
+          const repeatable = hasFactionAccess(actor, 'Sorcerers', 3, undefined, state);
           if (!repeatable && usedCount >= 1) {
             return failAction(
               state,
@@ -2520,7 +3318,10 @@ export function dispatchMatchAction(
             },
           };
           for (const mc of spentHandCards) {
-            workingState = sendCardToDiscard(workingState, action.player, mc, { forceMp: true });
+            workingState = sendCardToDiscard(workingState, action.player, mc, {
+              forceMp: true,
+              fromHand: true,
+            });
           }
           const nonHand = applyNonHandMpSpend(
             workingState,
@@ -2542,7 +3343,7 @@ export function dispatchMatchAction(
           if (state.phase !== 'S') {
             return failAction(state, action.player, 'Machines S (Use) is only legal during Start (S) phase.');
           }
-          if (!hasFactionAccess(actor, 'Machines', 0, 'MACHINES_S_GENERATE')) {
+          if (!hasFactionAccess(actor, 'Machines', 0, 'MACHINES_S_GENERATE', state)) {
             return failAction(state, action.player, 'Requires Machines access (LR0+).');
           }
           if (usedCount >= 1) {
@@ -2562,7 +3363,7 @@ export function dispatchMatchAction(
           if (state.phase !== 'D') {
             return failAction(state, action.player, 'Arena D (Use) is only legal during Draw (D) phase.');
           }
-          if (!hasFactionAccess(actor, 'Arena', 0, 'ARENA_D_SIDELINE')) {
+          if (!hasFactionAccess(actor, 'Arena', 0, 'ARENA_D_SIDELINE', state)) {
             return failAction(state, action.player, 'Requires Arena access (LR0+).');
           }
           const dUses =
@@ -2592,7 +3393,7 @@ export function dispatchMatchAction(
           if (state.phase !== 'D') {
             return failAction(state, action.player, 'Arena L2 D (Use) is only legal during Draw (D) phase.');
           }
-          if (!hasFactionAccess(actor, 'Arena', 2, 'ARENA_D_HEADLINE')) {
+          if (!hasFactionAccess(actor, 'Arena', 2, 'ARENA_D_HEADLINE', state)) {
             return failAction(state, action.player, 'Requires Arena Loyalty 2+ to Headline in Draw phase.');
           }
           const dUses =
@@ -2621,10 +3422,10 @@ export function dispatchMatchAction(
           if (state.phase !== 'G' && state.phase !== 'R') {
             return failAction(state, action.player, 'Arena G/R (Use) is only legal during Group or Regroup.');
           }
-          if (!hasFactionAccess(actor, 'Arena', 0, action.ruleId)) {
+          if (!hasFactionAccess(actor, 'Arena', 0, action.ruleId, state)) {
             return failAction(state, action.player, 'Requires Arena access (LR0+).');
           }
-          const maxUses = hasFactionAccess(actor, 'Arena', 2) ? 2 : 1;
+          const maxUses = hasFactionAccess(actor, 'Arena', 2, undefined, state) ? 2 : 1;
           const totalConversions =
             (actor.optUsed['ARENA_GR_BOOS_TO_CHEER'] ?? 0) +
             (actor.optUsed['ARENA_GR_CHEERS_TO_BOO'] ?? 0);
@@ -2657,6 +3458,32 @@ export function dispatchMatchAction(
           label = isBoosToCheer
             ? 'Arena G/R (Use): 2 Boos → +1 Cheer'
             : 'Arena G/R (Use): 2 Cheers → +1 Boo';
+          break;
+        }
+        case 'CHRONITES_L4_GS_SET_ASIDE': {
+          const res = validateChronitesFactionRule(workingState, action);
+          if (res.error) return failAction(state, action.player, res.error);
+          workingState = res.state;
+          label = res.label;
+          break;
+        }
+        case 'MACHINES_D_RECYCLE':
+        case 'MACHINES_G_EXHAUST_FOR_POWER':
+        case 'MACHINES_R_DISCHARGE_SPELL':
+        case 'MACHINES_E_DISCARD_DRONE': {
+          const res = validateMachinesFactionRule(workingState, action);
+          if (res.error) return failAction(state, action.player, res.error);
+          workingState = res.state;
+          label = res.label;
+          break;
+        }
+        case 'GENE_GR_HAND_TO_HUSK':
+        case 'GENE_GR_ABSORB_BOARD':
+        case 'GENE_L3_MOVE_ANY': {
+          const res = validateGeneHuntersFactionRule(workingState, action);
+          if (res.error) return failAction(state, action.player, res.error);
+          workingState = res.state;
+          label = res.label;
           break;
         }
       }
@@ -2717,7 +3544,7 @@ export function dispatchMatchAction(
         },
       };
       for (const dc of discarded) {
-        next = sendCardToDiscard(next, action.player, dc);
+        next = sendCardToDiscard(next, action.player, dc, { fromHand: true });
       }
       next = pushEvent(
         next,
@@ -2729,8 +3556,9 @@ export function dispatchMatchAction(
     }
 
     case 'PASS_PRIORITY': {
-      if (state.stage !== 'ACTIVE' || state.pendingPrompt) return state;
+      if ((state.stage !== 'ACTIVE' && state.stage !== 'GS_USE') || state.pendingPrompt) return state;
       if (!state.replyChain.active) {
+        if (state.stage === 'GS_USE') return state;
         const nextPriority = otherPlayer(action.player);
         return pushEvent(
           {
@@ -2758,7 +3586,15 @@ export function dispatchMatchAction(
       const withHistory: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
 
       if (passedSet.size >= 2) {
-        return resolveReplyChain(withHistory, cardCatalog);
+        const resolved = resolveReplyChain(withHistory, cardCatalog);
+        if (resolved.stage === 'GS_USE' && !resolved.pendingPrompt && !resolved.replyChain.active) {
+          const remainingGsUse = hasPendingChronitesGsUse(resolved);
+          if (remainingGsUse !== null) {
+            return { ...resolved, priorityPlayer: remainingGsUse };
+          }
+          return enterStartPhase({ ...resolved, stage: 'ACTIVE' }, resolved.firstPlayer, 1, cardCatalog);
+        }
+        return resolved;
       }
 
       const nextPriority = otherPlayer(action.player);
@@ -2824,6 +3660,35 @@ export function dispatchMatchAction(
     }
 
     case 'ADVANCE_PHASE': {
+      if (state.stage === 'GS_USE') {
+        if (state.pendingPrompt || state.replyChain.active) {
+          return failAction(state, 'SYSTEM', 'Resolve pending GS (Use) actions before advancing.');
+        }
+        const withHistory: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
+        const pCur = withHistory.players[withHistory.priorityPlayer];
+        const passedGs: MatchState = {
+          ...withHistory,
+          players: {
+            ...withHistory.players,
+            [withHistory.priorityPlayer]: {
+              ...pCur,
+              optUsed: { ...pCur.optUsed, CHRONITES_L4_GS_SET_ASIDE: 1 },
+            },
+          },
+        };
+        const remainingGsUse = hasPendingChronitesGsUse(passedGs);
+        if (remainingGsUse !== null) {
+          return { ...passedGs, priorityPlayer: remainingGsUse };
+        }
+        const started = enterStartPhase(
+          { ...passedGs, stage: 'ACTIVE' },
+          passedGs.firstPlayer,
+          1,
+          cardCatalog
+        );
+        if (started.pendingPrompt || started.stage === 'GAME_OVER') return started;
+        return advancePhase(started, cardCatalog);
+      }
       if (state.stage !== 'ACTIVE') {
         return failAction(state, 'SYSTEM', 'Cannot advance phase outside an active match.');
       }
@@ -2838,3 +3703,9 @@ export function dispatchMatchAction(
     }
   }
 }
+
+registerForcedRuleRunner((st, pid, ruleId, cat) => {
+  const res = dispatchMatchAction(st, { type: 'ACTIVATE_FACTION_RULE', player: pid, ruleId }, cat);
+  if (res.lastError) return st;
+  return res;
+});

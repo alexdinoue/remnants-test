@@ -1,25 +1,34 @@
 import { isCrowdMember } from '../engine/arena';
+import { makeBoardInstance } from '../engine/board';
+import { getCardHooks } from '../engine/cards';
 import { collectMpCostCandidates } from '../engine/costs';
-import { getEffectiveLoyalty, hasFactionAccess } from '../engine/factionAccess';
+import { hasFactionAccess } from '../engine/factionAccess';
 import { getPlayerFactionEffects } from '../engine/factionEffects';
 import {
-  computePayDiscountForCard,
-  getEffectiveSpd,
+  cardHasFaction,
+  getEffectivePlayCost,
+  getEffectiveSpdInState,
+  getRowSlotCapacity,
   isCardRepliable,
-  parseCardCost,
-  parseObliterateCost,
   validateCardPlay,
-  validateLoyalty,
 } from '../engine/factions';
+import { getAbsorbableUnitCountForInstance } from '../engine/geneHunters';
 import {
   getBoardCardActivations,
   getBoardCardAttackReadiness,
+  getDiscardCardActivations,
   getHandCardActivations,
+  getOblivionCardActivations,
 } from '../engine/harnessHelpers';
 import {
+  getRemainingStoreCapacity,
+  getTotalAvailableMachinePower,
+} from '../engine/machines';
+import {
   canReplyWithSpeed,
+  findBoardInstance,
   getAttackLegality,
-  getOblivionAbilitiesForCard,
+  isBoardCardInactive,
   isSlotLocked,
   otherPlayer,
 } from '../engine/reducer';
@@ -121,8 +130,10 @@ function findFirstPlayableSlot(
 ): number | null {
   const p = state.players[playerId];
   const slots = row === 'front' ? p.frontSlots : p.backSlots;
-  for (let i = 0; i < slots.length; i++) {
-    if (slots[i] !== null) continue;
+  const cap = getRowSlotCapacity(state, p, row);
+  const scanLen = Math.max(slots.length, cap);
+  for (let i = 0; i < scanLen; i++) {
+    if ((slots[i] ?? null) !== null) continue;
     if (isSlotLocked(state, playerId, row, i)) continue;
     const pendingOnStack = state.replyChain.items.some(
       (it) =>
@@ -134,17 +145,34 @@ function findFirstPlayableSlot(
     if (!pendingOnStack) return i;
   }
   if (allowExpand) {
-    const nextIdx = slots.length;
-    const pendingOnStack = state.replyChain.items.some(
-      (it) =>
-        it.kind === 'PLAY_CARD' &&
-        it.actor === playerId &&
-        it.targetRow === row &&
-        it.targetSlotIndex === nextIdx
-    );
-    if (!pendingOnStack) return nextIdx;
+    let nextIdx = scanLen;
+    while (
+      isSlotLocked(state, playerId, row, nextIdx) ||
+      state.replyChain.items.some(
+        (it) =>
+          it.kind === 'PLAY_CARD' &&
+          it.actor === playerId &&
+          it.targetRow === row &&
+          it.targetSlotIndex === nextIdx
+      )
+    ) {
+      nextIdx += 1;
+    }
+    return nextIdx;
   }
   return null;
+}
+
+function getControlledAbsorbUnits(state: MatchState, playerId: PlayerId): number {
+  let total = 0;
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = state.players[pid];
+    for (const inst of [...p.frontSlots, ...p.backSlots]) {
+      if (!inst || inst.controller !== playerId) continue;
+      total += getAbsorbableUnitCountForInstance(inst);
+    }
+  }
+  return total;
 }
 
 function canAffordHandPlayCosts(
@@ -152,49 +180,50 @@ function canAffordHandPlayCosts(
   playerId: PlayerId,
   handIndex: number,
   cardToPlay: CardDefinition,
-  attachMpHandIndices: number[] = []
+  attachMpHandIndices: number[] = [],
+  useAlternateCost = false,
+  asPurityToken = false
 ): boolean {
   const actorState = state.players[playerId];
-  const loyaltyInfo = validateLoyalty(actorState.loyalty);
-  const parsedCost = parseCardCost(cardToPlay, loyaltyInfo.zalTax);
-  const payDiscount = computePayDiscountForCard(actorState, cardToPlay);
-  const crossFactionPay = hasFactionAccess(actorState, 'Kingdom', 2) ? payDiscount : 0;
+  const effCost = getEffectivePlayCost(state, actorState, cardToPlay, {
+    useAlternateCost,
+    asPurityToken,
+  });
 
   const reservedSet = new Set<number>([handIndex, ...attachMpHandIndices]);
   let otherHandCount = actorState.hand.length - reservedSet.size;
 
-  // Discard costs (Chronites CN or Zal Tax)
-  let requiredDiscards = 0;
-  if (cardToPlay.faction === 'Chronites' && parsedCost.chroniteCn > 0) {
-    const reqCn = Math.max(0, parsedCost.chroniteCn - crossFactionPay);
-    const cnFromPool = Math.min(actorState.resources.chroniteCn, reqCn);
-    requiredDiscards = reqCn - cnFromPool;
-  } else if (cardToPlay.faction === 'Zal' && (parsedCost.zalTax ?? 0) > 0) {
-    requiredDiscards = Math.max(0, parsedCost.zalTax! - crossFactionPay);
-  }
+  // Discard costs (Chronites CN minus set-aside/pool, Zal Tax, plus extra discard effects)
+  const setAsideUsed = Math.min(actorState.chroniteSetAsideCards.length, effCost.chroniteCn);
+  const remCn = effCost.chroniteCn - setAsideUsed;
+  const cnFromPool = Math.min(actorState.resources.chroniteCn, remCn);
+  const requiredDiscards = (remCn - cnFromPool) + (effCost.zalTax ?? 0) + effCost.extraDiscard;
   if (requiredDiscards > otherHandCount) return false;
   otherHandCount -= requiredDiscards;
 
-  // Obliterate cost (OB#)
-  const requiredObliterates =
-    cardToPlay.faction === 'Sorcerers'
-      ? Math.max(0, parseObliterateCost(cardToPlay.cost) - crossFactionPay)
-      : 0;
-  if (requiredObliterates > otherHandCount) return false;
+  // Obliterate (OB#) & Bury (B#) hand costs
+  const requiredObliterates = effCost.sorcererObliterate;
+  const requiredBuries = effCost.reanimatorBury;
+  if (requiredObliterates + requiredBuries > otherHandCount) return false;
 
-  // Sorcerers MP cost (after excluding handIndex, attachMpHandIndices, and reserved OB cards)
-  if (cardToPlay.faction === 'Sorcerers' && parsedCost.sorcererMp > 0) {
-    const reqMp = Math.max(0, parsedCost.sorcererMp - crossFactionPay);
-    if (reqMp > 0) {
-      const mpCandidates = collectMpCostCandidates(actorState, reservedSet);
-      // If we also need to obliterate cards from hand, ensure enough total non-reserved hand/pool/reserve
-      const nonMpOtherHand = actorState.hand.filter(
-        (c, idx) => !reservedSet.has(idx) && !c.isMpCard
-      ).length;
-      const obShortfallFromNonMp = Math.max(0, requiredObliterates - nonMpOtherHand);
-      if (mpCandidates.length - obShortfallFromNonMp < reqMp) {
-        return false;
-      }
+  // Machine Power (pool + stored)
+  if (effCost.machinePower > getTotalAvailableMachinePower(actorState)) return false;
+
+  // Gene Hunters Absorb (A#)
+  if (effCost.geneAbsorb > getControlledAbsorbUnits(state, playerId)) return false;
+
+  // Sorcerers MP cost (after excluding handIndex, attachMpHandIndices, and reserved discards/OB/Bury cards)
+  if (effCost.sorcererMp > 0) {
+    const mpCandidates = collectMpCostCandidates(actorState, reservedSet);
+    const nonMpOtherHand = actorState.hand.filter(
+      (c, idx) => !reservedSet.has(idx) && !c.isMpCard
+    ).length;
+    const handCostShortfallFromMp = Math.max(
+      0,
+      requiredDiscards + requiredObliterates + requiredBuries - nonMpOtherHand
+    );
+    if (mpCandidates.length - handCostShortfallFromMp < effCost.sorcererMp) {
+      return false;
     }
   }
 
@@ -269,23 +298,89 @@ export function getLegalActions(
       }
 
       case 'CHOOSE_COST_CARDS': {
-        const idSubsets = enumerateCandidateIdSubsets(
-          prompt.candidates,
-          prompt.minTargets,
-          prompt.maxTargets,
-          10
-        );
-        for (const selectedTargetIds of idSubsets) {
-          actions.push({
-            type: 'RESOLVE_EFFECT_PROMPT',
-            player: actor,
-            selectedTargetIds,
-          });
-        }
         const contKind = prompt.continuation.kind;
+        if (prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB') {
+          const contAction = prompt.continuation.action;
+          const actorP = state.players[actor];
+          const baseCard = actorP.hand[contAction.handIndex];
+          const cardToPlay =
+            contAction.playFutureSide &&
+            baseCard?.linkedCardId &&
+            cardCatalog?.has(baseCard.linkedCardId)
+              ? cardCatalog.get(baseCard.linkedCardId)!
+              : baseCard;
+          const titleMatch = /\(A(\d+)\)/.exec(prompt.title);
+          const requiredAbsorbs = cardToPlay
+            ? getEffectivePlayCost(state, actorP, cardToPlay, {
+                useAlternateCost: contAction.useAlternateCost,
+                asPurityToken: contAction.asPurityToken,
+              }).geneAbsorb
+            : titleMatch
+              ? parseInt(titleMatch[1], 10)
+              : prompt.maxTargets;
+
+          const unitsById = new Map<string, number>();
+          for (const cand of prompt.candidates) {
+            let units = 1;
+            if (cand.ref.kind === 'BOARD_CARD') {
+              const found = findBoardInstance(state, cand.ref.instanceId);
+              if (found) units = getAbsorbableUnitCountForInstance(found.instance);
+            }
+            unitsById.set(cand.id, units);
+          }
+
+          // Compute minimum subset length that can actually reach `requiredAbsorbs`
+          const sortedUnitsDesc = Array.from(unitsById.values()).sort((a, b) => b - a);
+          let minReachLen = 0;
+          let acc = 0;
+          for (const u of sortedUnitsDesc) {
+            acc += u;
+            minReachLen += 1;
+            if (acc >= requiredAbsorbs) break;
+          }
+          const effectiveMin =
+            acc >= requiredAbsorbs
+              ? Math.max(prompt.minTargets, minReachLen)
+              : prompt.minTargets;
+
+          const idSubsets = enumerateCandidateIdSubsets(
+            prompt.candidates,
+            effectiveMin,
+            prompt.maxTargets,
+            10
+          );
+          for (const selectedTargetIds of idSubsets) {
+            const totalUnits = selectedTargetIds.reduce(
+              (sum, id) => sum + (unitsById.get(id) ?? 1),
+              0
+            );
+            if (totalUnits < requiredAbsorbs) continue;
+            actions.push({
+              type: 'RESOLVE_EFFECT_PROMPT',
+              player: actor,
+              selectedTargetIds,
+            });
+          }
+        } else {
+          const idSubsets = enumerateCandidateIdSubsets(
+            prompt.candidates,
+            prompt.minTargets,
+            prompt.maxTargets,
+            10
+          );
+          for (const selectedTargetIds of idSubsets) {
+            actions.push({
+              type: 'RESOLVE_EFFECT_PROMPT',
+              player: actor,
+              selectedTargetIds,
+            });
+          }
+        }
         const isOptionalCancel =
           contKind === 'PLAY_FROM_HAND_DISCARD' ||
           contKind === 'PLAY_FROM_HAND_OBLITERATE' ||
+          contKind === 'PLAY_FROM_HAND_BURY' ||
+          contKind === 'PLAY_FROM_HAND_ABSORB' ||
           contKind === 'PLAY_FROM_HAND_MP' ||
           contKind === 'KINGDOM_E_DISCARD_LEVEL' ||
           contKind === 'SORCERERS_GR_3MP_DRAW' ||
@@ -327,6 +422,29 @@ export function getLegalActions(
     return { actor, actions };
   }
 
+  // 2b. Chronites L4 Post-Mulligan GS (Use)
+  if (state.stage === 'GS_USE') {
+    if (state.replyChain.active) {
+      return {
+        actor: state.priorityPlayer,
+        actions: [{ type: 'PASS_PRIORITY', player: state.priorityPlayer }],
+      };
+    }
+    const actor = state.priorityPlayer;
+    const actions: MatchAction[] = [{ type: 'PASS_GS_USE', player: actor }];
+    const factionEffects = getPlayerFactionEffects(state, actor);
+    for (const eff of factionEffects) {
+      if (eff.status === 'READY' && eff.actionRuleId === 'CHRONITES_L4_GS_SET_ASIDE') {
+        actions.push({
+          type: 'ACTIVATE_FACTION_RULE',
+          player: actor,
+          ruleId: eff.actionRuleId,
+        });
+      }
+    }
+    return { actor, actions };
+  }
+
   // 3. Active match — either open Reply Chain or main turn window
   if (state.stage !== 'ACTIVE') {
     return { actor: null, actions: [] };
@@ -339,6 +457,9 @@ export function getLegalActions(
 
   if (isReply) {
     actions.push({ type: 'PASS_PRIORITY', player: actor });
+    if (actorState.replyLockedForChain) {
+      return { actor, actions };
+    }
   } else {
     actions.push({ type: 'ADVANCE_PHASE' });
   }
@@ -351,19 +472,31 @@ export function getLegalActions(
       if (c.isMpCard) handMpIndices.push(idx);
     });
     const hasSorcererAttachAccess = hasFactionAccess(actorState, 'Sorcerers', 0);
+    const hasPurityGranter = (['P1', 'P2'] as PlayerId[]).some((pid) =>
+      [...state.players[pid].frontSlots, ...state.players[pid].backSlots].some(
+        (inst) =>
+          inst !== null &&
+          inst.controller === actor &&
+          !inst.effectsDisabled &&
+          !isBoardCardInactive(inst) &&
+          Boolean(inst.customFlags?.grantsPurityTokenPlay)
+      )
+    );
 
     // Deduplicate identical card plays from hand by card ID (first hand index for that card ID)
     const seenCardKeys = new Set<string>();
 
     actorState.hand.forEach((handCard, handIndex) => {
       if (handCard.isMpCard) return;
+      if (handCard.faceState === 'VOID' && !hasPurityGranter) return;
 
       const variants: Array<{ card: CardDefinition; playFutureSide: boolean }> = [
         { card: handCard, playFutureSide: false },
       ];
       if (
+        handCard.faceState !== 'VOID' &&
         hasFactionAccess(actorState, 'Chronites', 2) &&
-        handCard.faction === 'Chronites' &&
+        cardHasFaction(handCard, 'Chronites') &&
         handCard.linkedCardId &&
         cardCatalog?.has(handCard.linkedCardId)
       ) {
@@ -374,67 +507,145 @@ export function getLegalActions(
       }
 
       for (const { card: cardToPlay, playFutureSide } of variants) {
-        const dedupeKey = `${cardToPlay.id}:${playFutureSide ? 'F' : 'P'}`;
-        if (seenCardKeys.has(dedupeKey)) continue;
-
-        if (isReply && !isCardRepliable(cardToPlay)) continue;
-        const spd = getEffectiveSpd(cardToPlay, actorState.loyalty);
-        if (!canReplyWithSpeed(state, spd).legal) continue;
-
-        let emittedForCard = false;
-        for (const row of getAllowedRowsForCard(cardToPlay)) {
-          const allowExpand = row === 'back' && cardToPlay.faction === 'Arena';
-          const slotIndex = findFirstPlayableSlot(state, actor, row, allowExpand);
-          if (slotIndex === null) continue;
-
-          const legality = validateCardPlay(cardToPlay, actorState, row, slotIndex, {
-            fromHand: true,
-          });
-          if (!legality.legal) continue;
-
-          if (canAffordHandPlayCosts(state, actor, handIndex, cardToPlay, [])) {
-            actions.push({
-              type: 'PLAY_FROM_HAND',
-              player: actor,
-              handIndex,
-              row,
-              slotIndex,
-              ...(playFutureSide ? { playFutureSide: true } : {}),
+        const hasAltCost =
+          cardToPlay.faceState !== 'VOID' &&
+          (['P1', 'P2'] as PlayerId[]).some((pid) => {
+            const p = state.players[pid];
+            return [...p.frontSlots, ...p.backSlots].some((inst) => {
+              if (!inst || inst.controller !== actor || inst.effectsDisabled) return false;
+              const altHook = getCardHooks(inst.card)?.getAlternateHandCost;
+              return Boolean(altHook?.({ state, playerId: actor, card: cardToPlay }));
             });
-            emittedForCard = true;
+          });
+
+        const isOffFactionL2ForPurity =
+          cardToPlay.faction !== 'Zal' &&
+          (cardToPlay.loyaltyLevel ?? 0) >= 2 &&
+          !hasFactionAccess(actorState, cardToPlay.faction, cardToPlay.loyaltyLevel ?? 0);
+
+        const playModes: Array<{ useAlternateCost: boolean; asPurityToken: boolean }> = [];
+        if (cardToPlay.faceState !== 'VOID') {
+          playModes.push({ useAlternateCost: false, asPurityToken: false });
+          if (hasAltCost) {
+            playModes.push({ useAlternateCost: true, asPurityToken: false });
           }
+        }
+        if (hasPurityGranter && (cardToPlay.faceState === 'VOID' || isOffFactionL2ForPurity)) {
+          playModes.push({ useAlternateCost: false, asPurityToken: true });
+        }
 
-          // Sorcerers LR0: attach MP to a Sorcerer card as you play it (try attaching 1, 2, or up to 3 MP)
-          if (
-            hasSorcererAttachAccess &&
-            cardToPlay.faction === 'Sorcerers' &&
-            handMpIndices.length > 0
-          ) {
-            const availMp = handMpIndices.filter((idx) => idx !== handIndex);
-            const attachSizes = Array.from(
-              new Set([1, Math.min(2, availMp.length), Math.min(3, availMp.length)])
-            ).filter((n) => n > 0 && n <= availMp.length);
+        for (const { useAlternateCost, asPurityToken } of playModes) {
+          const modeTag = asPurityToken ? 'PURITY' : useAlternateCost ? 'ALT' : 'STD';
+          const dedupeKey = `${cardToPlay.id}:${playFutureSide ? 'F' : 'P'}:${modeTag}`;
+          if (seenCardKeys.has(dedupeKey)) continue;
 
-            for (const attachCount of attachSizes) {
-              const attachSlice = availMp.slice(0, attachCount);
-              if (canAffordHandPlayCosts(state, actor, handIndex, cardToPlay, attachSlice)) {
-                actions.push({
-                  type: 'PLAY_FROM_HAND',
-                  player: actor,
-                  handIndex,
-                  row,
-                  slotIndex,
-                  ...(playFutureSide ? { playFutureSide: true } : {}),
-                  attachMpHandIndices: attachSlice,
-                });
-                emittedForCard = true;
+          if (isReply && !isCardRepliable(cardToPlay)) continue;
+          const spd = getEffectiveSpdInState(state, cardToPlay, actor);
+          if (!canReplyWithSpeed(state, spd).legal) continue;
+
+          let emittedForCard = false;
+          const allowedRows: BoardRow[] = asPurityToken
+            ? ['front']
+            : getAllowedRowsForCard(cardToPlay);
+
+          for (const row of allowedRows) {
+            const targetSlots = row === 'front' ? actorState.frontSlots : actorState.backSlots;
+            const rowCap = getRowSlotCapacity(state, actorState, row);
+            const allowArenaBackExpand = row === 'back' && cardHasFaction(cardToPlay, 'Arena');
+            const cardIgnoresLimit = Boolean(
+              cardToPlay.faceState === 'DRONE' ||
+                getCardHooks(cardToPlay)?.ignoreSlotLimit?.(
+                  makeBoardInstance('preview', cardToPlay, actor, row, 0, false)
+                )
+            );
+            const nonIgnoredOccupied = targetSlots.filter(
+              (s) =>
+                s !== null &&
+                !getCardHooks(s.card)?.ignoreSlotLimit?.(s) &&
+                s.card.faceState !== 'DRONE'
+            ).length;
+            const allowExpand =
+              allowArenaBackExpand || cardIgnoresLimit || nonIgnoredOccupied < rowCap;
+
+            const slotIndex = findFirstPlayableSlot(state, actor, row, allowExpand);
+            if (slotIndex === null) continue;
+
+            const legality = validateCardPlay(cardToPlay, actorState, row, slotIndex, {
+              fromHand: true,
+              state,
+              useAlternateCost,
+              asPurityToken,
+            });
+            if (!legality.legal) continue;
+
+            if (
+              canAffordHandPlayCosts(
+                state,
+                actor,
+                handIndex,
+                cardToPlay,
+                [],
+                useAlternateCost,
+                asPurityToken
+              )
+            ) {
+              actions.push({
+                type: 'PLAY_FROM_HAND',
+                player: actor,
+                handIndex,
+                row,
+                slotIndex,
+                ...(playFutureSide ? { playFutureSide: true } : {}),
+                ...(useAlternateCost ? { useAlternateCost: true } : {}),
+                ...(asPurityToken ? { asPurityToken: true } : {}),
+              });
+              emittedForCard = true;
+            }
+
+            // Sorcerers LR0: attach MP to a Sorcerer card as you play it (try attaching 1, 2, or up to 3 MP)
+            if (
+              !useAlternateCost &&
+              !asPurityToken &&
+              hasSorcererAttachAccess &&
+              cardHasFaction(cardToPlay, 'Sorcerers') &&
+              handMpIndices.length > 0
+            ) {
+              const availMp = handMpIndices.filter((idx) => idx !== handIndex);
+              const attachSizes = Array.from(
+                new Set([1, Math.min(2, availMp.length), Math.min(3, availMp.length)])
+              ).filter((n) => n > 0 && n <= availMp.length);
+
+              for (const attachCount of attachSizes) {
+                const attachSlice = availMp.slice(0, attachCount);
+                if (
+                  canAffordHandPlayCosts(
+                    state,
+                    actor,
+                    handIndex,
+                    cardToPlay,
+                    attachSlice,
+                    false,
+                    false
+                  )
+                ) {
+                  actions.push({
+                    type: 'PLAY_FROM_HAND',
+                    player: actor,
+                    handIndex,
+                    row,
+                    slotIndex,
+                    ...(playFutureSide ? { playFutureSide: true } : {}),
+                    attachMpHandIndices: attachSlice,
+                  });
+                  emittedForCard = true;
+                }
               }
             }
           }
-        }
 
-        if (emittedForCard) {
-          seenCardKeys.add(dedupeKey);
+          if (emittedForCard) {
+            seenCardKeys.add(dedupeKey);
+          }
         }
       }
     });
@@ -443,7 +654,7 @@ export function getLegalActions(
   // 3b. Hand abilities ((Hand))
   const seenHandAbilities = new Set<string>();
   actorState.hand.forEach((card, handIndex) => {
-    const evals = getHandCardActivations(state, actor, card);
+    const evals = getHandCardActivations(state, actor, card, cardCatalog);
     for (const ev of evals) {
       if (!ev.activatableNow) continue;
       const key = `${card.id}:${ev.ability.abilityId}`;
@@ -458,78 +669,73 @@ export function getLegalActions(
     }
   });
 
-  // 3c. Board abilities ((Use)/(Exh)) & Crowd Member exhaust (ignores Speed Floor!)
-  for (const inst of [...actorState.frontSlots, ...actorState.backSlots]) {
-    if (!inst) continue;
-    if (isCrowdMember(inst)) {
-      if (!inst.exhausted) {
+  // 3c. Board abilities ((Use)/(Exh)) & Crowd Member exhaust across both boards (controller === actor)
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const boardP = state.players[pid];
+    for (const inst of [...boardP.frontSlots, ...boardP.backSlots]) {
+      if (!inst || inst.controller !== actor) continue;
+      if (isCrowdMember(inst)) {
+        if (!inst.exhausted) {
+          actions.push({
+            type: 'EXHAUST_CROWD_MEMBER',
+            player: actor,
+            instanceId: inst.instanceId,
+            resource: 'CHEER',
+          });
+          actions.push({
+            type: 'EXHAUST_CROWD_MEMBER',
+            player: actor,
+            instanceId: inst.instanceId,
+            resource: 'BOO',
+          });
+        }
+        continue;
+      }
+      const evals = getBoardCardActivations(state, actor, inst);
+      for (const ev of evals) {
+        if (!ev.activatableNow) continue;
         actions.push({
-          type: 'EXHAUST_CROWD_MEMBER',
+          type: 'ACTIVATE_BOARD_ABILITY',
           player: actor,
           instanceId: inst.instanceId,
-          resource: 'CHEER',
-        });
-        actions.push({
-          type: 'EXHAUST_CROWD_MEMBER',
-          player: actor,
-          instanceId: inst.instanceId,
-          resource: 'BOO',
+          abilityId: ev.ability.abilityId,
         });
       }
-      continue;
-    }
-    const evals = getBoardCardActivations(state, actor, inst);
-    for (const ev of evals) {
-      if (!ev.activatableNow) continue;
-      actions.push({
-        type: 'ACTIVATE_BOARD_ABILITY',
-        player: actor,
-        instanceId: inst.instanceId,
-        abilityId: ev.ability.abilityId,
-      });
     }
   }
 
   // 3d. Oblivion abilities ((Obl))
   const seenOblAbilities = new Set<string>();
   actorState.oblivion.forEach((card, oblivionIndex) => {
-    const oblAbilities = getOblivionAbilitiesForCard(card);
-    for (const ability of oblAbilities) {
-      const key = `${card.id}:${ability.abilityId}`;
+    const evals = getOblivionCardActivations(state, actor, card, cardCatalog);
+    for (const ev of evals) {
+      if (!ev.activatableNow) continue;
+      const key = `${card.id}:${ev.ability.abilityId}`;
       if (seenOblAbilities.has(key)) continue;
-
-      if (card.faction !== 'Zal') {
-        const effLoyalty = getEffectiveLoyalty(actorState, card.faction);
-        if ((card.loyaltyLevel ?? 0) > effLoyalty) continue;
-      }
-      if (isReply) {
-        if (!ability.repliable) continue;
-        if (ability.allowedPhases.length > 0 && !ability.allowedPhases.includes(state.phase)) {
-          continue;
-        }
-      } else {
-        if (!ability.allowedPhases.includes(state.phase)) continue;
-      }
-      const spd = getEffectiveSpd(card, actorState.loyalty);
-      if (!canReplyWithSpeed(state, spd).legal) continue;
-      const optKey = `obl:${card.id}:${ability.abilityId}`;
-      if (ability.opt && (actorState.optUsed[optKey] ?? 0) >= 1) continue;
-      if (ability.preValidate) {
-        const err = ability.preValidate({
-          state,
-          playerId: actor,
-          card,
-          payDiscount: computePayDiscountForCard(actorState, card),
-        });
-        if (err) continue;
-      }
-
       seenOblAbilities.add(key);
       actions.push({
         type: 'ACTIVATE_OBLIVION_ABILITY',
         player: actor,
         oblivionIndex,
-        abilityId: ability.abilityId,
+        abilityId: ev.ability.abilityId,
+      });
+    }
+  });
+
+  // 3d2. Discard abilities ((Dis))
+  const seenDisAbilities = new Set<string>();
+  actorState.discard.forEach((card, discardIndex) => {
+    const evals = getDiscardCardActivations(state, actor, card, cardCatalog);
+    for (const ev of evals) {
+      if (!ev.activatableNow) continue;
+      const key = `${card.id}:${ev.ability.abilityId}`;
+      if (seenDisAbilities.has(key)) continue;
+      seenDisAbilities.add(key);
+      actions.push({
+        type: 'ACTIVATE_DISCARD_ABILITY',
+        player: actor,
+        discardIndex,
+        abilityId: ev.ability.abilityId,
       });
     }
   });
@@ -569,7 +775,7 @@ export function getLegalActions(
       // Hand -> MP (deduplicate by card id)
       const seenConvertIds = new Set<string>();
       actorState.hand.forEach((c, handIndex) => {
-        if (c.isMpCard || seenConvertIds.has(c.id)) return;
+        if (c.isMpCard || c.faceState === 'VOID' || seenConvertIds.has(c.id)) return;
         seenConvertIds.add(c.id);
         actions.push({
           type: 'CONVERT_HAND_CARD_TO_MP',
@@ -618,45 +824,79 @@ export function getLegalActions(
       }
     }
 
+    // Machines LR0: safely transfer unstored Power from Pool into controlled Store cards with capacity
+    if (
+      (state.phase === 'G' || state.phase === 'R') &&
+      actorState.resources.machinePower > 0 &&
+      hasFactionAccess(actorState, 'Machines', 0)
+    ) {
+      for (const pid of ['P1', 'P2'] as PlayerId[]) {
+        const bp = state.players[pid];
+        for (const inst of [...bp.frontSlots, ...bp.backSlots]) {
+          if (!inst || inst.controller !== actor) continue;
+          const remCap = getRemainingStoreCapacity(inst);
+          if (remCap > 0) {
+            actions.push({
+              type: 'TRANSFER_MACHINE_POWER',
+              player: actor,
+              fromInstanceId: 'POOL',
+              toInstanceId: inst.instanceId,
+              amount: Math.min(actorState.resources.machinePower, remCap),
+            });
+          }
+        }
+      }
+    }
+
     // Combat phase attacks
     if (state.phase === 'C') {
       const opp = otherPlayer(actor);
-      const oppState = state.players[opp];
       const targetPlayers: PlayerId[] = hasFactionAccess(actorState, 'Arena', 4)
         ? [opp, actor]
         : [opp];
 
-      for (const inst of [...actorState.frontSlots, ...actorState.backSlots]) {
-        if (!inst) continue;
-        if (!getBoardCardAttackReadiness(state, actor, inst).canAttackNow) continue;
+      for (const pid of ['P1', 'P2'] as PlayerId[]) {
+        const boardP = state.players[pid];
+        for (const inst of [...boardP.frontSlots, ...boardP.backSlots]) {
+          if (!inst || inst.controller !== actor) continue;
+          if (!getBoardCardAttackReadiness(state, actor, inst).canAttackNow) continue;
 
-        // Direct player attack on opponent
-        if (getAttackLegality(state, actor, inst.instanceId, opp, null).legal) {
-          actions.push({
-            type: 'DECLARE_ATTACK',
-            player: actor,
-            attackerInstanceId: inst.instanceId,
-            targetPlayer: opp,
-            targetInstanceId: null,
-          });
-        }
+          // Direct player attack on opponent
+          if (getAttackLegality(state, actor, inst.instanceId, opp, null).legal) {
+            actions.push({
+              type: 'DECLARE_ATTACK',
+              player: actor,
+              attackerInstanceId: inst.instanceId,
+              targetPlayer: opp,
+              targetInstanceId: null,
+            });
+          }
 
-        // Card attacks
-        for (const targetPlayer of targetPlayers) {
-          const defState = targetPlayer === opp ? oppState : actorState;
-          for (const targetInst of [...defState.frontSlots, ...defState.backSlots]) {
-            if (!targetInst || targetInst.instanceId === inst.instanceId) continue;
-            if (
-              getAttackLegality(state, actor, inst.instanceId, targetPlayer, targetInst.instanceId)
-                .legal
-            ) {
-              actions.push({
-                type: 'DECLARE_ATTACK',
-                player: actor,
-                attackerInstanceId: inst.instanceId,
-                targetPlayer,
-                targetInstanceId: targetInst.instanceId,
-              });
+          // Card attacks across both boards (supports foreign-field occupiesOpponentField targets)
+          for (const targetPlayer of targetPlayers) {
+            for (const defPid of ['P1', 'P2'] as PlayerId[]) {
+              const defBoardP = state.players[defPid];
+              for (const targetInst of [...defBoardP.frontSlots, ...defBoardP.backSlots]) {
+                if (
+                  !targetInst ||
+                  targetInst.controller !== targetPlayer ||
+                  targetInst.instanceId === inst.instanceId
+                ) {
+                  continue;
+                }
+                if (
+                  getAttackLegality(state, actor, inst.instanceId, targetPlayer, targetInst.instanceId)
+                    .legal
+                ) {
+                  actions.push({
+                    type: 'DECLARE_ATTACK',
+                    player: actor,
+                    attackerInstanceId: inst.instanceId,
+                    targetPlayer,
+                    targetInstanceId: targetInst.instanceId,
+                  });
+                }
+              }
             }
           }
         }

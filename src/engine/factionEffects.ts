@@ -11,6 +11,13 @@ import {
   parseKingdomLevelCost,
   validateLoyalty,
 } from './factions';
+import {
+  canConvertCardToDrone,
+  canExhaustForMachinesPower,
+  findControlledDrones,
+  findZeroDurControlledBackSpells,
+  getTotalAvailableMachinePower,
+} from './machines';
 import type {
   FactionId,
   FactionRuleActionId,
@@ -70,9 +77,10 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * KINGDOM
    * ---------------------------------------------------------------------- */
-  const kgTier = getEffectiveFactionTier(player, 'Kingdom');
-  const kgHasGrantedS = hasFactionAccess(player, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP');
-  if (kgTier !== null || kgHasGrantedS) {
+  const kgTier = getEffectiveFactionTier(player, 'Kingdom', state);
+  const kgHasGrantedS = hasFactionAccess(player, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP', state);
+  const kgHasGrantedE = hasFactionAccess(player, 'Kingdom', 0, 'KINGDOM_E_DISCARD_LEVEL', state);
+  if (kgTier !== null || kgHasGrantedS || kgHasGrantedE) {
     const kgLv = kgTier ?? 0;
     const curLv = player.resources.kingdomLv;
     entries.push({
@@ -131,7 +139,7 @@ export function getPlayerFactionEffects(
     });
 
     const sLevelUsed = (player.optUsed['KINGDOM_S_LEVEL_UP'] ?? 0) >= 1;
-    const sLevelUnlocked = hasFactionAccess(player, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP');
+    const sLevelUnlocked = hasFactionAccess(player, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP', state);
     const sLevelReady = sLevelUnlocked && canUseNowBase && phase === 'S' && !sLevelUsed;
     entries.push({
       id: 'kg-l2-s-use',
@@ -228,8 +236,8 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * SORCERERS
    * ---------------------------------------------------------------------- */
-  const srTier = getEffectiveFactionTier(player, 'Sorcerers');
-  const srHasGranted3Mp = hasFactionAccess(player, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1');
+  const srTier = getEffectiveFactionTier(player, 'Sorcerers', state);
+  const srHasGranted3Mp = hasFactionAccess(player, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1', state);
   if (srTier !== null || srHasGranted3Mp) {
     const srLv = srTier ?? 0;
     const handMpCount = getHandMpCardsCount(player);
@@ -385,7 +393,7 @@ export function getPlayerFactionEffects(
     });
 
     const draw3MpUsed = (player.optUsed['SORCERERS_GR_DISCARD_3MP_DRAW_1'] ?? 0) >= 1;
-    const draw3MpUnlocked = hasFactionAccess(player, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1');
+    const draw3MpUnlocked = hasFactionAccess(player, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1', state);
     const draw3MpRepeatable = srLv >= 3;
     const draw3MpSpent = !draw3MpRepeatable && draw3MpUsed;
     const availHandPoolMp = handMpCount + player.resources.sorcererMp;
@@ -420,9 +428,13 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * MACHINES
    * ---------------------------------------------------------------------- */
-  const mcTier = getEffectiveFactionTier(player, 'Machines');
-  const mcHasGrantedS = hasFactionAccess(player, 'Machines', 0, 'MACHINES_S_GENERATE');
-  if (mcTier !== null || mcHasGrantedS) {
+  const mcTier = getEffectiveFactionTier(player, 'Machines', state);
+  const mcHasGrantedS = hasFactionAccess(player, 'Machines', 0, 'MACHINES_S_GENERATE', state);
+  const mcHasGrantedD = hasFactionAccess(player, 'Machines', 2, 'MACHINES_D_RECYCLE', state);
+  const mcHasGrantedG = hasFactionAccess(player, 'Machines', 2, 'MACHINES_G_EXHAUST_FOR_POWER', state);
+  const mcHasGrantedR = hasFactionAccess(player, 'Machines', 2, 'MACHINES_R_DISCHARGE_SPELL', state);
+  const mcHasGrantedE = hasFactionAccess(player, 'Machines', 4, 'MACHINES_E_DISCARD_DRONE', state);
+  if (mcTier !== null || mcHasGrantedS || mcHasGrantedD || mcHasGrantedG || mcHasGrantedR || mcHasGrantedE) {
     const mcLv = mcTier ?? 0;
     entries.push({
       id: 'mc-gs-mat',
@@ -437,7 +449,8 @@ export function getPlayerFactionEffects(
     });
 
     const genUsed = (player.optUsed['MACHINES_S_GENERATE'] ?? 0) >= 1;
-    const genReady = canUseNowBase && phase === 'S' && !genUsed;
+    const genUnlocked = hasFactionAccess(player, 'Machines', 0, 'MACHINES_S_GENERATE', state);
+    const genReady = genUnlocked && canUseNowBase && phase === 'S' && !genUsed;
     entries.push({
       id: 'mc-s-use',
       faction: 'Machines',
@@ -446,10 +459,10 @@ export function getPlayerFactionEffects(
       title: '+1 Material & +4 Power',
       description: 'Create 1 permanent Material and 4 Power during Start phase (unstored Power clears next Start).',
       category: 'ACTIVATABLE',
-      status: genUsed ? 'USED' : genReady ? 'READY' : 'INACTIVE',
-      statusLabel: genUsed ? 'Used (1/1)' : genReady ? 'Ready' : inactiveTimingReason('Start (S) only'),
+      status: !genUnlocked ? 'LOCKED' : genUsed ? 'USED' : genReady ? 'READY' : 'INACTIVE',
+      statusLabel: !genUnlocked ? 'Locked' : genUsed ? 'Used (1/1)' : genReady ? 'Ready' : inactiveTimingReason('Start (S) only'),
       usageText: genUsed ? '1/1 OPT' : '0/1 OPT',
-      actionRuleId: 'MACHINES_S_GENERATE',
+      actionRuleId: genUnlocked ? 'MACHINES_S_GENERATE' : undefined,
       actionLabel: '+1M / +4P',
     });
 
@@ -460,7 +473,7 @@ export function getPlayerFactionEffects(
       minLoyalty: 3,
       timing: 'L3 D/E (Auto)',
       title: '+1 Draw & Hand Limit 5',
-      description: `Draw 1 extra card in Draw phase; End phase hand limit reduced to ${getEndPhaseHandLimit(player)}.`,
+      description: `Draw 1 extra card in Draw phase; End phase hand limit reduced to ${getEndPhaseHandLimit(player, state)}.`,
       category: 'AUTO',
       status: mcLv < 3 ? 'LOCKED' : mcDrawRan ? 'USED' : 'ACTIVE',
       statusLabel: mcLv < 3 ? 'Locked (L3)' : mcDrawRan ? 'Drew +1 (D)' : 'Limit 5 Active',
@@ -478,14 +491,129 @@ export function getPlayerFactionEffects(
       status: mcLv < 4 ? 'LOCKED' : reshuffleUsed ? 'USED' : 'ACTIVE',
       statusLabel: mcLv < 4 ? 'Locked (L4)' : reshuffleUsed ? 'Used (1/1)' : 'Watching Deck',
     });
+
+    const mcRecycleUsed = (player.optUsed['MACHINES_D_RECYCLE'] ?? 0) >= 1;
+    const mcRecycleUnlocked = hasFactionAccess(player, 'Machines', 2, 'MACHINES_D_RECYCLE', state);
+    const canRecycleDiscard = player.hand.length > 0;
+    const canRecycleDrone = findControlledDrones(state, player.id).length > 0;
+    const canRecycleMat =
+      player.resources.machineMaterial >= 1 &&
+      player.deck.length > 0 &&
+      canConvertCardToDrone(player.deck[0]);
+    const mcRecycleReady =
+      mcRecycleUnlocked &&
+      canUseNowBase &&
+      phase === 'D' &&
+      !mcRecycleUsed &&
+      (canRecycleDiscard || canRecycleDrone || canRecycleMat);
+    entries.push({
+      id: 'mc-d-recycle',
+      faction: 'Machines',
+      minLoyalty: 2,
+      timing: 'L2 D (Use)',
+      title: 'Recycle / Drone',
+      description: 'During Draw phase, discard 1 / destroy a Drone for +1M, or spend 1M for top-deck Drone.',
+      category: 'ACTIVATABLE',
+      status: !mcRecycleUnlocked ? 'LOCKED' : mcRecycleUsed ? 'USED' : mcRecycleReady ? 'READY' : 'INACTIVE',
+      statusLabel:
+        !mcRecycleUnlocked
+          ? 'Locked (L2)'
+          : mcRecycleUsed
+            ? 'Used (1/1)'
+            : mcRecycleReady
+              ? 'Ready'
+              : inactiveTimingReason('Draw (D) only'),
+      actionRuleId: mcRecycleUnlocked ? 'MACHINES_D_RECYCLE' : undefined,
+      actionLabel: 'Recycle',
+    });
+
+    const hasExhaustableForPower = [
+      ...state.players.P1.frontSlots,
+      ...state.players.P1.backSlots,
+      ...state.players.P2.frontSlots,
+      ...state.players.P2.backSlots,
+    ].some((inst) => inst !== null && canExhaustForMachinesPower(state, player.id, inst));
+    const mcExhUnlocked = hasFactionAccess(player, 'Machines', 2, 'MACHINES_G_EXHAUST_FOR_POWER', state);
+    const mcExhReady = mcExhUnlocked && canUseNowBase && phase === 'G' && hasExhaustableForPower;
+    entries.push({
+      id: 'mc-g-exhaust',
+      faction: 'Machines',
+      minLoyalty: 2,
+      timing: 'L2 G (Use)',
+      title: 'Exhaust Minion → +1P',
+      description: 'During Group phase, exhaust a controlled Minion (>= 1 ATK) to gain +1 Power.',
+      category: 'ACTIVATABLE',
+      status: !mcExhUnlocked ? 'LOCKED' : mcExhReady ? 'READY' : 'INACTIVE',
+      statusLabel:
+        !mcExhUnlocked ? 'Locked (L2)' : mcExhReady ? 'Ready' : inactiveTimingReason('Group (G) only'),
+      actionRuleId: mcExhUnlocked ? 'MACHINES_G_EXHAUST_FOR_POWER' : undefined,
+      actionLabel: 'Exh → +1P',
+    });
+
+    const hasPowerForDischarge = getTotalAvailableMachinePower(player) >= 1;
+    const hasZeroDurBackSpell = findZeroDurControlledBackSpells(state, player.id).length > 0;
+    const mcDischUnlocked = hasFactionAccess(player, 'Machines', 2, 'MACHINES_R_DISCHARGE_SPELL', state);
+    const mcDischReady =
+      mcDischUnlocked && canUseNowBase && phase === 'R' && hasPowerForDischarge && hasZeroDurBackSpell;
+    entries.push({
+      id: 'mc-r-discharge',
+      faction: 'Machines',
+      minLoyalty: 2,
+      timing: 'L2 R (Use)',
+      title: 'Discharge 1 → Destroy 0-DUR Spell',
+      description: 'During Regroup phase, spend 1 Power to destroy a controlled 0-DUR Back Spell (Repeatable).',
+      category: 'ACTIVATABLE',
+      status: !mcDischUnlocked ? 'LOCKED' : mcDischReady ? 'READY' : 'INACTIVE',
+      statusLabel:
+        !mcDischUnlocked
+          ? 'Locked (L2)'
+          : mcDischReady
+            ? 'Ready'
+            : inactiveTimingReason('Regroup (R) / 1P / 0-DUR Spell'),
+      actionRuleId: mcDischUnlocked ? 'MACHINES_R_DISCHARGE_SPELL' : undefined,
+      actionLabel: 'Discharge Spell',
+    });
+
+    const mcDroneUsed = (player.optUsed['MACHINES_E_DISCARD_DRONE'] ?? 0) >= 1;
+    const mcDroneUnlocked = hasFactionAccess(player, 'Machines', 4, 'MACHINES_E_DISCARD_DRONE', state);
+    const mcDroneReady =
+      mcDroneUnlocked &&
+      canUseNowBase &&
+      phase === 'E' &&
+      !mcDroneUsed &&
+      player.discard.some((c) => canConvertCardToDrone(c));
+    entries.push({
+      id: 'mc-e-drone',
+      faction: 'Machines',
+      minLoyalty: 4,
+      timing: 'L4 E (Use)',
+      title: 'Play Discard as Drone',
+      description: 'During End phase, play a card from Discard as a 1/1 Drone.',
+      category: 'ACTIVATABLE',
+      status: !mcDroneUnlocked ? 'LOCKED' : mcDroneUsed ? 'USED' : mcDroneReady ? 'READY' : 'INACTIVE',
+      statusLabel:
+        !mcDroneUnlocked
+          ? 'Locked (L4)'
+          : mcDroneUsed
+            ? 'Used (1/1)'
+            : mcDroneReady
+              ? 'Ready'
+              : inactiveTimingReason('End (E) only'),
+      actionRuleId: mcDroneUnlocked ? 'MACHINES_E_DISCARD_DRONE' : undefined,
+      actionLabel: 'Play Drone',
+    });
   }
 
   /* ------------------------------------------------------------------------
    * ARENA
    * ---------------------------------------------------------------------- */
-  const arTier = getEffectiveFactionTier(player, 'Arena');
-  if (arTier !== null) {
-    const arLv = arTier;
+  const arTier = getEffectiveFactionTier(player, 'Arena', state);
+  const arHasGrantedSideline = hasFactionAccess(player, 'Arena', 0, 'ARENA_D_SIDELINE', state);
+  const arHasGrantedHeadline = hasFactionAccess(player, 'Arena', 2, 'ARENA_D_HEADLINE', state);
+  const arHasGrantedB2C = hasFactionAccess(player, 'Arena', 1, 'ARENA_GR_BOOS_TO_CHEER', state);
+  const arHasGrantedC2B = hasFactionAccess(player, 'Arena', 1, 'ARENA_GR_CHEERS_TO_BOO', state);
+  if (arTier !== null || arHasGrantedSideline || arHasGrantedHeadline || arHasGrantedB2C || arHasGrantedC2B) {
+    const arLv = arTier ?? 0;
     const arenaFrontCount = player.frontSlots.filter((s) => s?.card.faction === 'Arena').length;
     const cap = topology.arenaFrontCap ?? 1;
     entries.push({
@@ -507,6 +635,7 @@ export function getPlayerFactionEffects(
       (player.optUsed['ARENA_D_SIDELINE'] ?? 0) + (player.optUsed['ARENA_D_HEADLINE'] ?? 0);
     const isDrawWindow = canUseNowBase && phase === 'D';
     const canSidelineD =
+      arHasGrantedSideline &&
       isDrawWindow &&
       dUses < 1 &&
       (player.hand.length > 0 || player.frontSlots.some((s) => s !== null));
@@ -518,15 +647,21 @@ export function getPlayerFactionEffects(
       title: 'Sideline 1 (Unexhausted)',
       description: 'Sideline 1 card from your hand or Front into Back as an unexhausted Crowd Member (shared D OPT).',
       category: 'ACTIVATABLE',
-      status: dUses >= 1 ? 'USED' : canSidelineD ? 'READY' : 'INACTIVE',
-      statusLabel: dUses >= 1 ? 'Used (1/1)' : canSidelineD ? 'Ready' : inactiveTimingReason('Draw (D) only'),
+      status: !arHasGrantedSideline ? 'LOCKED' : dUses >= 1 ? 'USED' : canSidelineD ? 'READY' : 'INACTIVE',
+      statusLabel: !arHasGrantedSideline
+        ? 'Locked'
+        : dUses >= 1
+          ? 'Used (1/1)'
+          : canSidelineD
+            ? 'Ready'
+            : inactiveTimingReason('Draw (D) only'),
       usageText: `${dUses}/1 OPT`,
-      actionRuleId: 'ARENA_D_SIDELINE',
+      actionRuleId: arHasGrantedSideline ? 'ARENA_D_SIDELINE' : undefined,
       actionLabel: 'Sideline 1',
     });
 
     const canHeadlineD =
-      arLv >= 2 && isDrawWindow && dUses < 1 && player.backSlots.some((s) => s !== null);
+      arHasGrantedHeadline && isDrawWindow && dUses < 1 && player.backSlots.some((s) => s !== null);
     entries.push({
       id: 'ar-d-headline',
       faction: 'Arena',
@@ -535,9 +670,9 @@ export function getPlayerFactionEffects(
       title: 'Headline 1 (Unexhausted)',
       description: 'Headline 1 card from your Back to Front and unexhaust it (shared D OPT).',
       category: 'ACTIVATABLE',
-      status: arLv < 2 ? 'LOCKED' : dUses >= 1 ? 'USED' : canHeadlineD ? 'READY' : 'INACTIVE',
+      status: !arHasGrantedHeadline ? 'LOCKED' : dUses >= 1 ? 'USED' : canHeadlineD ? 'READY' : 'INACTIVE',
       statusLabel:
-        arLv < 2
+        !arHasGrantedHeadline
           ? 'Locked (L2)'
           : dUses >= 1
             ? 'Used (1/1)'
@@ -545,7 +680,7 @@ export function getPlayerFactionEffects(
               ? 'Ready'
               : inactiveTimingReason('Draw (D) only'),
       usageText: `${dUses}/1 OPT`,
-      actionRuleId: arLv >= 2 ? 'ARENA_D_HEADLINE' : undefined,
+      actionRuleId: arHasGrantedHeadline ? 'ARENA_D_HEADLINE' : undefined,
       actionLabel: 'Headline 1',
     });
 
@@ -556,7 +691,7 @@ export function getPlayerFactionEffects(
     const convExhausted = usedConv >= maxConv;
     const isGrWindow = canUseNowBase && (phase === 'G' || phase === 'R');
 
-    const b2cReady = isGrWindow && !convExhausted && player.resources.arenaBoos >= 2;
+    const b2cReady = arHasGrantedB2C && isGrWindow && !convExhausted && player.resources.arenaBoos >= 2;
     entries.push({
       id: 'ar-gr-b2c',
       faction: 'Arena',
@@ -565,20 +700,22 @@ export function getPlayerFactionEffects(
       title: '2 Boos → +1 Cheer',
       description: `Convert 2 Boos into 1 Cheer (shared ${maxConv}/turn conversion cap).`,
       category: 'ACTIVATABLE',
-      status: convExhausted ? 'USED' : b2cReady ? 'READY' : 'INACTIVE',
-      statusLabel: convExhausted
-        ? `Used (${usedConv}/${maxConv})`
-        : b2cReady
-          ? 'Ready'
-          : isGrWindow
-            ? `Need 2B (have ${player.resources.arenaBoos}B)`
-            : inactiveTimingReason('G/R only'),
+      status: !arHasGrantedB2C ? 'LOCKED' : convExhausted ? 'USED' : b2cReady ? 'READY' : 'INACTIVE',
+      statusLabel: !arHasGrantedB2C
+        ? 'Locked (L1)'
+        : convExhausted
+          ? `Used (${usedConv}/${maxConv})`
+          : b2cReady
+            ? 'Ready'
+            : isGrWindow
+              ? `Need 2B (have ${player.resources.arenaBoos}B)`
+              : inactiveTimingReason('G/R only'),
       usageText: `${usedConv}/${maxConv} Uses`,
-      actionRuleId: 'ARENA_GR_BOOS_TO_CHEER',
+      actionRuleId: arHasGrantedB2C ? 'ARENA_GR_BOOS_TO_CHEER' : undefined,
       actionLabel: '2B → +1C',
     });
 
-    const c2bReady = isGrWindow && !convExhausted && player.resources.arenaCheers >= 2;
+    const c2bReady = arHasGrantedC2B && isGrWindow && !convExhausted && player.resources.arenaCheers >= 2;
     entries.push({
       id: 'ar-gr-c2b',
       faction: 'Arena',
@@ -587,16 +724,18 @@ export function getPlayerFactionEffects(
       title: '2 Cheers → +1 Boo',
       description: `Convert 2 Cheers into 1 Boo (shared ${maxConv}/turn conversion cap).`,
       category: 'ACTIVATABLE',
-      status: convExhausted ? 'USED' : c2bReady ? 'READY' : 'INACTIVE',
-      statusLabel: convExhausted
-        ? `Used (${usedConv}/${maxConv})`
-        : c2bReady
-          ? 'Ready'
-          : isGrWindow
-            ? `Need 2C (have ${player.resources.arenaCheers}C)`
-            : inactiveTimingReason('G/R only'),
+      status: !arHasGrantedC2B ? 'LOCKED' : convExhausted ? 'USED' : c2bReady ? 'READY' : 'INACTIVE',
+      statusLabel: !arHasGrantedC2B
+        ? 'Locked (L1)'
+        : convExhausted
+          ? `Used (${usedConv}/${maxConv})`
+          : c2bReady
+            ? 'Ready'
+            : isGrWindow
+              ? `Need 2C (have ${player.resources.arenaCheers}C)`
+              : inactiveTimingReason('G/R only'),
       usageText: `${usedConv}/${maxConv} Uses`,
-      actionRuleId: 'ARENA_GR_CHEERS_TO_BOO',
+      actionRuleId: arHasGrantedC2B ? 'ARENA_GR_CHEERS_TO_BOO' : undefined,
       actionLabel: '2C → +1B',
     });
 
@@ -638,7 +777,7 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * REANIMATORS
    * ---------------------------------------------------------------------- */
-  const raTier = getEffectiveFactionTier(player, 'Reanimators');
+  const raTier = getEffectiveFactionTier(player, 'Reanimators', state);
   if (raTier !== null) {
     const raLv = raTier;
     const cap = getReanimatorHandPlayLimit(player);
@@ -672,9 +811,10 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * CHRONITES
    * ---------------------------------------------------------------------- */
-  const cnTier = getEffectiveFactionTier(player, 'Chronites');
-  if (cnTier !== null) {
-    const cnLv = cnTier;
+  const cnTier = getEffectiveFactionTier(player, 'Chronites', state);
+  const cnHasGrantedGs = hasFactionAccess(player, 'Chronites', 4, 'CHRONITES_L4_GS_SET_ASIDE', state);
+  if (cnTier !== null || cnHasGrantedGs) {
+    const cnLv = cnTier ?? 0;
     entries.push({
       id: 'cn-flip',
       faction: 'Chronites',
@@ -710,13 +850,47 @@ export function getPlayerFactionEffects(
       status: cnLv >= 4 ? 'ACTIVE' : 'LOCKED',
       statusLabel: cnLv >= 4 ? 'Min SPD 1' : 'Locked (L4)',
     });
+
+    const gsSetAsideUsed = (player.optUsed['CHRONITES_L4_GS_SET_ASIDE'] ?? 0) >= 1;
+    const gsSetAsideReady =
+      cnHasGrantedGs &&
+      state.stage === 'GS_USE' &&
+      state.priorityPlayer === player.id &&
+      !state.pendingPrompt &&
+      !state.replyChain.active &&
+      !gsSetAsideUsed &&
+      player.hand.length >= 2;
+    entries.push({
+      id: 'cn-l4-gs-use',
+      faction: 'Chronites',
+      minLoyalty: 4,
+      timing: 'L4 GS (Use)',
+      title: 'Set 2 Aside (1 CN each) & Draw 2',
+      description: 'After Mulligan, set 2 cards from hand aside (usable as 1 CN each) and draw 2 cards.',
+      category: 'ACTIVATABLE',
+      status: !cnHasGrantedGs ? 'LOCKED' : gsSetAsideUsed ? 'USED' : gsSetAsideReady ? 'READY' : 'INACTIVE',
+      statusLabel:
+        !cnHasGrantedGs
+          ? 'Locked (L4)'
+          : gsSetAsideUsed
+            ? 'Done (GS)'
+            : gsSetAsideReady
+              ? 'Ready'
+              : 'Post-Mulligan GS',
+      actionRuleId: cnHasGrantedGs ? 'CHRONITES_L4_GS_SET_ASIDE' : undefined,
+      actionLabel: 'Set 2 Aside',
+    });
   }
 
   /* ------------------------------------------------------------------------
    * GENE HUNTERS
    * ---------------------------------------------------------------------- */
-  const ghTier = getEffectiveFactionTier(player, 'Gene Hunters');
-  if (ghTier !== null) {
+  const ghTier = getEffectiveFactionTier(player, 'Gene Hunters', state);
+  const ghHasGrantedHusk = hasFactionAccess(player, 'Gene Hunters', 0, 'GENE_GR_HAND_TO_HUSK', state);
+  const ghHasGrantedAbsorb = hasFactionAccess(player, 'Gene Hunters', 0, 'GENE_GR_ABSORB_BOARD', state);
+  const ghHasGrantedMove = hasFactionAccess(player, 'Gene Hunters', 3, 'GENE_L3_MOVE_ANY', state);
+  if (ghTier !== null || ghHasGrantedHusk || ghHasGrantedAbsorb || ghHasGrantedMove) {
+    const isGrWindow = canUseNowBase && (phase === 'G' || phase === 'R');
     entries.push({
       id: 'gh-hybrid',
       faction: 'Gene Hunters',
@@ -727,6 +901,54 @@ export function getPlayerFactionEffects(
       category: 'PASSIVE',
       status: 'ACTIVE',
       statusLabel: 'Active',
+    });
+
+    const huskUsed = (player.optUsed['GENE_GR_HAND_TO_HUSK'] ?? 0) >= 1;
+    const huskReady = ghHasGrantedHusk && isGrWindow && !huskUsed && player.hand.length > 0;
+    entries.push({
+      id: 'gh-gr-husk',
+      faction: 'Gene Hunters',
+      minLoyalty: 0,
+      timing: 'G/R (Use)',
+      title: 'Play Hand Card as Husk',
+      description: 'During Group or Regroup, play a card from hand face-down as a 0/1 Husk.',
+      category: 'ACTIVATABLE',
+      status: !ghHasGrantedHusk ? 'LOCKED' : huskUsed ? 'USED' : huskReady ? 'READY' : 'INACTIVE',
+      statusLabel: !ghHasGrantedHusk ? 'Locked' : huskUsed ? 'Used' : huskReady ? 'Ready' : inactiveTimingReason('G/R only'),
+      actionRuleId: ghHasGrantedHusk ? 'GENE_GR_HAND_TO_HUSK' : undefined,
+      actionLabel: 'Play Husk',
+    });
+
+    const boardCount = [...player.frontSlots, ...player.backSlots].filter((s) => s !== null).length;
+    const absorbReady = ghHasGrantedAbsorb && isGrWindow && boardCount >= 2;
+    entries.push({
+      id: 'gh-gr-absorb',
+      faction: 'Gene Hunters',
+      minLoyalty: 0,
+      timing: 'G/R (Use)',
+      title: 'Absorb Own Card onto Ally',
+      description: 'During Group or Regroup, Absorb a controlled board card under another ally.',
+      category: 'ACTIVATABLE',
+      status: !ghHasGrantedAbsorb ? 'LOCKED' : absorbReady ? 'READY' : 'INACTIVE',
+      statusLabel: !ghHasGrantedAbsorb ? 'Locked' : absorbReady ? 'Ready' : inactiveTimingReason('G/R (2+ cards)'),
+      actionRuleId: ghHasGrantedAbsorb ? 'GENE_GR_ABSORB_BOARD' : undefined,
+      actionLabel: 'Absorb Ally',
+    });
+
+    const moveReady = ghHasGrantedMove && isGrWindow && boardCount >= 1;
+    entries.push({
+      id: 'gh-l3-move',
+      faction: 'Gene Hunters',
+      minLoyalty: 3,
+      timing: 'L3 G/R (Use)',
+      title: 'Move Any Card',
+      description: 'During Group or Regroup, relocate a controlled board card to an open slot.',
+      category: 'ACTIVATABLE',
+      status: !ghHasGrantedMove ? 'LOCKED' : moveReady ? 'READY' : 'INACTIVE',
+      statusLabel:
+        !ghHasGrantedMove ? 'Locked (L3)' : moveReady ? 'Ready' : inactiveTimingReason('G/R only'),
+      actionRuleId: ghHasGrantedMove ? 'GENE_L3_MOVE_ANY' : undefined,
+      actionLabel: 'Move Card',
     });
   }
 

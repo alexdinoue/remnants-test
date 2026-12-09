@@ -8,19 +8,33 @@ import {
 import {
   drawCardsForPlayer,
   findBoardInstance,
+  isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   markPlayerDefeated,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
+  registerEngineOpsApiProvider,
   removeFromShelterLists,
+  revertCardToOriginalFace,
   sendCardToDiscard,
+  stealCardToHand,
+  transferBoardCardControl,
   updateBoardInstance,
 } from './board';
-import { getCardHooks } from './cards';
+import { getCardHooks, getEffectiveHooksForInstance } from './cards';
 import { drainAttachedMp as drainAttachedMpWithApi } from './costs';
+import {
+  enqueueAttackOnChain,
+  promptZoneSelection,
+  replayBoardCardInstance,
+} from './effectHelpers';
+import { runEffectOps } from './effectRunner';
+import { collectTargetCandidates } from './effects';
 import { hasFactionAccess } from './factionAccess';
+import { instHasFaction, instIsSpell, isMinionCard } from './factions';
+import { rescueOrphanedHusksL3 } from './geneHunters';
 import type {
   BoardCardInstance,
   BoardRow,
@@ -31,6 +45,21 @@ import type {
 } from './types';
 
 let cachedOpsApi: EngineOpsApi | null = null;
+const activeAffectedByEffectKeys = new Set<string>();
+
+export function markAffectedByEffectNotified(
+  sourceKey: string,
+  targetInstanceId: string
+): () => void {
+  const key = `${sourceKey}:${targetInstanceId}`;
+  if (activeAffectedByEffectKeys.has(key)) {
+    return () => {};
+  }
+  activeAffectedByEffectKeys.add(key);
+  return () => {
+    activeAffectedByEffectKeys.delete(key);
+  };
+}
 
 /**
  * Shared EngineOpsApi passed into card hooks so card modules stay 100% pure
@@ -60,10 +89,21 @@ export function getEngineOpsApi(): EngineOpsApi {
         headlineBoardCardImpl(state, instanceId, options, getEngineOpsApi()),
       sidelineFromHand: (state, playerId, handIndex, options) =>
         sidelineFromHandImpl(state, playerId, handIndex, options, getEngineOpsApi()),
+      runEffectOps,
+      promptZoneSelection,
+      collectTargetCandidates,
+      obliterateBoardCard,
+      transferBoardCardControl,
+      stealCardToHand,
+      orphanCardsForPlayer,
+      enqueueAttackOnChain,
+      replayBoardCardInstance,
     };
   }
   return cachedOpsApi;
 }
+
+registerEngineOpsApiProvider(getEngineOpsApi);
 
 export function awardArenaCrowdOnDestruction(
   state: MatchState,
@@ -73,7 +113,7 @@ export function awardArenaCrowdOnDestruction(
 ): MatchState {
   let next = state;
   const api = getEngineOpsApi();
-  const isMinion = !destroyedInst || destroyedInst.card.type.toLowerCase().includes('minion');
+  const isMinion = !destroyedInst || isMinionCard(destroyedInst.card);
   const isClownCheer = Boolean(destroyedInst?.customFlags?.cheerInsteadOfBooOnLeave);
 
   // Mark sidelinedOrRemovedThisTurn for both players involved
@@ -98,8 +138,8 @@ export function awardArenaCrowdOnDestruction(
 
   const ownerPlayer = next.players[destroyedOwner];
   const ownerQualifies =
-    hasFactionAccess(ownerPlayer, 'Arena', 2) ||
-    (hasFactionAccess(ownerPlayer, 'Arena', 0) && isMinion);
+    hasFactionAccess(ownerPlayer, 'Arena', 2, undefined, next) ||
+    (hasFactionAccess(ownerPlayer, 'Arena', 0, undefined, next) && isMinion);
   if (ownerQualifies && (!destroyedInst || !isCrowdMember(destroyedInst))) {
     next = gainArenaResourceImpl(
       next,
@@ -114,8 +154,8 @@ export function awardArenaCrowdOnDestruction(
   if (destroyer !== 'SYSTEM' && destroyer !== destroyedOwner) {
     const killer = next.players[destroyer];
     const killerQualifies =
-      hasFactionAccess(killer, 'Arena', 2) ||
-      (hasFactionAccess(killer, 'Arena', 0) && isMinion);
+      hasFactionAccess(killer, 'Arena', 2, undefined, next) ||
+      (hasFactionAccess(killer, 'Arena', 0, undefined, next) && isMinion);
     if (killerQualifies && (!destroyedInst || !isCrowdMember(destroyedInst))) {
       next = gainArenaResourceImpl(
         next,
@@ -154,11 +194,17 @@ export function applyDamageToPlayer(
 
   // Damage redirection hook (e.g. Barrier protecting a player)
   if (!options?.bypassBarrier) {
-    const redirector = [...targetP.frontSlots, ...targetP.backSlots].find((b) => {
-      if (!b) return false;
-      const hook = getCardHooks(b.card)?.redirectsDamageFor;
-      return hook ? hook({ self: b, targetPlayerId, targetInstanceId: null }) : false;
-    });
+    let redirector: BoardCardInstance | null | undefined;
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const bp = state.players[pid];
+      redirector = [...bp.frontSlots, ...bp.backSlots].find((b) => {
+        if (!b || b.controller !== targetPlayerId || isBoardCardInactive(b)) return false;
+        return getEffectiveHooksForInstance(b).some(
+          (h) => h.redirectsDamageFor && h.redirectsDamageFor({ self: b, targetPlayerId, targetInstanceId: null })
+        );
+      });
+      if (redirector) break;
+    }
     if (redirector) {
       const redirected = pushEvent(
         state,
@@ -198,6 +244,32 @@ export function applyDamageToPlayer(
       targetPlayerId,
       `${targetP.name}'s HP reached 0 from ${sourceLabel}.`
     );
+    return { state: next, dealt: amount };
+  }
+
+  // Trigger onPlayerTookDamage hooks across both boards (e.g. Desecrated Grounds)
+  const api = getEngineOpsApi();
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
+      (b): b is BoardCardInstance => b !== null && !isBoardCardInactive(b)
+    );
+    for (const w of watchers) {
+      if (next.stage === 'GAME_OVER') break;
+      const fresh = findBoardInstance(next, w.instanceId);
+      if (!fresh) continue;
+      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+        if (h.onPlayerTookDamage) {
+          next = h.onPlayerTookDamage({
+            state: next,
+            self: fresh.instance,
+            owner: fresh.instance.controller,
+            damagedPlayer: targetPlayerId,
+            amount,
+            api,
+          });
+        }
+      }
+    }
   }
   return { state: next, dealt: amount };
 }
@@ -224,25 +296,26 @@ export function applyDamageToBoardCard(
   if (options?.sourceInstanceId && !options.bypassDeconstructorPrompt) {
     const srcFound = findBoardInstance(next, options.sourceInstanceId);
     if (srcFound) {
-      const srcHooks = getCardHooks(srcFound.instance.card);
-      if (srcHooks?.onBeforeDealDamageToBoard) {
-        const pre = srcHooks.onBeforeDealDamageToBoard({
-          state: next,
-          self: srcFound.instance,
-          owner: srcFound.playerId,
-          target: found.instance,
-          amount: workingAmount,
-          sourceLabel,
-          actor,
-          options,
-          api,
-        });
-        next = pre.state;
-        if (pre.intercepted) {
-          return { state: next, destroyed: false, dealt: 0 };
-        }
-        if (pre.newAmount !== undefined) {
-          workingAmount = pre.newAmount;
+      for (const srcHook of getEffectiveHooksForInstance(srcFound.instance)) {
+        if (srcHook.onBeforeDealDamageToBoard) {
+          const pre = srcHook.onBeforeDealDamageToBoard({
+            state: next,
+            self: srcFound.instance,
+            owner: srcFound.instance.controller,
+            target: found.instance,
+            amount: workingAmount,
+            sourceLabel,
+            actor,
+            options,
+            api,
+          });
+          next = pre.state;
+          if (pre.intercepted) {
+            return { state: next, destroyed: false, dealt: 0 };
+          }
+          if (pre.newAmount !== undefined) {
+            workingAmount = pre.newAmount;
+          }
         }
       }
     }
@@ -253,9 +326,10 @@ export function applyDamageToBoardCard(
   // Damage redirection hook (e.g. Barrier protecting a board card)
   if (!options?.bypassBarrier) {
     const redirector = [...targetOwnerState.frontSlots, ...targetOwnerState.backSlots].find((b) => {
-      if (!b) return false;
-      const hook = getCardHooks(b.card)?.redirectsDamageFor;
-      return hook ? hook({ self: b, targetPlayerId: found.playerId, targetInstanceId }) : false;
+      if (!b || b.effectsDisabled) return false;
+      return getEffectiveHooksForInstance(b).some(
+        (h) => h.redirectsDamageFor && h.redirectsDamageFor({ self: b, targetPlayerId: found.playerId, targetInstanceId })
+      );
     });
     if (redirector) {
       next = pushEvent(
@@ -271,8 +345,44 @@ export function applyDamageToBoardCard(
     }
   }
 
+  // Non-intercepting hook when an opponent card's effect damages/affects this card
+  const preEffectFound = findBoardInstance(next, targetInstanceId);
+  const dedupSourceKey = options?.sourceInstanceId ?? options?.sourceCard?.id ?? '';
+  const dedupKey = `${dedupSourceKey}:${targetInstanceId}`;
+  if (
+    preEffectFound &&
+    !options?.isBattleDamage &&
+    actor !== preEffectFound.instance.controller &&
+    !isBoardCardInactive(preEffectFound.instance) &&
+    (options?.sourceCard || options?.sourceInstanceId) &&
+    !activeAffectedByEffectKeys.has(dedupKey)
+  ) {
+    const srcCard =
+      options.sourceCard ??
+      (options.sourceInstanceId ? findBoardInstance(next, options.sourceInstanceId)?.instance.card : undefined);
+    if (srcCard) {
+      for (const h of getEffectiveHooksForInstance(preEffectFound.instance)) {
+        if (h.onAffectedByEffect) {
+          const latestSelf = findBoardInstance(next, targetInstanceId)?.instance;
+          if (!latestSelf) break;
+          next = h.onAffectedByEffect({
+            state: next,
+            self: latestSelf,
+            owner: latestSelf.controller,
+            actor,
+            sourceCard: srcCard,
+            sourceInstanceId: options.sourceInstanceId ?? null,
+            api,
+          });
+        }
+      }
+    }
+  }
+  const activeFound = findBoardInstance(next, targetInstanceId);
+  if (!activeFound) return { state: next, destroyed: false, dealt: 0 };
+
   // Prevent-next-damage charges
-  if (found.instance.preventDamageCharges > 0) {
+  if (activeFound.instance.preventDamageCharges > 0) {
     next = updateBoardInstance(next, targetInstanceId, (inst) => ({
       ...inst,
       preventDamageCharges: Math.max(0, inst.preventDamageCharges - 1),
@@ -286,11 +396,45 @@ export function applyDamageToBoardCard(
     return { state: next, destroyed: false, dealt: 0 };
   }
 
-  // Passive incoming damage reduction hook
-  const targetHooks = getCardHooks(found.instance.card);
-  const reduction = targetHooks?.getIncomingDamageReduction
-    ? targetHooks.getIncomingDamageReduction({ self: found.instance, options })
-    : 0;
+  // Passive incoming damage reduction hook (self + active allies)
+  const targetEffectiveHooks = getEffectiveHooksForInstance(found.instance);
+  let reduction = 0;
+  for (const h of targetEffectiveHooks) {
+    if (h.getIncomingDamageReduction) {
+      reduction += h.getIncomingDamageReduction({ self: found.instance, options });
+    }
+  }
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const bp = next.players[pid];
+    for (const ally of [...bp.frontSlots, ...bp.backSlots]) {
+      if (!ally || ally.controller !== found.instance.controller || isBoardCardInactive(ally)) continue;
+      for (const h of getEffectiveHooksForInstance(ally)) {
+        if (h.getAllyIncomingDamageReduction) {
+          reduction += h.getAllyIncomingDamageReduction({
+            state: next,
+            self: ally,
+            owner: ally.controller,
+            target: found.instance,
+            options,
+          });
+        }
+      }
+      for (const att of ally.attachedActiveCards ?? []) {
+        if (att.controller !== found.instance.controller || isBoardCardInactive(att)) continue;
+        for (const h of getEffectiveHooksForInstance(att)) {
+          if (h.getAllyIncomingDamageReduction) {
+            reduction += h.getAllyIncomingDamageReduction({
+              state: next,
+              self: att,
+              owner: att.controller,
+              target: found.instance,
+              options,
+            });
+          }
+        }
+      }
+    }
+  }
 
   const actual = Math.max(0, workingAmount - reduction);
   if (actual <= 0) {
@@ -304,25 +448,27 @@ export function applyDamageToBoardCard(
   }
 
   // Custom incoming damage interception hook (e.g. Immortal Construct, Puppeted Golem)
-  if (targetHooks?.onIncomingDamage) {
-    const intercepted = targetHooks.onIncomingDamage({
-      state: next,
-      self: found.instance,
-      owner: found.playerId,
-      amount: actual,
-      sourceLabel,
-      actor,
-      options,
-      api,
-    });
-    if (intercepted.handled) {
-      return {
-        state: intercepted.state,
-        destroyed: intercepted.destroyed,
-        dealt: intercepted.dealt,
-      };
+  for (const h of targetEffectiveHooks) {
+    if (h.onIncomingDamage) {
+      const intercepted = h.onIncomingDamage({
+        state: next,
+        self: found.instance,
+        owner: found.instance.controller,
+        amount: actual,
+        sourceLabel,
+        actor,
+        options,
+        api,
+      });
+      if (intercepted.handled) {
+        return {
+          state: intercepted.state,
+          destroyed: intercepted.destroyed,
+          dealt: intercepted.dealt,
+        };
+      }
+      next = intercepted.state;
     }
-    next = intercepted.state;
   }
 
   // "-" (null) means NO HP stat — cannot take damage unless Arena L4 battle attack grants temporary 1 HP
@@ -353,16 +499,20 @@ export function applyDamageToBoardCard(
 
   // Ruling #10: onAfterDamaged hook runs BEFORE the <= 0 destruction check
   const latestAfterDmg = findBoardInstance(next, targetInstanceId);
-  if (latestAfterDmg && targetHooks?.onAfterDamaged) {
-    const post = targetHooks.onAfterDamaged({
-      state: next,
-      self: latestAfterDmg.instance,
-      owner: latestAfterDmg.playerId,
-      hpAfter,
-      api,
-    });
-    next = post.state;
-    hpAfter = post.hpAfter;
+  if (latestAfterDmg) {
+    for (const h of getEffectiveHooksForInstance(latestAfterDmg.instance)) {
+      if (h.onAfterDamaged) {
+        const post = h.onAfterDamaged({
+          state: next,
+          self: latestAfterDmg.instance,
+          owner: latestAfterDmg.instance.controller,
+          hpAfter,
+          api,
+        });
+        next = post.state;
+        hpAfter = post.hpAfter;
+      }
+    }
   }
 
   // Battle Order Step 5: defer 0-HP destruction until Step 6 so Step 5 battle triggers
@@ -370,11 +520,9 @@ export function applyDamageToBoardCard(
   if (hpAfter <= 0 && !options?.deferZeroHpDestroy) {
     const stillThere = findBoardInstance(next, targetInstanceId);
     if (stillThere) {
-      next = destroyBoardCard(
+      next = destroyBoardCardByInstanceId(
         next,
-        stillThere.playerId,
-        stillThere.row,
-        stillThere.slotIndex,
+        targetInstanceId,
         actor,
         `0 HP from ${sourceLabel}`,
         { destroyerInstanceId: options?.sourceInstanceId }
@@ -411,7 +559,7 @@ export function releaseBanishedUnder(
     const slots =
       entry.originalRow === 'front' ? [...ownerState.frontSlots] : [...ownerState.backSlots];
     if (slots[entry.originalSlotIndex] === null) {
-      const isMinion = entry.card.type.toLowerCase().includes('minion');
+      const isMinion = isMinionCard(entry.card);
       const returned = makeBoardInstance(
         `inst-${next.nextInstanceSeq}`,
         entry.card,
@@ -454,14 +602,21 @@ export function releaseBanishedUnder(
 export function checkAttachedMpEmptyHook(state: MatchState, instanceId: string): MatchState {
   const found = findBoardInstance(state, instanceId);
   if (!found || found.instance.attachedMp.length > 0) return state;
-  const hook = getCardHooks(found.instance.card)?.onAttachedMpEmpty;
-  if (!hook) return state;
-  return hook({
-    state,
-    self: found.instance,
-    owner: found.playerId,
-    api: getEngineOpsApi(),
-  });
+  let next = state;
+  const api = getEngineOpsApi();
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onAttachedMpEmpty) {
+      const latest = findBoardInstance(next, instanceId);
+      if (!latest || latest.instance.attachedMp.length > 0) break;
+      next = h.onAttachedMpEmpty({
+        state: next,
+        self: latest.instance,
+        owner: latest.instance.controller,
+        api,
+      });
+    }
+  }
+  return next;
 }
 
 export function destroyBoardCard(
@@ -511,11 +666,11 @@ export function destroyBoardCard(
     state = mimicRes.state;
   }
 
-  const instHooks = getCardHooks(inst.card);
+  const instEffectiveHooks = getEffectiveHooksForInstance(inst);
 
   // Immunity to destroy effects (e.g. Desperation Dinosaur; does not prevent 0-HP battle/damage death or 0-DUR)
   if (
-    instHooks?.immuneToDestroyEffects &&
+    instEffectiveHooks.some((h) => h.immuneToDestroyEffects) &&
     options?.fromCardOrFactionEffect &&
     !options?.bypassSave
   ) {
@@ -528,29 +683,57 @@ export function destroyBoardCard(
   }
 
   // Pre-destroy survival/prevention hook (e.g. Immortal Construct drain-all-MP, Mercenary -2 LV prompt)
-  if (instHooks?.onBeforeDestroy) {
-    const res = instHooks.onBeforeDestroy({
-      state,
-      self: inst,
-      owner,
-      destroyer,
-      reason,
-      bypassSave: options?.bypassSave,
-      api,
-    });
-    if (res.preventDestroy) {
-      return res.state;
+  for (const h of instEffectiveHooks) {
+    if (h.onBeforeDestroy) {
+      const res = h.onBeforeDestroy({
+        state,
+        self: inst,
+        owner: inst.controller,
+        destroyer,
+        destroyerInstanceId: options?.destroyerInstanceId,
+        reason,
+        bypassSave: options?.bypassSave,
+        api,
+      });
+      if (res.preventDestroy) {
+        return res.state;
+      }
+      state = res.state;
     }
-    state = res.state;
   }
 
-  // Capture any active linked watchers on owner's board BEFORE removing the destroyed card
-  const linkedWatchers = [...state.players[owner].frontSlots, ...state.players[owner].backSlots].filter(
-    (b) =>
-      b !== null &&
-      b.instanceId !== inst.instanceId &&
-      Boolean(getCardHooks(b.card)?.onLinkedTargetDestroyed)
-  );
+  // Pre-leave-field hook (e.g. Machines Store Power release, Infiltrator leave damage, Chronites banishment)
+  for (const h of instEffectiveHooks) {
+    if (h.onBeforeLeaveField) {
+      const latestSelf = findBoardInstance(state, inst.instanceId)?.instance ?? inst;
+      state = h.onBeforeLeaveField({
+        state,
+        self: latestSelf,
+        owner: latestSelf.controller,
+        destroyerInstanceId: options?.destroyerInstanceId,
+        reason,
+        api,
+      });
+    }
+  }
+
+  const latestInst = findBoardInstance(state, inst.instanceId)?.instance ?? inst;
+
+  // Capture any active linked watchers across both boards BEFORE removing the destroyed card
+  const linkedWatchers: BoardCardInstance[] = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    for (const b of [...state.players[pid].frontSlots, ...state.players[pid].backSlots]) {
+      if (
+        b !== null &&
+        b.instanceId !== inst.instanceId &&
+        b.controller === latestInst.controller &&
+        !isBoardCardInactive(b) &&
+        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onLinkedTargetDestroyed))
+      ) {
+        linkedWatchers.push(b);
+      }
+    }
+  }
 
   const freshPlayer = state.players[owner];
   const nextSlots = row === 'front' ? [...freshPlayer.frontSlots] : [...freshPlayer.backSlots];
@@ -568,84 +751,182 @@ export function destroyBoardCard(
     },
   };
 
-  next = removeFromShelterLists(next, owner, inst.instanceId);
-  if (inst.attachedMp.length > 0) {
-    next = orphanCardsForPlayer(next, owner, inst.attachedMp, {
+  next = removeFromShelterLists(next, owner, latestInst.instanceId);
+  if (latestInst.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, latestInst.controller, latestInst.attachedMp, {
       forceMp: true,
-      reason: `${inst.card.name} destroyed`,
+      reason: `${latestInst.card.name} destroyed`,
     });
   }
-  const cardToDiscard = inst.mimicOriginalCard ?? inst.card;
-  const trueOwner = cardToDiscard.originalOwner ?? inst.owner ?? owner;
-  next = sendCardToDiscard(next, owner, { ...cardToDiscard, originalOwner: trueOwner });
+  if ((latestInst.absorbedCards ?? []).length > 0) {
+    for (const abs of latestInst.absorbedCards) {
+      const absCard = abs.faceDownHusk
+        ? { ...abs.card, faceState: 'HUSK' as const }
+        : abs.card;
+      next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+        reason: `${latestInst.card.name} destroyed (absorbed)`,
+        api,
+      });
+    }
+  }
+  if ((latestInst.attachedActiveCards ?? []).length > 0) {
+    for (const att of latestInst.attachedActiveCards) {
+      const attOwner = att.owner ?? att.controller;
+      next = sendCardToDiscard(next, att.controller, {
+        ...att.card,
+        originalOwner: attOwner,
+        destroyedBeforeDiscard: true,
+      });
+      for (const h of getEffectiveHooksForInstance(att)) {
+        if (h.onDestroyed) {
+          next = h.onDestroyed({
+            state: next,
+            self: att,
+            owner: att.controller,
+            destroyer,
+            destroyerInstanceId: options?.destroyerInstanceId,
+            reason: `host ${latestInst.card.name} destroyed`,
+            api,
+          });
+        }
+      }
+    }
+  }
+  const cardToDiscard = latestInst.mimicOriginalCard ?? latestInst.card;
+  const trueOwner = cardToDiscard.originalOwner ?? latestInst.owner ?? owner;
+  next = sendCardToDiscard(next, latestInst.controller, {
+    ...cardToDiscard,
+    originalOwner: trueOwner,
+    destroyedBeforeDiscard: true,
+  });
 
   const ownerNote =
     trueOwner !== owner ? ` → returned to ${next.players[trueOwner].name}'s Discard` : ' → sent to Discard';
-  next = pushEvent(next, owner, 'DUR', `${inst.card.name} destroyed (${reason})${ownerNote}.`);
+  next = pushEvent(next, owner, 'DUR', `${latestInst.card.name} destroyed (${reason})${ownerNote}.`);
 
   // Release any cards banished underneath this card
-  next = releaseBanishedUnder(next, inst, `${inst.card.name} left the field`);
+  next = releaseBanishedUnder(next, latestInst, `${latestInst.card.name} left the field`);
 
   // Linked-target destroyed hooks (e.g. Repair auto-replays destroyed building)
   for (const watcher of linkedWatchers) {
-    const currentWatcher = findBoardInstance(next, watcher!.instanceId);
+    const currentWatcher = findBoardInstance(next, watcher.instanceId);
     if (!currentWatcher) continue;
-    const hook = getCardHooks(currentWatcher.instance.card)?.onLinkedTargetDestroyed;
-    if (hook) {
-      next = hook({
+    for (const h of getEffectiveHooksForInstance(currentWatcher.instance)) {
+      if (h.onLinkedTargetDestroyed) {
+        next = h.onLinkedTargetDestroyed({
+          state: next,
+          self: currentWatcher.instance,
+          owner: currentWatcher.instance.controller,
+          destroyedInst: inst,
+          row,
+          slotIndex,
+          api,
+        });
+      }
+    }
+  }
+
+  // On-destroyed hook on the destroyed card itself (e.g. Assistant draws 1)
+  for (const h of instEffectiveHooks) {
+    if (h.onDestroyed) {
+      next = h.onDestroyed({
         state: next,
-        self: currentWatcher.instance,
-        owner,
-        destroyedInst: inst,
-        row,
-        slotIndex,
+        self: latestInst,
+        owner: latestInst.controller,
+        destroyer,
+        destroyerInstanceId: options?.destroyerInstanceId,
+        reason,
         api,
       });
     }
   }
 
-  // On-destroyed hook on the destroyed card itself (e.g. Assistant draws 1)
-  if (instHooks?.onDestroyed) {
-    next = instHooks.onDestroyed({
-      state: next,
-      self: inst,
-      owner,
-      destroyer,
-      reason,
-      api,
-    });
+  // Controlled/any card destroyed watchers across both boards
+  const destroyWatcherIds: string[] = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
+      if (!b || isBoardCardInactive(b)) continue;
+      destroyWatcherIds.push(b.instanceId);
+      for (const att of b.attachedActiveCards ?? []) {
+        if (!isBoardCardInactive(att)) destroyWatcherIds.push(att.instanceId);
+      }
+    }
+  }
+  for (const wId of destroyWatcherIds) {
+    if (next.stage === 'GAME_OVER') break;
+    const freshW = findBoardInstance(next, wId);
+    if (!freshW) continue;
+    for (const h of getEffectiveHooksForInstance(freshW.instance)) {
+      if (freshW.instance.controller === latestInst.controller && h.onControlledCardDestroyed) {
+        next = h.onControlledCardDestroyed({
+          state: next,
+          self: freshW.instance,
+          owner: freshW.instance.controller,
+          destroyedInst: latestInst,
+          destroyer,
+          destroyerInstanceId: options?.destroyerInstanceId,
+          reason,
+          api,
+        });
+      }
+      if (h.onAnyCardDestroyed) {
+        const latestW = findBoardInstance(next, wId);
+        if (!latestW) break;
+        next = h.onAnyCardDestroyed({
+          state: next,
+          self: latestW.instance,
+          owner: latestW.instance.controller,
+          destroyedInst: latestInst,
+          destroyer,
+          destroyerInstanceId: options?.destroyerInstanceId,
+          reason,
+          api,
+        });
+      }
+    }
   }
 
   // Sorcerers [L4] (Auto): when opponent destroys your Back Sorcerer spell, draw 1!
   if (
     destroyer !== 'SYSTEM' &&
-    destroyer !== owner &&
+    destroyer !== inst.controller &&
     row === 'back' &&
-    cardToDiscard.faction === 'Sorcerers' &&
-    cardToDiscard.type.toLowerCase().includes('spell') &&
-    hasFactionAccess(next.players[owner], 'Sorcerers', 4)
+    instHasFaction(inst, 'Sorcerers') &&
+    instIsSpell(inst) &&
+    hasFactionAccess(next.players[inst.controller], 'Sorcerers', 4, undefined, next)
   ) {
-    next = drawCardsForPlayer(next, owner, 1, 'Sorcerers L4 Back spell destroyed');
+    next = drawCardsForPlayer(next, inst.controller, 1, 'Sorcerers L4 Back spell destroyed');
   }
 
   // Destroyer's active board hooks for destroying a card (e.g. Efficient Scholar recovers 1 MP)
   if (destroyer !== 'SYSTEM') {
-    const killerBoard = [
-      ...next.players[destroyer].frontSlots,
-      ...next.players[destroyer].backSlots,
-    ].filter((b) => b !== null && Boolean(getCardHooks(b.card)?.onOwnerDestroyedCard));
-    for (const watcher of killerBoard) {
-      const stillActive = findBoardInstance(next, watcher!.instanceId);
+    const killerWatcherIds: string[] = [];
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
+        if (!b) continue;
+        if (b.controller === destroyer && !isBoardCardInactive(b)) {
+          killerWatcherIds.push(b.instanceId);
+        }
+        for (const att of b.attachedActiveCards ?? []) {
+          if (att.controller === destroyer && !isBoardCardInactive(att)) {
+            killerWatcherIds.push(att.instanceId);
+          }
+        }
+      }
+    }
+    for (const wId of killerWatcherIds) {
+      const stillActive = findBoardInstance(next, wId);
       if (!stillActive) continue;
-      const hook = getCardHooks(stillActive.instance.card)?.onOwnerDestroyedCard;
-      if (hook) {
-        next = hook({
-          state: next,
-          self: stillActive.instance,
-          owner: destroyer,
-          destroyerInstanceId: options?.destroyerInstanceId,
-          api,
-        });
+      for (const h of getEffectiveHooksForInstance(stillActive.instance)) {
+        if (h.onOwnerDestroyedCard) {
+          next = h.onOwnerDestroyedCard({
+            state: next,
+            self: stillActive.instance,
+            owner: destroyer,
+            destroyerInstanceId: options?.destroyerInstanceId,
+            api,
+          });
+        }
       }
     }
   }
@@ -678,11 +959,11 @@ export function obliterateBoardCard(
   }
 
   // Allow leaving-the-field prevention hooks (e.g. Mercenary -2 LV to prevent leaving the field)
-  const instHooks = getCardHooks(inst.card);
+  const instEffectiveHooks = getEffectiveHooksForInstance(inst);
 
   // Immunity to destroy effects (e.g. Desperation Dinosaur; does not prevent 0-HP battle/damage death or 0-DUR)
   if (
-    instHooks?.immuneToDestroyEffects &&
+    instEffectiveHooks.some((h) => h.immuneToDestroyEffects) &&
     options?.fromCardOrFactionEffect &&
     !options?.bypassSave
   ) {
@@ -693,30 +974,47 @@ export function obliterateBoardCard(
       `${inst.card.name} is immune to destroy effects (${reason}).`
     );
   }
-  if (instHooks?.onBeforeDestroy) {
-    const res = instHooks.onBeforeDestroy({
-      state,
-      self: inst,
-      owner,
-      destroyer,
-      reason,
-      bypassSave: options?.bypassSave,
-      isObliterate: true,
-      api: getEngineOpsApi(),
-    });
-    if (res.preventDestroy) {
-      return res.state;
+  for (const h of instEffectiveHooks) {
+    if (h.onBeforeDestroy) {
+      const res = h.onBeforeDestroy({
+        state,
+        self: inst,
+        owner: inst.controller,
+        destroyer,
+        reason,
+        bypassSave: options?.bypassSave,
+        isObliterate: true,
+        api: getEngineOpsApi(),
+      });
+      if (res.preventDestroy) {
+        return res.state;
+      }
+      state = res.state;
     }
-    state = res.state;
   }
+  for (const h of instEffectiveHooks) {
+    if (h.onBeforeLeaveField) {
+      const latestSelf = findBoardInstance(state, inst.instanceId)?.instance ?? inst;
+      state = h.onBeforeLeaveField({
+        state,
+        self: latestSelf,
+        owner: latestSelf.controller,
+        reason,
+        api: getEngineOpsApi(),
+      });
+    }
+  }
+  const latestOblInst = findBoardInstance(state, inst.instanceId)?.instance ?? inst;
 
   const latestP = state.players[owner];
   const latestSlots = row === 'front' ? [...latestP.frontSlots] : [...latestP.backSlots];
   latestSlots[slotIndex] = null;
-  const cardToObl = inst.mimicOriginalCard ?? inst.card;
-  const trueOwner = cardToObl.originalOwner ?? inst.owner ?? owner;
+  const rawCardToObl = inst.mimicOriginalCard ?? inst.card;
+  const trueOwner = rawCardToObl.originalOwner ?? inst.owner ?? owner;
+  const cardToObl = revertCardToOriginalFace({ ...rawCardToObl, originalOwner: trueOwner });
   let next: MatchState = {
     ...state,
+    zoneTransitionCountThisTurn: (state.zoneTransitionCountThisTurn ?? 0) + 1,
     players: {
       ...state.players,
       [owner]: {
@@ -733,19 +1031,47 @@ export function obliterateBoardCard(
       ...next.players,
       [trueOwner]: {
         ...destOblOwner,
-        oblivion: [{ ...cardToObl, isMpCard: false, originalOwner: trueOwner }, ...destOblOwner.oblivion],
+        oblivion: [cardToObl, ...destOblOwner.oblivion],
       },
     },
   };
 
-  next = removeFromShelterLists(next, owner, inst.instanceId);
-  if (inst.attachedMp.length > 0) {
-    next = orphanCardsForPlayer(next, owner, inst.attachedMp, {
+  next = removeFromShelterLists(next, owner, latestOblInst.instanceId);
+  if (latestOblInst.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, latestOblInst.controller, latestOblInst.attachedMp, {
       forceMp: true,
-      reason: `${inst.card.name} obliterated`,
+      reason: `${latestOblInst.card.name} obliterated`,
     });
   }
-  next = releaseBanishedUnder(next, inst, `${inst.card.name} obliterated`);
+  if ((latestOblInst.absorbedCards ?? []).length > 0) {
+    for (const abs of latestOblInst.absorbedCards) {
+      const absCard = abs.faceDownHusk
+        ? { ...abs.card, faceState: 'HUSK' as const }
+        : abs.card;
+      next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+        reason: `${latestOblInst.card.name} obliterated (absorbed)`,
+        api: getEngineOpsApi(),
+      });
+    }
+  }
+  if ((latestOblInst.attachedActiveCards ?? []).length > 0) {
+    for (const att of latestOblInst.attachedActiveCards) {
+      const attOwner = att.owner ?? att.controller;
+      const attCard = revertCardToOriginalFace({ ...att.card, originalOwner: attOwner });
+      const attDest = next.players[attOwner];
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [attOwner]: {
+            ...attDest,
+            oblivion: [attCard, ...attDest.oblivion],
+          },
+        },
+      };
+    }
+  }
+  next = releaseBanishedUnder(next, latestOblInst, `${latestOblInst.card.name} obliterated`);
 
   next = pushEvent(
     next,
@@ -757,16 +1083,208 @@ export function obliterateBoardCard(
   // Sorcerers [L4] (Auto): when opponent obliterates your Back Sorcerer spell, draw 1!
   if (
     destroyer !== 'SYSTEM' &&
-    destroyer !== owner &&
+    destroyer !== inst.controller &&
     row === 'back' &&
-    inst.card.faction === 'Sorcerers' &&
-    inst.card.type.toLowerCase().includes('spell') &&
-    hasFactionAccess(next.players[owner], 'Sorcerers', 4)
+    instHasFaction(inst, 'Sorcerers') &&
+    instIsSpell(inst) &&
+    hasFactionAccess(next.players[inst.controller], 'Sorcerers', 4, undefined, next)
   ) {
-    next = drawCardsForPlayer(next, owner, 1, 'Sorcerers L4 Back spell obliterated');
+    next = drawCardsForPlayer(next, inst.controller, 1, 'Sorcerers L4 Back spell obliterated');
   }
 
   return next;
+}
+
+export function destroyBoardCardByInstanceId(
+  state: MatchState,
+  instanceId: string,
+  destroyer: PlayerId | 'SYSTEM',
+  reason: string,
+  options?: {
+    bypassSave?: boolean;
+    destroyerInstanceId?: string;
+    fromCardOrFactionEffect?: boolean;
+  }
+): MatchState {
+  const found = findBoardInstance(state, instanceId);
+  if (!found) return state;
+  const p = state.players[found.playerId];
+  const slotInst = (found.row === 'front' ? p.frontSlots : p.backSlots)[found.slotIndex];
+  if (slotInst && slotInst.instanceId === instanceId) {
+    return destroyBoardCard(
+      state,
+      found.playerId,
+      found.row,
+      found.slotIndex,
+      destroyer,
+      reason,
+      options
+    );
+  }
+  if (!slotInst) return state;
+  const att = (slotInst.attachedActiveCards ?? []).find((a) => a.instanceId === instanceId);
+  if (!att) return state;
+  const api = getEngineOpsApi();
+  let next = state;
+  const attHooks = getEffectiveHooksForInstance(att);
+  if (attHooks.some((h) => h.immuneToDestroyEffects) && options?.fromCardOrFactionEffect && !options?.bypassSave) {
+    return pushEvent(next, found.playerId, 'EFFECT', `${att.card.name} is immune to destroy effects (${reason}).`);
+  }
+  for (const h of attHooks) {
+    if (h.onBeforeDestroy) {
+      const res = h.onBeforeDestroy({
+        state: next,
+        self: att,
+        owner: att.controller,
+        destroyer,
+        destroyerInstanceId: options?.destroyerInstanceId,
+        reason,
+        bypassSave: options?.bypassSave,
+        api,
+      });
+      if (res.preventDestroy) return res.state;
+      next = res.state;
+    }
+  }
+  for (const h of attHooks) {
+    if (h.onBeforeLeaveField) {
+      next = h.onBeforeLeaveField({
+        state: next,
+        self: att,
+        owner: att.controller,
+        destroyerInstanceId: options?.destroyerInstanceId,
+        reason,
+        api,
+      });
+    }
+  }
+  next = updateBoardInstance(next, slotInst.instanceId, (host) => ({
+    ...host,
+    attachedActiveCards: (host.attachedActiveCards ?? []).filter((a) => a.instanceId !== instanceId),
+  }));
+  const trueOwner = att.owner ?? att.card.originalOwner ?? found.playerId;
+  next = sendCardToDiscard(next, att.controller, {
+    ...att.card,
+    originalOwner: trueOwner,
+    destroyedBeforeDiscard: true,
+  });
+  next = pushEvent(next, att.controller, 'DUR', `${att.card.name} (attached) destroyed (${reason}).`);
+  for (const h of attHooks) {
+    if (h.onDestroyed) {
+      next = h.onDestroyed({
+        state: next,
+        self: att,
+        owner: att.controller,
+        destroyer,
+        destroyerInstanceId: options?.destroyerInstanceId,
+        reason,
+        api,
+      });
+    }
+  }
+  const attWatcherIds: string[] = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
+      if (!b || isBoardCardInactive(b)) continue;
+      attWatcherIds.push(b.instanceId);
+      for (const sub of b.attachedActiveCards ?? []) {
+        if (!isBoardCardInactive(sub)) attWatcherIds.push(sub.instanceId);
+      }
+    }
+  }
+  for (const wId of attWatcherIds) {
+    if (next.stage === 'GAME_OVER') break;
+    const freshW = findBoardInstance(next, wId);
+    if (!freshW) continue;
+    for (const h of getEffectiveHooksForInstance(freshW.instance)) {
+      if (freshW.instance.controller === att.controller && h.onControlledCardDestroyed) {
+        next = h.onControlledCardDestroyed({
+          state: next,
+          self: freshW.instance,
+          owner: freshW.instance.controller,
+          destroyedInst: att,
+          destroyer,
+          destroyerInstanceId: options?.destroyerInstanceId,
+          reason,
+          api,
+        });
+      }
+      if (h.onAnyCardDestroyed) {
+        const latestW = findBoardInstance(next, wId);
+        if (!latestW) break;
+        next = h.onAnyCardDestroyed({
+          state: next,
+          self: latestW.instance,
+          owner: latestW.instance.controller,
+          destroyedInst: att,
+          destroyer,
+          destroyerInstanceId: options?.destroyerInstanceId,
+          reason,
+          api,
+        });
+      }
+    }
+  }
+  return next;
+}
+
+export function obliterateBoardCardByInstanceId(
+  state: MatchState,
+  instanceId: string,
+  destroyer: PlayerId | 'SYSTEM',
+  reason: string,
+  options?: { bypassSave?: boolean; fromCardOrFactionEffect?: boolean }
+): MatchState {
+  const found = findBoardInstance(state, instanceId);
+  if (!found) return state;
+  const p = state.players[found.playerId];
+  const slotInst = (found.row === 'front' ? p.frontSlots : p.backSlots)[found.slotIndex];
+  if (slotInst && slotInst.instanceId === instanceId) {
+    return obliterateBoardCard(
+      state,
+      found.playerId,
+      found.row,
+      found.slotIndex,
+      destroyer,
+      reason,
+      options
+    );
+  }
+  if (!slotInst) return state;
+  const att = (slotInst.attachedActiveCards ?? []).find((a) => a.instanceId === instanceId);
+  if (!att) return state;
+  let next = state;
+  const api = getEngineOpsApi();
+  for (const h of getEffectiveHooksForInstance(att)) {
+    if (h.onBeforeLeaveField) {
+      next = h.onBeforeLeaveField({
+        state: next,
+        self: att,
+        owner: att.controller,
+        reason,
+        api,
+      });
+    }
+  }
+  const nextRemoved = updateBoardInstance(next, slotInst.instanceId, (host) => ({
+    ...host,
+    attachedActiveCards: (host.attachedActiveCards ?? []).filter((a) => a.instanceId !== instanceId),
+  }));
+  const trueOwner = att.owner ?? att.card.originalOwner ?? found.playerId;
+  const cardToObl = revertCardToOriginalFace({ ...att.card, originalOwner: trueOwner });
+  const destP = nextRemoved.players[trueOwner];
+  next = {
+    ...nextRemoved,
+    zoneTransitionCountThisTurn: (nextRemoved.zoneTransitionCountThisTurn ?? 0) + 1,
+    players: {
+      ...nextRemoved.players,
+      [trueOwner]: {
+        ...destP,
+        oblivion: [cardToObl, ...destP.oblivion],
+      },
+    },
+  };
+  return pushEvent(next, att.controller, 'EFFECT', `${att.card.name} (attached) obliterated (${reason}).`);
 }
 
 /**
@@ -779,7 +1297,16 @@ export function convertBoardCardToMp(
   options?: { fromEffect?: boolean }
 ): MatchState {
   const found = findBoardInstance(state, instanceId);
-  if (!found || found.playerId !== owner) return state;
+  if (!found || found.instance.controller !== owner) return state;
+
+  if (found.instance.card.faceState === 'VOID') {
+    return pushEvent(
+      state,
+      owner,
+      'ERROR',
+      `GA #67: ${found.instance.card.name} is a Void Card and cannot be turned into MP.`
+    );
+  }
 
   // Lockdown slot check: cards cannot leave a locked slot via card or faction rule effects
   if (isSlotLocked(state, found.playerId, found.row, found.slotIndex)) {
@@ -791,55 +1318,121 @@ export function convertBoardCardToMp(
     );
   }
 
-  const actor = state.players[owner];
-  const slots = found.row === 'front' ? [...actor.frontSlots] : [...actor.backSlots];
-  slots[found.slotIndex] = null;
-  const optKey = 'SORCERERS_FIELD_TO_MP';
-  const cardAsMp = found.instance.mimicOriginalCard ?? found.instance.card;
-  const trueOwner = cardAsMp.originalOwner ?? found.instance.owner ?? owner;
+  let next = state;
+  const api = getEngineOpsApi();
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onBeforeLeaveField) {
+      const latestSelf = findBoardInstance(next, instanceId)?.instance ?? found.instance;
+      next = h.onBeforeLeaveField({
+        state: next,
+        self: latestSelf,
+        owner: latestSelf.controller,
+        reason: `${found.instance.card.name} converted to MP`,
+        api,
+      });
+    }
+  }
+  const latestFound = findBoardInstance(next, instanceId);
+  if (!latestFound) return next;
 
-  let next: MatchState = {
-    ...state,
+  const fieldOwner = latestFound.playerId;
+  const fieldOwnerState = next.players[fieldOwner];
+  const actor = next.players[owner];
+  const slots = latestFound.row === 'front' ? [...fieldOwnerState.frontSlots] : [...fieldOwnerState.backSlots];
+  slots[latestFound.slotIndex] = null;
+  const optKey = 'SORCERERS_FIELD_TO_MP';
+  const rawCardAsMp = latestFound.instance.mimicOriginalCard ?? latestFound.instance.card;
+  const trueOwner = rawCardAsMp.originalOwner ?? latestFound.instance.owner ?? owner;
+  const cardAsMp = revertCardToOriginalFace({ ...rawCardAsMp, originalOwner: trueOwner });
+
+  next = {
+    ...next,
     players: {
-      ...state.players,
-      [owner]: {
-        ...actor,
-        frontSlots: found.row === 'front' ? slots : actor.frontSlots,
-        backSlots: found.row === 'back' ? slots : actor.backSlots,
-        hand: [...actor.hand, { ...cardAsMp, isMpCard: true, originalOwner: trueOwner }],
-        optUsed: options?.fromEffect
-          ? actor.optUsed
-          : { ...actor.optUsed, [optKey]: (actor.optUsed[optKey] ?? 0) + 1 },
+      ...next.players,
+      [fieldOwner]: {
+        ...fieldOwnerState,
+        frontSlots: latestFound.row === 'front' ? slots : fieldOwnerState.frontSlots,
+        backSlots: latestFound.row === 'back' ? slots : fieldOwnerState.backSlots,
+        ...(fieldOwner === owner
+          ? {
+              hand: [...actor.hand, { ...cardAsMp, isMpCard: true, originalOwner: trueOwner }],
+              optUsed: options?.fromEffect
+                ? actor.optUsed
+                : { ...actor.optUsed, [optKey]: (actor.optUsed[optKey] ?? 0) + 1 },
+            }
+          : {}),
       },
+      ...(fieldOwner !== owner
+        ? {
+            [owner]: {
+              ...actor,
+              hand: [...actor.hand, { ...cardAsMp, isMpCard: true, originalOwner: trueOwner }],
+              optUsed: options?.fromEffect
+                ? actor.optUsed
+                : { ...actor.optUsed, [optKey]: (actor.optUsed[optKey] ?? 0) + 1 },
+            },
+          }
+        : {}),
     },
   };
 
-  next = removeFromShelterLists(next, owner, found.instance.instanceId);
-  if (found.instance.attachedMp.length > 0) {
-    next = orphanCardsForPlayer(next, owner, found.instance.attachedMp, {
+  next = removeFromShelterLists(next, fieldOwner, latestFound.instance.instanceId);
+  if (latestFound.instance.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, owner, latestFound.instance.attachedMp, {
       forceMp: true,
-      reason: `${found.instance.card.name} turned into MP`,
+      reason: `${latestFound.instance.card.name} turned into MP`,
     });
   }
-  next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} turned into MP`);
+  if ((latestFound.instance.absorbedCards ?? []).length > 0) {
+    for (const abs of latestFound.instance.absorbedCards) {
+      const absCard = abs.faceDownHusk
+        ? { ...abs.card, originalFace: abs.card.originalFace ?? abs.card, faceState: 'HUSK' as const }
+        : abs.card;
+      next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+        reason: `${latestFound.instance.card.name} turned into MP (absorbed)`,
+        api,
+      });
+    }
+  }
+  if ((latestFound.instance.attachedActiveCards ?? []).length > 0) {
+    for (const att of latestFound.instance.attachedActiveCards) {
+      for (const h of getEffectiveHooksForInstance(att)) {
+        if (h.onBeforeLeaveField) {
+          next = h.onBeforeLeaveField({
+            state: next,
+            self: att,
+            owner: att.controller,
+            reason: `host ${latestFound.instance.card.name} converted to MP`,
+            api,
+          });
+        }
+      }
+      const attOwner = att.owner ?? att.controller;
+      next = orphanCardsForPlayer(next, attOwner, [{ ...att.card, originalOwner: attOwner }], {
+        reason: `host ${latestFound.instance.card.name} turned into MP`,
+      });
+    }
+  }
+  next = releaseBanishedUnder(next, latestFound.instance, `${latestFound.instance.card.name} turned into MP`);
 
   next = pushEvent(
     next,
     owner,
     'EFFECT',
     options?.fromEffect
-      ? `${found.instance.card.name} was turned into Hand MP on the field.`
-      : `Sorcerers G/R (Use): ${actor.name} converted field card ${found.instance.card.name} into Hand MP (returned to hand).`
+      ? `${latestFound.instance.card.name} was turned into Hand MP on the field.`
+      : `Sorcerers G/R (Use): ${actor.name} converted field card ${latestFound.instance.card.name} into Hand MP (returned to hand).`
   );
 
-  const convertHook = getCardHooks(found.instance.card)?.onConvertedToMp;
-  if (convertHook) {
-    next = convertHook({
-      state: next,
-      self: found.instance,
-      owner,
-      api: getEngineOpsApi(),
-    });
+  for (const h of getEffectiveHooksForInstance(latestFound.instance)) {
+    if (h.onConvertedToMp) {
+      next = h.onConvertedToMp({
+        state: next,
+        self: latestFound.instance,
+        owner,
+        api,
+      });
+    }
   }
 
   return next;
@@ -855,14 +1448,22 @@ export function checkBeforeBecomeInactive(
   instanceId: string
 ): MatchState {
   const found = findBoardInstance(state, instanceId);
-  if (!found || found.playerId !== owner) return state;
-  const hook = getCardHooks(found.instance.card)?.onBeforeBecomeInactive;
-  if (!hook) return state;
-  const updated = hook({
-    state,
-    self: found.instance,
-    owner,
-    api: getEngineOpsApi(),
-  });
-  return updated ?? state;
+  if (!found || found.instance.controller !== owner) return state;
+  let next = state;
+  const api = getEngineOpsApi();
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onBeforeBecomeInactive) {
+      const latest = findBoardInstance(next, instanceId)?.instance ?? found.instance;
+      const updated = h.onBeforeBecomeInactive({
+        state: next,
+        self: latest,
+        owner: latest.controller,
+        api,
+      });
+      if (updated) {
+        next = updated;
+      }
+    }
+  }
+  return next;
 }

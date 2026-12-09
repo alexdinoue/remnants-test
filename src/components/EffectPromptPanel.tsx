@@ -113,6 +113,8 @@ export function EffectPromptPanel({
     if (
       cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
       cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
+      cont.kind === 'PLAY_FROM_HAND_BURY' ||
+      cont.kind === 'PLAY_FROM_HAND_ABSORB' ||
       cont.kind === 'PLAY_FROM_HAND_MP' ||
       cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
       cont.kind === 'SORCERERS_GR_3MP_DRAW' ||

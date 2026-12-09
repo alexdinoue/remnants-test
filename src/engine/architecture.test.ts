@@ -400,11 +400,34 @@ test('fastSim mode skips history snapshots and actionLog while preserving identi
   );
 });
 
-test('Architecture Guardrail: New core engine modules contain zero hardcoded card IDs', () => {
-  const newCoreModules = ['factionAccess.ts', 'effectHelpers.ts', 'targetedEffects.ts'];
-  const cardIdPattern = /\b(KG|SR|MC|RM|AR|GH|CN|ZL)\d{3}\b/g;
+test('Architecture Guardrail: Core engine and faction helper modules contain zero hardcoded card IDs', () => {
+  const coreAndHelperModules = [
+    'types.ts',
+    'board.ts',
+    'costs.ts',
+    'damage.ts',
+    'combat.ts',
+    'effectRunner.ts',
+    'effectHelpers.ts',
+    'targetedEffects.ts',
+    'stack.ts',
+    'phases.ts',
+    'factions.ts',
+    'factionEffects.ts',
+    'effects.ts',
+    'reducer.ts',
+    'factionAccess.ts',
+    'harnessHelpers.ts',
+    'arena.ts',
+    'chronites.ts',
+    'reanimators.ts',
+    'machines.ts',
+    'geneHunters.ts',
+    'zal.ts',
+  ];
+  const cardIdPattern = /\b(KG|SR|MC|RA|RM|AR|GH|CN|ZL)\d{3}\b/g;
 
-  for (const filename of newCoreModules) {
+  for (const filename of coreAndHelperModules) {
     const filePath = path.resolve(process.cwd(), 'src/engine', filename);
     const content = fs.readFileSync(filePath, 'utf8');
     const matches = content.match(cardIdPattern) ?? [];

@@ -121,7 +121,7 @@ export function checkStateInvariants(state: MatchState): string | null {
       for (let i = 0; i < slots.length; i++) {
         const inst = slots[i];
         if (!inst) continue;
-        if (inst.controller !== pid) {
+        if (inst.controller !== pid && !inst.customFlags?.occupiesOpponentField) {
           return `${pid} ${rowName}[${i}] (${inst.card.id}) has mismatched controller=${inst.controller}`;
         }
         if (inst.currentAtk !== null && !Number.isFinite(inst.currentAtk)) {

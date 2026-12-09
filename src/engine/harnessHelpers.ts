@@ -1,21 +1,26 @@
-import { getCardHooks } from './cards';
+import { isSlotLocked } from './board';
 import {
-  getBoardAbilitiesForCard,
+  getDiscardAbilitiesForCard,
+  getEffectiveAbilitiesForInstance,
+  getEffectiveHooksForInstance,
   getHandAbilitiesForCard,
-} from './effects';
+  getOblivionAbilitiesForCard,
+} from './cards';
 import { hasFactionAccess } from './factionAccess';
 import {
+  cardHasFaction,
   computePayDiscountForCard,
-  getEffectiveSpd,
+  getEffectiveSpdInState,
   getManaBatteryReserveHp,
+  getRowSlotCapacity,
   isCardRepliable,
   validateCardPlay,
 } from './factions';
 import {
   canReplyWithSpeed,
   dispatchMatchAction,
+  findBoardInstance,
   getEffectiveBoardAtk,
-  getOblivionAbilitiesForCard,
   getShelterProvider,
   isBoardCardInactive,
   resolveReplyChain,
@@ -101,17 +106,20 @@ export function getBoardCardActivations(
   ownerId: PlayerId,
   inst: BoardCardInstance
 ): EvaluatedAbility[] {
-  const abilities = getBoardAbilitiesForCard(inst.card);
+  const abilities = getEffectiveAbilitiesForInstance(inst);
   if (abilities.length === 0) return [];
 
   const ownerPlayer = state.players[ownerId];
   const inactive = isBoardCardInactive(inst);
   const reserveHp = getManaBatteryReserveHp(ownerPlayer);
-  const effSpd = getEffectiveSpd(inst.card, ownerPlayer.loyalty);
+  const effSpd = getEffectiveSpdInState(state, inst.card, ownerId, inst);
   const isReply = state.replyChain.active;
   const speedCheck = canReplyWithSpeed(state, effSpd);
 
   return abilities.map((ability) => {
+    if (inst.controller !== ownerId) {
+      return { ability, activatableNow: false, disabledReason: 'Not controller' };
+    }
     if (state.stage !== 'ACTIVE') {
       return { ability, activatableNow: false, disabledReason: 'Not active' };
     }
@@ -125,6 +133,9 @@ export function getBoardCardActivations(
     if (isReply) {
       if (ownerId !== state.priorityPlayer) {
         return { ability, activatableNow: false, disabledReason: 'No priority' };
+      }
+      if (ownerPlayer.replyLockedForChain) {
+        return { ability, activatableNow: false, disabledReason: 'Reply locked' };
       }
       if (!ability.repliable) {
         return { ability, activatableNow: false, disabledReason: 'Not (Re)' };
@@ -211,8 +222,10 @@ export function getBoardCardAttackReadiness(
   const ownerPlayer = state.players[ownerId];
   const effAtk = getEffectiveBoardAtk(state, ownerId, inst);
   const inactive = isBoardCardInactive(inst);
-  const shelterProvider = getShelterProvider(state, ownerId, inst.instanceId);
+  const boardSide = findBoardInstance(state, inst.instanceId)?.playerId ?? ownerId;
+  const shelterProvider = getShelterProvider(state, boardSide, inst.instanceId);
 
+  if (inst.controller !== ownerId) return { canAttackNow: false, blockReason: 'Not controller' };
   if (state.stage !== 'ACTIVE') return { canAttackNow: false, blockReason: 'Not active' };
   if (state.pendingPrompt !== null) return { canAttackNow: false, blockReason: 'Resolve prompt' };
   if (state.replyChain.active) return { canAttackNow: false, blockReason: 'Reply open' };
@@ -222,24 +235,37 @@ export function getBoardCardAttackReadiness(
   if (state.mode === 'MATCH' && state.phase !== 'C') {
     return { canAttackNow: false, blockReason: 'Combat (C) only' };
   }
+  if (ownerPlayer.cannotAttackUntilStartOf !== null) {
+    return { canAttackNow: false, blockReason: 'Player cannot attack' };
+  }
   if (effAtk === null) return { canAttackNow: false, blockReason: 'Cannot attack (— ATK)' };
   if (inactive) return { canAttackNow: false, blockReason: 'Inactive' };
   if (inst.exhausted) return { canAttackNow: false, blockReason: 'Exhausted' };
   if (inst.customFlags?.lockedAttackThisTurn) {
     return { canAttackNow: false, blockReason: 'Cannot attack this turn' };
   }
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const blocker = [...state.players[pid].frontSlots, ...state.players[pid].backSlots].find(
-      (b) => b !== null && !isBoardCardInactive(b) && Boolean(getCardHooks(b.card)?.blocksAllBattles)
-    );
-    if (blocker) {
-      return { canAttackNow: false, blockReason: `Blocked by ${blocker.card.name}` };
+  for (const h of getEffectiveHooksForInstance(inst)) {
+    if (h.cannotAttackNaturally) {
+      return { canAttackNow: false, blockReason: 'Cannot attack naturally' };
     }
   }
-  if (shelterProvider && getCardHooks(shelterProvider.card)?.shelteredCannotAttack) {
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    for (const b of [...state.players[pid].frontSlots, ...state.players[pid].backSlots]) {
+      if (!b || isBoardCardInactive(b)) continue;
+      for (const h of getEffectiveHooksForInstance(b)) {
+        if (h.blocksAllBattles) {
+          return { canAttackNow: false, blockReason: `Blocked by ${b.card.name}` };
+        }
+        if (b.controller === ownerId && h.blocksOwnNaturalAttacks) {
+          return { canAttackNow: false, blockReason: `Blocked by ${b.card.name}` };
+        }
+      }
+    }
+  }
+  if (shelterProvider && getEffectiveHooksForInstance(shelterProvider).some((h) => h.shelteredCannotAttack)) {
     return { canAttackNow: false, blockReason: `Sheltered by ${shelterProvider.card.name}` };
   }
-  if (inst.row === 'back' && !hasFactionAccess(ownerPlayer, 'Chronites', 2)) {
+  if (inst.row === 'back' && !hasFactionAccess(ownerPlayer, 'Chronites', 2, undefined, state)) {
     return { canAttackNow: false, blockReason: 'Back row cannot attack' };
   }
   if (state.mode === 'MATCH' && ownerPlayer.kingdomSkippedBattleAndDraw) {
@@ -255,18 +281,34 @@ export function getBoardCardAttackReadiness(
 export function getHandCardActivations(
   state: MatchState,
   playerId: PlayerId,
-  card: CardDefinition
+  card: CardDefinition,
+  cardCatalog?: Map<string, CardDefinition>
 ): EvaluatedAbility[] {
-  if (card.isMpCard) return [];
-  const abilities = getHandAbilitiesForCard(card);
-  if (abilities.length === 0) return [];
-
+  if (card.isMpCard || card.faceState === 'VOID') return [];
   const player = state.players[playerId];
-  const effSpd = getEffectiveSpd(card, player.loyalty);
-  const isReply = state.replyChain.active;
-  const speedCheck = canReplyWithSpeed(state, effSpd);
+  const primaryAbilities = getHandAbilitiesForCard(card).map((a) => ({
+    ability: a,
+    effectiveCard: card,
+  }));
+  const linkedAbilities =
+    cardHasFaction(card, 'Chronites') &&
+    card.linkedCardId &&
+    hasFactionAccess(player, 'Chronites', 2, undefined, state) &&
+    cardCatalog?.has(card.linkedCardId)
+      ? getHandAbilitiesForCard(cardCatalog.get(card.linkedCardId)!).map((a) => ({
+          ability: a,
+          effectiveCard: cardCatalog.get(card.linkedCardId!)!,
+        }))
+      : [];
+  const entries = [...primaryAbilities, ...linkedAbilities];
+  if (entries.length === 0) return [];
 
-  return abilities.map((ability) => {
+  const isReply = state.replyChain.active;
+
+  return entries.map(({ ability, effectiveCard }) => {
+    const effSpd = getEffectiveSpdInState(state, effectiveCard, playerId);
+    const speedCheck = canReplyWithSpeed(state, effSpd);
+
     if (state.stage !== 'ACTIVE') {
       return { ability, activatableNow: false, disabledReason: 'Not active' };
     }
@@ -274,10 +316,9 @@ export function getHandCardActivations(
       return { ability, activatableNow: false, disabledReason: 'Resolve prompt' };
     }
 
-    if (card.faction !== 'Zal') {
-      const declared = player.loyalty[card.faction] ?? 0;
-      const req = card.loyaltyLevel ?? 0;
-      if (req > declared) {
+    if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
+      const req = effectiveCard.loyaltyLevel ?? 0;
+      if (req > 0 && !hasFactionAccess(player, effectiveCard.faction, req, undefined, state)) {
         return { ability, activatableNow: false, disabledReason: `Needs L${req}` };
       }
     }
@@ -285,6 +326,9 @@ export function getHandCardActivations(
     if (isReply) {
       if (playerId !== state.priorityPlayer) {
         return { ability, activatableNow: false, disabledReason: 'No priority' };
+      }
+      if (player.replyLockedForChain) {
+        return { ability, activatableNow: false, disabledReason: 'Reply locked' };
       }
       if (!ability.repliable) {
         return { ability, activatableNow: false, disabledReason: 'Not (Re)' };
@@ -335,8 +379,8 @@ export function getHandCardActivations(
       const err = ability.preValidate({
         state,
         playerId,
-        card,
-        payDiscount: computePayDiscountForCard(player, card),
+        card: effectiveCard,
+        payDiscount: computePayDiscountForCard(player, effectiveCard),
       });
       if (err) {
         return { ability, activatableNow: false, disabledReason: err };
@@ -356,7 +400,7 @@ export function isHandCardPlayableNow(
   playerId: PlayerId,
   card: CardDefinition
 ): boolean {
-  if (state.stage !== 'ACTIVE' || state.pendingPrompt !== null || card.isMpCard) {
+  if (state.stage !== 'ACTIVE' || state.pendingPrompt !== null || card.isMpCard || card.faceState === 'VOID') {
     return false;
   }
 
@@ -368,18 +412,21 @@ export function isHandCardPlayableNow(
   if (!isNormalTiming) {
     if (!isReply) return false;
     if (playerId !== state.priorityPlayer) return false;
+    if (player.replyLockedForChain) return false;
     if (!isCardRepliable(card)) return false;
   }
 
-  const spd = getEffectiveSpd(card, player.loyalty);
+  const spd = getEffectiveSpdInState(state, card, playerId);
   if (!canReplyWithSpeed(state, spd).legal) return false;
 
   const rows: Array<'front' | 'back'> = ['front', 'back'];
   for (const row of rows) {
     const slots = row === 'front' ? player.frontSlots : player.backSlots;
-    for (let idx = 0; idx < slots.length; idx++) {
+    const cap = getRowSlotCapacity(state, player, row);
+    for (let idx = 0; idx < cap; idx++) {
       if (slots[idx] !== null) continue;
-      if (validateCardPlay(card, player, row, idx, { fromHand: true }).legal) {
+      if (isSlotLocked(state, playerId, row, idx)) continue;
+      if (validateCardPlay(card, player, row, idx, { fromHand: true, state }).legal) {
         return true;
       }
     }
@@ -394,33 +441,52 @@ export function isHandCardPlayableNow(
 export function getOblivionCardActivations(
   state: MatchState,
   playerId: PlayerId,
-  card: CardDefinition
+  card: CardDefinition,
+  cardCatalog?: Map<string, CardDefinition>
 ): EvaluatedAbility[] {
-  const abilities = getOblivionAbilitiesForCard(card);
-  if (abilities.length === 0) return [];
-
+  if (card.faceState === 'VOID') return [];
   const player = state.players[playerId];
-  const effSpd = getEffectiveSpd(card, player.loyalty);
-  const isReply = state.replyChain.active;
-  const speedCheck = canReplyWithSpeed(state, effSpd);
+  const primaryAbilities = getOblivionAbilitiesForCard(card).map((a) => ({
+    ability: a,
+    effectiveCard: card,
+  }));
+  const linkedAbilities =
+    cardHasFaction(card, 'Chronites') &&
+    card.linkedCardId &&
+    hasFactionAccess(player, 'Chronites', 2, undefined, state) &&
+    cardCatalog?.has(card.linkedCardId)
+      ? getOblivionAbilitiesForCard(cardCatalog.get(card.linkedCardId)!).map((a) => ({
+          ability: a,
+          effectiveCard: cardCatalog.get(card.linkedCardId!)!,
+        }))
+      : [];
+  const entries = [...primaryAbilities, ...linkedAbilities];
+  if (entries.length === 0) return [];
 
-  return abilities.map((ability) => {
+  const isReply = state.replyChain.active;
+
+  return entries.map(({ ability, effectiveCard }) => {
+    const effSpd = getEffectiveSpdInState(state, effectiveCard, playerId);
+    const speedCheck = canReplyWithSpeed(state, effSpd);
+
     if (state.stage !== 'ACTIVE') {
       return { ability, activatableNow: false, disabledReason: 'Not active' };
     }
     if (state.pendingPrompt !== null) {
       return { ability, activatableNow: false, disabledReason: 'Resolve prompt' };
     }
-    if (card.faction !== 'Zal') {
-      const declared = player.loyalty[card.faction] ?? 0;
-      const req = card.loyaltyLevel ?? 0;
-      if (req > declared) {
+    if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
+      const req = effectiveCard.loyaltyLevel ?? 0;
+      if (req > 0 && !hasFactionAccess(player, effectiveCard.faction, req, undefined, state)) {
         return { ability, activatableNow: false, disabledReason: `Needs L${req}` };
       }
     }
     if (isReply) {
       if (playerId !== state.priorityPlayer) {
         return { ability, activatableNow: false, disabledReason: 'No priority' };
+      }
+      if (player.replyLockedForChain) {
+        return { ability, activatableNow: false, disabledReason: 'Reply locked' };
       }
       if (!ability.repliable) {
         return { ability, activatableNow: false, disabledReason: 'Not (Re)' };
@@ -460,7 +526,7 @@ export function getOblivionCardActivations(
       }
     }
 
-    const optKey = `obl:${card.id}:${ability.abilityId}`;
+    const optKey = `obl:${effectiveCard.id}:${ability.abilityId}`;
     if (ability.opt && (player.optUsed[optKey] ?? 0) >= 1) {
       return { ability, activatableNow: false, disabledReason: 'OPT Used' };
     }
@@ -469,8 +535,121 @@ export function getOblivionCardActivations(
       const err = ability.preValidate({
         state,
         playerId,
-        card,
-        payDiscount: computePayDiscountForCard(player, card),
+        card: effectiveCard,
+        payDiscount: computePayDiscountForCard(player, effectiveCard),
+      });
+      if (err) {
+        return { ability, activatableNow: false, disabledReason: err };
+      }
+    }
+
+    return { ability, activatableNow: true, disabledReason: null };
+  });
+}
+
+/**
+ * Evaluates every Discard ability ((Dis)) on a card in Discard against the exact rules
+ * enforced by `ACTIVATE_DISCARD_ABILITY` in reducer.ts.
+ */
+export function getDiscardCardActivations(
+  state: MatchState,
+  playerId: PlayerId,
+  card: CardDefinition,
+  cardCatalog?: Map<string, CardDefinition>
+): EvaluatedAbility[] {
+  if (card.isMpCard || card.faceState === 'VOID') return [];
+  const player = state.players[playerId];
+  const primaryAbilities = getDiscardAbilitiesForCard(card).map((a) => ({
+    ability: a,
+    effectiveCard: card,
+  }));
+  const linkedAbilities =
+    cardHasFaction(card, 'Chronites') &&
+    card.linkedCardId &&
+    hasFactionAccess(player, 'Chronites', 2, undefined, state) &&
+    cardCatalog?.has(card.linkedCardId)
+      ? getDiscardAbilitiesForCard(cardCatalog.get(card.linkedCardId)!).map((a) => ({
+          ability: a,
+          effectiveCard: cardCatalog.get(card.linkedCardId!)!,
+        }))
+      : [];
+  const entries = [...primaryAbilities, ...linkedAbilities];
+  if (entries.length === 0) return [];
+
+  const isReply = state.replyChain.active;
+
+  return entries.map(({ ability, effectiveCard }) => {
+    const effSpd = getEffectiveSpdInState(state, effectiveCard, playerId);
+    const speedCheck = canReplyWithSpeed(state, effSpd);
+
+    if (state.stage !== 'ACTIVE') {
+      return { ability, activatableNow: false, disabledReason: 'Not active' };
+    }
+    if (state.pendingPrompt !== null) {
+      return { ability, activatableNow: false, disabledReason: 'Resolve prompt' };
+    }
+    if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
+      const req = effectiveCard.loyaltyLevel ?? 0;
+      if (req > 0 && !hasFactionAccess(player, effectiveCard.faction, req, undefined, state)) {
+        return { ability, activatableNow: false, disabledReason: `Needs L${req}` };
+      }
+    }
+    if (isReply) {
+      if (playerId !== state.priorityPlayer) {
+        return { ability, activatableNow: false, disabledReason: 'No priority' };
+      }
+      if (player.replyLockedForChain) {
+        return { ability, activatableNow: false, disabledReason: 'Reply locked' };
+      }
+      if (!ability.repliable) {
+        return { ability, activatableNow: false, disabledReason: 'Not (Re)' };
+      }
+      if (
+        state.mode === 'MATCH' &&
+        ability.allowedPhases.length > 0 &&
+        !ability.allowedPhases.includes(state.phase)
+      ) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: `${ability.allowedPhases.join('/')} only`,
+        };
+      }
+      if (!speedCheck.legal) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: `SPD ${effSpd} < ${state.replyChain.speedFloor}`,
+        };
+      }
+    } else if (state.mode === 'MATCH') {
+      if (playerId !== state.activePlayer) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: ability.repliable ? 'Reply only on opp turn' : 'Opp turn',
+        };
+      }
+      if (ability.allowedPhases.length > 0 && !ability.allowedPhases.includes(state.phase)) {
+        return {
+          ability,
+          activatableNow: false,
+          disabledReason: `${ability.allowedPhases.join('/')} only`,
+        };
+      }
+    }
+
+    const optKey = `dis:${effectiveCard.id}:${ability.abilityId}`;
+    if (ability.opt && (player.optUsed[optKey] ?? 0) >= 1) {
+      return { ability, activatableNow: false, disabledReason: 'OPT Used' };
+    }
+
+    if (ability.preValidate) {
+      const err = ability.preValidate({
+        state,
+        playerId,
+        card: effectiveCard,
+        payDiscount: computePayDiscountForCard(player, effectiveCard),
       });
       if (err) {
         return { ability, activatableNow: false, disabledReason: err };

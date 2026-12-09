@@ -1,5 +1,6 @@
-import { getCardHooks } from './cards';
+import { getCardHooks, getEffectiveHooksForInstance } from './cards';
 import type {
+  BoardCardInstance,
   BoardRow,
   BoardTopology,
   CardDefinition,
@@ -8,9 +9,11 @@ import type {
   FactionId,
   LoyaltyAllocation,
   LoyaltyValidationResult,
+  MatchState,
   NonZalFactionId,
   ParsedCardCost,
   PayTargetFilter,
+  PlayerId,
   PlayerState,
 } from './types';
 
@@ -320,19 +323,124 @@ export function parseObliterateCost(cost: string): number {
   return m ? parseInt(m[1], 10) : 0;
 }
 
+export function isMinionCard(card: CardDefinition): boolean {
+  if (card.isMpCard || card.faceState === 'VOID' || card.faceState === 'CROWD_MEMBER') {
+    return false;
+  }
+  if (card.faceState === 'DRONE' || card.faceState === 'HUSK') {
+    return true;
+  }
+  const t = card.type.toLowerCase();
+  return (
+    t.includes('minion') ||
+    t.includes('hyspell') ||
+    t.includes('hybuilding') ||
+    t.includes('unique all')
+  );
+}
+
+export function isBuildingCard(card: CardDefinition): boolean {
+  if (
+    card.isMpCard ||
+    card.faceState === 'VOID' ||
+    card.faceState === 'CROWD_MEMBER' ||
+    card.faceState === 'DRONE' ||
+    card.faceState === 'HUSK'
+  ) {
+    return false;
+  }
+  const t = card.type.toLowerCase();
+  return t.includes('building') || t.includes('hybuilding') || t.includes('unique all');
+}
+
+export function isSpellCard(card: CardDefinition): boolean {
+  if (
+    card.isMpCard ||
+    card.faceState === 'VOID' ||
+    card.faceState === 'CROWD_MEMBER' ||
+    card.faceState === 'DRONE'
+  ) {
+    return false;
+  }
+  if (card.faceState === 'HUSK') {
+    return true;
+  }
+  const t = card.type.toLowerCase();
+  return t.includes('spell') || t.includes('hyspell') || t.includes('unique all');
+}
+
+export function instIsMinion(inst: BoardCardInstance): boolean {
+  if (isMinionCard(inst.card)) return true;
+  return (inst.mergedCards ?? []).some((m) => isMinionCard(m));
+}
+
+export function instIsBuilding(inst: BoardCardInstance): boolean {
+  if (isBuildingCard(inst.card)) return true;
+  return (inst.mergedCards ?? []).some((m) => isBuildingCard(m));
+}
+
+export function instIsSpell(inst: BoardCardInstance): boolean {
+  if (isSpellCard(inst.card)) return true;
+  return (inst.mergedCards ?? []).some((m) => isSpellCard(m));
+}
+
+export function cardMatchesName(card: CardDefinition, targetName: string): boolean {
+  if (getCardHooks(card)?.matchesAllNames) return true;
+  return card.name.trim().toLowerCase() === targetName.trim().toLowerCase();
+}
+
+export function cardHasFaction(card: CardDefinition, faction: FactionId): boolean {
+  if (card.isMpCard || card.faceState === 'VOID' || card.faceState === 'CROWD_MEMBER') {
+    return false;
+  }
+  if (card.faceState === 'DRONE') return faction === 'Machines';
+  if (card.faceState === 'HUSK') return faction === 'Gene Hunters';
+  return card.faction === faction;
+}
+
+export function instHasFaction(inst: BoardCardInstance, faction: FactionId): boolean {
+  if (inst.customFlags?.allFactionsL0 && faction !== 'Zal') return true;
+  if (cardHasFaction(inst.card, faction)) return true;
+  return (inst.mergedCards ?? []).some((m) => cardHasFaction(m, faction));
+}
+
+export function computeCardAverageCost(card: CardDefinition, zalTax = 1): number {
+  const raw = (card.cost ?? '').trim().toUpperCase();
+  if (!raw || raw === '0' || raw === '-' || raw === '—') return 0;
+  const normalized = raw.replace(/T\s*([+-])\s*(\d+)/g, 'T$1$2');
+  const atoms = normalized.match(/T[+-]\d+|\bT\b|\d+/g) ?? [];
+  const parts: number[] = [];
+  for (const tok of atoms) {
+    if (tok === 'T') {
+      parts.push(zalTax);
+      continue;
+    }
+    const tMod = /^T([+-])(\d+)$/.exec(tok);
+    if (tMod) {
+      const sign = tMod[1];
+      const offset = Number(tMod[2]);
+      parts.push(Math.max(0, sign === '+' ? zalTax + offset : zalTax - offset));
+      continue;
+    }
+    parts.push(Number(tok));
+  }
+  if (parts.length === 0) return 0;
+  const sum = parts.reduce((acc, n) => acc + n, 0);
+  return Math.floor(sum / parts.length);
+}
+
 export function doesCardMatchPayFilter(card: CardDefinition, filter: PayTargetFilter): boolean {
-  const typeLower = card.type.toLowerCase();
   switch (filter) {
     case 'ANY':
       return true;
     case 'MINION':
-      return typeLower.includes('minion');
+      return isMinionCard(card);
     case 'BUILDING':
-      return typeLower.includes('building');
+      return isBuildingCard(card);
     case 'SPELL':
-      return typeLower.includes('spell');
+      return isSpellCard(card);
     case 'MINION_OR_BUILDING':
-      return typeLower.includes('minion') || typeLower.includes('building');
+      return isMinionCard(card) || isBuildingCard(card);
   }
 }
 
@@ -347,9 +455,10 @@ export function computePayDiscountForCard(player: PlayerState, card: CardDefinit
   const allBoard = [...player.frontSlots, ...player.backSlots];
   for (const inst of allBoard) {
     if (!inst) continue;
-    const discountHook = getCardHooks(inst.card)?.getPassivePayDiscount;
-    if (discountHook) {
-      total += discountHook({ self: inst, targetCard: card });
+    for (const h of getEffectiveHooksForInstance(inst)) {
+      if (h.getPassivePayDiscount) {
+        total += h.getPassivePayDiscount({ self: inst, targetCard: card });
+      }
     }
   }
   if (player.activePayDiscount && doesCardMatchPayFilter(card, player.activePayDiscount.filter)) {
@@ -379,8 +488,13 @@ export function getHandMpCardsCount(player: PlayerState): number {
 export function getManaBatteryReserveHp(player: PlayerState): number {
   return [...player.frontSlots, ...player.backSlots].reduce((sum, inst) => {
     if (!inst) return sum;
-    const reserveHook = getCardHooks(inst.card)?.getReserveMp;
-    return reserveHook ? sum + Math.max(0, reserveHook(inst)) : sum;
+    let reserve = 0;
+    for (const h of getEffectiveHooksForInstance(inst)) {
+      if (h.getReserveMp) {
+        reserve += Math.max(0, h.getReserveMp(inst));
+      }
+    }
+    return sum + reserve;
   }, 0);
 }
 
@@ -398,12 +512,89 @@ export function getEffectiveLoyalty(player: PlayerState, faction: NonZalFactionI
   return Math.max(0, Math.min(4, base + delta));
 }
 
-export function getEndPhaseHandLimit(player: PlayerState): number {
-  // Machines [L3] E (Auto): Discard 2 more below the hand limit (7 - 2 = 5)
-  return getEffectiveLoyalty(player, 'Machines') >= 3 ? 5 : 7;
+function isSourceInstanceOnBoard(state: MatchState, sourceInstanceId: string): boolean {
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = state.players[pid];
+    for (const inst of [...p.frontSlots, ...p.backSlots]) {
+      if (!inst) continue;
+      if (inst.instanceId === sourceInstanceId) {
+        return !inst.effectsDisabled && !getEffectiveHooksForInstance(inst).some((h) => h.isInactive?.(inst));
+      }
+      if (
+        (inst.attachedActiveCards ?? []).some(
+          (att) =>
+            att.instanceId === sourceInstanceId &&
+            !att.effectsDisabled &&
+            !getEffectiveHooksForInstance(att).some((h) => h.isInactive?.(att))
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
-export function getBoardTopology(loyalty: LoyaltyAllocation): BoardTopology {
+export function isFactionTierSuppressed(
+  player: PlayerState,
+  faction: NonZalFactionId,
+  tier: number,
+  state?: MatchState
+): boolean {
+  return (player.suppressedFactionTiers ?? []).some((s) => {
+    if (s.faction !== faction || s.tier !== tier) return false;
+    if (state && s.sourceInstanceId && !s.expiresOnStartOf) {
+      return isSourceInstanceOnBoard(state, s.sourceInstanceId);
+    }
+    return true;
+  });
+}
+
+function getEffectiveUnsuppressedTier(
+  player: PlayerState,
+  faction: NonZalFactionId,
+  state?: MatchState
+): number {
+  let lv = getEffectiveLoyalty(player, faction);
+  while (lv > 0 && isFactionTierSuppressed(player, faction, lv, state)) {
+    lv -= 1;
+  }
+  return lv;
+}
+
+export function getEndPhaseHandLimit(player: PlayerState, state?: MatchState): number {
+  // Machines [L3] E (Auto): Discard 2 more below the hand limit (7 - 2 = 5)
+  const mcL3 =
+    getEffectiveLoyalty(player, 'Machines') >= 3 &&
+    !isFactionTierSuppressed(player, 'Machines', 3, state);
+  return mcL3 ? 5 : 7;
+}
+
+export function getRowSlotCapacity(
+  state: MatchState | undefined,
+  player: PlayerState,
+  row: BoardRow
+): number {
+  const permDelta =
+    row === 'front' ? (player.permanentFrontSlotDelta ?? 0) : (player.permanentBackSlotDelta ?? 0);
+  const removed = state?.removedSlotCount?.[player.id]?.[row] ?? 0;
+  let hookDelta = 0;
+  for (const inst of [...player.frontSlots, ...player.backSlots]) {
+    if (!inst || inst.effectsDisabled) continue;
+    for (const h of getEffectiveHooksForInstance(inst)) {
+      if (h.getSlotGrantDelta && state) {
+        const d = h.getSlotGrantDelta({ state, self: inst, owner: player.id });
+        hookDelta += row === 'front' ? d.front : d.back;
+      }
+    }
+  }
+  return Math.max(1, DEFAULT_SLOTS_PER_ROW + permDelta - removed + hookDelta);
+}
+
+export function getBoardTopology(
+  loyalty: LoyaltyAllocation,
+  options?: { state?: MatchState; player?: PlayerState }
+): BoardTopology {
   const notes: string[] = [];
   const isChronites = (loyalty.Chronites ?? 0) > 0;
   const arenaLevel = loyalty.Arena ?? 0;
@@ -435,11 +626,18 @@ export function getBoardTopology(loyalty: LoyaltyAllocation): BoardTopology {
     notes.push('Machines L3+: Draw +1 in D phase, End phase hand limit is 5.');
   }
 
+  const frontSlotCount = options?.player
+    ? getRowSlotCapacity(options.state, options.player, 'front')
+    : DEFAULT_SLOTS_PER_ROW;
+  const backSlotCount = options?.player
+    ? getRowSlotCapacity(options.state, options.player, 'back')
+    : DEFAULT_SLOTS_PER_ROW;
+
   return {
     frontLabel: isChronites ? 'Future (Front)' : 'Front',
     backLabel: isChronites ? 'Past (Back)' : 'Back',
-    frontSlotCount: DEFAULT_SLOTS_PER_ROW,
-    backSlotCount: DEFAULT_SLOTS_PER_ROW,
+    frontSlotCount,
+    backSlotCount,
     arenaFrontCap,
     notes,
   };
@@ -447,10 +645,245 @@ export function getBoardTopology(loyalty: LoyaltyAllocation): BoardTopology {
 
 export function getEffectiveSpd(card: CardDefinition, loyalty: LoyaltyAllocation): number {
   const baseSpd = card.spd ?? 0;
-  if (card.faction === 'Chronites' && (loyalty.Chronites ?? 0) >= 4) {
+  if (cardHasFaction(card, 'Chronites') && (loyalty.Chronites ?? 0) >= 4) {
     return Math.max(1, baseSpd);
   }
   return baseSpd;
+}
+
+export function getEffectiveSpdInState(
+  state: MatchState,
+  card: CardDefinition,
+  owner: PlayerId,
+  self?: BoardCardInstance
+): number {
+  const ownerState = state.players[owner];
+  let spd = card.spd ?? 0;
+  if (self) {
+    for (const h of getEffectiveHooksForInstance(self)) {
+      if (h.getDynamicCardSpd) {
+        spd = h.getDynamicCardSpd({ state, card, owner, self });
+        break;
+      }
+    }
+  } else {
+    const dynHook = getCardHooks(card)?.getDynamicCardSpd;
+    if (dynHook) {
+      spd = dynHook({ state, card, owner, self });
+    }
+  }
+  spd += ownerState.pendingSpdModifier ?? 0;
+
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = state.players[pid];
+    for (const inst of [...p.frontSlots, ...p.backSlots]) {
+      if (!inst || inst.effectsDisabled) continue;
+      for (const gHook of getEffectiveHooksForInstance(inst)) {
+        if (gHook.modifyGlobalCardSpd) {
+          spd += gHook.modifyGlobalCardSpd({ state, self: inst, selfOwner: pid, card, cardOwner: owner });
+        }
+      }
+    }
+  }
+
+  const minSpd =
+    cardHasFaction(card, 'Chronites') &&
+    getEffectiveLoyalty(ownerState, 'Chronites') >= 4 &&
+    !isFactionTierSuppressed(ownerState, 'Chronites', 4, state)
+      ? 1
+      : 0;
+  return Math.max(minSpd, spd);
+}
+
+export interface EffectivePlayCost {
+  kingdomLv: number | null;
+  machineMaterial: number;
+  machinePower: number;
+  arenaCheers: number;
+  arenaBoos: number;
+  arenaEitherCheerOrBoo: number;
+  sorcererMp: number;
+  sorcererObliterate: number;
+  chroniteCn: number;
+  reanimatorBury: number;
+  geneAbsorb: number;
+  zalTax: number | null;
+  extraDiscard: number;
+  costReductionBlocked: boolean;
+  convertedToAbsorb: boolean;
+  usedAlternateCost: boolean;
+}
+
+export function getEffectivePlayCost(
+  state: MatchState | undefined,
+  player: PlayerState,
+  card: CardDefinition,
+  options?: { useAlternateCost?: boolean; asPurityToken?: boolean }
+): EffectivePlayCost {
+  if (options?.asPurityToken) {
+    return {
+      kingdomLv: null,
+      machineMaterial: 0,
+      machinePower: 0,
+      arenaCheers: 0,
+      arenaBoos: 0,
+      arenaEitherCheerOrBoo: 0,
+      sorcererMp: 0,
+      sorcererObliterate: 0,
+      chroniteCn: 0,
+      reanimatorBury: 0,
+      geneAbsorb: 0,
+      zalTax: null,
+      extraDiscard: player.extraDiscardCostUntilStartOf !== null ? 1 : 0,
+      costReductionBlocked: player.blockCostReductionUntilStartOf !== null,
+      convertedToAbsorb: false,
+      usedAlternateCost: false,
+    };
+  }
+
+  const loyaltyInfo = validateLoyalty(player.loyalty);
+  const parsed = parseCardCost(card, loyaltyInfo.zalTax);
+  const costReductionBlocked = player.blockCostReductionUntilStartOf !== null;
+  const extraDiscard = player.extraDiscardCostUntilStartOf !== null ? 1 : 0;
+
+  const payDiscount = costReductionBlocked ? 0 : computePayDiscountForCard(player, card);
+  let genericCostReduction = 0;
+  if (!costReductionBlocked && player.pendingCostReduction) {
+    const f = player.pendingCostReduction.filter;
+    const matches =
+      f === 'ANY' ||
+      (f === 'CHRONITES' && cardHasFaction(card, 'Chronites')) ||
+      (f === 'NON_CHRONITES' && !cardHasFaction(card, 'Chronites'));
+    if (matches) {
+      genericCostReduction += player.pendingCostReduction.amount;
+    }
+  }
+  const rawAvgDelta = card.tempAvgCostDeltaUntilStartOf?.delta ?? 0;
+  let buildingCostRed = 0;
+  if (!costReductionBlocked && player.buildingCostReductionUntilStartOf && isBuildingCard(card)) {
+    const cond = player.buildingCostReductionUntilStartOf;
+    let conditionMet = true;
+    if (cond.requiresNoNonZalOnOwnField && state) {
+      conditionMet = ![
+        ...state.players.P1.frontSlots,
+        ...state.players.P1.backSlots,
+        ...state.players.P2.frontSlots,
+        ...state.players.P2.backSlots,
+      ].some((b) => b !== null && b.controller === player.id && !cardHasFaction(b.card, 'Zal'));
+    }
+    if (conditionMet) {
+      buildingCostRed = cond.amount;
+    }
+  }
+  const kingdomL2Active =
+    getEffectiveLoyalty(player, 'Kingdom') >= 2 &&
+    !isFactionTierSuppressed(player, 'Kingdom', 2, state);
+  const crossFactionPay =
+    (kingdomL2Active ? payDiscount : 0) + genericCostReduction + buildingCostRed - rawAvgDelta;
+
+  // Check Gene Converter (converts all costs of controlled cards to Absorb floor(avgCost))
+  let convertsAllToAbsorb = false;
+  if (!costReductionBlocked && state) {
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      for (const inst of [...state.players[pid].frontSlots, ...state.players[pid].backSlots]) {
+        if (!inst || inst.controller !== player.id || inst.effectsDisabled) continue;
+        if (getEffectiveHooksForInstance(inst).some((h) => h.convertsAllControlledCostsToAbsorb)) {
+          convertsAllToAbsorb = true;
+          break;
+        }
+      }
+      if (convertsAllToAbsorb) break;
+    }
+  }
+
+  if (convertsAllToAbsorb) {
+    const avg = computeCardAverageCost(card, loyaltyInfo.zalTax);
+    return {
+      kingdomLv: null,
+      machineMaterial: 0,
+      machinePower: 0,
+      arenaCheers: 0,
+      arenaBoos: 0,
+      arenaEitherCheerOrBoo: 0,
+      sorcererMp: 0,
+      sorcererObliterate: 0,
+      chroniteCn: 0,
+      reanimatorBury: 0,
+      geneAbsorb: Math.max(0, avg - crossFactionPay),
+      zalTax: null,
+      extraDiscard,
+      costReductionBlocked,
+      convertedToAbsorb: true,
+      usedAlternateCost: false,
+    };
+  }
+
+  // Check alternate hand cost (e.g. Embalmed King: Bury floor(avgCost))
+  if (!costReductionBlocked && options?.useAlternateCost && state) {
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      for (const inst of [...state.players[pid].frontSlots, ...state.players[pid].backSlots]) {
+        if (!inst || inst.controller !== player.id || inst.effectsDisabled) continue;
+        for (const h of getEffectiveHooksForInstance(inst)) {
+          if (!h.getAlternateHandCost) continue;
+          const alt = h.getAlternateHandCost({ state, playerId: player.id, card });
+          if (alt) {
+            return {
+              kingdomLv: null,
+              machineMaterial: 0,
+              machinePower: 0,
+              arenaCheers: 0,
+              arenaBoos: 0,
+              arenaEitherCheerOrBoo: 0,
+              sorcererMp: 0,
+              sorcererObliterate: 0,
+              chroniteCn: 0,
+              reanimatorBury: alt.kind === 'BURY' ? Math.max(0, alt.amount - crossFactionPay) : 0,
+              geneAbsorb: alt.kind === 'ABSORB' ? Math.max(0, alt.amount - crossFactionPay) : 0,
+              zalTax: null,
+              extraDiscard,
+              costReductionBlocked,
+              convertedToAbsorb: false,
+              usedAlternateCost: true,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  const obCost = parseObliterateCost(card.cost);
+
+  return {
+    kingdomLv:
+      card.faction === 'Kingdom' && parsed.kingdomLv !== null
+        ? Math.max(0, parsed.kingdomLv - payDiscount - genericCostReduction - buildingCostRed + rawAvgDelta)
+        : null,
+    machineMaterial:
+      parsed.machineMaterial > 0 ? Math.max(0, parsed.machineMaterial - crossFactionPay) : 0,
+    machinePower:
+      parsed.machinePower > 0 ? Math.max(0, parsed.machinePower - crossFactionPay) : 0,
+    arenaCheers:
+      parsed.arenaCheers > 0 ? Math.max(0, parsed.arenaCheers - crossFactionPay) : 0,
+    arenaBoos: parsed.arenaBoos > 0 ? Math.max(0, parsed.arenaBoos - crossFactionPay) : 0,
+    arenaEitherCheerOrBoo:
+      parsed.arenaEitherCheerOrBoo > 0
+        ? Math.max(0, parsed.arenaEitherCheerOrBoo - crossFactionPay)
+        : 0,
+    sorcererMp: parsed.sorcererMp > 0 ? Math.max(0, parsed.sorcererMp - crossFactionPay) : 0,
+    sorcererObliterate: obCost > 0 ? Math.max(0, obCost - crossFactionPay) : 0,
+    chroniteCn: parsed.chroniteCn > 0 ? Math.max(0, parsed.chroniteCn - crossFactionPay) : 0,
+    reanimatorBury:
+      parsed.reanimatorBury > 0 ? Math.max(0, parsed.reanimatorBury - crossFactionPay) : 0,
+    geneAbsorb: parsed.geneAbsorb > 0 ? Math.max(0, parsed.geneAbsorb - crossFactionPay) : 0,
+    zalTax:
+      card.faction === 'Zal' && parsed.zalTax !== null
+        ? Math.max(0, parsed.zalTax - crossFactionPay)
+        : null,
+    extraDiscard,
+    costReductionBlocked,
+    convertedToAbsorb: false,
+    usedAlternateCost: false,
+  };
 }
 
 export function isRowAllowedForCard(card: CardDefinition, row: BoardRow): boolean {
@@ -472,7 +905,13 @@ export function validateCardPlay(
   player: PlayerState,
   row: BoardRow,
   slotIndex: number,
-  options?: { bypassCostChecks?: boolean; fromHand?: boolean }
+  options?: {
+    bypassCostChecks?: boolean;
+    fromHand?: boolean;
+    state?: MatchState;
+    useAlternateCost?: boolean;
+    asPurityToken?: boolean;
+  }
 ): CardLegalityResult {
   if (card.isMpCard) {
     return {
@@ -480,22 +919,49 @@ export function validateCardPlay(
       reason: 'Facedown MP cards cannot be played onto slots—spend them to pay MP costs or attach them to Sorcerer cards.',
     };
   }
+  if (card.faceState === 'VOID' && !options?.asPurityToken) {
+    return {
+      legal: false,
+      reason: 'Void Cards have no text or stats and cannot be played onto the field.',
+    };
+  }
   if (card.layout === 'Rules') {
     return { legal: false, reason: 'Rules reference cards cannot be played onto the board.' };
   }
 
-  if (card.faction !== 'Zal') {
+  if (options?.fromHand && options?.state && !options?.asPurityToken) {
+    const canPlayHook = getCardHooks(card)?.canPlayFromHand;
+    if (canPlayHook) {
+      const err = canPlayHook({ state: options.state, playerId: player.id, card });
+      if (err) {
+        return { legal: false, reason: err };
+      }
+    }
+  }
+
+  if (card.faction !== 'Zal' && !card.l0Override && !options?.asPurityToken) {
     const declared = getEffectiveLoyalty(player, card.faction);
     const required = card.loyaltyLevel ?? 0;
-    if (required > declared) {
+    const hasL0Purity = Boolean(player.allFactionsL0);
+    if (required > declared && !(required <= 0) && !hasL0Purity) {
       return {
         legal: false,
         reason: `Requires ${card.faction} Loyalty ${required} (declared: ${declared}).`,
       };
     }
+    if (hasL0Purity && required > Math.max(declared, 0) && required > 0) {
+      return {
+        legal: false,
+        reason: `Requires ${card.faction} Loyalty ${required} (Purity grants L0 only).`,
+      };
+    }
   }
 
-  if (!isRowAllowedForCard(card, row)) {
+  if (options?.asPurityToken) {
+    if (row !== 'front') {
+      return { legal: false, reason: 'Purity tokens must be played into Front slots.' };
+    }
+  } else if (!isRowAllowedForCard(card, row)) {
     return {
       legal: false,
       reason: `${card.name || card.id} belongs in ${card.region}, not ${row === 'front' ? 'Front' : 'Back'}.`,
@@ -503,9 +969,65 @@ export function validateCardPlay(
   }
 
   const targetSlots = row === 'front' ? player.frontSlots : player.backSlots;
-  const allowArenaBackExpand = row === 'back' && card.faction === 'Arena';
-  if (slotIndex < 0 || (!allowArenaBackExpand && slotIndex >= targetSlots.length)) {
+  const rowCap = getRowSlotCapacity(options?.state, player, row);
+  const allowArenaBackExpand = row === 'back' && cardHasFaction(card, 'Arena');
+  const cardIgnoresLimit = Boolean(
+    card.faceState === 'DRONE' ||
+      getCardHooks(card)?.ignoreSlotLimit?.({
+        instanceId: 'preview',
+        card,
+        owner: player.id,
+        controller: player.id,
+        row,
+        slotIndex,
+        currentAtk: card.atk,
+        currentHp: card.hp,
+        maxHp: card.hp,
+        currentDur: card.dur,
+        exhausted: false,
+        flippedFromId: null,
+        tempAtkRestore: null,
+        tempAtkDeltaUntilEot: 0,
+        tempAtkDeltaUntilCombatEnd: 0,
+        shelteredIds: [],
+        attachedMp: [],
+        absorbedCards: [],
+        mergedCards: [],
+        attachedActiveCards: [],
+        linkedTargetInstanceId: null,
+        linkedTargetPlayerId: null,
+        lockedExhaustedIds: [],
+        lockedUntilStartOfPlayer: null,
+        markedByInstanceIds: [],
+        mimicOriginalCard: null,
+        banishedUnder: [],
+        autoRefilledEmptyMpThisTurn: false,
+        damagePreventOptUsedThisTurn: false,
+        preventDamageCharges: 0,
+        deathtouchUntilEot: false,
+        firestormSelfFinalHit: false,
+        firestormDestroysThisTurn: 0,
+        customCounters: {},
+        customFlags: {},
+      })
+  );
+  const nonIgnoredOccupied = targetSlots.filter(
+    (s) =>
+      s !== null &&
+      !getEffectiveHooksForInstance(s).some((h) => h.ignoreSlotLimit?.(s)) &&
+      s.card.faceState !== 'DRONE'
+  ).length;
+  const allowExpand =
+    allowArenaBackExpand || cardIgnoresLimit || nonIgnoredOccupied < rowCap;
+
+  if (slotIndex < 0 || (!allowExpand && slotIndex >= rowCap)) {
     return { legal: false, reason: `Slot ${slotIndex + 1} is out of bounds.` };
+  }
+  if (!allowArenaBackExpand && !cardIgnoresLimit && nonIgnoredOccupied >= rowCap) {
+    return {
+      legal: false,
+      reason: `${row === 'front' ? 'Front' : 'Back'} row slot cap (${rowCap}) reached.`,
+    };
   }
   if (slotIndex < targetSlots.length && targetSlots[slotIndex] !== null) {
     return { legal: false, reason: `Slot ${slotIndex + 1} is already occupied.` };
@@ -515,22 +1037,23 @@ export function validateCardPlay(
   // resolution (destroy existing copy to play the new one, or destroy newly played copy).
 
   const effectiveLoyalty: LoyaltyAllocation = {
-    Kingdom: getEffectiveLoyalty(player, 'Kingdom'),
-    Sorcerers: getEffectiveLoyalty(player, 'Sorcerers'),
-    Machines: getEffectiveLoyalty(player, 'Machines'),
-    Reanimators: getEffectiveLoyalty(player, 'Reanimators'),
-    Arena: getEffectiveLoyalty(player, 'Arena'),
-    'Gene Hunters': getEffectiveLoyalty(player, 'Gene Hunters'),
-    Chronites: getEffectiveLoyalty(player, 'Chronites'),
+    Kingdom: getEffectiveUnsuppressedTier(player, 'Kingdom', options?.state),
+    Sorcerers: getEffectiveUnsuppressedTier(player, 'Sorcerers', options?.state),
+    Machines: getEffectiveUnsuppressedTier(player, 'Machines', options?.state),
+    Reanimators: getEffectiveUnsuppressedTier(player, 'Reanimators', options?.state),
+    Arena: getEffectiveUnsuppressedTier(player, 'Arena', options?.state),
+    'Gene Hunters': getEffectiveUnsuppressedTier(player, 'Gene Hunters', options?.state),
+    Chronites: getEffectiveUnsuppressedTier(player, 'Chronites', options?.state),
   };
   const topology = getBoardTopology(effectiveLoyalty);
   const arenaCap =
-    topology.arenaFrontCap ?? (card.faction === 'Arena' ? 1 : null);
-  if (row === 'front' && card.faction === 'Arena' && arenaCap !== null) {
+    topology.arenaFrontCap ?? (cardHasFaction(card, 'Arena') ? 1 : null);
+  if (row === 'front' && cardHasFaction(card, 'Arena') && arenaCap !== null) {
     const activeArenaFrontCount = player.frontSlots.filter(
       (slot) =>
         slot !== null &&
-        slot.card.faction === 'Arena' &&
+        slot.controller === player.id &&
+        instHasFaction(slot, 'Arena') &&
         !slot.customFlags?.ignoreFrontCap
     ).length;
     if (activeArenaFrontCount >= arenaCap) {
@@ -541,7 +1064,7 @@ export function validateCardPlay(
     }
   }
 
-  if (options?.fromHand && card.faction === 'Reanimators') {
+  if (options?.fromHand && cardHasFaction(card, 'Reanimators') && !options?.asPurityToken) {
     const cap = getReanimatorHandPlayLimit(player);
     if (player.reanimatorHandPlaysThisTurn >= cap) {
       return {
@@ -552,89 +1075,109 @@ export function validateCardPlay(
   }
 
   if (!options?.bypassCostChecks) {
-    const loyaltyInfo = validateLoyalty(player.loyalty);
-    const parsedCost = parseCardCost(card, loyaltyInfo.zalTax);
-    const payDiscount = computePayDiscountForCard(player, card);
-    // Kingdom L2+: Pay also reduces all other cost types by the Pay amount!
-    const crossFactionPay = getEffectiveLoyalty(player, 'Kingdom') >= 2 ? payDiscount : 0;
+    const effCost = getEffectivePlayCost(options?.state, player, card, {
+      useAlternateCost: options?.useAlternateCost,
+      asPurityToken: options?.asPurityToken,
+    });
 
-    if (card.faction === 'Kingdom' && parsedCost.kingdomLv !== null) {
-      const effectiveLv = Math.max(0, parsedCost.kingdomLv - payDiscount);
-      if (effectiveLv > player.resources.kingdomLv) {
+    if (effCost.kingdomLv !== null && effCost.kingdomLv > player.resources.kingdomLv) {
+      const baseLv = parseKingdomLevelCost(card.cost) ?? effCost.kingdomLv;
+      const discount = Math.max(0, baseLv - effCost.kingdomLv);
+      return {
+        legal: false,
+        reason: `Requires Kingdom LV ${effCost.kingdomLv}${
+          discount > 0 ? ` (LV${baseLv} - Pay ${discount})` : ''
+        } (current LV: ${player.resources.kingdomLv}).`,
+      };
+    }
+
+    if (effCost.machineMaterial > player.resources.machineMaterial) {
+      return {
+        legal: false,
+        reason: `Requires ${effCost.machineMaterial}M (have ${player.resources.machineMaterial}M).`,
+      };
+    }
+    if (effCost.machinePower > 0) {
+      const storedP = [...player.frontSlots, ...player.backSlots].reduce(
+        (sum, s) => sum + (s ? Math.max(0, s.customCounters?.storedPower ?? 0) : 0),
+        0
+      );
+      const totalP = player.resources.machinePower + storedP;
+      if (effCost.machinePower > totalP) {
         return {
           legal: false,
-          reason: `Requires Kingdom LV ${effectiveLv}${
-            payDiscount > 0 ? ` (LV${parsedCost.kingdomLv} - Pay ${payDiscount})` : ''
-          } (current LV: ${player.resources.kingdomLv}).`,
+          reason: `Requires ${effCost.machinePower}P (have ${totalP}P).`,
         };
       }
     }
 
-    if (card.faction === 'Machines') {
-      const reqM = Math.max(0, parsedCost.machineMaterial - crossFactionPay);
-      const reqP = Math.max(0, parsedCost.machinePower - crossFactionPay);
-      if (reqM > player.resources.machineMaterial) {
+    if (effCost.arenaEitherCheerOrBoo > 0) {
+      if (
+        player.resources.arenaCheers < effCost.arenaEitherCheerOrBoo &&
+        player.resources.arenaBoos < effCost.arenaEitherCheerOrBoo
+      ) {
         return {
           legal: false,
-          reason: `Requires ${reqM}M (have ${player.resources.machineMaterial}M).`,
+          reason: `Requires ${effCost.arenaEitherCheerOrBoo}C or ${effCost.arenaEitherCheerOrBoo}B (have ${player.resources.arenaCheers}C / ${player.resources.arenaBoos}B).`,
         };
       }
-      if (reqP > player.resources.machinePower) {
+    } else {
+      if (effCost.arenaCheers > player.resources.arenaCheers) {
         return {
           legal: false,
-          reason: `Requires ${reqP}P (have ${player.resources.machinePower}P).`,
+          reason: `Requires ${effCost.arenaCheers}C (have ${player.resources.arenaCheers}C).`,
+        };
+      }
+      if (effCost.arenaBoos > player.resources.arenaBoos) {
+        return {
+          legal: false,
+          reason: `Requires ${effCost.arenaBoos}B (have ${player.resources.arenaBoos}B).`,
         };
       }
     }
 
-    if (card.faction === 'Arena') {
-      if (parsedCost.arenaEitherCheerOrBoo > 0) {
-        const reqEither = Math.max(0, parsedCost.arenaEitherCheerOrBoo - crossFactionPay);
-        if (
-          player.resources.arenaCheers < reqEither &&
-          player.resources.arenaBoos < reqEither
-        ) {
-          return {
-            legal: false,
-            reason: `Requires ${reqEither}C or ${reqEither}B (have ${player.resources.arenaCheers}C / ${player.resources.arenaBoos}B).`,
-          };
-        }
-      } else {
-        const reqC = Math.max(0, parsedCost.arenaCheers - crossFactionPay);
-        const reqB = Math.max(0, parsedCost.arenaBoos - crossFactionPay);
-        if (reqC > player.resources.arenaCheers) {
-          return {
-            legal: false,
-            reason: `Requires ${reqC}C (have ${player.resources.arenaCheers}C).`,
-          };
-        }
-        if (reqB > player.resources.arenaBoos) {
-          return {
-            legal: false,
-            reason: `Requires ${reqB}B (have ${player.resources.arenaBoos}B).`,
-          };
-        }
-      }
-    }
-
-    if (card.faction === 'Sorcerers') {
-      const reqMp = Math.max(0, parsedCost.sorcererMp - crossFactionPay);
+    if (effCost.sorcererMp > 0) {
       const availMp = getAvailableMpToSpend(player);
-      if (reqMp > availMp) {
+      if (effCost.sorcererMp > availMp) {
         return {
           legal: false,
-          reason: `Requires ${reqMp}MP (have ${availMp}MP — flip a hand card into MP first).`,
+          reason: `Requires ${effCost.sorcererMp}MP (have ${availMp}MP — flip a hand card into MP first).`,
         };
       }
-      const reqOb = Math.max(0, parseObliterateCost(card.cost) - crossFactionPay);
-      if (reqOb > 0 && options?.fromHand) {
-        // Need at least `reqOb` OTHER cards in hand to obliterate
-        if (player.hand.length - 1 < reqOb) {
-          return {
-            legal: false,
-            reason: `Requires obliterating ${reqOb} other card${reqOb > 1 ? 's' : ''} from hand (OB${reqOb}).`,
-          };
-        }
+    }
+
+    if (effCost.geneAbsorb > 0) {
+      const totalAbsorbable = [...player.frontSlots, ...player.backSlots].reduce(
+        (sum, s) => sum + (s ? 1 + (s.absorbedCards?.length ?? 0) : 0),
+        0
+      );
+      if (effCost.geneAbsorb > totalAbsorbable) {
+        return {
+          legal: false,
+          reason: `Requires Absorbing ${effCost.geneAbsorb} card(s) on the field (A${effCost.geneAbsorb}, have ${totalAbsorbable}).`,
+        };
+      }
+    }
+
+    if (options?.fromHand) {
+      const otherHandCount = Math.max(0, player.hand.length - 1);
+      const cnNeededFromHand = Math.max(
+        0,
+        effCost.chroniteCn -
+          player.resources.chroniteCn -
+          (player.chroniteSetAsideCards?.length ?? 0)
+      );
+      const totalHandRequired =
+        effCost.sorcererObliterate +
+        cnNeededFromHand +
+        effCost.reanimatorBury +
+        (effCost.zalTax ?? 0) +
+        effCost.extraDiscard;
+      if (totalHandRequired > otherHandCount) {
+        return {
+          legal: false,
+          reason: `Requires ${totalHandRequired} other card${totalHandRequired > 1 ? 's' : ''} in hand to pay costs (have ${otherHandCount}).`,
+        };
       }
     }
   }

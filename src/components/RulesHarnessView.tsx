@@ -8,8 +8,13 @@ import {
   Undo2,
 } from 'lucide-react';
 import {
+  getEffectiveLoyaltyAllocation,
+  hasFactionAccess,
+} from '../engine/factionAccess';
+import {
   FACTION_COLORS,
   NON_ZAL_FACTIONS,
+  cardHasFaction,
   getBoardTopology,
   getEndPhaseHandLimit,
   getHandMpCardsCount,
@@ -21,6 +26,7 @@ import {
 } from '../engine/factions';
 import {
   dispatchWithAutoPass,
+  getDiscardCardActivations,
   getOblivionCardActivations,
   passBothAndResolve,
 } from '../engine/harnessHelpers';
@@ -126,8 +132,8 @@ export function RulesHarnessView({
     if (!base) return null;
     if (
       playFutureSide &&
-      (match.players[selectedHandCard.player].loyalty.Chronites ?? 0) >= 2 &&
-      base.faction === 'Chronites' &&
+      hasFactionAccess(match.players[selectedHandCard.player], 'Chronites', 2) &&
+      cardHasFaction(base, 'Chronites') &&
       base.linkedCardId &&
       cardCatalog.has(base.linkedCardId)
     ) {
@@ -178,7 +184,7 @@ export function RulesHarnessView({
           type: 'DECLARE_ATTACK',
           player: actingPlayerId,
           attackerInstanceId: attackingInstId,
-          targetPlayer: owner,
+          targetPlayer: existing.controller,
           targetInstanceId: existing.instanceId,
         });
         setAttackingInstId(null);
@@ -289,8 +295,9 @@ export function RulesHarnessView({
   const renderPlayerBoard = (playerId: PlayerId, flipRowOrder: boolean) => {
     const player = match.players[playerId];
     const loyaltyInfo = validateLoyalty(player.loyalty);
-    const topology = getBoardTopology(player.loyalty);
-    const leadingFaction = getLeadingLoyalty(player.loyalty, player.leadingLoyaltyOrder);
+    const effectiveLoyalty = getEffectiveLoyaltyAllocation(player);
+    const topology = getBoardTopology(effectiveLoyalty, { state: match, player });
+    const leadingFaction = getLeadingLoyalty(effectiveLoyalty, player.leadingLoyaltyOrder);
     const accentColor = leadingFaction ? FACTION_COLORS[leadingFaction] : '#64748B';
 
     const isPriority = match.priorityPlayer === playerId;
@@ -323,9 +330,20 @@ export function RulesHarnessView({
     const oblEntries =
       match.stage === 'ACTIVE'
         ? player.oblivion.flatMap((card, oblIdx) =>
-            getOblivionCardActivations(match, playerId, card).map((ev) => ({
+            getOblivionCardActivations(match, playerId, card, cardCatalog).map((ev) => ({
               card,
               oblIdx,
+              ...ev,
+            }))
+          )
+        : [];
+
+    const disEntries =
+      match.stage === 'ACTIVE'
+        ? player.discard.flatMap((card, disIdx) =>
+            getDiscardCardActivations(match, playerId, card, cardCatalog).map((ev) => ({
+              card,
+              disIdx,
               ...ev,
             }))
           )
@@ -400,7 +418,7 @@ export function RulesHarnessView({
               )}
 
               {/* Live Faction Resource Counters */}
-              {player.loyalty.Kingdom > 0 && (
+              {hasFactionAccess(player, 'Kingdom', 0) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums font-semibold text-[#F8FAFC]">
@@ -417,7 +435,7 @@ export function RulesHarnessView({
                 </>
               )}
 
-              {player.loyalty.Sorcerers > 0 && (
+              {hasFactionAccess(player, 'Sorcerers', 0) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#C084FC]">
@@ -434,7 +452,7 @@ export function RulesHarnessView({
                 </>
               )}
 
-              {player.loyalty.Machines > 0 && (
+              {hasFactionAccess(player, 'Machines', 0) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#CBD5E1]">
@@ -443,17 +461,17 @@ export function RulesHarnessView({
                 </>
               )}
 
-              {player.loyalty.Arena > 0 && (
+              {hasFactionAccess(player, 'Arena', 0) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#CBD5E1]">
                     C:{player.resources.arenaCheers} · B:{player.resources.arenaBoos} · Cap:
-                    {topology.arenaFrontCap}
+                    {topology.arenaFrontCap ?? 1}
                   </span>
                 </>
               )}
 
-              {player.loyalty.Reanimators > 0 && (
+              {hasFactionAccess(player, 'Reanimators', 0) && (
                 <>
                   <span aria-hidden="true" className="text-[#475569]">·</span>
                   <span className="font-mono tabular-nums text-[#CBD5E1]">
@@ -712,6 +730,41 @@ export function RulesHarnessView({
           </div>
         )}
 
+        {/* Discard (Dis) Activatable Abilities Strip */}
+        {disEntries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-[#334155] pt-2 text-xs">
+            <span className="font-mono text-[11px] text-[#94A3B8]">
+              Discard ({player.discard.length}):
+            </span>
+            {disEntries.map(({ card, disIdx, ability, activatableNow, disabledReason }) => (
+              <button
+                key={`${card.id}-dis-${disIdx}-${ability.abilityId}`}
+                type="button"
+                disabled={!activatableNow}
+                onClick={() =>
+                  dispatch({
+                    type: 'ACTIVATE_DISCARD_ABILITY',
+                    player: playerId,
+                    discardIndex: disIdx,
+                    abilityId: ability.abilityId,
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-all ${
+                  activatableNow
+                    ? 'bg-[#7C3AED] text-white hover:bg-[#8B5CF6] shadow-[0_0_12px_rgba(124,58,237,0.45)] cursor-pointer'
+                    : 'border border-[#334155] bg-[#0F172A] text-[#94A3B8] opacity-55 cursor-not-allowed'
+                }`}
+              >
+                <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {card.name} — {ability.label}
+                  {!activatableNow && disabledReason ? ` (${disabledReason})` : ''}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Player Hand Zone (Match Mode) */}
         {match.mode === 'MATCH' && (
           <HandZone
@@ -814,9 +867,11 @@ export function RulesHarnessView({
                       ? 'Game Start (GS) · Starting Card'
                       : match.stage === 'MULLIGAN'
                         ? 'Game Start (GS) · Mulligan'
-                        : match.stage === 'GAME_OVER'
-                          ? `Game Over · ${match.winner} Wins`
-                          : `Turn ${match.turnNumber} · ${match.players[match.activePlayer].name}`}
+                        : match.stage === 'GS_USE'
+                          ? 'Game Start (GS) · GS (Use)'
+                          : match.stage === 'GAME_OVER'
+                            ? `Game Over · ${match.winner} Wins`
+                            : `Turn ${match.turnNumber} · ${match.players[match.activePlayer].name}`}
                   </div>
 
                   {match.stage === 'ACTIVE' && (
@@ -954,6 +1009,38 @@ export function RulesHarnessView({
                 </section>
               )}
 
+              {/* Chronites L4 Post-Mulligan GS (Use) Banner */}
+              {match.stage === 'GS_USE' && (
+                <section
+                  aria-label="Game Start Chronites GS Use"
+                  className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#38BDF8] bg-[#38BDF8]/10 px-4 py-2.5"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-semibold text-[#F8FAFC]">
+                        GS (Use) — {match.players[match.priorityPlayer].name}
+                      </span>
+                      <span aria-hidden="true" className="text-[#475569]">·</span>
+                      <span className="font-mono text-xs text-[#38BDF8]">
+                        Chronites L4 Post-Mulligan Window
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#CBD5E1]">
+                      Activate Chronites L4 GS (Use) from Faction Effects or pass into Turn 1.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatch({ type: 'PASS_GS_USE', player: match.priorityPlayer })
+                    }
+                    className="rounded-md bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#7DD3FC] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Pass GS (Use) ({match.priorityPlayer})
+                  </button>
+                </section>
+              )}
+
               {/* Active Reply Chain Strip (Compact when idle + Auto-Pass ON; Full when open or Auto-Pass OFF) */}
               {match.stage === 'ACTIVE' && (match.replyChain.active || !autoPassReplies) && (
                 <section
@@ -1031,10 +1118,18 @@ export function RulesHarnessView({
                                     ? `${item.actor} Effect: ${item.sourceCard.name} — ${item.label}`
                                     : item.kind === 'FINALIZE_BATTLE'
                                       ? `${item.actor} Battle Cleanup: ${item.attackerName} vs ${item.targetName}`
-                                      : `${item.actor} Rule: ${item.label}`}
+                                      : item.kind === 'CONTINUE_ZERO_DUR'
+                                        ? `${item.actor} 0-DUR Check (${item.targetPlayerId})`
+                                        : item.kind === 'CONTINUE_END_PHASE'
+                                          ? `${item.actor} End Phase Continuation`
+                                          : `${item.actor} Rule: ${item.label}`}
                             </span>
                             <span className="font-mono tabular-nums text-[#D97706]">
-                              {item.kind === 'FINALIZE_BATTLE' ? 'Step 6–7' : `SPD ${item.spd}`}
+                              {item.kind === 'FINALIZE_BATTLE'
+                                ? 'Step 6–7'
+                                : item.kind === 'CONTINUE_ZERO_DUR' || item.kind === 'CONTINUE_END_PHASE'
+                                  ? 'Auto'
+                                  : `SPD ${item.spd}`}
                             </span>
                           </li>
                         );
@@ -1169,6 +1264,12 @@ export function RulesHarnessView({
                           <span className="font-mono text-[10px] tabular-nums text-[#94A3B8]">
                             Deck {p.deck.length} · Disc {p.discard.length} · Obl {p.oblivion.length}
                             {p.orphans.length > 0 ? ` · Orph ${p.orphans.length}` : ''}
+                            {p.chroniteSetAsideCards.length > 0
+                              ? ` · SetAside ${p.chroniteSetAsideCards.length}`
+                              : ''}
+                            {p.removedFromGame.length > 0
+                              ? ` · Rem ${p.removedFromGame.length}`
+                              : ''}
                           </span>
                         </div>
 

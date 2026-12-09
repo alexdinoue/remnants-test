@@ -1,4 +1,10 @@
-import { NON_ZAL_FACTIONS, getEffectiveLoyalty, normalizeLeadingOrder } from './factions';
+import {
+  NON_ZAL_FACTIONS,
+  cardHasFaction,
+  getEffectiveLoyalty,
+  isFactionTierSuppressed,
+  normalizeLeadingOrder,
+} from './factions';
 export { getEffectiveLoyalty };
 import type {
   CardDefinition,
@@ -41,18 +47,42 @@ export function getEffectiveLoyaltyAllocation(player: PlayerState): LoyaltyAlloc
   };
 }
 
-function collectPlayerZoneCards(player: PlayerState): CardDefinition[] {
+function collectPlayerZoneCards(player: PlayerState, state?: MatchState): CardDefinition[] {
   const cards: CardDefinition[] = [
     ...player.hand,
     ...player.discard,
     ...player.oblivion,
     ...player.orphans,
+    ...(player.chroniteSetAsideCards ?? []),
   ];
-  for (const inst of [...player.frontSlots, ...player.backSlots]) {
+  const boardInstances = state
+    ? [
+        ...state.players.P1.frontSlots,
+        ...state.players.P1.backSlots,
+        ...state.players.P2.frontSlots,
+        ...state.players.P2.backSlots,
+      ]
+    : [...player.frontSlots, ...player.backSlots];
+  for (const inst of boardInstances) {
     if (!inst) continue;
-    cards.push(inst.card);
-    if (inst.attachedMp.length > 0) {
-      cards.push(...inst.attachedMp);
+    if (inst.controller === player.id) {
+      cards.push(inst.card);
+      if (inst.attachedMp.length > 0) {
+        cards.push(...inst.attachedMp);
+      }
+      for (const abs of inst.absorbedCards ?? []) {
+        if (!abs.faceDownHusk) {
+          cards.push(abs.card);
+        }
+      }
+      if ((inst.mergedCards ?? []).length > 0) {
+        cards.push(...inst.mergedCards);
+      }
+    }
+    for (const att of inst.attachedActiveCards ?? []) {
+      if (att.controller === player.id) {
+        cards.push(att.card);
+      }
     }
   }
   return cards;
@@ -63,7 +93,11 @@ function collectPlayerZoneCards(player: PlayerState): CardDefinition[] {
  * (Loyalty tab rule #3: LR0 faction rules unlock mid-game whenever a player acquires or
  * generates any card or component from a faction they did not start the game loyal to).
  */
-export function hasFactionComponent(player: PlayerState, faction: NonZalFactionId): boolean {
+export function hasFactionComponent(
+  player: PlayerState,
+  faction: NonZalFactionId,
+  state?: MatchState
+): boolean {
   const res = player.resources;
   switch (faction) {
     case 'Kingdom':
@@ -79,17 +113,36 @@ export function hasFactionComponent(player: PlayerState, faction: NonZalFactionI
       if (res.arenaCheers > 0 || res.arenaBoos > 0) return true;
       break;
     case 'Chronites':
-      if (res.chroniteCn > 0) return true;
+      if (res.chroniteCn > 0 || (player.chroniteSetAsideCards?.length ?? 0) > 0) return true;
       break;
     case 'Reanimators':
     case 'Gene Hunters':
       break;
   }
 
-  const cards = collectPlayerZoneCards(player);
+  // Check board instances for Chimera-style allFactionsL0 flag (by controller across both boards)
+  const boardInstances = state
+    ? [
+        ...state.players.P1.frontSlots,
+        ...state.players.P1.backSlots,
+        ...state.players.P2.frontSlots,
+        ...state.players.P2.backSlots,
+      ]
+    : [...player.frontSlots, ...player.backSlots];
+  for (const inst of boardInstances) {
+    if (!inst) continue;
+    if (inst.controller === player.id && inst.customFlags?.allFactionsL0) return true;
+    for (const att of inst.attachedActiveCards ?? []) {
+      if (att.controller === player.id && att.customFlags?.allFactionsL0) return true;
+    }
+  }
+
+  const cards = collectPlayerZoneCards(player, state);
   for (const card of cards) {
-    if (card.faction === faction) return true;
+    if (card.faceState === 'VOID') continue;
+    if (cardHasFaction(card, faction)) return true;
     if (faction === 'Sorcerers' && card.isMpCard) return true;
+    if (faction === 'Machines' && card.faceState === 'DRONE') return true;
     if (faction === 'Gene Hunters' && card.faceState === 'HUSK') return true;
   }
   return false;
@@ -97,17 +150,24 @@ export function hasFactionComponent(player: PlayerState, faction: NonZalFactionI
 
 /**
  * Returns the highest Faction Rule Loyalty Tier currently active for `player` in `faction`:
- * - `1..4` when the player has effective Loyalty >= 1
- * - `0` (LR0) when effective Loyalty is 0, but the player holds a card or component of that faction
+ * - `1..4` when the player has effective Loyalty >= 1 (respecting suppressedFactionTiers)
+ * - `0` (LR0) when effective Loyalty is 0, but the player holds a card/component of that faction
+ *   (or `allFactionsL0` is active), unless `suppressAllLr0AndGrantedRules` is set
  * - `null` when the player has neither Loyalty nor any component from that faction
  */
 export function getEffectiveFactionTier(
   player: PlayerState,
-  faction: NonZalFactionId
+  faction: NonZalFactionId,
+  state?: MatchState
 ): number | null {
-  const effectiveLoyalty = getEffectiveLoyalty(player, faction);
+  let effectiveLoyalty = getEffectiveLoyalty(player, faction);
+  while (effectiveLoyalty > 0 && isFactionTierSuppressed(player, faction, effectiveLoyalty, state)) {
+    effectiveLoyalty -= 1;
+  }
   if (effectiveLoyalty > 0) return effectiveLoyalty;
-  if (hasFactionComponent(player, faction)) return 0;
+  if (player.allFactionsL0 && !player.suppressAllLr0AndGrantedRules) return 0;
+  if (player.suppressAllLr0AndGrantedRules) return null;
+  if (hasFactionComponent(player, faction, state)) return 0;
   return null;
 }
 
@@ -120,9 +180,11 @@ export function hasFactionAccess(
   player: PlayerState,
   faction: NonZalFactionId,
   minTier: number,
-  ruleId?: string
+  ruleId?: string,
+  state?: MatchState
 ): boolean {
   if (
+    !player.suppressAllLr0AndGrantedRules &&
     ruleId &&
     player.grantedFactionRules?.some(
       (grant) => grant.ruleId === ruleId && grant.faction === faction
@@ -130,14 +192,24 @@ export function hasFactionAccess(
   ) {
     return true;
   }
-  const tier = getEffectiveFactionTier(player, faction);
+  const effectiveLoyalty = getEffectiveLoyalty(player, faction);
+  if (minTier > 0 && isFactionTierSuppressed(player, faction, minTier, state)) {
+    return false;
+  }
+  if (effectiveLoyalty >= minTier && minTier > 0) {
+    return !isFactionTierSuppressed(player, faction, minTier, state);
+  }
+  const tier = getEffectiveFactionTier(player, faction, state);
   return tier !== null && tier >= minTier;
 }
 
 /**
  * Lists every faction currently active for a player (declared, dynamically modified, or LR0).
  */
-export function getActiveFactionsForPlayer(player: PlayerState): ActiveFactionAccess[] {
+export function getActiveFactionsForPlayer(
+  player: PlayerState,
+  state?: MatchState
+): ActiveFactionAccess[] {
   const active: ActiveFactionAccess[] = [];
   for (const faction of NON_ZAL_FACTIONS) {
     const declared = player.loyalty[faction] ?? 0;
@@ -148,7 +220,7 @@ export function getActiveFactionsForPlayer(player: PlayerState): ActiveFactionAc
         tier: effective,
         source: effective !== declared ? 'modified' : 'declared',
       });
-    } else if (hasFactionComponent(player, faction)) {
+    } else if (!player.suppressAllLr0AndGrantedRules && (player.allFactionsL0 || hasFactionComponent(player, faction, state))) {
       active.push({
         faction,
         tier: 0,
@@ -202,6 +274,34 @@ export function expireGrantedFactionRulesOnStart(
             ...p,
             grantedFactionRules: remaining,
           },
+        },
+      };
+    }
+  }
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = next.players[pid];
+    if (p.suppressedFactionTiers && p.suppressedFactionTiers.length > 0) {
+      const remSup = p.suppressedFactionTiers.filter((s) => s.expiresOnStartOf !== startingPlayer);
+      if (remSup.length !== p.suppressedFactionTiers.length) {
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [pid]: { ...p, suppressedFactionTiers: remSup },
+          },
+        };
+      }
+    }
+    const latestP = next.players[pid];
+    if (
+      latestP.forcedOpponentRuleActivation &&
+      latestP.forcedOpponentRuleActivation.expiresOnStartOf === startingPlayer
+    ) {
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [pid]: { ...latestP, forcedOpponentRuleActivation: null },
         },
       };
     }
@@ -277,8 +377,8 @@ export function compareRulePriority(
   if (kindDiff !== 0) return kindDiff;
 
   if (a.kind === 'FACTION_RULE' && b.kind === 'FACTION_RULE') {
-    const aTier = a.faction ? (getEffectiveFactionTier(state.players[a.playerId], a.faction) ?? -1) : -1;
-    const bTier = b.faction ? (getEffectiveFactionTier(state.players[b.playerId], b.faction) ?? -1) : -1;
+    const aTier = a.faction ? (getEffectiveFactionTier(state.players[a.playerId], a.faction, state) ?? -1) : -1;
+    const bTier = b.faction ? (getEffectiveFactionTier(state.players[b.playerId], b.faction, state) ?? -1) : -1;
     if (bTier !== aTier) return bTier - aTier;
 
     const aLead = getLeadingRank(state.players[a.playerId], a.faction);

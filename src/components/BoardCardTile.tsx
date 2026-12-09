@@ -1,6 +1,7 @@
 import { Sparkles, Swords, Zap } from 'lucide-react';
 import { getCardScript } from '../engine/effects';
-import { getEffectiveSpd, getHandMpCardsCount } from '../engine/factions';
+import { hasFactionAccess } from '../engine/factionAccess';
+import { cardHasFaction, getEffectiveSpdInState, getHandMpCardsCount } from '../engine/factions';
 import {
   formatCompactAbilityLabel,
   getBoardCardActivations,
@@ -90,34 +91,37 @@ export function BoardCardTile({
     );
   }
 
+  const controllerId = inst.controller;
+  const controllerPlayer = match.players[controllerId];
+
   const attackTargetCheck = attackingInstId
-    ? getAttackLegality(match, actingPlayerId, attackingInstId, playerId, inst.instanceId)
+    ? getAttackLegality(match, actingPlayerId, attackingInstId, controllerId, inst.instanceId)
     : null;
 
   const isSelected = inst.instanceId === selectedBoardInstId;
   const isAttackingThis = inst.instanceId === attackingInstId;
 
-  const effAtk = getEffectiveBoardAtk(match, playerId, inst);
+  const effAtk = getEffectiveBoardAtk(match, controllerId, inst);
   const effHp = getEffectiveBoardHp(inst);
   const inactive = isBoardCardInactive(inst);
-  const shelterProvider = getShelterProvider(match, playerId, inst.instanceId);
+  const shelterProvider = getShelterProvider(match, controllerId, inst.instanceId);
 
-  const evaluatedAbilities = getBoardCardActivations(match, playerId, inst);
+  const evaluatedAbilities = getBoardCardActivations(match, controllerId, inst);
   const liveAbilities = evaluatedAbilities.filter((e) => e.activatableNow);
   const hasActivatableEffect = liveAbilities.length > 0;
 
-  const attackReadiness = getBoardCardAttackReadiness(match, playerId, inst);
+  const attackReadiness = getBoardCardAttackReadiness(match, controllerId, inst);
   const canAttackNow = attackReadiness.canAttackNow && !attackingInstId;
 
   const canQuickAttachMp =
     match.stage === 'ACTIVE' &&
     !match.replyChain.active &&
     match.pendingPrompt === null &&
-    (player.loyalty.Sorcerers ?? 0) >= 1 &&
+    hasFactionAccess(controllerPlayer, 'Sorcerers', 0) &&
     (match.mode === 'SANDBOX' ||
-      (match.activePlayer === playerId && (match.phase === 'G' || match.phase === 'R'))) &&
-    inst.card.faction === 'Sorcerers' &&
-    getHandMpCardsCount(player) > 0 &&
+      (match.activePlayer === controllerId && (match.phase === 'G' || match.phase === 'R'))) &&
+    cardHasFaction(inst.card, 'Sorcerers') &&
+    getHandMpCardsCount(controllerPlayer) > 0 &&
     (match.mode === 'SANDBOX' || inst.attachedMp.length === 0);
 
   const showDirectActions =
@@ -192,6 +196,18 @@ export function BoardCardTile({
             {inst.card.id}
             {inst.card.linkedCardId ? `↔${inst.card.linkedCardId}` : ''} ·{' '}
             {inactive ? 'Inactive' : inst.exhausted ? 'Exh' : 'Ready'}
+            {inst.card.faceState === 'DRONE' ? ' · Drone' : ''}
+            {inst.card.faceState === 'HUSK' ? ' · Husk' : ''}
+            {inst.card.faceState === 'VOID' ? ' · Void' : ''}
+            {inst.effectsDisabled ? ' · Negated' : ''}
+            {(inst.customCounters?.storedPower ?? 0) > 0
+              ? ` · P:${inst.customCounters!.storedPower}`
+              : ''}
+            {(inst.absorbedCards?.length ?? 0) > 0 ? ` · Abs:${inst.absorbedCards!.length}` : ''}
+            {(inst.mergedCards?.length ?? 0) > 0 ? ` · Mrg:${inst.mergedCards!.length}` : ''}
+            {(inst.attachedActiveCards?.length ?? 0) > 0
+              ? ` · Att:${inst.attachedActiveCards!.length}`
+              : ''}
             {inst.attachedMp.length > 0 ? ` · MP:${inst.attachedMp.length}` : ''}
             {shelterProvider ? ' · Shlt' : ''}
             {inst.shelteredIds.length > 0 ? ` · Sh:${inst.shelteredIds.length}` : ''}
@@ -216,7 +232,7 @@ export function BoardCardTile({
             )}
           </span>
           <span className="text-[#D97706]">
-            S{getEffectiveSpd(inst.card, player.loyalty)}
+            S{getEffectiveSpdInState(match, inst.card, controllerId, inst)}
             {inst.currentDur !== null ? `·D${inst.currentDur}` : ''}
           </span>
         </div>
@@ -231,7 +247,7 @@ export function BoardCardTile({
               type="button"
               title={ability.label}
               aria-label={`Activate ${inst.card.name}: ${ability.label}`}
-              onClick={() => onActivateBoardAbility(playerId, inst.instanceId, ability.abilityId)}
+              onClick={() => onActivateBoardAbility(controllerId, inst.instanceId, ability.abilityId)}
               className="w-full inline-flex items-center gap-1 rounded bg-[#7C3AED] hover:bg-[#8B5CF6] px-1.5 py-1 text-[10px] font-semibold text-white transition-colors cursor-pointer text-left"
             >
               <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
@@ -263,7 +279,7 @@ export function BoardCardTile({
             <button
               type="button"
               aria-label={`Attach MP to ${inst.card.name}`}
-              onClick={() => onOpenAttachMpPrompt(playerId, inst.instanceId)}
+              onClick={() => onOpenAttachMpPrompt(controllerId, inst.instanceId)}
               className="w-full inline-flex items-center justify-center gap-1 rounded border border-[#C084FC]/70 bg-[#C084FC]/15 hover:bg-[#C084FC]/25 px-1.5 py-0.5 text-[10px] font-medium text-[#F3E8FF] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />

@@ -15,6 +15,7 @@ import {
   getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   orphanCardsForPlayer,
@@ -23,7 +24,7 @@ import {
   sendCardToDiscard,
   updateBoardInstance,
 } from './board';
-import { getCardHooks, getCardScript } from './cards';
+import { getCardHooks, getCardScript, getCustomOpHandler, getEffectiveHooksForInstance } from './cards';
 import { getAttackLegality } from './combat';
 import {
   applyChosenDrainSources,
@@ -38,18 +39,24 @@ import {
   checkAttachedMpEmptyHook,
   convertBoardCardToMp,
   destroyBoardCard,
+  destroyBoardCardByInstanceId,
   getEngineOpsApi,
-  obliterateBoardCard,
+  markAffectedByEffectNotified,
+  obliterateBoardCardByInstanceId,
   releaseBanishedUnder,
 } from './damage';
 import { shuffleCards } from './decks';
 import { collectTargetCandidates, describeEffectOp } from './effects';
+import { hasFactionAccess } from './factionAccess';
 import {
   computePayDiscountForCard,
   doesCardMatchPayFilter,
   getEffectiveSpd,
+  isMinionCard,
+  isSpellCard,
   parseKingdomLevelCost,
 } from './factions';
+import { rescueOrphanedHusksL3 } from './geneHunters';
 import type {
   BoardRow,
   CardDefinition,
@@ -83,16 +90,53 @@ export function applyTargetedEffectOp(
 ): MatchState {
   let next = state;
   const api = getEngineOpsApi();
-  const sourceIsSpell = context.sourceCard.type.toLowerCase().includes('spell');
+  const sourceIsSpell = isSpellCard(context.sourceCard);
   const sourceFound = context.sourceInstanceId
     ? findBoardInstance(next, context.sourceInstanceId)
     : null;
   const sourceIsFront = sourceFound?.row === 'front';
+  const sourceIsBack = sourceFound?.row === 'back';
   const trackDestroySourceId =
-    getCardHooks(context.sourceCard)?.tracksSourceDestroys && context.sourceInstanceId
+    sourceFound &&
+    getEffectiveHooksForInstance(sourceFound.instance).some((h) => h.tracksSourceDestroys) &&
+    context.sourceInstanceId
       ? context.sourceInstanceId
-      : undefined;
+      : getCardHooks(context.sourceCard)?.tracksSourceDestroys && context.sourceInstanceId
+        ? context.sourceInstanceId
+        : undefined;
 
+  const cleanups: Array<() => void> = [];
+  if (op.op !== 'DEAL_DAMAGE' && op.op !== 'NOBLE_REDIRECT_EFFECT') {
+    const sourceKey = context.sourceInstanceId ?? context.sourceCard.id;
+    for (const ref of refs) {
+      if (ref.kind !== 'BOARD_CARD') continue;
+      const tgtFound = findBoardInstance(next, ref.instanceId);
+      if (
+        tgtFound &&
+        tgtFound.instance.controller !== context.actor &&
+        !isBoardCardInactive(tgtFound.instance)
+      ) {
+        cleanups.push(markAffectedByEffectNotified(sourceKey, ref.instanceId));
+        for (const h of getEffectiveHooksForInstance(tgtFound.instance)) {
+          if (h.onAffectedByEffect) {
+            const latestTgt = findBoardInstance(next, ref.instanceId)?.instance;
+            if (!latestTgt) break;
+            next = h.onAffectedByEffect({
+              state: next,
+              self: latestTgt,
+              owner: latestTgt.controller,
+              actor: context.actor,
+              sourceCard: context.sourceCard,
+              sourceInstanceId: context.sourceInstanceId ?? null,
+              api,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  try {
   switch (op.op) {
     case 'DEAL_DAMAGE': {
       for (const ref of refs) {
@@ -115,8 +159,10 @@ export function applyTargetedEffectOp(
             {
               isSpellDamage: sourceIsSpell,
               isFrontSource: sourceIsFront,
+              isBackSource: sourceIsBack,
               trackDestroySourceInstanceId: trackDestroySourceId,
               sourceInstanceId: context.sourceInstanceId ?? undefined,
+              sourceCard: context.sourceCard,
             }
           ).state;
         }
@@ -171,6 +217,15 @@ export function applyTargetedEffectOp(
         if (ref.kind !== 'BOARD_CARD') continue;
         const found = findBoardInstance(next, ref.instanceId);
         if (!found) continue;
+        if (found.instance.lockedUntilStartOfPlayer || found.instance.lockedUntilEndOfPlayer) {
+          next = pushEvent(
+            next,
+            context.actor,
+            'INFO',
+            `${found.instance.card.name} cannot unexhaust yet (locked).`
+          );
+          continue;
+        }
         next = updateBoardInstance(next, ref.instanceId, (inst) => ({ ...inst, exhausted: false }));
         next = pushEvent(
           next,
@@ -179,7 +234,7 @@ export function applyTargetedEffectOp(
           `${context.sourceCard.name} unexhausted ${found.instance.card.name}.`
         );
         if (found.instance.exhausted) {
-          next = notifyCardUnexhausted(next, found.playerId, found.instance.card, api);
+          next = notifyCardUnexhausted(next, found.instance.controller, found.instance.card, api);
         }
       }
       return next;
@@ -275,6 +330,22 @@ export function applyTargetedEffectOp(
           'EFFECT',
           `${context.sourceCard.name} changed ${found.instance.card.name}'s DUR (${before} → ${after}).`
         );
+        if (after === 0) {
+          const updatedFound = findBoardInstance(next, ref.instanceId);
+          if (updatedFound) {
+            for (const h of getEffectiveHooksForInstance(updatedFound.instance)) {
+              if (h.onZeroDurOverride) {
+                const res = h.onZeroDurOverride({
+                  state: next,
+                  self: updatedFound.instance,
+                  owner: updatedFound.instance.controller,
+                  api,
+                });
+                next = res.state;
+              }
+            }
+          }
+        }
       }
       return next;
     }
@@ -324,11 +395,9 @@ export function applyTargetedEffectOp(
         if (ref.kind !== 'BOARD_CARD') continue;
         const found = findBoardInstance(next, ref.instanceId);
         if (!found) continue;
-        next = destroyBoardCard(
+        next = destroyBoardCardByInstanceId(
           next,
-          found.playerId,
-          found.row,
-          found.slotIndex,
+          ref.instanceId,
           context.actor,
           `destroyed by ${context.sourceCard.name}`,
           {
@@ -352,11 +421,9 @@ export function applyTargetedEffectOp(
         const found = findBoardInstance(next, ref.instanceId);
         if (!found) continue;
         const targetHp = getEffectiveBoardHp(found.instance) ?? 0;
-        next = obliterateBoardCard(
+        next = obliterateBoardCardByInstanceId(
           next,
-          found.playerId,
-          found.row,
-          found.slotIndex,
+          ref.instanceId,
           context.actor,
           `obliterated by ${context.sourceCard.name}`,
           { fromCardOrFactionEffect: true }
@@ -369,7 +436,7 @@ export function applyTargetedEffectOp(
         ) {
           next = applyDamageToPlayer(
             next,
-            found.playerId,
+            found.instance.controller,
             targetHp,
             context.sourceCard.name,
             context.actor
@@ -389,6 +456,17 @@ export function applyTargetedEffectOp(
         next = { ...next, resolutionQueue: remainingQueue };
         if (canceled.kind === 'PLAY_CARD') {
           next = sendCardToDiscard(next, canceled.actor, canceled.card);
+          for (const mp of canceled.attachedMpOnPlay ?? []) {
+            next = orphanCardsForPlayer(next, canceled.actor, [mp], {
+              forceMp: true,
+              reason: `${canceled.card.name} canceled`,
+            });
+          }
+          for (const abs of canceled.absorbedOnPlay ?? []) {
+            next = orphanCardsForPlayer(next, abs.originalOwner, [abs.card], {
+              reason: `${canceled.card.name} canceled`,
+            });
+          }
           next = pushEvent(
             next,
             context.actor,
@@ -489,9 +567,10 @@ export function applyTargetedEffectOp(
       const targetFound = findBoardInstance(next, ref.instanceId);
       if (!chargerFound || !targetFound) return next;
       const atk =
-        (getEffectiveBoardAtk(next, chargerFound.playerId, chargerFound.instance) ?? 0) +
+        (getEffectiveBoardAtk(next, chargerFound.instance.controller, chargerFound.instance) ?? 0) +
         op.bonusDamage;
-      const counterAtk = getEffectiveBoardAtk(next, targetFound.playerId, targetFound.instance) ?? 0;
+      const counterAtk =
+        getEffectiveBoardAtk(next, targetFound.instance.controller, targetFound.instance) ?? 0;
       next = pushEvent(
         next,
         context.actor,
@@ -516,7 +595,7 @@ export function applyTargetedEffectOp(
           chargerFound.instance.instanceId,
           counterAtk,
           targetFound.instance.card.name,
-          targetFound.playerId,
+          targetFound.instance.controller,
           {
             isFrontSource: targetFound.row === 'front',
             isBattleDamage: true,
@@ -663,7 +742,7 @@ export function applyTargetedEffectOp(
       const ref = refs[0];
       if (!ref || ref.kind !== 'BOARD_CARD') return next;
       const found = findBoardInstance(next, ref.instanceId);
-      if (!found || found.playerId !== context.actor) return next;
+      if (!found || found.instance.controller !== context.actor) return next;
       const asMp = op.stolenCards.map((c) => ({ ...c, isMpCard: true }));
       next = updateBoardInstance(next, ref.instanceId, (inst) => ({
         ...inst,
@@ -883,7 +962,7 @@ export function applyTargetedEffectOp(
       const ref = refs[0];
       if (!ref || ref.kind !== 'BOARD_CARD') return next;
       const found = findBoardInstance(next, ref.instanceId);
-      if (!found || found.playerId !== context.actor) return next;
+      if (!found || found.instance.controller !== context.actor) return next;
       return replayBoardCardInstance(
         next,
         found,
@@ -914,8 +993,8 @@ export function applyTargetedEffectOp(
       const attachedCards: CardDefinition[] = [];
       for (const ref of refs) {
         if (ref.kind !== 'BOARD_CARD' || ref.instanceId === context.sourceInstanceId) continue;
-        const found = findBoardInstance(next, ref.instanceId);
-        if (!found || found.playerId !== context.actor) continue;
+        let found = findBoardInstance(next, ref.instanceId);
+        if (!found || found.instance.controller !== context.actor) continue;
         if (isSlotLocked(next, found.playerId, found.row, found.slotIndex)) {
           next = pushEvent(
             next,
@@ -925,6 +1004,20 @@ export function applyTargetedEffectOp(
           );
           continue;
         }
+        for (const h of getEffectiveHooksForInstance(found.instance)) {
+          if (h.onBeforeLeaveField) {
+            const latestSelf = findBoardInstance(next, ref.instanceId)?.instance ?? found.instance;
+            next = h.onBeforeLeaveField({
+              state: next,
+              self: latestSelf,
+              owner: latestSelf.controller,
+              reason: `${context.sourceCard.name} attached as MP`,
+              api,
+            });
+          }
+        }
+        found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
         const p = next.players[found.playerId];
         const slots = found.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
         slots[found.slotIndex] = null;
@@ -940,10 +1033,40 @@ export function applyTargetedEffectOp(
           },
         };
         if (found.instance.attachedMp.length > 0) {
-          next = orphanCardsForPlayer(next, found.playerId, found.instance.attachedMp, {
+          next = orphanCardsForPlayer(next, found.instance.controller, found.instance.attachedMp, {
             forceMp: true,
             reason: `${found.instance.card.name} attached as MP`,
           });
+        }
+        if ((found.instance.absorbedCards ?? []).length > 0) {
+          for (const abs of found.instance.absorbedCards) {
+            const absCard = abs.faceDownHusk
+              ? { ...abs.card, originalFace: abs.card.originalFace ?? abs.card, faceState: 'HUSK' as const }
+              : abs.card;
+            next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+              reason: `${found.instance.card.name} attached as MP`,
+              api,
+            });
+          }
+        }
+        if ((found.instance.attachedActiveCards ?? []).length > 0) {
+          for (const att of found.instance.attachedActiveCards) {
+            for (const h of getEffectiveHooksForInstance(att)) {
+              if (h.onBeforeLeaveField) {
+                next = h.onBeforeLeaveField({
+                  state: next,
+                  self: att,
+                  owner: att.controller,
+                  reason: `host ${found.instance.card.name} attached as MP`,
+                  api,
+                });
+              }
+            }
+            const attOwner = att.owner ?? att.controller;
+            next = orphanCardsForPlayer(next, attOwner, [{ ...att.card, originalOwner: attOwner }], {
+              reason: `host ${found.instance.card.name} attached as MP`,
+            });
+          }
         }
         if (found.instance.banishedUnder.length > 0) {
           next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} attached as MP`);
@@ -1117,7 +1240,7 @@ export function applyTargetedEffectOp(
       if (!context.sourceInstanceId) return next;
       const ref = refs[0];
       if (!ref || ref.kind !== 'BOARD_CARD') return next;
-      const found = findBoardInstance(next, ref.instanceId);
+      let found = findBoardInstance(next, ref.instanceId);
       if (!found) return next;
       if (isSlotLocked(next, found.playerId, found.row, found.slotIndex)) {
         return pushEvent(
@@ -1127,6 +1250,20 @@ export function applyTargetedEffectOp(
           `${context.sourceCard.name}: ${found.instance.card.name} cannot be banished from its locked slot.`
         );
       }
+      for (const h of getEffectiveHooksForInstance(found.instance)) {
+        if (h.onBeforeLeaveField) {
+          const latestSelf = findBoardInstance(next, ref.instanceId)?.instance ?? found.instance;
+          next = h.onBeforeLeaveField({
+            state: next,
+            self: latestSelf,
+            owner: latestSelf.controller,
+            reason: `${context.sourceCard.name} banished`,
+            api,
+          });
+        }
+      }
+      found = findBoardInstance(next, ref.instanceId);
+      if (!found) return next;
       const p = next.players[found.playerId];
       const slots = found.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
       slots[found.slotIndex] = null;
@@ -1142,10 +1279,40 @@ export function applyTargetedEffectOp(
         },
       };
       if (found.instance.attachedMp.length > 0) {
-        next = orphanCardsForPlayer(next, found.playerId, found.instance.attachedMp, {
+        next = orphanCardsForPlayer(next, found.instance.controller, found.instance.attachedMp, {
           forceMp: true,
           reason: `${found.instance.card.name} banished`,
         });
+      }
+      if ((found.instance.absorbedCards ?? []).length > 0) {
+        for (const abs of found.instance.absorbedCards) {
+          const absCard = abs.faceDownHusk
+            ? { ...abs.card, originalFace: abs.card.originalFace ?? abs.card, faceState: 'HUSK' as const }
+            : abs.card;
+          next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+            reason: `${found.instance.card.name} banished (absorbed)`,
+            api,
+          });
+        }
+      }
+      if ((found.instance.attachedActiveCards ?? []).length > 0) {
+        for (const att of found.instance.attachedActiveCards) {
+          for (const h of getEffectiveHooksForInstance(att)) {
+            if (h.onBeforeLeaveField) {
+              next = h.onBeforeLeaveField({
+                state: next,
+                self: att,
+                owner: att.controller,
+                reason: `host ${found.instance.card.name} banished`,
+                api,
+              });
+            }
+          }
+          const attOwner = att.owner ?? att.controller;
+          next = orphanCardsForPlayer(next, attOwner, [{ ...att.card, originalOwner: attOwner }], {
+            reason: `host ${found.instance.card.name} banished`,
+          });
+        }
       }
       if (found.instance.banishedUnder.length > 0) {
         next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} banished`);
@@ -1255,18 +1422,18 @@ export function applyTargetedEffectOp(
         const tgtFound = findBoardInstance(next, ref.instanceId);
         if (!tgtFound) return next;
         // Check if redirected onto ANOTHER Noble (repeatable!)
-        const hook = getCardHooks(tgtFound.instance.card)?.onTargetedByAttack;
-        if (hook) {
+        for (const h of getEffectiveHooksForInstance(tgtFound.instance)) {
+          if (!h.onTargetedByAttack) continue;
           const allOther = collectLegalAttackTargets(
             next,
             op.attackerOwner,
             op.attackerInstanceId,
             ref.instanceId
           );
-          const intercepted = hook({
+          const intercepted = h.onTargetedByAttack({
             state: next,
             self: tgtFound.instance,
-            owner: tgtFound.playerId,
+            owner: tgtFound.instance.controller,
             attackerInstanceId: op.attackerInstanceId,
             attackerOwner: op.attackerOwner,
             hasOtherLegalTarget: allOther.length > 0,
@@ -1277,7 +1444,7 @@ export function applyTargetedEffectOp(
           next,
           op.attackerOwner,
           op.attackerInstanceId,
-          tgtFound.playerId,
+          tgtFound.instance.controller,
           ref.instanceId
         );
       }
@@ -1355,7 +1522,7 @@ export function applyTargetedEffectOp(
               next,
               context.actor,
               context.sourceInstanceId,
-              tgtNow.playerId,
+              tgtNow.instance.controller,
               tgtNow.instance.instanceId
             );
           }
@@ -1370,7 +1537,7 @@ export function applyTargetedEffectOp(
         if (ref.kind !== 'BOARD_CARD') continue;
         const found = findBoardInstance(next, ref.instanceId);
         if (!found) continue;
-        const wasMinion = found.instance.card.type.toLowerCase().includes('minion');
+        const wasMinion = isMinionCard(found.instance.card);
         next = destroyBoardCard(
           next,
           found.playerId,
@@ -1446,8 +1613,8 @@ export function applyTargetedEffectOp(
           );
         }
         const nextSlots = [...curSlots];
-        const isMinion = picked.type.toLowerCase().includes('minion');
-        const arenaL2 = (actorP.loyalty.Arena ?? 0) >= 2 && picked.faction === 'Arena';
+        const isMinion = isMinionCard(picked);
+        const arenaL2 = hasFactionAccess(actorP, 'Arena', 2, undefined, next) && picked.faction === 'Arena';
         const newInst = makeBoardInstance(
           `inst-${next.nextInstanceSeq}`,
           picked,
@@ -1557,7 +1724,7 @@ export function applyTargetedEffectOp(
         const picked = p.discard[idx];
         const remDiscard = p.discard.filter((_, i) => i !== idx);
         const { nextSlots, slotIndex } = findOrExpandSlot(p.backSlots);
-        const arenaL2 = (p.loyalty.Arena ?? 0) >= 2;
+        const arenaL2 = hasFactionAccess(p, 'Arena', 2, undefined, next);
         const inst = makeBoardInstance(
           `inst-${next.nextInstanceSeq}`,
           { ...picked, isMpCard: false, faceState: 'CROWD_MEMBER' },
@@ -1646,13 +1813,32 @@ export function applyTargetedEffectOp(
         next,
         context.actor,
         context.sourceInstanceId,
-        tgt.playerId,
+        tgt.instance.controller,
         ref.instanceId
       );
     }
 
+    case 'FACTION_CUSTOM': {
+      const handler = getCustomOpHandler(op.handlerId);
+      if (!handler?.applyTargets) return next;
+      return handler.applyTargets({
+        state: next,
+        op,
+        refs,
+        remainingOps: [],
+        context,
+        cardCatalog,
+        api,
+      });
+    }
+
     default:
       return next;
+  }
+  } finally {
+    for (const cleanup of cleanups) {
+      cleanup();
+    }
   }
 }
 
