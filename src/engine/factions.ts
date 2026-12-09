@@ -324,10 +324,10 @@ export function parseObliterateCost(cost: string): number {
 }
 
 export function isMinionCard(card: CardDefinition): boolean {
-  if (card.isMpCard || card.faceState === 'VOID' || card.faceState === 'CROWD_MEMBER') {
+  if (card.isMpCard || card.faceState === 'VOID') {
     return false;
   }
-  if (card.faceState === 'DRONE' || card.faceState === 'HUSK') {
+  if (card.faceState === 'DRONE' || card.faceState === 'HUSK' || card.faceState === 'CROWD_MEMBER') {
     return true;
   }
   const t = card.type.toLowerCase();
@@ -390,11 +390,12 @@ export function cardMatchesName(card: CardDefinition, targetName: string): boole
 }
 
 export function cardHasFaction(card: CardDefinition, faction: FactionId): boolean {
-  if (card.isMpCard || card.faceState === 'VOID' || card.faceState === 'CROWD_MEMBER') {
+  if (card.isMpCard || card.faceState === 'VOID') {
     return false;
   }
   if (card.faceState === 'DRONE') return faction === 'Machines';
   if (card.faceState === 'HUSK') return faction === 'Gene Hunters';
+  if (card.faceState === 'CROWD_MEMBER') return faction === 'Arena';
   return card.faction === faction;
 }
 
@@ -454,8 +455,10 @@ export function computePayDiscountForCard(player: PlayerState, card: CardDefinit
   let total = 0;
   const allBoard = [...player.frontSlots, ...player.backSlots];
   for (const inst of allBoard) {
-    if (!inst) continue;
-    for (const h of getEffectiveHooksForInstance(inst)) {
+    if (!inst || inst.effectsDisabled) continue;
+    const hooks = getEffectiveHooksForInstance(inst);
+    if (hooks.some((h) => h.isInactive?.(inst))) continue;
+    for (const h of hooks) {
       if (h.getPassivePayDiscount) {
         total += h.getPassivePayDiscount({ self: inst, targetCard: card });
       }
@@ -660,12 +663,22 @@ export function getEffectiveSpdInState(
   const ownerState = state.players[owner];
   let spd = card.spd ?? 0;
   if (self) {
-    for (const h of getEffectiveHooksForInstance(self)) {
-      if (h.getDynamicCardSpd) {
-        spd = h.getDynamicCardSpd({ state, card, owner, self });
-        break;
+    if (self.customCounters?.forcedSpdZero) {
+      spd = 0;
+    } else if (self.customCounters?.forcedSpdOverride !== undefined) {
+      spd = self.customCounters.forcedSpdOverride;
+    } else {
+      for (const h of getEffectiveHooksForInstance(self)) {
+        if (h.getDynamicCardSpd) {
+          spd = h.getDynamicCardSpd({ state, card, owner, self });
+          break;
+        }
+      }
+      if (!getEffectiveHooksForInstance(self).some((h) => Boolean(h.getDynamicCardSpd))) {
+        spd += self.customCounters?.statSpdDelta ?? 0;
       }
     }
+    spd += self.customCounters?.tempSpdDeltaUntilEot ?? 0;
   } else {
     const dynHook = getCardHooks(card)?.getDynamicCardSpd;
     if (dynHook) {
@@ -1015,7 +1028,8 @@ export function validateCardPlay(
     (s) =>
       s !== null &&
       !getEffectiveHooksForInstance(s).some((h) => h.ignoreSlotLimit?.(s)) &&
-      s.card.faceState !== 'DRONE'
+      s.card.faceState !== 'DRONE' &&
+      !(row === 'back' && (s.card.faceState === 'CROWD_MEMBER' || instHasFaction(s, 'Arena')))
   ).length;
   const allowExpand =
     allowArenaBackExpand || cardIgnoresLimit || nonIgnoredOccupied < rowCap;
@@ -1053,6 +1067,7 @@ export function validateCardPlay(
       (slot) =>
         slot !== null &&
         slot.controller === player.id &&
+        !getEffectiveHooksForInstance(slot).some((h) => h.isInactive?.(slot)) &&
         instHasFaction(slot, 'Arena') &&
         !slot.customFlags?.ignoreFrontCap
     ).length;
@@ -1098,8 +1113,18 @@ export function validateCardPlay(
       };
     }
     if (effCost.machinePower > 0) {
-      const storedP = [...player.frontSlots, ...player.backSlots].reduce(
-        (sum, s) => sum + (s ? Math.max(0, s.customCounters?.storedPower ?? 0) : 0),
+      const scanBoards = options?.state
+        ? [
+            ...options.state.players.P1.frontSlots,
+            ...options.state.players.P1.backSlots,
+            ...options.state.players.P2.frontSlots,
+            ...options.state.players.P2.backSlots,
+          ]
+        : [...player.frontSlots, ...player.backSlots];
+      const storedP = scanBoards.reduce(
+        (sum, s) =>
+          sum +
+          (s && s.controller === player.id ? Math.max(0, s.customCounters?.storedPower ?? 0) : 0),
         0
       );
       const totalP = player.resources.machinePower + storedP;

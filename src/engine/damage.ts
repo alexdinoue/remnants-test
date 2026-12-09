@@ -33,7 +33,7 @@ import {
 import { runEffectOps } from './effectRunner';
 import { collectTargetCandidates } from './effects';
 import { hasFactionAccess } from './factionAccess';
-import { instHasFaction, instIsSpell, isMinionCard } from './factions';
+import { instHasFaction, instIsMinion, instIsSpell, isMinionCard } from './factions';
 import { rescueOrphanedHusksL3 } from './geneHunters';
 import type {
   BoardCardInstance,
@@ -109,11 +109,17 @@ export function awardArenaCrowdOnDestruction(
   state: MatchState,
   destroyedOwner: PlayerId,
   destroyer: PlayerId | 'SYSTEM',
-  destroyedInst?: BoardCardInstance
+  destroyedInst?: BoardCardInstance,
+  options?: { isDestroy?: boolean }
 ): MatchState {
+  if (destroyedInst && isBoardCardInactive(destroyedInst)) {
+    return state;
+  }
+  const isDestroy = options?.isDestroy ?? true;
+  const effectiveOwner = destroyedInst?.controller ?? destroyedOwner;
   let next = state;
   const api = getEngineOpsApi();
-  const isMinion = !destroyedInst || isMinionCard(destroyedInst.card);
+  const isMinion = !destroyedInst || instIsMinion(destroyedInst);
   const isClownCheer = Boolean(destroyedInst?.customFlags?.cheerInsteadOfBooOnLeave);
 
   // Mark sidelinedOrRemovedThisTurn for both players involved
@@ -121,11 +127,11 @@ export function awardArenaCrowdOnDestruction(
     ...next,
     players: {
       ...next.players,
-      [destroyedOwner]: {
-        ...next.players[destroyedOwner],
+      [effectiveOwner]: {
+        ...next.players[effectiveOwner],
         sidelinedOrRemovedThisTurn: true,
       },
-      ...(destroyer !== 'SYSTEM' && destroyer !== destroyedOwner
+      ...(destroyer !== 'SYSTEM' && destroyer !== effectiveOwner
         ? {
             [destroyer]: {
               ...next.players[destroyer],
@@ -136,14 +142,14 @@ export function awardArenaCrowdOnDestruction(
     },
   };
 
-  const ownerPlayer = next.players[destroyedOwner];
+  const ownerPlayer = next.players[effectiveOwner];
   const ownerQualifies =
     hasFactionAccess(ownerPlayer, 'Arena', 2, undefined, next) ||
-    (hasFactionAccess(ownerPlayer, 'Arena', 0, undefined, next) && isMinion);
+    (isDestroy && hasFactionAccess(ownerPlayer, 'Arena', 0, undefined, next) && isMinion);
   if (ownerQualifies && (!destroyedInst || !isCrowdMember(destroyedInst))) {
     next = gainArenaResourceImpl(
       next,
-      destroyedOwner,
+      effectiveOwner,
       isClownCheer ? 'CHEER' : 'BOO',
       1,
       isClownCheer ? 'Clown left the field' : 'Arena Crowd: lost a card',
@@ -151,11 +157,11 @@ export function awardArenaCrowdOnDestruction(
     );
   }
 
-  if (destroyer !== 'SYSTEM' && destroyer !== destroyedOwner) {
+  if (destroyer !== 'SYSTEM' && destroyer !== effectiveOwner) {
     const killer = next.players[destroyer];
     const killerQualifies =
       hasFactionAccess(killer, 'Arena', 2, undefined, next) ||
-      (hasFactionAccess(killer, 'Arena', 0, undefined, next) && isMinion);
+      (isDestroy && hasFactionAccess(killer, 'Arena', 0, undefined, next) && isMinion);
     if (killerQualifies && (!destroyedInst || !isCrowdMember(destroyedInst))) {
       next = gainArenaResourceImpl(
         next,
@@ -959,21 +965,8 @@ export function obliterateBoardCard(
   }
 
   // Allow leaving-the-field prevention hooks (e.g. Mercenary -2 LV to prevent leaving the field)
+  // Note: immuneToDestroyEffects does NOT block Obliterate (only immuneToObliterate / onBeforeDestroy).
   const instEffectiveHooks = getEffectiveHooksForInstance(inst);
-
-  // Immunity to destroy effects (e.g. Desperation Dinosaur; does not prevent 0-HP battle/damage death or 0-DUR)
-  if (
-    instEffectiveHooks.some((h) => h.immuneToDestroyEffects) &&
-    options?.fromCardOrFactionEffect &&
-    !options?.bypassSave
-  ) {
-    return pushEvent(
-      state,
-      owner,
-      'EFFECT',
-      `${inst.card.name} is immune to destroy effects (${reason}).`
-    );
-  }
   for (const h of instEffectiveHooks) {
     if (h.onBeforeDestroy) {
       const res = h.onBeforeDestroy({
@@ -1092,6 +1085,7 @@ export function obliterateBoardCard(
     next = drawCardsForPlayer(next, inst.controller, 1, 'Sorcerers L4 Back spell obliterated');
   }
 
+  next = awardArenaCrowdOnDestruction(next, inst.controller, destroyer, inst, { isDestroy: false });
   return next;
 }
 
@@ -1414,6 +1408,13 @@ export function convertBoardCardToMp(
     }
   }
   next = releaseBanishedUnder(next, latestFound.instance, `${latestFound.instance.card.name} turned into MP`);
+  next = awardArenaCrowdOnDestruction(
+    next,
+    latestFound.instance.controller,
+    options?.fromEffect ? owner : latestFound.instance.controller,
+    latestFound.instance,
+    { isDestroy: false }
+  );
 
   next = pushEvent(
     next,

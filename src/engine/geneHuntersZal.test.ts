@@ -199,10 +199,19 @@ test('Gene Hunters A# Absorb cost, Husk tokens, Discard persistence, Deck revert
   assert.equal(revertedOnDeck.faceState, 'NORMAL');
   assert.equal(revertedOnDeck.id, 'KG030');
 
-  // P1 is GH L3 -> P2 discarding P1's Husk to P1's discard keeps HUSK, while P1 discarding P2's Husk to P2's discard (P2 is Kingdom L4, GH null) reverts it
+  // GHR01 [L3]: When GH L3 controller (P1) sends a Husk into opponent's (P2's) discard, it stays HUSK; at L0-L2 it reverts to NORMAL
   const p2Husk = makeHuskCardDefinition(cardById('KG030'), 'P2');
-  const afterOppDiscard = sendCardToDiscard(state, 'P1', p2Husk);
-  assert.equal(afterOppDiscard.players.P2.discard[0].faceState, 'NORMAL');
+  const afterOppDiscardL3 = sendCardToDiscard(state, 'P1', p2Husk);
+  assert.equal(afterOppDiscardL3.players.P2.discard[0].faceState, 'HUSK');
+  const l0State: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      P1: { ...state.players.P1, loyalty: { ...createEmptyLoyalty(), 'Gene Hunters': 1 } },
+    },
+  };
+  const afterOppDiscardL1 = sendCardToDiscard(l0State, 'P1', p2Husk);
+  assert.equal(afterOppDiscardL1.players.P2.discard[0].faceState, 'NORMAL');
 
   // L3 orphan rescue: orphaned Husk plays onto open slot for GH L3 player
   const rescued = rescueOrphanedHusksL3(state, 'P1', [huskCard]);

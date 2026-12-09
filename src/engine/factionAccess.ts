@@ -144,6 +144,7 @@ export function hasFactionComponent(
     if (faction === 'Sorcerers' && card.isMpCard) return true;
     if (faction === 'Machines' && card.faceState === 'DRONE') return true;
     if (faction === 'Gene Hunters' && card.faceState === 'HUSK') return true;
+    if (faction === 'Arena' && card.faceState === 'CROWD_MEMBER') return true;
   }
   return false;
 }

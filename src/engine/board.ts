@@ -134,8 +134,19 @@ export function getCardOwner(card: CardDefinition, fallback: PlayerId): PlayerId
 
 export function revertCardToOriginalFace(
   card: CardDefinition,
-  options?: { preserveHusk?: boolean }
+  options?: { preserveHusk?: boolean; restoreVoid?: boolean }
 ): CardDefinition {
+  if (card.faceState === 'VOID' && !options?.restoreVoid) {
+    return {
+      ...card,
+      isMpCard: false,
+      faceState: 'VOID',
+      hasLiving: false,
+      destroyedBeforeDiscard: false,
+      revealedInHand: false,
+      tempAvgCostDeltaUntilStartOf: null,
+    };
+  }
   if (card.faceState === 'HUSK' && options?.preserveHusk) {
     return {
       ...card,
@@ -241,9 +252,12 @@ export function isSlotLocked(
   row: BoardRow,
   slotIndex: number
 ): boolean {
-  return state.lockedSlots.some(
-    (m) => m.owner === owner && m.row === row && m.slotIndex === slotIndex
-  );
+  return state.lockedSlots.some((m) => {
+    if (m.owner !== owner || m.row !== row || m.slotIndex !== slotIndex) return false;
+    if (!m.sourceInstanceId) return true;
+    const src = findBoardInstance(state, m.sourceInstanceId);
+    return Boolean(src && !isBoardCardInactive(src.instance) && !src.instance.effectsDisabled);
+  });
 }
 
 /**
@@ -521,19 +535,26 @@ export function sendCardToDiscard(
   }
 
   const enteredOpponentDiscard = destinationOwner !== actingController;
+  const isVoidCard = card.faceState === 'VOID';
   const preserveHusk =
     card.faceState === 'HUSK' &&
     !options?.forceRevert &&
-    (!enteredOpponentDiscard || hasFactionAccess(p, 'Gene Hunters', 3, undefined, state));
+    (!enteredOpponentDiscard ||
+      hasFactionAccess(state.players[actingController], 'Gene Hunters', 3, undefined, state));
 
-  const preserveMp = enteredOpponentDiscard ? false : Boolean(options?.forceMp || card.isMpCard);
-  const asMp = options?.forceRevert ? false : Boolean(preserveMp || destSorcerersL3);
+  const preserveMp =
+    !isVoidCard &&
+    !enteredOpponentDiscard &&
+    hasFactionAccess(p, 'Sorcerers', 1, undefined, state) &&
+    Boolean(options?.forceMp || card.isMpCard);
+  const asMp =
+    isVoidCard || options?.forceRevert ? false : Boolean(preserveMp || destSorcerersL3);
   const wasDestroyed = Boolean(card.destroyedBeforeDiscard);
   const baseReverted = revertCardToOriginalFace(card, { preserveHusk });
   const storedCard: CardDefinition = {
     ...baseReverted,
     isMpCard: asMp,
-    faceState: asMp ? 'MP' : preserveHusk ? 'HUSK' : 'NORMAL',
+    faceState: isVoidCard ? 'VOID' : asMp ? 'MP' : preserveHusk ? 'HUSK' : 'NORMAL',
     originalOwner: card.originalOwner ?? destinationOwner,
     destroyedBeforeDiscard: wasDestroyed,
   };
@@ -773,6 +794,18 @@ export function drawCardsForPlayer(
   reason?: string
 ): MatchState {
   if (count <= 0 || state.stage === 'GAME_OVER') return state;
+  if (
+    state.mode === 'MATCH' &&
+    state.activePlayer === playerId &&
+    state.players[playerId].kingdomSkippedBattleAndDraw
+  ) {
+    return pushEvent(
+      state,
+      playerId,
+      'INFO',
+      `${state.players[playerId].name} cannot draw cards for the rest of this turn (Kingdom L2 S Use${reason ? ` — blocked ${reason}` : ''}).`
+    );
+  }
   let next = state;
   let drawn = 0;
   let extraMachinesDraws = 0;

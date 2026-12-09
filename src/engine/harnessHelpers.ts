@@ -52,7 +52,7 @@ export function passBothAndResolve(
   cardCatalog?: Map<string, CardDefinition>,
   options?: { preserveHistoryFrom?: MatchState['history'] }
 ): MatchState {
-  if (state.stage !== 'ACTIVE' || !state.replyChain.active || state.pendingPrompt) {
+  if ((state.stage !== 'ACTIVE' && state.stage !== 'GS_USE') || !state.replyChain.active || state.pendingPrompt) {
     return state;
   }
 
@@ -91,7 +91,11 @@ export function dispatchWithAutoPass(
     return next;
   }
 
-  if (next.stage === 'ACTIVE' && next.replyChain.active && !next.pendingPrompt) {
+  if (
+    (next.stage === 'ACTIVE' || next.stage === 'GS_USE') &&
+    next.replyChain.active &&
+    !next.pendingPrompt
+  ) {
     return passBothAndResolve(next, cardCatalog, {
       preserveHistoryFrom: next.history,
     });

@@ -19,6 +19,7 @@ import {
   cardHasFaction,
   cardMatchesName,
   getRowSlotCapacity,
+  instHasFaction,
   isCardUnique,
   isMinionCard,
   parseKingdomLevelCost,
@@ -400,7 +401,8 @@ export function resolveSingleStackItem(
       (s) =>
         s !== null &&
         !getEffectiveHooksForInstance(s).some((h) => h.ignoreSlotLimit?.(s)) &&
-        s.card.faceState !== 'DRONE'
+        s.card.faceState !== 'DRONE' &&
+        !(item.targetRow === 'back' && (s.card.faceState === 'CROWD_MEMBER' || instHasFaction(s, 'Arena')))
     ).length;
     const allowExpand =
       (item.targetRow === 'back' && cardHasFaction(item.card, 'Arena')) ||
@@ -442,7 +444,8 @@ export function resolveSingleStackItem(
     const resolvedCard: CardDefinition = asPurity
       ? {
           ...item.card,
-          originalFace: item.card.originalFace ?? item.card,
+          originalFace:
+            item.card.faceState === 'VOID' ? item.card : (item.card.originalFace ?? item.card),
           faceState: 'NORMAL',
           type: 'Minion',
           region: 'Front',
@@ -579,25 +582,47 @@ export function resolveSingleStackItem(
     // Trigger onAttachedMpEmpty if newly played card starts with 0 attached MP (e.g. Starved Wraith)
     next = checkAttachedMpEmptyHook(next, instance.instanceId);
 
-    // Fire declarative (Play) EffectOps if registered for this card
+    // Fire declarative (Play) EffectOps if registered for this card (only if still active & not sidelined to Crowd Member)
+    const livePlayed = findBoardInstance(next, instance.instanceId);
+    const stillPlayFace =
+      livePlayed !== null && livePlayed.instance.card.faceState !== 'CROWD_MEMBER';
     const script = getCardScript(resolvedCard);
     if (
+      stillPlayFace &&
       !item.playModeFlags?.skipPlayEffects &&
       !asPurity &&
       script?.onPlay &&
-      script.onPlay.length > 0 &&
-      !next.pendingPrompt
+      script.onPlay.length > 0
     ) {
-      next = runEffectOps(
-        next,
-        script.onPlay,
-        {
+      if (next.pendingPrompt) {
+        const queuedPlay: StackItem = {
+          kind: 'ACTIVATE_CARD_EFFECT',
+          id: `play-q-${next.nextEventSeq}`,
           actor: item.actor,
           sourceCard: resolvedCard,
           sourceInstanceId: instance.instanceId,
-        },
-        cardCatalog
-      );
+          abilityId: `onPlay-${resolvedCard.id}`,
+          label: `${resolvedCard.name} (Play)`,
+          spd: 0,
+          ops: script.onPlay,
+        };
+        next = {
+          ...next,
+          nextEventSeq: next.nextEventSeq + 1,
+          resolutionQueue: [queuedPlay, ...next.resolutionQueue],
+        };
+      } else {
+        next = runEffectOps(
+          next,
+          script.onPlay,
+          {
+            actor: item.actor,
+            sourceCard: resolvedCard,
+            sourceInstanceId: instance.instanceId,
+          },
+          cardCatalog
+        );
+      }
     }
 
     return next;

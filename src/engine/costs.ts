@@ -3,7 +3,7 @@ import {
   sendCardToDiscard,
   updateBoardInstance,
 } from './board';
-import { getCardHooks } from './cards';
+import { getEffectiveHooksForInstance } from './cards';
 import type {
   EngineOpsApi,
   MatchState,
@@ -17,9 +17,12 @@ import type {
  */
 export function getReserveMpForPlayer(player: PlayerState): number {
   return [...player.frontSlots, ...player.backSlots].reduce((sum, inst) => {
-    if (!inst) return sum;
-    const reserveHook = getCardHooks(inst.card)?.getReserveMp;
-    return reserveHook ? sum + Math.max(0, reserveHook(inst)) : sum;
+    if (!inst || inst.effectsDisabled) return sum;
+    let total = sum;
+    for (const h of getEffectiveHooksForInstance(inst)) {
+      if (h.getReserveMp) total += Math.max(0, h.getReserveMp(inst));
+    }
+    return total;
   }, 0);
 }
 
@@ -54,13 +57,13 @@ export function collectMpCostCandidates(
   }
   if (includeReserve) {
     for (const inst of [...player.frontSlots, ...player.backSlots]) {
-      if (!inst) continue;
-      const hooks = getCardHooks(inst.card);
-      const reserve = hooks?.getReserveMp ? Math.max(0, hooks.getReserveMp(inst)) : 0;
+      if (!inst || inst.effectsDisabled) continue;
+      const hook = getEffectiveHooksForInstance(inst).find((h) => Boolean(h.getReserveMp));
+      const reserve = hook?.getReserveMp ? Math.max(0, hook.getReserveMp(inst)) : 0;
       if (reserve <= 0) continue;
       for (let n = 1; n <= reserve; n++) {
-        const display = hooks?.getReserveMpLabel
-          ? hooks.getReserveMpLabel(inst, n, reserve)
+        const display = hook?.getReserveMpLabel
+          ? hook.getReserveMpLabel(inst, n, reserve)
           : {
               label: `${inst.card.name} Reserve MP (${n}/${reserve})`,
               sublabel: `${inst.row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1} · Spend 1 Reserve MP`,
@@ -164,12 +167,12 @@ export function applyNonHandMpSpend(
   for (const [instId, takeReq] of reserveSpend.entries()) {
     const found = findBoardInstance(next, instId);
     if (!found) continue;
-    const spendHook = getCardHooks(found.instance.card)?.spendReserveMp;
+    const spendHook = getEffectiveHooksForInstance(found.instance).find((h) => Boolean(h.spendReserveMp))?.spendReserveMp;
     if (!spendHook) continue;
     const res = spendHook({
       state: next,
       self: found.instance,
-      owner: found.playerId,
+      owner: found.instance.controller,
       amount: takeReq,
       reason: `${found.instance.card.name} reserve MP depleted`,
       api,
@@ -203,7 +206,7 @@ export function buildHandCostCandidates(
       label: c.isMpCard ? `MP Card (${c.name})` : `${c.name}`,
       sublabel: c.isMpCard
         ? `Hand #${idx + 1} · Facedown MP`
-        : `Hand #${idx + 1} · ${c.id} · ${c.cost || '0'} · ${c.type}${stats}`,
+        : `Hand #${idx + 1} · ${c.id} · ${c.cost || '0'} · ${c.type}${stats}${c.hasLiving ? ' · Living' : ''}`,
       ref: { kind: 'HAND_INDEX', owner: player.id, index: idx },
     };
   });
@@ -228,7 +231,7 @@ export function collectDrainSourceCandidates(
   if (!found) {
     return { candidates: [], totalAvailable: 0, attachedCount: 0, reserveCount: 0, needsChoice: false };
   }
-  const owner = state.players[found.playerId];
+  const owner = state.players[found.instance.controller];
   const candidates: PromptCandidate[] = [];
 
   found.instance.attachedMp.forEach((mpCard, idx) => {
@@ -243,15 +246,15 @@ export function collectDrainSourceCandidates(
   let reserveCount = 0;
   let reserveProviderCount = 0;
   for (const inst of [...owner.frontSlots, ...owner.backSlots]) {
-    if (!inst) continue;
-    const hooks = getCardHooks(inst.card);
-    const reserve = hooks?.getReserveMp ? Math.max(0, hooks.getReserveMp(inst)) : 0;
+    if (!inst || inst.effectsDisabled) continue;
+    const hook = getEffectiveHooksForInstance(inst).find((h) => Boolean(h.getReserveMp));
+    const reserve = hook?.getReserveMp ? Math.max(0, hook.getReserveMp(inst)) : 0;
     if (reserve <= 0) continue;
     reserveProviderCount += 1;
     reserveCount += reserve;
     for (let n = 1; n <= reserve; n++) {
-      const display = hooks?.getReserveMpLabel
-        ? hooks.getReserveMpLabel(inst, n, reserve)
+      const display = hook?.getReserveMpLabel
+        ? hook.getReserveMpLabel(inst, n, reserve)
         : {
             label: `${inst.card.name} Reserve MP (${n}/${reserve})`,
             sublabel: `${inst.row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1} · Spend instead of Draining MP`,
@@ -326,12 +329,12 @@ export function applyChosenDrainSources(
   for (const [reserveId, takeReq] of reserveSpend.entries()) {
     const rf = findBoardInstance(next, reserveId);
     if (!rf) continue;
-    const spendHook = getCardHooks(rf.instance.card)?.spendReserveMp;
+    const spendHook = getEffectiveHooksForInstance(rf.instance).find((h) => Boolean(h.spendReserveMp))?.spendReserveMp;
     if (!spendHook) continue;
     const spent = spendHook({
       state: next,
       self: rf.instance,
-      owner: rf.playerId,
+      owner: rf.instance.controller,
       amount: takeReq,
       reason: `${rf.instance.card.name} reserve depleted for Drain`,
       api,
@@ -380,11 +383,11 @@ export function drainAttachedMp(
   let totalDrained = takeAttached;
   let shortfall = count - takeAttached;
   if (shortfall > 0) {
-    const p = next.players[found.playerId];
+    const p = next.players[found.instance.controller];
     const reserveIds = [...p.frontSlots, ...p.backSlots]
       .filter((inst) => {
-        if (!inst) return false;
-        const hook = getCardHooks(inst.card)?.getReserveMp;
+        if (!inst || inst.effectsDisabled) return false;
+        const hook = getEffectiveHooksForInstance(inst).find((h) => Boolean(h.getReserveMp))?.getReserveMp;
         return hook ? hook(inst) > 0 : false;
       })
       .map((inst) => inst!.instanceId);
@@ -393,12 +396,12 @@ export function drainAttachedMp(
       if (shortfall <= 0) break;
       const rf = findBoardInstance(next, reserveId);
       if (!rf) continue;
-      const spendHook = getCardHooks(rf.instance.card)?.spendReserveMp;
+      const spendHook = getEffectiveHooksForInstance(rf.instance).find((h) => Boolean(h.spendReserveMp))?.spendReserveMp;
       if (!spendHook) continue;
       const spent = spendHook({
         state: next,
         self: rf.instance,
-        owner: rf.playerId,
+        owner: rf.instance.controller,
         amount: shortfall,
         reason: `${rf.instance.card.name} reserve depleted for Drain`,
         api,

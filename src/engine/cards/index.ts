@@ -86,10 +86,23 @@ export function getDiscardAbilitiesForCard(card: CardDefinition): CardAbilityDef
   return script.abilities.filter((a) => a.activationType === 'DIS');
 }
 
+function isFaceDownOrTokenInstance(inst: BoardCardInstance): boolean {
+  const fs = inst.card.faceState;
+  return (
+    fs === 'CROWD_MEMBER' ||
+    fs === 'DRONE' ||
+    fs === 'HUSK' ||
+    fs === 'VOID' ||
+    Boolean(inst.customFlags?.isClownToken) ||
+    Boolean(inst.customFlags?.isPurityToken)
+  );
+}
+
 export function areInstanceGeneEffectsSuppressed(inst: BoardCardInstance): boolean {
-  if (inst.effectsDisabled) return true;
-  const baseHooks = getCardHooks(inst.card);
-  if (baseHooks?.suppressesGeneEffects?.(inst)) return true;
+  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst)) return true;
+  const baseScript = getCardScript(inst.card);
+  if (baseScript?.hooks?.suppressesGeneEffects?.(inst)) return true;
+  if (baseScript?.gene?.hooks?.suppressesGeneEffects?.(inst)) return true;
   for (const entry of inst.absorbedCards ?? []) {
     if (entry.faceDownHusk) continue;
     const sc = getCardScript(entry.card);
@@ -100,13 +113,14 @@ export function areInstanceGeneEffectsSuppressed(inst: BoardCardInstance): boole
 }
 
 export function getEffectiveHooksForInstance(inst: BoardCardInstance): CardHooks[] {
-  if (inst.effectsDisabled) return [];
+  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst)) return [];
   const hooks: CardHooks[] = [];
-  const base = getCardHooks(inst.card);
-  if (base) hooks.push(base);
+  const baseScript = getCardScript(inst.card);
+  if (baseScript?.hooks) hooks.push(baseScript.hooks);
 
   const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
   if (!geneSuppressed) {
+    if (baseScript?.gene?.hooks) hooks.push(baseScript.gene.hooks);
     for (const entry of inst.absorbedCards ?? []) {
       if (entry.faceDownHusk) continue;
       const sc = getCardScript(entry.card);
@@ -117,13 +131,15 @@ export function getEffectiveHooksForInstance(inst: BoardCardInstance): CardHooks
   }
 
   for (const merged of inst.mergedCards ?? []) {
-    const mh = getCardHooks(merged);
-    if (mh) hooks.push(mh);
+    const msc = getCardScript(merged);
+    if (msc?.hooks) hooks.push(msc.hooks);
+    if (!geneSuppressed && msc?.gene?.hooks) hooks.push(msc.gene.hooks);
   }
 
   if (inst.copiedEffectCard) {
-    const ch = getCardHooks(inst.copiedEffectCard);
-    if (ch) hooks.push(ch);
+    const csc = getCardScript(inst.copiedEffectCard);
+    if (csc?.hooks) hooks.push(csc.hooks);
+    if (!geneSuppressed && csc?.gene?.hooks) hooks.push(csc.gene.hooks);
   }
 
   return hooks;
@@ -132,15 +148,15 @@ export function getEffectiveHooksForInstance(inst: BoardCardInstance): CardHooks
 export function getEffectiveAbilitiesForInstance(
   inst: BoardCardInstance
 ): CardAbilityDefinition[] {
-  if (inst.effectsDisabled) return [];
+  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst)) return [];
   const abilities: CardAbilityDefinition[] = [];
   const seenIds = new Set<string>();
 
-  const pushAbility = (a: CardAbilityDefinition, suffix?: string | number) => {
+  const pushAbility = (a: CardAbilityDefinition, suffix?: string | number, forceSuffix = false) => {
     if (a.activationType !== 'USE' && a.activationType !== 'EXH') return;
-    let id = a.abilityId;
+    let id = forceSuffix && suffix !== undefined ? `${a.abilityId}#${suffix}` : a.abilityId;
     if (seenIds.has(id)) {
-      id = `${id}#${suffix ?? seenIds.size}`;
+      id = `${a.abilityId}#${suffix ?? seenIds.size}`;
     }
     seenIds.add(id);
     abilities.push(id === a.abilityId ? a : { ...a, abilityId: id });
@@ -152,6 +168,10 @@ export function getEffectiveAbilitiesForInstance(
 
   const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
   if (!geneSuppressed) {
+    const baseGeneAbilities = getCardScript(inst.card)?.gene?.abilities ?? [];
+    for (const a of baseGeneAbilities) {
+      pushAbility(a);
+    }
     for (const entry of inst.absorbedCards ?? []) {
       if (entry.faceDownHusk) continue;
       const sc = getCardScript(entry.card);
@@ -172,11 +192,21 @@ export function getEffectiveAbilitiesForInstance(
     for (const a of getBoardAbilitiesForCard(merged)) {
       pushAbility(a, `m${i}`);
     }
+    if (!geneSuppressed) {
+      for (const a of getCardScript(merged)?.gene?.abilities ?? []) {
+        pushAbility(a, `mg${i}`);
+      }
+    }
   }
 
   if (inst.copiedEffectCard) {
     for (const a of getBoardAbilitiesForCard(inst.copiedEffectCard)) {
       pushAbility(a, 'copy');
+    }
+    if (!geneSuppressed) {
+      for (const a of getCardScript(inst.copiedEffectCard)?.gene?.abilities ?? []) {
+        pushAbility(a, 'copyg');
+      }
     }
   }
 
@@ -187,16 +217,21 @@ export function getEffectivePhaseAutoForInstance(
   inst: BoardCardInstance,
   phase: TurnPhase
 ): Array<{ ops: EffectOp[]; sourceCard: CardDefinition }> {
-  if (inst.effectsDisabled) return [];
+  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst)) return [];
   const list: Array<{ ops: EffectOp[]; sourceCard: CardDefinition }> = [];
 
-  const baseAuto = getCardScript(inst.card)?.phaseAuto?.[phase];
+  const baseScript = getCardScript(inst.card);
+  const baseAuto = baseScript?.phaseAuto?.[phase];
   if (baseAuto && baseAuto.length > 0) {
     list.push({ ops: baseAuto, sourceCard: inst.card });
   }
 
   const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
   if (!geneSuppressed) {
+    const baseGeneAuto = baseScript?.gene?.phaseAuto?.[phase];
+    if (baseGeneAuto && baseGeneAuto.length > 0) {
+      list.push({ ops: baseGeneAuto, sourceCard: inst.card });
+    }
     for (const entry of inst.absorbedCards ?? []) {
       if (entry.faceDownHusk) continue;
       const sc = getCardScript(entry.card);
@@ -215,16 +250,30 @@ export function getEffectivePhaseAutoForInstance(
   }
 
   for (const merged of inst.mergedCards ?? []) {
-    const mAuto = getCardScript(merged)?.phaseAuto?.[phase];
+    const msc = getCardScript(merged);
+    const mAuto = msc?.phaseAuto?.[phase];
     if (mAuto && mAuto.length > 0) {
       list.push({ ops: mAuto, sourceCard: merged });
+    }
+    if (!geneSuppressed) {
+      const mgAuto = msc?.gene?.phaseAuto?.[phase];
+      if (mgAuto && mgAuto.length > 0) {
+        list.push({ ops: mgAuto, sourceCard: merged });
+      }
     }
   }
 
   if (inst.copiedEffectCard) {
-    const cAuto = getCardScript(inst.copiedEffectCard)?.phaseAuto?.[phase];
+    const csc = getCardScript(inst.copiedEffectCard);
+    const cAuto = csc?.phaseAuto?.[phase];
     if (cAuto && cAuto.length > 0) {
       list.push({ ops: cAuto, sourceCard: inst.copiedEffectCard });
+    }
+    if (!geneSuppressed) {
+      const cgAuto = csc?.gene?.phaseAuto?.[phase];
+      if (cgAuto && cgAuto.length > 0) {
+        list.push({ ops: cgAuto, sourceCard: inst.copiedEffectCard });
+      }
     }
   }
 
