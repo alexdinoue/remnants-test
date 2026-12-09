@@ -27,15 +27,10 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps
-          else
-            npm install --legacy-peer-deps
-          fi
+        run: npm ci
 
-      - name: Build production bundle
-        run: npm run build
+      - name: Typecheck, test, and build
+        run: npm run check
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
