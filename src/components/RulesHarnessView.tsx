@@ -28,6 +28,7 @@ import {
   getLeadingLoyalty,
   getManaBatteryReserveHp,
   getReanimatorHandPlayLimit,
+  getRowSlotCapacity,
   isRowAllowedForCard,
   validateLoyalty,
 } from '../engine/factions';
@@ -107,6 +108,9 @@ export function RulesHarnessView({
     handIndex: number;
   } | null>(null);
   const [playFutureSide, setPlayFutureSide] = useState(false);
+  const [useAlternateCost, setUseAlternateCost] = useState(false);
+  const [asPurityToken, setAsPurityToken] = useState(false);
+  const [attachMpOnPlayCount, setAttachMpOnPlayCount] = useState(0);
 
   const [selectedBoardInstId, setSelectedBoardInstId] = useState<string | null>(null);
   const [attackingInstId, setAttackingInstId] = useState<string | null>(null);
@@ -206,6 +210,9 @@ export function RulesHarnessView({
   const clearSelections = () => {
     setSelectedHandCard(null);
     setPlayFutureSide(false);
+    setUseAlternateCost(false);
+    setAsPurityToken(false);
+    setAttachMpOnPlayCount(0);
     setSelectedBoardInstId(null);
     setAttackingInstId(null);
   };
@@ -270,6 +277,15 @@ export function RulesHarnessView({
       owner === selectedHandCard.player &&
       existing === null
     ) {
+      const attachMpHandIndices: number[] = [];
+      if (attachMpOnPlayCount > 0 && !asPurityToken) {
+        const hand = match.players[selectedHandCard.player].hand;
+        for (let i = 0; i < hand.length && attachMpHandIndices.length < attachMpOnPlayCount; i++) {
+          if (i !== selectedHandCard.handIndex && hand[i].isMpCard) {
+            attachMpHandIndices.push(i);
+          }
+        }
+      }
       dispatch({
         type: 'PLAY_FROM_HAND',
         player: selectedHandCard.player,
@@ -277,9 +293,15 @@ export function RulesHarnessView({
         row,
         slotIndex,
         playFutureSide,
+        useAlternateCost: useAlternateCost || undefined,
+        asPurityToken: asPurityToken || undefined,
+        attachMpHandIndices: attachMpHandIndices.length > 0 ? attachMpHandIndices : undefined,
       });
       setSelectedHandCard(null);
       setPlayFutureSide(false);
+      setUseAlternateCost(false);
+      setAsPurityToken(false);
+      setAttachMpOnPlayCount(0);
       return;
     }
 
@@ -331,6 +353,33 @@ export function RulesHarnessView({
 
   const handleOpenAttachMpPrompt = (player: PlayerId, targetInstanceId: string) => {
     dispatch({ type: 'OPEN_ATTACH_MP_PROMPT', player, targetInstanceId });
+  };
+
+  const handleExhaustCrowdMember = (
+    player: PlayerId,
+    instanceId: string,
+    resource: 'CHEER' | 'BOO'
+  ) => {
+    dispatch({ type: 'EXHAUST_CROWD_MEMBER', player, instanceId, resource });
+  };
+
+  const handleReturnSidelinedToFront = (player: PlayerId, instanceId: string) => {
+    dispatch({ type: 'RETURN_SIDELINED_TO_FRONT', player, instanceId });
+  };
+
+  const handleTransferMachinePower = (
+    player: PlayerId,
+    fromInstanceId: string | 'POOL',
+    toInstanceId: string | 'POOL',
+    amount: number
+  ) => {
+    dispatch({
+      type: 'TRANSFER_MACHINE_POWER',
+      player,
+      fromInstanceId,
+      toInstanceId,
+      amount,
+    });
   };
 
   const handleActivateFactionRule = (player: PlayerId, ruleId: FactionRuleActionId) => {
@@ -673,15 +722,21 @@ export function RulesHarnessView({
                   {slots.filter(Boolean).length} / {slots.length} occupied
                 </span>
               </div>
-              <div className="grid grid-cols-5 gap-2">
+              <div
+                className={`grid gap-2 ${
+                  slots.length > 5 ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-5'
+                }`}
+              >
                 {slots.map((inst, idx) => {
                   const slotLocked = isSlotLocked(match, playerId, row, idx);
+                  const rowCap = getRowSlotCapacity(match, player, row);
                   const isPlaceableTarget =
                     !slotLocked &&
+                    idx < rowCap &&
                     activePlacementCard !== null &&
                     activePlacementOwner === playerId &&
                     inst === null &&
-                    isRowAllowedForCard(activePlacementCard, row);
+                    (asPurityToken ? row === 'front' : isRowAllowedForCard(activePlacementCard, row));
 
                   const isAttachMpTarget =
                     isAttachingHandMp &&
@@ -708,6 +763,9 @@ export function RulesHarnessView({
                       onActivateBoardAbility={handleActivateBoardAbility}
                       onToggleAttackMode={handleToggleAttackMode}
                       onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
+                      onExhaustCrowdMember={handleExhaustCrowdMember}
+                      onReturnSidelinedToFront={handleReturnSidelinedToFront}
+                      onTransferMachinePower={handleTransferMachinePower}
                     />
                   );
                 })}
@@ -728,6 +786,9 @@ export function RulesHarnessView({
             selectedHandCard?.player === playerId ? resolvedSelectedHandDef : null
           }
           playFutureSide={selectedHandCard?.player === playerId ? playFutureSide : false}
+          useAlternateCost={selectedHandCard?.player === playerId ? useAlternateCost : false}
+          asPurityToken={selectedHandCard?.player === playerId ? asPurityToken : false}
+          attachMpOnPlayCount={selectedHandCard?.player === playerId ? attachMpOnPlayCount : 0}
           cardCatalog={cardCatalog}
           attackingInstId={attackingInstId}
           onCloseBoard={() => {
@@ -737,14 +798,23 @@ export function RulesHarnessView({
           onCloseHand={() => {
             setSelectedHandCard(null);
             setPlayFutureSide(false);
+            setUseAlternateCost(false);
+            setAsPurityToken(false);
+            setAttachMpOnPlayCount(0);
           }}
           onToggleFutureSide={setPlayFutureSide}
+          onToggleAlternateCost={setUseAlternateCost}
+          onTogglePurityToken={setAsPurityToken}
+          onChangeAttachMpOnPlayCount={setAttachMpOnPlayCount}
           onActivateBoardAbility={handleActivateBoardAbility}
           onActivateHandAbility={handleActivateHandAbility}
           onConvertHandToMp={handleConvertHandToMp}
           onConvertBoardToMp={handleConvertBoardToMp}
           onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
           onToggleAttackMode={handleToggleAttackMode}
+          onExhaustCrowdMember={handleExhaustCrowdMember}
+          onReturnSidelinedToFront={handleReturnSidelinedToFront}
+          onTransferMachinePower={handleTransferMachinePower}
           onToggleExhaustSandbox={(pid, r, idx) =>
             dispatch({ type: 'TOGGLE_EXHAUST', player: pid, row: r, slotIndex: idx })
           }
@@ -838,6 +908,9 @@ export function RulesHarnessView({
             playFutureSide={selectedHandCard?.player === playerId ? playFutureSide : false}
             onSelectHandCard={(pid, idx) => {
               setPlayFutureSide(false);
+              setUseAlternateCost(false);
+              setAsPurityToken(false);
+              setAttachMpOnPlayCount(0);
               setSelectedBoardInstId(null);
               setAttackingInstId(null);
               setSelectedHandCard(idx === null ? null : { player: pid, handIndex: idx });

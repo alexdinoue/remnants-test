@@ -1,15 +1,23 @@
-import { Sparkles, Swords, X, Zap } from 'lucide-react';
+import { ArrowUp, BatteryCharging, Flame, Sparkles, Swords, X, Zap } from 'lucide-react';
+import { hasFactionAccess } from '../engine/factionAccess';
 import {
+  cardHasFaction,
   computeEffectiveKingdomLvCost,
-  getEffectiveSpd,
+  getEffectiveSpdInState,
   getHandMpCardsCount,
   getManaBatteryReserveHp,
   isCardRepliable,
   parseKingdomLevelCost,
 } from '../engine/factions';
 import {
+  canExhaustCrowdMemberNow,
+  canPlayCardAsPurityToken,
+  canPlayCardWithAlternateCost,
+  canReturnSidelinedNow,
+  canTransferMachinePowerNow,
   getBoardCardActivations,
   getBoardCardAttackReadiness,
+  getDisplayFaceInfo,
   getHandCardActivations,
 } from '../engine/harnessHelpers';
 import {
@@ -29,17 +37,31 @@ interface InlineCardDrawerProps {
   selectedHandIndex: number | null;
   resolvedSelectedHandDef: CardDefinition | null;
   playFutureSide: boolean;
+  useAlternateCost: boolean;
+  asPurityToken: boolean;
+  attachMpOnPlayCount: number;
   cardCatalog: Map<string, CardDefinition>;
   attackingInstId: string | null;
   onCloseBoard: () => void;
   onCloseHand: () => void;
   onToggleFutureSide: (next: boolean) => void;
+  onToggleAlternateCost: (next: boolean) => void;
+  onTogglePurityToken: (next: boolean) => void;
+  onChangeAttachMpOnPlayCount: (next: number) => void;
   onActivateBoardAbility: (player: PlayerId, instanceId: string, abilityId: string) => void;
   onActivateHandAbility: (player: PlayerId, handIndex: number, abilityId: string) => void;
   onConvertHandToMp: (player: PlayerId, handIndex: number) => void;
   onConvertBoardToMp: (player: PlayerId, instanceId: string) => void;
   onOpenAttachMpPrompt: (player: PlayerId, targetInstanceId: string) => void;
   onToggleAttackMode: (instanceId: string) => void;
+  onExhaustCrowdMember: (player: PlayerId, instanceId: string, resource: 'CHEER' | 'BOO') => void;
+  onReturnSidelinedToFront: (player: PlayerId, instanceId: string) => void;
+  onTransferMachinePower: (
+    player: PlayerId,
+    fromInstanceId: string | 'POOL',
+    toInstanceId: string | 'POOL',
+    amount: number
+  ) => void;
   onToggleExhaustSandbox: (player: PlayerId, row: BoardRow, slotIndex: number) => void;
   onRemoveBoardCardSandbox: (player: PlayerId, row: BoardRow, slotIndex: number) => void;
 }
@@ -51,17 +73,26 @@ export function InlineCardDrawer({
   selectedHandIndex,
   resolvedSelectedHandDef,
   playFutureSide,
+  useAlternateCost,
+  asPurityToken,
+  attachMpOnPlayCount,
   cardCatalog,
   attackingInstId,
   onCloseBoard,
   onCloseHand,
   onToggleFutureSide,
+  onToggleAlternateCost,
+  onTogglePurityToken,
+  onChangeAttachMpOnPlayCount,
   onActivateBoardAbility,
   onActivateHandAbility,
   onConvertHandToMp,
   onConvertBoardToMp,
   onOpenAttachMpPrompt,
   onToggleAttackMode,
+  onExhaustCrowdMember,
+  onReturnSidelinedToFront,
+  onTransferMachinePower,
   onToggleExhaustSandbox,
   onRemoveBoardCardSandbox,
 }: InlineCardDrawerProps) {
@@ -83,40 +114,50 @@ export function InlineCardDrawer({
     const attackReadiness = getBoardCardAttackReadiness(match, playerId, inst);
     const reserveHp = getManaBatteryReserveHp(player);
     const hasDrainAbility = evaluatedAbilities.some((e) => e.ability.minAttachedMp !== undefined);
+    const face = getDisplayFaceInfo(inst.card, inst);
+    const canCrowdExhaust = canExhaustCrowdMemberNow(match, playerId, inst);
+    const canReturnSidelined = canReturnSidelinedNow(match, playerId, inst);
+    const storeInfo = canTransferMachinePowerNow(match, playerId, inst);
 
     const canSorcererFieldAction =
       match.stage === 'ACTIVE' &&
       !match.replyChain.active &&
       match.pendingPrompt === null &&
-      (player.loyalty.Sorcerers ?? 0) >= 1 &&
+      hasFactionAccess(player, 'Sorcerers', 0, undefined, match) &&
       (match.mode === 'SANDBOX' ||
         (match.activePlayer === playerId && (match.phase === 'G' || match.phase === 'R')));
     const convertFieldOptSpent =
-      (player.loyalty.Sorcerers ?? 0) < 4 &&
+      !hasFactionAccess(player, 'Sorcerers', 4, undefined, match) &&
       (player.optUsed['SORCERERS_FIELD_TO_MP'] ?? 0) >= 1;
 
     return (
       <div
         role="region"
-        aria-label={`${player.name} Selected Card Actions: ${inst.card.name}`}
+        aria-label={`${player.name} Selected Card Actions: ${face.displayName}`}
         className="rounded-md border border-[#D97706]/80 bg-[#0F172A] p-3 space-y-2.5"
       >
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-0.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <h3 className="text-sm font-semibold text-[#F8FAFC]">{inst.card.name}</h3>
+              <h3 className="text-sm font-semibold text-[#F8FAFC]">{face.displayName}</h3>
               <span className="font-mono text-[11px] text-[#94A3B8]">
-                {boardEntry.row === 'front' ? 'Front' : 'Back'} #{boardEntry.slotIndex + 1} · {inst.card.id}
+                {boardEntry.row === 'front' ? 'Front' : 'Back'} #{boardEntry.slotIndex + 1} ·{' '}
+                {face.tokenBadge ? `${face.tokenBadge}${face.underlyingName ? ` (${face.underlyingName})` : ''}` : inst.card.id}
               </span>
               <span aria-hidden="true" className="text-[#475569]">·</span>
               <span className="font-mono text-[11px] tabular-nums text-[#CBD5E1]">
-                ATK {effAtk ?? '—'} / HP {effHp ?? '—'} · SPD {getEffectiveSpd(inst.card, player.loyalty)} · DUR{' '}
+                ATK {effAtk ?? '—'} / HP {effHp ?? '—'} · SPD {getEffectiveSpdInState(match, inst.card, playerId, inst)} · DUR{' '}
                 {inst.currentDur ?? '—'} · {inactive ? 'Inactive' : inst.exhausted ? 'Exhausted' : 'Ready'}
               </span>
             </div>
 
             {(inst.attachedMp.length > 0 ||
               inst.card.faction === 'Sorcerers' ||
+              storeInfo.capacity > 0 ||
+              (inst.absorbedCards?.length ?? 0) > 0 ||
+              (inst.mergedCards?.length ?? 0) > 0 ||
+              (inst.attachedActiveCards?.length ?? 0) > 0 ||
+              inst.customFlags?.sidelinedOpponentCard ||
               shelterProvider ||
               shelteredNames.length > 0 ||
               inst.preventDamageCharges > 0 ||
@@ -128,6 +169,31 @@ export function InlineCardDrawer({
               inst.lockedUntilStartOfPlayer ||
               isSlotLocked(match, playerId, boardEntry.row, boardEntry.slotIndex)) && (
               <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[#94A3B8]">
+                {storeInfo.capacity > 0 && (
+                  <span className="font-mono text-[#5EEAD4]">
+                    Stored Power: {storeInfo.stored}/{storeInfo.capacity} (Pool: {player.resources.machinePower})
+                  </span>
+                )}
+                {inst.customFlags?.sidelinedOpponentCard && (
+                  <span className="text-[#38BDF8]">Sidelined in Back (Exhaust in G to return to Front)</span>
+                )}
+                {(inst.absorbedCards?.length ?? 0) > 0 && (
+                  <span className="text-[#E879F9]">
+                    Absorbed ({inst.absorbedCards!.length}):{' '}
+                    {inst.absorbedCards!.map((c) => (c.faceDownHusk ? 'Husk' : c.card.name)).join(', ')}
+                  </span>
+                )}
+                {(inst.mergedCards?.length ?? 0) > 0 && (
+                  <span className="text-[#5EEAD4]">
+                    Merged ({inst.mergedCards!.length}): {inst.mergedCards!.map((c) => c.name).join(', ')}
+                  </span>
+                )}
+                {(inst.attachedActiveCards?.length ?? 0) > 0 && (
+                  <span className="text-[#93C5FD]">
+                    Attached Active ({inst.attachedActiveCards!.length}):{' '}
+                    {inst.attachedActiveCards!.map((a) => a.card.name).join(', ')}
+                  </span>
+                )}
                 {(inst.attachedMp.length > 0 || inst.card.faction === 'Sorcerers') && (
                   <span className="font-mono text-[#C084FC]">
                     Attached MP: {inst.attachedMp.length}
@@ -190,9 +256,9 @@ export function InlineCardDrawer({
           </button>
         </div>
 
-        {inst.card.effects && (
+        {face.displayEffects && (
           <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
-            {inst.card.effects}
+            {face.displayEffects}
           </p>
         )}
 
@@ -204,6 +270,77 @@ export function InlineCardDrawer({
 
         {/* Inline Action Buttons Row */}
         <div className="flex flex-wrap items-center gap-2">
+          {canCrowdExhaust && (
+            <>
+              <button
+                type="button"
+                onClick={() => onExhaustCrowdMember(playerId, inst.instanceId, 'CHEER')}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#EA580C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#F97316] cursor-pointer whitespace-nowrap"
+              >
+                <Flame className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Exhaust → +1 Cheer</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onExhaustCrowdMember(playerId, inst.instanceId, 'BOO')}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#FB923C]/80 bg-[#7C2D12]/60 px-3 py-1.5 text-xs font-semibold text-[#FFEDD5] hover:bg-[#9A3412] cursor-pointer whitespace-nowrap"
+              >
+                <Flame className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Exhaust → +1 Boo</span>
+              </button>
+            </>
+          )}
+
+          {canReturnSidelined && (
+            <button
+              type="button"
+              onClick={() => onReturnSidelinedToFront(playerId, inst.instanceId)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0284C7] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0EA5E9] cursor-pointer whitespace-nowrap"
+            >
+              <ArrowUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Exhaust → Return to Front</span>
+            </button>
+          )}
+
+          {storeInfo.canStore && (
+            <>
+              <button
+                type="button"
+                onClick={() => onTransferMachinePower(playerId, 'POOL', inst.instanceId, 1)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F766E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#14B8A6] cursor-pointer whitespace-nowrap"
+              >
+                <BatteryCharging className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Store +1 Power</span>
+              </button>
+              {Math.min(player.resources.machinePower, storeInfo.capacity - storeInfo.stored) > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onTransferMachinePower(
+                      playerId,
+                      'POOL',
+                      inst.instanceId,
+                      Math.min(player.resources.machinePower, storeInfo.capacity - storeInfo.stored)
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#14B8A6]/70 bg-[#0F766E]/30 px-2.5 py-1.5 text-xs font-medium text-[#CCFBF1] hover:bg-[#0F766E]/50 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Fill Store</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {storeInfo.canWithdraw && (
+            <button
+              type="button"
+              onClick={() => onTransferMachinePower(playerId, inst.instanceId, 'POOL', 1)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#14B8A6]/70 bg-[#134E4A]/50 px-3 py-1.5 text-xs font-medium text-[#CCFBF1] hover:bg-[#115E59] cursor-pointer whitespace-nowrap"
+            >
+              <span>Withdraw 1 Power</span>
+            </button>
+          )}
+
           {evaluatedAbilities.map(({ ability, activatableNow, disabledReason }) => (
             <button
               key={ability.abilityId}
@@ -303,7 +440,8 @@ export function InlineCardDrawer({
 
     const canFlipToMp =
       !isMp &&
-      (player.loyalty.Sorcerers ?? 0) >= 1 &&
+      resolvedSelectedHandDef.faceState !== 'VOID' &&
+      hasFactionAccess(player, 'Sorcerers', 0, undefined, match) &&
       match.stage === 'ACTIVE' &&
       !match.replyChain.active &&
       match.pendingPrompt === null &&
@@ -314,16 +452,25 @@ export function InlineCardDrawer({
     const canSwitchFuture =
       baseCard &&
       !baseCard.isMpCard &&
-      (player.loyalty.Chronites ?? 0) >= 2 &&
-      baseCard.faction === 'Chronites' &&
+      hasFactionAccess(player, 'Chronites', 2, undefined, match) &&
+      cardHasFaction(baseCard, 'Chronites') &&
       baseCard.linkedCardId !== null &&
       cardCatalog.has(baseCard.linkedCardId);
     const futureDef =
       canSwitchFuture && baseCard?.linkedCardId
         ? cardCatalog.get(baseCard.linkedCardId) ?? null
         : null;
+    const canUseAltCost = canPlayCardWithAlternateCost(match, playerId, resolvedSelectedHandDef);
+    const canUsePurity = canPlayCardAsPurityToken(match, playerId, resolvedSelectedHandDef);
+    const availableAttachMp =
+      !isMp && hasFactionAccess(player, 'Sorcerers', 0, undefined, match)
+        ? getHandMpCardsCount(player)
+        : 0;
+    const handFace = getDisplayFaceInfo(resolvedSelectedHandDef);
 
-    const evaluatedHandAbilities = getHandCardActivations(match, playerId, resolvedSelectedHandDef);
+    const evaluatedHandAbilities = !isMp && resolvedSelectedHandDef.faceState !== 'VOID'
+      ? getHandCardActivations(match, playerId, resolvedSelectedHandDef, cardCatalog)
+      : [];
 
     return (
       <div
@@ -353,7 +500,7 @@ export function InlineCardDrawer({
                       : resolvedSelectedHandDef.cost || '0'}{' '}
                     · {resolvedSelectedHandDef.region} · {resolvedSelectedHandDef.atk ?? '—'}/
                     {resolvedSelectedHandDef.hp ?? '—'} · SPD{' '}
-                    {getEffectiveSpd(resolvedSelectedHandDef, player.loyalty)}
+                    {getEffectiveSpdInState(match, resolvedSelectedHandDef, playerId)}
                     {resolvedSelectedHandDef.dur !== null ? ` · DUR ${resolvedSelectedHandDef.dur}` : ''}
                     {isCardRepliable(resolvedSelectedHandDef) ? ' · (Re)' : ''}
                   </span>
@@ -379,9 +526,9 @@ export function InlineCardDrawer({
           </p>
         ) : (
           <>
-            {resolvedSelectedHandDef.effects && (
+            {handFace.displayEffects && (
               <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
-                {resolvedSelectedHandDef.effects}
+                {handFace.displayEffects}
               </p>
             )}
 
@@ -433,8 +580,61 @@ export function InlineCardDrawer({
                 </button>
               )}
 
+              {canUseAltCost && (
+                <button
+                  type="button"
+                  onClick={() => onToggleAlternateCost(!useAlternateCost)}
+                  className={`rounded-md border px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    useAlternateCost
+                      ? 'border-[#16A34A] bg-[#16A34A]/20 text-[#86EFAC]'
+                      : 'border-[#334155] bg-[#1E293B] text-[#CBD5E1] hover:border-[#475569]'
+                  }`}
+                >
+                  {useAlternateCost ? 'Using Alternate Cost' : 'Use Alternate Cost'}
+                </button>
+              )}
+
+              {canUsePurity && (
+                <button
+                  type="button"
+                  onClick={() => onTogglePurityToken(!asPurityToken)}
+                  className={`rounded-md border px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    asPurityToken
+                      ? 'border-[#E2E8F0] bg-[#E2E8F0]/20 text-[#F8FAFC]'
+                      : 'border-[#334155] bg-[#1E293B] text-[#CBD5E1] hover:border-[#475569]'
+                  }`}
+                >
+                  {asPurityToken ? 'Playing as 1/1 Purity Token (Front)' : 'Play as Purity Token (1/1)'}
+                </button>
+              )}
+
+              {availableAttachMp > 0 && !asPurityToken && resolvedSelectedHandDef.faceState !== 'VOID' && (
+                <div className="inline-flex items-center gap-1 rounded-md border border-[#A855F7]/60 bg-[#2E1065]/30 px-2 py-1 text-xs text-[#E9D5FF]">
+                  <span>Attach MP on play:</span>
+                  <button
+                    type="button"
+                    disabled={attachMpOnPlayCount <= 0}
+                    onClick={() => onChangeAttachMpOnPlayCount(Math.max(0, attachMpOnPlayCount - 1))}
+                    className="h-5 w-5 rounded border border-[#A855F7]/60 font-mono disabled:opacity-35 cursor-pointer"
+                  >
+                    -
+                  </button>
+                  <span className="font-mono tabular-nums w-4 text-center">{attachMpOnPlayCount}</span>
+                  <button
+                    type="button"
+                    disabled={attachMpOnPlayCount >= availableAttachMp}
+                    onClick={() =>
+                      onChangeAttachMpOnPlayCount(Math.min(availableAttachMp, attachMpOnPlayCount + 1))
+                    }
+                    className="h-5 w-5 rounded border border-[#A855F7]/60 font-mono disabled:opacity-35 cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              )}
+
               <span className="text-xs text-[#D97706]">
-                Click a highlighted {resolvedSelectedHandDef.region} slot above to play.
+                Click a highlighted {asPurityToken ? 'Front' : resolvedSelectedHandDef.region} slot above to play.
               </span>
             </div>
           </>

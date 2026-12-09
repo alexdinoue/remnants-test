@@ -1,12 +1,16 @@
-import { Sparkles, Swords, Zap } from 'lucide-react';
+import { ArrowUp, BatteryCharging, Flame, Sparkles, Swords, Zap } from 'lucide-react';
 import { getCardArtUrl } from '../data/cardArt';
 import { getCardScript } from '../engine/effects';
 import { hasFactionAccess } from '../engine/factionAccess';
 import { cardHasFaction, getEffectiveSpdInState, getHandMpCardsCount } from '../engine/factions';
 import {
+  canExhaustCrowdMemberNow,
+  canReturnSidelinedNow,
+  canTransferMachinePowerNow,
   formatCompactAbilityLabel,
   getBoardCardActivations,
   getBoardCardAttackReadiness,
+  getDisplayFaceInfo,
 } from '../engine/harnessHelpers';
 import {
   getAttackLegality,
@@ -39,6 +43,14 @@ interface BoardCardTileProps {
   onActivateBoardAbility: (player: PlayerId, instanceId: string, abilityId: string) => void;
   onToggleAttackMode: (instanceId: string) => void;
   onOpenAttachMpPrompt: (player: PlayerId, targetInstanceId: string) => void;
+  onExhaustCrowdMember: (player: PlayerId, instanceId: string, resource: 'CHEER' | 'BOO') => void;
+  onReturnSidelinedToFront: (player: PlayerId, instanceId: string) => void;
+  onTransferMachinePower: (
+    player: PlayerId,
+    fromInstanceId: string | 'POOL',
+    toInstanceId: string | 'POOL',
+    amount: number
+  ) => void;
 }
 
 export function BoardCardTile({
@@ -57,6 +69,9 @@ export function BoardCardTile({
   onActivateBoardAbility,
   onToggleAttackMode,
   onOpenAttachMpPrompt,
+  onExhaustCrowdMember,
+  onReturnSidelinedToFront,
+  onTransferMachinePower,
 }: BoardCardTileProps) {
   const player = match.players[playerId];
   const slotLocked = isSlotLocked(match, playerId, row, slotIndex);
@@ -114,11 +129,17 @@ export function BoardCardTile({
   const attackReadiness = getBoardCardAttackReadiness(match, controllerId, inst);
   const canAttackNow = attackReadiness.canAttackNow && !attackingInstId;
 
+  const face = getDisplayFaceInfo(inst.card, inst);
+  const canCrowdExhaust = canExhaustCrowdMemberNow(match, controllerId, inst);
+  const canReturnSidelined = canReturnSidelinedNow(match, controllerId, inst);
+  const storeInfo = canTransferMachinePowerNow(match, controllerId, inst);
+
   const canQuickAttachMp =
     match.stage === 'ACTIVE' &&
     !match.replyChain.active &&
     match.pendingPrompt === null &&
-    hasFactionAccess(controllerPlayer, 'Sorcerers', 0) &&
+    !face.isTokenFace &&
+    hasFactionAccess(controllerPlayer, 'Sorcerers', 0, undefined, match) &&
     (match.mode === 'SANDBOX' ||
       (match.activePlayer === controllerId && (match.phase === 'G' || match.phase === 'R'))) &&
     cardHasFaction(inst.card, 'Sorcerers') &&
@@ -128,10 +149,17 @@ export function BoardCardTile({
   const showDirectActions =
     !attackingInstId &&
     !isAttachMpTarget &&
-    (liveAbilities.length > 0 || canAttackNow || isAttackingThis || canQuickAttachMp);
+    (liveAbilities.length > 0 ||
+      canAttackNow ||
+      isAttackingThis ||
+      canQuickAttachMp ||
+      canCrowdExhaust ||
+      canReturnSidelined ||
+      storeInfo.canStore ||
+      storeInfo.canWithdraw);
 
   // Determine container highlight — activatable effects glow unmistakably in violet,
-  // ready attackers glow in warm amber during Combat phase.
+  // ready attackers glow in warm amber during Combat phase, ready Crowd Members glow warm orange.
   let frameClass = inactive
     ? 'border-[#475569] bg-[#0F172A]/70 opacity-85 hover:border-[#64748B]'
     : 'border-[#334155] bg-[#0F172A] hover:border-[#475569]';
@@ -149,6 +177,9 @@ export function BoardCardTile({
   } else if (hasActivatableEffect) {
     frameClass =
       'border-[#A78BFA] bg-[#1E1B4B]/55 hover:border-[#C4B5FD] shadow-[0_0_14px_rgba(167,139,250,0.42)] ring-1 ring-[#A78BFA]/45';
+  } else if (canCrowdExhaust) {
+    frameClass =
+      'border-[#EA580C]/85 bg-[#2A1407]/60 hover:border-[#FB923C] shadow-[0_0_12px_rgba(234,88,12,0.32)]';
   } else if (canAttackNow) {
     frameClass =
       'border-[#F59E0B]/85 bg-[#261B0A]/55 hover:border-[#FBBF24] shadow-[0_0_12px_rgba(245,158,11,0.28)]';
@@ -184,26 +215,37 @@ export function BoardCardTile({
       <button
         type="button"
         onClick={() => onSlotClick(playerId, row, slotIndex, inst)}
-        aria-label={`${player.name} ${rowLabel} Slot ${slotIndex + 1} — ${inst.card.name}${
+        aria-label={`${player.name} ${rowLabel} Slot ${slotIndex + 1} — ${face.displayName}${
           hasActivatableEffect ? ' (Effect Activatable)' : ''
-        }${canAttackNow ? ' (Ready to Attack)' : ''}${slotLocked ? ' (Locked)' : ''}`}
-        title={inst.card.effects ? `${inst.card.name}\n${inst.card.effects}` : inst.card.name}
+        }${canCrowdExhaust ? ' (Crowd Member Ready)' : ''}${canAttackNow ? ' (Ready to Attack)' : ''}${
+          slotLocked ? ' (Locked)' : ''
+        }`}
+        title={
+          face.displayEffects
+            ? `${face.displayName}${face.underlyingName ? ` (${face.underlyingName})` : ''}\n${face.displayEffects}`
+            : face.displayName
+        }
         className="relative z-10 w-full flex-1 p-2 text-left flex flex-col justify-between gap-1 cursor-pointer focus-visible:outline-offset-[-2px]"
       >
         <div className="space-y-0.5">
           <div className="flex items-center justify-between gap-1">
-            <p className="truncate text-xs font-semibold text-[#F8FAFC]">{inst.card.name}</p>
+            <p className="truncate text-xs font-semibold text-[#F8FAFC]">{face.displayName}</p>
             {hasActivatableEffect ? (
               <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-bold text-[#DDD6FE] shrink-0">
                 <Sparkles className="h-2.5 w-2.5 text-[#C4B5FD]" aria-hidden="true" />
                 <span>FX</span>
+              </span>
+            ) : canCrowdExhaust ? (
+              <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-bold text-[#FDBA74] shrink-0">
+                <Flame className="h-2.5 w-2.5 text-[#FB923C]" aria-hidden="true" />
+                <span>C/B</span>
               </span>
             ) : canAttackNow ? (
               <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-bold text-[#FDE68A] shrink-0">
                 <Swords className="h-2.5 w-2.5 text-[#FBBF24]" aria-hidden="true" />
                 <span>ATK</span>
               </span>
-            ) : getCardScript(inst.card.id) ? (
+            ) : !face.isTokenFace && getCardScript(inst.card.id) ? (
               <span
                 title="Automated effect script active"
                 className="font-mono text-[10px] text-[#64748B] shrink-0"
@@ -214,16 +256,17 @@ export function BoardCardTile({
           </div>
 
           <p className="truncate font-mono text-[10px] text-[#94A3B8]">
-            {inst.card.id}
-            {inst.card.linkedCardId ? `↔${inst.card.linkedCardId}` : ''} ·{' '}
+            {face.tokenBadge ? face.tokenBadge : inst.card.id}
+            {!face.isTokenFace && inst.card.linkedCardId ? `↔${inst.card.linkedCardId}` : ''} ·{' '}
             {inactive ? 'Inactive' : inst.exhausted ? 'Exh' : 'Ready'}
-            {inst.card.faceState === 'DRONE' ? ' · Drone' : ''}
-            {inst.card.faceState === 'HUSK' ? ' · Husk' : ''}
-            {inst.card.faceState === 'VOID' ? ' · Void' : ''}
+            {inst.customFlags?.sidelinedOpponentCard ? ' · Sidelined' : ''}
+            {inst.card.hasLiving && !face.isTokenFace ? ' · Living' : ''}
             {inst.effectsDisabled ? ' · Negated' : ''}
-            {(inst.customCounters?.storedPower ?? 0) > 0
-              ? ` · P:${inst.customCounters!.storedPower}`
-              : ''}
+            {storeInfo.capacity > 0
+              ? ` · Store ${storeInfo.stored}/${storeInfo.capacity}`
+              : (inst.customCounters?.storedPower ?? 0) > 0
+                ? ` · P:${inst.customCounters!.storedPower}`
+                : ''}
             {(inst.absorbedCards?.length ?? 0) > 0 ? ` · Abs:${inst.absorbedCards!.length}` : ''}
             {(inst.mergedCards?.length ?? 0) > 0 ? ` · Mrg:${inst.mergedCards!.length}` : ''}
             {(inst.attachedActiveCards?.length ?? 0) > 0
@@ -248,6 +291,8 @@ export function BoardCardTile({
               <span className="font-sans font-semibold text-[#FCA5A5]">Attack Target</span>
             ) : effAtk !== null || effHp !== null ? (
               `${effAtk ?? '—'}/${effHp ?? '—'}`
+            ) : face.tokenBadge ? (
+              face.tokenBadge
             ) : (
               inst.card.type
             )}
@@ -262,6 +307,65 @@ export function BoardCardTile({
       {/* Direct On-Card Action Buttons — immediately usable right on the card! */}
       {showDirectActions && (
         <div className="relative z-10 border-t border-[#334155]/70 px-1.5 py-1 flex flex-col gap-1 bg-[#0F172A]/85 rounded-b-md">
+          {canCrowdExhaust && (
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                aria-label={`Exhaust Crowd Member for +1 Cheer`}
+                onClick={() => onExhaustCrowdMember(controllerId, inst.instanceId, 'CHEER')}
+                className="inline-flex items-center justify-center rounded bg-[#EA580C] hover:bg-[#F97316] px-1 py-0.5 text-[10px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                +1 Cheer
+              </button>
+              <button
+                type="button"
+                aria-label={`Exhaust Crowd Member for +1 Boo`}
+                onClick={() => onExhaustCrowdMember(controllerId, inst.instanceId, 'BOO')}
+                className="inline-flex items-center justify-center rounded border border-[#FB923C]/80 bg-[#7C2D12]/60 hover:bg-[#9A3412] px-1 py-0.5 text-[10px] font-semibold text-[#FFEDD5] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                +1 Boo
+              </button>
+            </div>
+          )}
+
+          {canReturnSidelined && (
+            <button
+              type="button"
+              aria-label={`Return Sidelined ${face.displayName} to Front`}
+              onClick={() => onReturnSidelinedToFront(controllerId, inst.instanceId)}
+              className="w-full inline-flex items-center justify-center gap-1 rounded bg-[#0284C7] hover:bg-[#0EA5E9] px-1.5 py-0.5 text-[10px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ArrowUp className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span>Return → Front</span>
+            </button>
+          )}
+
+          {(storeInfo.canStore || storeInfo.canWithdraw) && (
+            <div className="grid grid-cols-2 gap-1">
+              {storeInfo.canStore && (
+                <button
+                  type="button"
+                  aria-label={`Store 1 Power into ${face.displayName}`}
+                  onClick={() => onTransferMachinePower(controllerId, 'POOL', inst.instanceId, 1)}
+                  className="inline-flex items-center justify-center gap-0.5 rounded bg-[#0F766E] hover:bg-[#14B8A6] px-1 py-0.5 text-[10px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <BatteryCharging className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>+1P</span>
+                </button>
+              )}
+              {storeInfo.canWithdraw && (
+                <button
+                  type="button"
+                  aria-label={`Withdraw 1 Power from ${face.displayName}`}
+                  onClick={() => onTransferMachinePower(controllerId, inst.instanceId, 'POOL', 1)}
+                  className="inline-flex items-center justify-center rounded border border-[#14B8A6]/70 bg-[#134E4A]/50 hover:bg-[#115E59] px-1 py-0.5 text-[10px] font-semibold text-[#CCFBF1] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  -1P
+                </button>
+              )}
+            </div>
+          )}
+
           {liveAbilities.map(({ ability }) => (
             <button
               key={ability.abilityId}

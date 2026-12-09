@@ -1,3 +1,4 @@
+import { isCrowdMember } from './arena';
 import { isSlotLocked } from './board';
 import {
   getDiscardAbilitiesForCard,
@@ -10,12 +11,14 @@ import { hasFactionAccess } from './factionAccess';
 import {
   cardHasFaction,
   computePayDiscountForCard,
+  getEffectivePlayCost,
   getEffectiveSpdInState,
   getManaBatteryReserveHp,
   getRowSlotCapacity,
   isCardRepliable,
   validateCardPlay,
 } from './factions';
+import { getStoreCapacityForInstance } from './machines';
 import {
   canReplyWithSpeed,
   dispatchMatchAction,
@@ -399,9 +402,10 @@ export function getHandCardActivations(
 export function isHandCardPlayableNow(
   state: MatchState,
   playerId: PlayerId,
-  card: CardDefinition
+  card: CardDefinition,
+  options?: { useAlternateCost?: boolean; asPurityToken?: boolean }
 ): boolean {
-  if (state.stage !== 'ACTIVE' || state.pendingPrompt !== null || card.isMpCard || card.faceState === 'VOID') {
+  if (state.stage !== 'ACTIVE' || state.pendingPrompt !== null || card.isMpCard) {
     return false;
   }
 
@@ -409,6 +413,14 @@ export function isHandCardPlayableNow(
   const isReply = state.replyChain.active;
   const isNormalTiming =
     !isReply && playerId === state.activePlayer && (state.phase === 'G' || state.phase === 'R');
+
+  const purityEligible =
+    options?.asPurityToken ||
+    (options?.asPurityToken === undefined && canPlayCardAsPurityToken(state, playerId, card));
+
+  if (card.faceState === 'VOID' && !purityEligible) {
+    return false;
+  }
 
   if (!isNormalTiming) {
     if (!isReply) return false;
@@ -420,6 +432,48 @@ export function isHandCardPlayableNow(
   const spd = getEffectiveSpdInState(state, card, playerId);
   if (!canReplyWithSpeed(state, spd).legal) return false;
 
+  const altEligible =
+    options?.useAlternateCost ||
+    (options?.useAlternateCost === undefined && canPlayCardWithAlternateCost(state, playerId, card));
+
+  const tryValidate = (row: 'front' | 'back', idx: number): boolean => {
+    if (
+      card.faceState !== 'VOID' &&
+      !options?.asPurityToken &&
+      validateCardPlay(card, player, row, idx, {
+        fromHand: true,
+        state,
+        useAlternateCost: options?.useAlternateCost,
+      }).legal
+    ) {
+      return true;
+    }
+    if (
+      altEligible &&
+      !options?.asPurityToken &&
+      card.faceState !== 'VOID' &&
+      validateCardPlay(card, player, row, idx, {
+        fromHand: true,
+        state,
+        useAlternateCost: true,
+      }).legal
+    ) {
+      return true;
+    }
+    if (
+      purityEligible &&
+      row === 'front' &&
+      validateCardPlay(card, player, row, idx, {
+        fromHand: true,
+        state,
+        asPurityToken: true,
+      }).legal
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const rows: Array<'front' | 'back'> = ['front', 'back'];
   for (const row of rows) {
     const slots = row === 'front' ? player.frontSlots : player.backSlots;
@@ -427,7 +481,7 @@ export function isHandCardPlayableNow(
     for (let idx = 0; idx < cap; idx++) {
       if (slots[idx] !== null) continue;
       if (isSlotLocked(state, playerId, row, idx)) continue;
-      if (validateCardPlay(card, player, row, idx, { fromHand: true, state }).legal) {
+      if (tryValidate(row, idx)) {
         return true;
       }
     }
@@ -679,4 +733,201 @@ export function formatCompactAbilityLabel(label: string): string {
   }
   if (compact.length <= 24) return compact;
   return `${compact.slice(0, 22).trimEnd()}…`;
+}
+
+export interface CardDisplayFaceInfo {
+  displayName: string;
+  tokenBadge: string | null;
+  underlyingName: string | null;
+  displayEffects: string;
+  isTokenFace: boolean;
+}
+
+/**
+ * Returns the true face-up identity and text for a board/hand card, ensuring
+ * flipped card-back tokens (Crowd Member, Drone, Husk, Void, Purity Token, MP)
+ * never masquerade as the underlying printed card in the client UI.
+ */
+export function getDisplayFaceInfo(
+  card: CardDefinition,
+  inst?: BoardCardInstance | null
+): CardDisplayFaceInfo {
+  if (card.isMpCard) {
+    return {
+      displayName: 'MP Card',
+      tokenBadge: 'MP',
+      underlyingName: card.name,
+      displayEffects: 'Sorcerers Magic Point (inactive while in play; spend or attach to fuel Sorcerers cards).',
+      isTokenFace: true,
+    };
+  }
+  if (card.faceState === 'CROWD_MEMBER') {
+    return {
+      displayName: 'Crowd Member',
+      tokenBadge: 'Crowd',
+      underlyingName: card.name,
+      displayEffects: '(Exh): Gain 1 Cheer or 1 Boo. (Ignores Speed Floor; usable on your turn or during a Reply Opportunity.)',
+      isTokenFace: true,
+    };
+  }
+  if (card.faceState === 'DRONE') {
+    return {
+      displayName: 'Drone',
+      tokenBadge: 'Drone',
+      underlyingName: card.name,
+      displayEffects: 'Machines 1/1 Front Minion (Card Back; bypasses 5-slot Front cap; reverts when discarded).',
+      isTokenFace: true,
+    };
+  }
+  if (card.faceState === 'HUSK') {
+    return {
+      displayName: 'Husk',
+      tokenBadge: 'Husk',
+      underlyingName: card.name,
+      displayEffects: 'Gene Hunters 0/1 Minion (Card Back; can be Absorbed to pay A# costs).',
+      isTokenFace: true,
+    };
+  }
+  if (card.faceState === 'VOID') {
+    return {
+      displayName: 'Void Card',
+      tokenBadge: 'Void',
+      underlyingName: card.name,
+      displayEffects: 'Face-down Zal Void Card (no text or stats; cannot be played normally).',
+      isTokenFace: true,
+    };
+  }
+  if (inst?.customFlags?.isPurityToken) {
+    return {
+      displayName: 'Purity Token',
+      tokenBadge: 'Purity',
+      underlyingName: card.name,
+      displayEffects: '1/1 textless Front Minion created by Purity.',
+      isTokenFace: true,
+    };
+  }
+  return {
+    displayName: card.name,
+    tokenBadge: null,
+    underlyingName: null,
+    displayEffects: card.effects,
+    isTokenFace: false,
+  };
+}
+
+/**
+ * Checks whether a Crowd Member can currently be exhausted by its controller for +1 Cheer / +1 Boo.
+ */
+export function canExhaustCrowdMemberNow(
+  state: MatchState,
+  playerId: PlayerId,
+  inst: BoardCardInstance
+): boolean {
+  if (state.stage !== 'ACTIVE' || state.pendingPrompt !== null) return false;
+  if (inst.controller !== playerId || !isCrowdMember(inst) || inst.exhausted) return false;
+  if (state.mode === 'SANDBOX') return true;
+  if (state.replyChain.active) return state.priorityPlayer === playerId;
+  return state.activePlayer === playerId;
+}
+
+/**
+ * Checks whether a face-up Sidelined card in the Back row can currently exhaust to return to Front.
+ */
+export function canReturnSidelinedNow(
+  state: MatchState,
+  playerId: PlayerId,
+  inst: BoardCardInstance
+): boolean {
+  if (state.stage !== 'ACTIVE' || state.pendingPrompt !== null || state.replyChain.active) {
+    return false;
+  }
+  if (inst.controller !== playerId || inst.row !== 'back' || inst.exhausted) return false;
+  if (!inst.customFlags?.sidelinedOpponentCard) return false;
+  if (state.mode === 'MATCH' && (state.phase !== 'G' || state.activePlayer !== playerId)) {
+    return false;
+  }
+  return state.players[playerId].frontSlots.some((s) => s === null);
+}
+
+/**
+ * Checks whether the player can transfer Machines Power to/from a Store board card right now.
+ */
+export function canTransferMachinePowerNow(
+  state: MatchState,
+  playerId: PlayerId,
+  inst: BoardCardInstance
+): { canStore: boolean; canWithdraw: boolean; stored: number; capacity: number } {
+  const capacity = getStoreCapacityForInstance(inst);
+  const stored = inst.customCounters?.storedPower ?? 0;
+  if (
+    capacity <= 0 ||
+    state.stage !== 'ACTIVE' ||
+    state.pendingPrompt !== null ||
+    state.replyChain.active ||
+    inst.controller !== playerId ||
+    isBoardCardInactive(inst) ||
+    inst.effectsDisabled
+  ) {
+    return { canStore: false, canWithdraw: false, stored, capacity };
+  }
+  if (
+    state.mode === 'MATCH' &&
+    (state.activePlayer !== playerId || (state.phase !== 'G' && state.phase !== 'R'))
+  ) {
+    return { canStore: false, canWithdraw: false, stored, capacity };
+  }
+  const pool = state.players[playerId].resources.machinePower;
+  return {
+    canStore: pool > 0 && stored < capacity,
+    canWithdraw: stored > 0,
+    stored,
+    capacity,
+  };
+}
+
+/**
+ * Checks whether the player can legally play `card` from hand as a 1/1 Purity Token.
+ */
+export function canPlayCardAsPurityToken(
+  state: MatchState,
+  playerId: PlayerId,
+  card: CardDefinition
+): boolean {
+  if (card.isMpCard) return false;
+  const hasPurityGranter = [
+    ...state.players.P1.frontSlots,
+    ...state.players.P1.backSlots,
+    ...state.players.P2.frontSlots,
+    ...state.players.P2.backSlots,
+  ].some(
+    (inst) =>
+      inst &&
+      inst.controller === playerId &&
+      !inst.effectsDisabled &&
+      !isBoardCardInactive(inst) &&
+      Boolean(inst.customFlags?.grantsPurityTokenPlay)
+  );
+  if (!hasPurityGranter) return false;
+  const actorState = state.players[playerId];
+  const offFactionL2 =
+    card.faction !== 'Zal' &&
+    (card.loyaltyLevel ?? 0) >= 2 &&
+    !hasFactionAccess(actorState, card.faction, card.loyaltyLevel ?? 0, undefined, state);
+  return card.faceState === 'VOID' || offFactionL2;
+}
+
+/**
+ * Checks whether an active board card grants an alternate hand play cost for `card`
+ * (e.g., Bury floor(avgCost)).
+ */
+export function canPlayCardWithAlternateCost(
+  state: MatchState,
+  playerId: PlayerId,
+  card: CardDefinition
+): boolean {
+  if (card.isMpCard || card.faceState === 'VOID') return false;
+  const eff = getEffectivePlayCost(state, state.players[playerId], card, {
+    useAlternateCost: true,
+  });
+  return Boolean(eff.usedAlternateCost);
 }
