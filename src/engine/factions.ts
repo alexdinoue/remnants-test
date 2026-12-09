@@ -386,9 +386,15 @@ export function getReanimatorHandPlayLimit(player: PlayerState): number {
   return 2 + Math.floor(player.discard.length / 8);
 }
 
+export function getEffectiveLoyalty(player: PlayerState, faction: NonZalFactionId): number {
+  const base = player.loyalty[faction] ?? 0;
+  const delta = player.loyaltyModifiers?.[faction] ?? 0;
+  return Math.max(0, Math.min(4, base + delta));
+}
+
 export function getEndPhaseHandLimit(player: PlayerState): number {
   // Machines [L3] E (Auto): Discard 2 more below the hand limit (7 - 2 = 5)
-  return (player.loyalty.Machines ?? 0) >= 3 ? 5 : 7;
+  return getEffectiveLoyalty(player, 'Machines') >= 3 ? 5 : 7;
 }
 
 export function getBoardTopology(loyalty: LoyaltyAllocation): BoardTopology {
@@ -473,7 +479,7 @@ export function validateCardPlay(
   }
 
   if (card.faction !== 'Zal') {
-    const declared = player.loyalty[card.faction] ?? 0;
+    const declared = getEffectiveLoyalty(player, card.faction);
     const required = card.loyaltyLevel ?? 0;
     if (required > declared) {
       return {
@@ -501,15 +507,26 @@ export function validateCardPlay(
   // Note: Unique card conflicts (General Keywords #66) are resolved interactively on stack
   // resolution (destroy existing copy to play the new one, or destroy newly played copy).
 
-  const topology = getBoardTopology(player.loyalty);
-  if (row === 'front' && card.faction === 'Arena' && topology.arenaFrontCap !== null) {
+  const effectiveLoyalty: LoyaltyAllocation = {
+    Kingdom: getEffectiveLoyalty(player, 'Kingdom'),
+    Sorcerers: getEffectiveLoyalty(player, 'Sorcerers'),
+    Machines: getEffectiveLoyalty(player, 'Machines'),
+    Reanimators: getEffectiveLoyalty(player, 'Reanimators'),
+    Arena: getEffectiveLoyalty(player, 'Arena'),
+    'Gene Hunters': getEffectiveLoyalty(player, 'Gene Hunters'),
+    Chronites: getEffectiveLoyalty(player, 'Chronites'),
+  };
+  const topology = getBoardTopology(effectiveLoyalty);
+  const arenaCap =
+    topology.arenaFrontCap ?? (card.faction === 'Arena' ? 1 : null);
+  if (row === 'front' && card.faction === 'Arena' && arenaCap !== null) {
     const activeArenaFrontCount = player.frontSlots.filter(
       (slot) => slot !== null && slot.card.faction === 'Arena'
     ).length;
-    if (activeArenaFrontCount >= topology.arenaFrontCap) {
+    if (activeArenaFrontCount >= arenaCap) {
       return {
         legal: false,
-        reason: `Arena Front limit reached (${topology.arenaFrontCap} active Arena card${topology.arenaFrontCap > 1 ? 's' : ''} at L${player.loyalty.Arena}).`,
+        reason: `Arena Front limit reached (${arenaCap} active Arena card${arenaCap > 1 ? 's' : ''} at L${effectiveLoyalty.Arena}).`,
       };
     }
   }
@@ -529,7 +546,7 @@ export function validateCardPlay(
     const parsedCost = parseCardCost(card, loyaltyInfo.zalTax);
     const payDiscount = computePayDiscountForCard(player, card);
     // Kingdom L2+: Pay also reduces all other cost types by the Pay amount!
-    const crossFactionPay = (player.loyalty.Kingdom ?? 0) >= 2 ? payDiscount : 0;
+    const crossFactionPay = getEffectiveLoyalty(player, 'Kingdom') >= 2 ? payDiscount : 0;
 
     if (card.faction === 'Kingdom' && parsedCost.kingdomLv !== null) {
       const effectiveLv = Math.max(0, parsedCost.kingdomLv - payDiscount);

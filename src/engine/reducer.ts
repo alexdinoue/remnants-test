@@ -46,6 +46,7 @@ import {
   completeRecklessCasterObliterate,
   runEffectOps,
 } from './effectRunner';
+import { hasFactionAccess } from './factionAccess';
 import {
   computePayDiscountForCard,
   createEmptyLoyalty,
@@ -97,6 +98,7 @@ export {
   drawCardsForPlayer,
   findBoardInstance,
   getCardAverageCost,
+  getCardOwner,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   getShelterProvider,
@@ -104,6 +106,8 @@ export {
   isSlotLocked,
   makeBoardInstance,
   otherPlayer,
+  stealCardToHand,
+  transferBoardCardControl,
 } from './board';
 export { getOblivionAbilitiesForCard } from './cards';
 export { getAttackLegality } from './combat';
@@ -113,17 +117,29 @@ export {
   resolveZeroDurForPlayer,
   tickDurationForPlayer,
 } from './phases';
+export {
+  adjustLoyaltyModifier,
+  compareRulePriority,
+  getActiveFactionsForPlayer,
+  getEffectiveFactionTier,
+  getEffectiveLoyalty,
+  getEffectiveLoyaltyAllocation,
+  grantTemporaryFactionRule,
+  hasFactionAccess,
+  hasFactionComponent,
+} from './factionAccess';
 export { canReplyWithSpeed, resolveReplyChain } from './stack';
 
 function buildDeckCards(
   deckList: DeckList,
+  owner: PlayerId,
   cardCatalog?: Map<string, CardDefinition>
 ): CardDefinition[] {
   if (!cardCatalog) return [];
   const cards: CardDefinition[] = [];
   for (const id of deckList.cardIds) {
     const def = cardCatalog.get(id);
-    if (def) cards.push(def);
+    if (def) cards.push({ ...def, originalOwner: owner });
   }
   return cards;
 }
@@ -269,8 +285,8 @@ export function dispatchMatchAction(
       const firstPlayer: PlayerId = action.firstPlayer ?? 'P1';
       const initialSeed = action.seed ?? 20261204;
 
-      const p1Cards = buildDeckCards(action.p1Deck, cardCatalog);
-      const p2Cards = buildDeckCards(action.p2Deck, cardCatalog);
+      const p1Cards = buildDeckCards(action.p1Deck, 'P1', cardCatalog);
+      const p2Cards = buildDeckCards(action.p2Deck, 'P2', cardCatalog);
       if (p1Cards.length === 0 || p2Cards.length === 0) {
         return failAction(
           state,
@@ -318,6 +334,7 @@ export function dispatchMatchAction(
         nextInstanceSeq: 1,
         nextEventSeq: 1,
         history: [],
+        fastSim: action.fastSim ?? state.fastSim,
       };
 
       next = pushEvent(
@@ -666,7 +683,7 @@ export function dispatchMatchAction(
       let cardToPlay = handCard;
 
       if (action.playFutureSide) {
-        if ((actorState.loyalty.Chronites ?? 0) < 2) {
+        if (!hasFactionAccess(actorState, 'Chronites', 2)) {
           return failAction(
             state,
             action.player,
@@ -762,7 +779,7 @@ export function dispatchMatchAction(
       const loyaltyInfo = validateLoyalty(actorState.loyalty);
       const parsedCost = parseCardCost(cardToPlay, loyaltyInfo.zalTax);
       const payDiscount = computePayDiscountForCard(actorState, cardToPlay);
-      const crossFactionPay = (actorState.loyalty.Kingdom ?? 0) >= 2 ? payDiscount : 0;
+      const crossFactionPay = hasFactionAccess(actorState, 'Kingdom', 2) ? payDiscount : 0;
 
       const attachIndices = Array.from(new Set(action.attachMpHandIndices ?? [])).filter(
         (idx) =>
@@ -1049,8 +1066,8 @@ export function dispatchMatchAction(
         );
       }
       const actor = state.players[action.player];
-      if ((actor.loyalty.Sorcerers ?? 0) < 1) {
-        return failAction(state, action.player, 'Requires Sorcerers Loyalty 1+ to convert cards into MP.');
+      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+        return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to convert cards into MP.');
       }
       if (
         state.mode === 'MATCH' &&
@@ -1098,11 +1115,11 @@ export function dispatchMatchAction(
         );
       }
       const actor = state.players[action.player];
-      if ((actor.loyalty.Sorcerers ?? 0) < 1) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
         return failAction(
           state,
           action.player,
-          'Requires Sorcerers Loyalty 1+ to convert field cards into MP.'
+          'Requires Sorcerers access (LR0+) to convert field cards into MP.'
         );
       }
       if (
@@ -1116,7 +1133,7 @@ export function dispatchMatchAction(
         );
       }
       const optKey = 'SORCERERS_FIELD_TO_MP';
-      const isRepeatable = (actor.loyalty.Sorcerers ?? 0) >= 4;
+      const isRepeatable = hasFactionAccess(actor, 'Sorcerers', 4);
       if (!isRepeatable && (actor.optUsed[optKey] ?? 0) >= 1) {
         return failAction(
           state,
@@ -1141,8 +1158,8 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if ((actor.loyalty.Sorcerers ?? 0) < 1) {
-        return failAction(state, action.player, 'Requires Sorcerers Loyalty 1+ to attach MP cards.');
+      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+        return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
         state.mode === 'MATCH' &&
@@ -1209,8 +1226,8 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if ((actor.loyalty.Sorcerers ?? 0) < 1) {
-        return failAction(state, action.player, 'Requires Sorcerers Loyalty 1+ to attach MP cards.');
+      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+        return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
         state.mode === 'MATCH' &&
@@ -1264,8 +1281,8 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if ((actor.loyalty.Sorcerers ?? 0) < 1) {
-        return failAction(state, action.player, 'Requires Sorcerers Loyalty 1+ to attach MP cards.');
+      if (!hasFactionAccess(actor, 'Sorcerers', 0)) {
+        return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
         state.mode === 'MATCH' &&
@@ -2323,7 +2340,7 @@ export function dispatchMatchAction(
           if (state.phase !== 'S') {
             return failAction(state, action.player, 'Kingdom L2 S (Use) is only legal during Start (S) phase.');
           }
-          if ((actor.loyalty.Kingdom ?? 0) < 2) {
+          if (!hasFactionAccess(actor, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP')) {
             return failAction(state, action.player, 'Requires Kingdom Loyalty 2+.');
           }
           if (usedCount >= 1) {
@@ -2343,8 +2360,8 @@ export function dispatchMatchAction(
           if (state.phase !== 'E') {
             return failAction(state, action.player, 'Kingdom E (Use) is only legal during End (E) phase.');
           }
-          if ((actor.loyalty.Kingdom ?? 0) < 1) {
-            return failAction(state, action.player, 'Requires Kingdom Loyalty 1+.');
+          if (!hasFactionAccess(actor, 'Kingdom', 0, 'KINGDOM_E_DISCARD_LEVEL')) {
+            return failAction(state, action.player, 'Requires Kingdom access (LR0+).');
           }
           if (actor.kingdomLeveledThisTurn) {
             return failAction(state, action.player, 'You already increased your Kingdom LV this turn.');
@@ -2422,10 +2439,10 @@ export function dispatchMatchAction(
           if (state.phase !== 'G' && state.phase !== 'R') {
             return failAction(state, action.player, 'Sorcerers G/R (Use) is only legal during Group or Regroup.');
           }
-          if ((actor.loyalty.Sorcerers ?? 0) < 1) {
+          if (!hasFactionAccess(actor, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1')) {
             return failAction(state, action.player, 'Requires Sorcerers Loyalty 1+.');
           }
-          const repeatable = (actor.loyalty.Sorcerers ?? 0) >= 3;
+          const repeatable = hasFactionAccess(actor, 'Sorcerers', 3);
           if (!repeatable && usedCount >= 1) {
             return failAction(
               state,
@@ -2508,8 +2525,8 @@ export function dispatchMatchAction(
           if (state.phase !== 'S') {
             return failAction(state, action.player, 'Machines S (Use) is only legal during Start (S) phase.');
           }
-          if ((actor.loyalty.Machines ?? 0) < 1) {
-            return failAction(state, action.player, 'Requires Machines Loyalty 1+.');
+          if (!hasFactionAccess(actor, 'Machines', 0, 'MACHINES_S_GENERATE')) {
+            return failAction(state, action.player, 'Requires Machines access (LR0+).');
           }
           if (usedCount >= 1) {
             return failAction(state, action.player, 'Machines S (Use) is Once Per Turn (OPT).');
@@ -2529,10 +2546,10 @@ export function dispatchMatchAction(
           if (state.phase !== 'G' && state.phase !== 'R') {
             return failAction(state, action.player, 'Arena G/R (Use) is only legal during Group or Regroup.');
           }
-          if ((actor.loyalty.Arena ?? 0) < 1) {
-            return failAction(state, action.player, 'Requires Arena Loyalty 1+.');
+          if (!hasFactionAccess(actor, 'Arena', 0, action.ruleId)) {
+            return failAction(state, action.player, 'Requires Arena access (LR0+).');
           }
-          const maxUses = (actor.loyalty.Arena ?? 0) >= 2 ? 2 : 1;
+          const maxUses = hasFactionAccess(actor, 'Arena', 2) ? 2 : 1;
           const totalConversions =
             (actor.optUsed['ARENA_GR_BOOS_TO_CHEER'] ?? 0) +
             (actor.optUsed['ARENA_GR_CHEERS_TO_BOO'] ?? 0);

@@ -1,4 +1,9 @@
 import {
+  getEffectiveFactionTier,
+  getEffectiveLoyaltyAllocation,
+  hasFactionAccess,
+} from './factionAccess';
+import {
   getBoardTopology,
   getEndPhaseHandLimit,
   getHandMpCardsCount,
@@ -41,7 +46,7 @@ export function getPlayerFactionEffects(
   playerId: PlayerId
 ): FactionEffectEntry[] {
   const player = state.players[playerId];
-  const loyalty = player.loyalty;
+  const loyalty = getEffectiveLoyaltyAllocation(player);
   const loyaltyInfo = validateLoyalty(loyalty);
   const topology = getBoardTopology(loyalty);
 
@@ -65,8 +70,10 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * KINGDOM
    * ---------------------------------------------------------------------- */
-  const kgLv = loyalty.Kingdom ?? 0;
-  if (kgLv > 0) {
+  const kgTier = getEffectiveFactionTier(player, 'Kingdom');
+  const kgHasGrantedS = hasFactionAccess(player, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP');
+  if (kgTier !== null || kgHasGrantedS) {
+    const kgLv = kgTier ?? 0;
     const curLv = player.resources.kingdomLv;
     entries.push({
       id: 'kg-lv-gate',
@@ -124,7 +131,8 @@ export function getPlayerFactionEffects(
     });
 
     const sLevelUsed = (player.optUsed['KINGDOM_S_LEVEL_UP'] ?? 0) >= 1;
-    const sLevelReady = kgLv >= 2 && canUseNowBase && phase === 'S' && !sLevelUsed;
+    const sLevelUnlocked = hasFactionAccess(player, 'Kingdom', 2, 'KINGDOM_S_LEVEL_UP');
+    const sLevelReady = sLevelUnlocked && canUseNowBase && phase === 'S' && !sLevelUsed;
     entries.push({
       id: 'kg-l2-s-use',
       faction: 'Kingdom',
@@ -133,9 +141,9 @@ export function getPlayerFactionEffects(
       title: '+1 LV (Skip Draw & Battles)',
       description: 'Increase LV by 1 during Start phase, skipping Draw phase draw & Battles this turn.',
       category: 'ACTIVATABLE',
-      status: kgLv < 2 ? 'LOCKED' : sLevelUsed ? 'USED' : sLevelReady ? 'READY' : 'INACTIVE',
+      status: !sLevelUnlocked ? 'LOCKED' : sLevelUsed ? 'USED' : sLevelReady ? 'READY' : 'INACTIVE',
       statusLabel:
-        kgLv < 2
+        !sLevelUnlocked
           ? 'Locked (L2)'
           : sLevelUsed
             ? 'Used (Skip D/C)'
@@ -143,7 +151,7 @@ export function getPlayerFactionEffects(
               ? 'Ready'
               : inactiveTimingReason('Start (S) only'),
       usageText: sLevelUsed ? '1/1 OPT' : '0/1 OPT',
-      actionRuleId: kgLv >= 2 ? 'KINGDOM_S_LEVEL_UP' : undefined,
+      actionRuleId: sLevelUnlocked ? 'KINGDOM_S_LEVEL_UP' : undefined,
       actionLabel: '+1 LV (Skip D/C)',
     });
 
@@ -220,8 +228,10 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * SORCERERS
    * ---------------------------------------------------------------------- */
-  const srLv = loyalty.Sorcerers ?? 0;
-  if (srLv > 0) {
+  const srTier = getEffectiveFactionTier(player, 'Sorcerers');
+  const srHasGranted3Mp = hasFactionAccess(player, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1');
+  if (srTier !== null || srHasGranted3Mp) {
+    const srLv = srTier ?? 0;
     const handMpCount = getHandMpCardsCount(player);
     const nonMpHandCount = player.hand.filter((c) => !c.isMpCard).length;
     const discardMpCount = player.discard.filter((c) => Boolean(c.isMpCard)).length;
@@ -298,14 +308,17 @@ export function getPlayerFactionEffects(
           ? 'Put all MP from Discard into Hand at Draw phase, and draw 1 less card.'
           : 'Put all MP cards from your Discard back into your Hand at Draw phase.',
       category: 'AUTO',
-      status: dAutoRan ? 'USED' : dAutoUpcoming ? 'ACTIVE' : 'INACTIVE',
-      statusLabel: dAutoRan
-        ? 'Ran in Draw'
-        : dAutoUpcoming
-          ? `Next: Draw (${discardMpCount} MP)`
-          : discardMpCount > 0
-            ? `${discardMpCount} MP in Discard`
-            : 'Your Draw phase',
+      status: srLv < 1 ? 'LOCKED' : dAutoRan ? 'USED' : dAutoUpcoming ? 'ACTIVE' : 'INACTIVE',
+      statusLabel:
+        srLv < 1
+          ? 'Locked (L1)'
+          : dAutoRan
+            ? 'Ran in Draw'
+            : dAutoUpcoming
+              ? `Next: Draw (${discardMpCount} MP)`
+              : discardMpCount > 0
+                ? `${discardMpCount} MP in Discard`
+                : 'Your Draw phase',
     });
 
     const isGrWindow = canUseNowBase && (phase === 'G' || phase === 'R');
@@ -372,11 +385,12 @@ export function getPlayerFactionEffects(
     });
 
     const draw3MpUsed = (player.optUsed['SORCERERS_GR_DISCARD_3MP_DRAW_1'] ?? 0) >= 1;
+    const draw3MpUnlocked = hasFactionAccess(player, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1');
     const draw3MpRepeatable = srLv >= 3;
     const draw3MpSpent = !draw3MpRepeatable && draw3MpUsed;
     const availHandPoolMp = handMpCount + player.resources.sorcererMp;
     const draw3MpReady =
-      isGrWindow && !draw3MpSpent && availHandPoolMp >= 3 && player.deck.length > 0;
+      draw3MpUnlocked && isGrWindow && !draw3MpSpent && availHandPoolMp >= 3 && player.deck.length > 0;
     entries.push({
       id: 'sr-gr-3mp-draw',
       faction: 'Sorcerers',
@@ -385,18 +399,20 @@ export function getPlayerFactionEffects(
       title: '3 Hand MP → Draw 1',
       description: 'Discard 3 Hand MP cards to draw 1 card.',
       category: 'ACTIVATABLE',
-      status: draw3MpSpent ? 'USED' : draw3MpReady ? 'READY' : 'INACTIVE',
-      statusLabel: draw3MpSpent
-        ? 'OPT Used (1/1)'
-        : draw3MpReady
-          ? 'Ready'
-          : isGrWindow
-            ? player.deck.length === 0
-              ? 'Deck empty'
-              : `Need 3 MP (have ${availHandPoolMp})`
-            : inactiveTimingReason('G/R only'),
+      status: !draw3MpUnlocked ? 'LOCKED' : draw3MpSpent ? 'USED' : draw3MpReady ? 'READY' : 'INACTIVE',
+      statusLabel: !draw3MpUnlocked
+        ? 'Locked (L1)'
+        : draw3MpSpent
+          ? 'OPT Used (1/1)'
+          : draw3MpReady
+            ? 'Ready'
+            : isGrWindow
+              ? player.deck.length === 0
+                ? 'Deck empty'
+                : `Need 3 MP (have ${availHandPoolMp})`
+              : inactiveTimingReason('G/R only'),
       usageText: draw3MpRepeatable ? 'Repeatable (L3)' : draw3MpUsed ? '1/1 OPT' : '0/1 OPT',
-      actionRuleId: 'SORCERERS_GR_DISCARD_3MP_DRAW_1',
+      actionRuleId: draw3MpUnlocked ? 'SORCERERS_GR_DISCARD_3MP_DRAW_1' : undefined,
       actionLabel: '3 MP → Draw 1',
     });
   }
@@ -404,8 +420,10 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * MACHINES
    * ---------------------------------------------------------------------- */
-  const mcLv = loyalty.Machines ?? 0;
-  if (mcLv > 0) {
+  const mcTier = getEffectiveFactionTier(player, 'Machines');
+  const mcHasGrantedS = hasFactionAccess(player, 'Machines', 0, 'MACHINES_S_GENERATE');
+  if (mcTier !== null || mcHasGrantedS) {
+    const mcLv = mcTier ?? 0;
     entries.push({
       id: 'mc-gs-mat',
       faction: 'Machines',
@@ -414,8 +432,8 @@ export function getPlayerFactionEffects(
       title: 'Start +2 Material',
       description: 'Gain 2 permanent Material at Game Start.',
       category: 'AUTO',
-      status: state.stage === 'PRE_GAME' ? 'INACTIVE' : 'USED',
-      statusLabel: state.stage === 'PRE_GAME' ? 'At Game Start' : 'Done (GS)',
+      status: mcLv < 1 ? 'LOCKED' : state.stage === 'PRE_GAME' ? 'INACTIVE' : 'USED',
+      statusLabel: mcLv < 1 ? 'Locked (L1)' : state.stage === 'PRE_GAME' ? 'At Game Start' : 'Done (GS)',
     });
 
     const genUsed = (player.optUsed['MACHINES_S_GENERATE'] ?? 0) >= 1;
@@ -423,7 +441,7 @@ export function getPlayerFactionEffects(
     entries.push({
       id: 'mc-s-use',
       faction: 'Machines',
-      minLoyalty: 1,
+      minLoyalty: 0,
       timing: 'S (Use)',
       title: '+1 Material & +4 Power',
       description: 'Create 1 permanent Material and 4 Power during Start phase (unstored Power clears next Start).',
@@ -465,14 +483,15 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * ARENA
    * ---------------------------------------------------------------------- */
-  const arLv = loyalty.Arena ?? 0;
-  if (arLv > 0) {
+  const arTier = getEffectiveFactionTier(player, 'Arena');
+  if (arTier !== null) {
+    const arLv = arTier;
     const arenaFrontCount = player.frontSlots.filter((s) => s?.card.faction === 'Arena').length;
     const cap = topology.arenaFrontCap ?? 1;
     entries.push({
       id: 'ar-front-cap',
       faction: 'Arena',
-      minLoyalty: 1,
+      minLoyalty: 0,
       timing: arLv >= 3 ? 'L3 Passive' : 'Passive',
       title: `Arena Front Cap (${cap}) & Crowd`,
       description:
@@ -573,14 +592,15 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * REANIMATORS
    * ---------------------------------------------------------------------- */
-  const raLv = loyalty.Reanimators ?? 0;
-  if (raLv > 0) {
+  const raTier = getEffectiveFactionTier(player, 'Reanimators');
+  if (raTier !== null) {
+    const raLv = raTier;
     const cap = getReanimatorHandPlayLimit(player);
     const played = player.reanimatorHandPlaysThisTurn;
     entries.push({
       id: 'ra-hand-cap',
       faction: 'Reanimators',
-      minLoyalty: 1,
+      minLoyalty: 0,
       timing: 'Passive',
       title: `Hand Play Cap (${played}/${cap})`,
       description: `Play up to 2 + floor(Discard/8) Reanimator cards from hand per turn (Discard: ${player.discard.length}).`,
@@ -606,12 +626,13 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * CHRONITES
    * ---------------------------------------------------------------------- */
-  const cnLv = loyalty.Chronites ?? 0;
-  if (cnLv > 0) {
+  const cnTier = getEffectiveFactionTier(player, 'Chronites');
+  if (cnTier !== null) {
+    const cnLv = cnTier;
     entries.push({
       id: 'cn-flip',
       faction: 'Chronites',
-      minLoyalty: 1,
+      minLoyalty: 0,
       timing: 'Passive',
       title: 'Past/Future 0-DUR Flip',
       description: 'Back = Past, Front = Future. At 0 DUR, Chronites Age (Past→Future) or Revert (Future→Past).',
@@ -648,12 +669,12 @@ export function getPlayerFactionEffects(
   /* ------------------------------------------------------------------------
    * GENE HUNTERS
    * ---------------------------------------------------------------------- */
-  const ghLv = loyalty['Gene Hunters'] ?? 0;
-  if (ghLv > 0) {
+  const ghTier = getEffectiveFactionTier(player, 'Gene Hunters');
+  if (ghTier !== null) {
     entries.push({
       id: 'gh-hybrid',
       faction: 'Gene Hunters',
-      minLoyalty: 1,
+      minLoyalty: 0,
       timing: 'Passive',
       title: 'Hybrid Any-Row Placement',
       description: 'HySpell & HyBuilding cards may be placed in Front or Back slots.',

@@ -1,0 +1,1278 @@
+import {
+  PHASE_LABELS,
+  drawCardsForPlayer,
+  findBoardInstance,
+  getCardAverageCost,
+  getEffectiveBoardAtk,
+  getEffectiveBoardHp,
+  isSlotLocked,
+  makeBoardInstance,
+  orphanCardsForPlayer,
+  otherPlayer,
+  pushEvent,
+  sendCardToDiscard,
+  updateBoardInstance,
+} from './board';
+import { getCardHooks, getCardScript } from './cards';
+import { getAttackLegality } from './combat';
+import {
+  applyChosenDrainSources,
+  buildHandCostCandidates,
+  collectDrainSourceCandidates,
+  drainAttachedMp,
+  getReserveMpForPlayer,
+} from './costs';
+import {
+  applyDamageToBoardCard,
+  applyDamageToPlayer,
+  checkAttachedMpEmptyHook,
+  convertBoardCardToMp,
+  destroyBoardCard,
+  getEngineOpsApi,
+  obliterateBoardCard,
+  releaseBanishedUnder,
+} from './damage';
+import { shuffleCards } from './decks';
+import { collectTargetCandidates, describeEffectOp } from './effects';
+import {
+  computePayDiscountForCard,
+  doesCardMatchPayFilter,
+  getEffectiveSpd,
+  parseKingdomLevelCost,
+} from './factions';
+import type {
+  BoardRow,
+  CardDefinition,
+  CostChoiceContinuation,
+  EffectContext,
+  EffectOp,
+  MatchState,
+  PlayerId,
+  PromptCandidate,
+  StackItem,
+  TargetFilter,
+  TargetRef,
+} from './types';
+
+import {
+  checkTargetInterceptHooks,
+  collectLegalAttackTargets,
+  completeMimicTransform,
+  enqueueAttackOnChain,
+  promptZoneSelection,
+  replayBoardCardInstance,
+} from './effectHelpers';
+import { runEffectOps } from './effectRunner';
+
+export function applyTargetedEffectOp(
+  state: MatchState,
+  op: EffectOp,
+  refs: TargetRef[],
+  context: EffectContext,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  let next = state;
+  const api = getEngineOpsApi();
+  const sourceIsSpell = context.sourceCard.type.toLowerCase().includes('spell');
+  const sourceFound = context.sourceInstanceId
+    ? findBoardInstance(next, context.sourceInstanceId)
+    : null;
+  const sourceIsFront = sourceFound?.row === 'front';
+  const trackDestroySourceId =
+    getCardHooks(context.sourceCard)?.tracksSourceDestroys && context.sourceInstanceId
+      ? context.sourceInstanceId
+      : undefined;
+
+  switch (op.op) {
+    case 'DEAL_DAMAGE': {
+      for (const ref of refs) {
+        if (next.stage === 'GAME_OVER') break;
+        if (ref.kind === 'PLAYER') {
+          next = applyDamageToPlayer(
+            next,
+            ref.playerId,
+            op.amount,
+            context.sourceCard.name,
+            context.actor
+          ).state;
+        } else if (ref.kind === 'BOARD_CARD') {
+          next = applyDamageToBoardCard(
+            next,
+            ref.instanceId,
+            op.amount,
+            context.sourceCard.name,
+            context.actor,
+            {
+              isSpellDamage: sourceIsSpell,
+              isFrontSource: sourceIsFront,
+              trackDestroySourceInstanceId: trackDestroySourceId,
+              sourceInstanceId: context.sourceInstanceId ?? undefined,
+            }
+          ).state;
+        }
+      }
+      return next;
+    }
+
+    case 'EXHAUST_TARGET': {
+      const lockedIds: string[] = [];
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          exhausted: true,
+          lockedUntilStartOfPlayer: op.lockUntilActorNextStart
+            ? context.actor
+            : inst.lockedUntilStartOfPlayer,
+          markedByInstanceIds:
+            op.markBySource && context.sourceInstanceId
+              ? Array.from(new Set([...inst.markedByInstanceIds, context.sourceInstanceId]))
+              : inst.markedByInstanceIds,
+        }));
+        lockedIds.push(ref.instanceId);
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} exhausted ${found.instance.card.name}${
+            op.lockWhileActive
+              ? ' (locked while active)'
+              : op.lockUntilActorNextStart
+                ? ` (locked until ${next.players[context.actor].name}'s next Start phase)`
+                : op.markBySource
+                  ? ' (marked)'
+                  : ''
+          }.`
+        );
+      }
+      if (op.lockWhileActive && context.sourceInstanceId && lockedIds.length > 0) {
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          lockedExhaustedIds: Array.from(new Set([...inst.lockedExhaustedIds, ...lockedIds])),
+        }));
+      }
+      return next;
+    }
+
+    case 'UNEXHAUST_TARGET': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({ ...inst, exhausted: false }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} unexhausted ${found.instance.card.name}.`
+        );
+      }
+      return next;
+    }
+
+    case 'HEAL_TARGET_FULL': {
+      for (const ref of refs) {
+        if (ref.kind === 'PLAYER') {
+          const tp = next.players[ref.playerId];
+          const missing = Math.max(0, tp.maxLife - tp.life);
+          const healAmt = op.amount !== undefined ? Math.min(missing, op.amount) : missing;
+          const newLife = tp.life + healAmt;
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [ref.playerId]: { ...tp, life: newLife },
+            },
+          };
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name} healed ${tp.name} for ${healAmt} missing HP (${tp.life} → ${newLife}/${tp.maxLife}).`
+          );
+          continue;
+        }
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found || found.instance.currentHp === null) continue;
+        const maxHp = found.instance.maxHp ?? found.instance.card.hp ?? found.instance.currentHp;
+        const missing = Math.max(0, maxHp - found.instance.currentHp);
+        const healed = op.amount !== undefined ? Math.min(missing, op.amount) : missing;
+        const afterHp = found.instance.currentHp + healed;
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          currentHp: afterHp,
+        }));
+        if (op.linkForReplayOnDestroy && context.sourceInstanceId) {
+          next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+            ...inst,
+            linkedTargetInstanceId: ref.instanceId,
+          }));
+        }
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} healed ${found.instance.card.name} for ${healed} missing HP (now ${afterHp}/${maxHp} HP)${
+            op.linkForReplayOnDestroy ? ' and linked auto-replay on destroy' : ''
+          }.`
+        );
+      }
+      return next;
+    }
+
+    case 'GAIN_TARGET_HP': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found || found.instance.currentHp === null) continue;
+        const newHp = found.instance.currentHp + op.amount;
+        const newMax = Math.max(found.instance.maxHp ?? newHp, newHp);
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          currentHp: newHp,
+          maxHp: newMax,
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} raised ${found.instance.card.name}'s HP by +${op.amount} (now ${newHp} HP).`
+        );
+      }
+      return next;
+    }
+
+    case 'MODIFY_DUR': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found || found.instance.currentDur === null) continue;
+        const before = found.instance.currentDur;
+        const after = Math.max(0, before + op.delta);
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          currentDur: after,
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} changed ${found.instance.card.name}'s DUR (${before} → ${after}).`
+        );
+      }
+      return next;
+    }
+
+    case 'MODIFY_TARGET_ATK': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        if (getEffectiveBoardAtk(next, found.playerId, found.instance) === null) continue;
+        if (op.untilCombatEnd) {
+          next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+            ...inst,
+            tempAtkDeltaUntilCombatEnd: inst.tempAtkDeltaUntilCombatEnd + op.delta,
+          }));
+        } else if (op.untilEot) {
+          next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+            ...inst,
+            tempAtkDeltaUntilEot: inst.tempAtkDeltaUntilEot + op.delta,
+          }));
+        } else if (found.instance.currentAtk !== null) {
+          next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+            ...inst,
+            currentAtk: Math.max(0, (inst.currentAtk ?? 0) + op.delta),
+          }));
+        }
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} modified ${found.instance.card.name}'s ATK by ${
+            op.delta >= 0 ? `+${op.delta}` : op.delta
+          }${
+            op.untilCombatEnd
+              ? ' for this Combat phase'
+              : op.untilEot
+                ? ' until End of Turn'
+                : ''
+          }.`
+        );
+      }
+      return next;
+    }
+
+    case 'DESTROY_TARGET': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        next = destroyBoardCard(
+          next,
+          found.playerId,
+          found.row,
+          found.slotIndex,
+          context.actor,
+          `destroyed by ${context.sourceCard.name}`,
+          {
+            fromCardOrFactionEffect: true,
+            destroyerInstanceId: context.sourceInstanceId ?? undefined,
+          }
+        );
+        if (trackDestroySourceId && !findBoardInstance(next, ref.instanceId)) {
+          next = updateBoardInstance(next, trackDestroySourceId, (inst) => ({
+            ...inst,
+            firestormDestroysThisTurn: inst.firestormDestroysThisTurn + 1,
+          }));
+        }
+      }
+      return next;
+    }
+
+    case 'OBLITERATE_TARGET': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        const targetHp = getEffectiveBoardHp(found.instance) ?? 0;
+        next = obliterateBoardCard(
+          next,
+          found.playerId,
+          found.row,
+          found.slotIndex,
+          context.actor,
+          `obliterated by ${context.sourceCard.name}`,
+          { fromCardOrFactionEffect: true }
+        );
+        if (
+          op.dealControllerHpDamage &&
+          targetHp > 0 &&
+          !findBoardInstance(next, ref.instanceId) &&
+          next.stage !== 'GAME_OVER'
+        ) {
+          next = applyDamageToPlayer(
+            next,
+            found.playerId,
+            targetHp,
+            context.sourceCard.name,
+            context.actor
+          ).state;
+        }
+      }
+      return next;
+    }
+
+    case 'CANCEL_STACK_PLAY': {
+      for (const ref of refs) {
+        if (ref.kind !== 'STACK_ITEM') continue;
+        const idx = next.resolutionQueue.findIndex((it) => it.id === ref.stackItemId);
+        if (idx === -1) continue;
+        const canceled = next.resolutionQueue[idx];
+        const remainingQueue = next.resolutionQueue.filter((_, i) => i !== idx);
+        next = { ...next, resolutionQueue: remainingQueue };
+        if (canceled.kind === 'PLAY_CARD') {
+          next = sendCardToDiscard(next, canceled.actor, canceled.card);
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name} canceled ${canceled.card.name} on the Reply Chain → sent to Discard!`
+          );
+        }
+      }
+      return next;
+    }
+
+    case 'SEARCH_DECK_TO_HAND': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'DECK_INDEX') return next;
+      const actor = next.players[context.actor];
+      if (ref.index < 0 || ref.index >= actor.deck.length) return next;
+      const picked = { ...actor.deck[ref.index], isMpCard: false };
+      const remainingDeck = actor.deck.filter((_, i) => i !== ref.index);
+      const { shuffled, nextSeed } = shuffleCards(remainingDeck, next.rngSeed);
+      next = {
+        ...next,
+        rngSeed: nextSeed,
+        players: {
+          ...next.players,
+          [context.actor]: {
+            ...actor,
+            deck: shuffled,
+            hand: [...actor.hand, picked],
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: searched Deck for ${picked.name} → added to Hand & shuffled Deck.`
+      );
+    }
+
+    case 'SHELTER_TARGETS': {
+      if (!context.sourceInstanceId) return next;
+      const shelteredIds = refs
+        .filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD')
+        .map((r) => r.instanceId);
+      next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+        ...inst,
+        shelteredIds,
+      }));
+      const names = shelteredIds
+        .map((id) => findBoardInstance(next, id)?.instance.card.name ?? id)
+        .join(', ');
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name} Sheltered ${names || '0 minions'} (protected from battle).`
+      );
+    }
+
+    case 'LINK_PROTECT_TARGET': {
+      if (!context.sourceInstanceId || refs.length === 0) return next;
+      const ref = refs[0];
+      if (ref.kind === 'PLAYER') {
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          linkedTargetPlayerId: ref.playerId,
+          linkedTargetInstanceId: null,
+        }));
+        return pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} linked to protect ${next.players[ref.playerId].name}.`
+        );
+      }
+      if (ref.kind === 'BOARD_CARD') {
+        const target = findBoardInstance(next, ref.instanceId);
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          linkedTargetInstanceId: ref.instanceId,
+          linkedTargetPlayerId: null,
+        }));
+        return pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} linked to protect ${target?.instance.card.name ?? ref.instanceId}.`
+        );
+      }
+      return next;
+    }
+
+    case 'CHARGER_PLAY_ATTACK': {
+      if (!context.sourceInstanceId) return next;
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return next;
+      const chargerFound = findBoardInstance(next, context.sourceInstanceId);
+      const targetFound = findBoardInstance(next, ref.instanceId);
+      if (!chargerFound || !targetFound) return next;
+      const atk =
+        (getEffectiveBoardAtk(next, chargerFound.playerId, chargerFound.instance) ?? 0) +
+        op.bonusDamage;
+      const counterAtk = getEffectiveBoardAtk(next, targetFound.playerId, targetFound.instance) ?? 0;
+      next = pushEvent(
+        next,
+        context.actor,
+        'COMBAT',
+        `${chargerFound.instance.card.name} (Play): charged ${targetFound.instance.card.name} for ${atk} DMG (+${op.bonusDamage} bonus)!`
+      );
+      next = applyDamageToBoardCard(
+        next,
+        targetFound.instance.instanceId,
+        atk,
+        `${chargerFound.instance.card.name} (Charge)`,
+        context.actor,
+        {
+          isFrontSource: true,
+          isBattleDamage: true,
+          sourceInstanceId: chargerFound.instance.instanceId,
+        }
+      ).state;
+      if (counterAtk > 0 && findBoardInstance(next, chargerFound.instance.instanceId)) {
+        next = applyDamageToBoardCard(
+          next,
+          chargerFound.instance.instanceId,
+          counterAtk,
+          targetFound.instance.card.name,
+          targetFound.playerId,
+          {
+            isFrontSource: targetFound.row === 'front',
+            isBattleDamage: true,
+            sourceInstanceId: targetFound.instance.instanceId,
+          }
+        ).state;
+      }
+      return next;
+    }
+
+    case 'RECOVER_MP_FROM_DISCARD': {
+      const indices = refs
+        .filter((r): r is { kind: 'DISCARD_INDEX'; owner: PlayerId; index: number } => r.kind === 'DISCARD_INDEX')
+        .map((r) => r.index)
+        .sort((a, b) => b - a);
+      const p = next.players[context.actor];
+      const nextDiscard = [...p.discard];
+      const recovered: CardDefinition[] = [];
+      for (const idx of indices) {
+        if (idx >= 0 && idx < nextDiscard.length) {
+          const [card] = nextDiscard.splice(idx, 1);
+          recovered.push({ ...card, isMpCard: true });
+        }
+      }
+      if (recovered.length === 0) return next;
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [context.actor]: {
+            ...p,
+            discard: nextDiscard,
+            hand: [...p.hand, ...recovered],
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: returned ${recovered.length} MP card(s) from Discard to Hand.`
+      );
+    }
+
+    case 'REVERT_HAND_MP': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'HAND_INDEX') return next;
+      const p = next.players[ref.owner];
+      if (ref.index < 0 || ref.index >= p.hand.length) return next;
+      const target = p.hand[ref.index];
+      const nextHand = p.hand.map((c, idx) =>
+        idx === ref.index ? { ...c, isMpCard: false } : c
+      );
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [ref.owner]: { ...p, hand: nextHand },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: reverted MP card back into ${target.name} in Hand.`
+      );
+    }
+
+    case 'RECOVER_DISCARD_REVERT_TO_HAND': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'DISCARD_INDEX') return next;
+      const p = next.players[ref.owner];
+      if (ref.index < 0 || ref.index >= p.discard.length) return next;
+      const picked = { ...p.discard[ref.index], isMpCard: false };
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [ref.owner]: {
+            ...p,
+            discard: p.discard.filter((_, i) => i !== ref.index),
+            hand: [...p.hand, picked],
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: reverted ${picked.name} from Discard back into Hand.`
+      );
+    }
+
+    case 'ATTACH_OPPONENT_DISCARD_AS_MP': {
+      const indices = refs
+        .filter((r): r is { kind: 'DISCARD_INDEX'; owner: PlayerId; index: number } => r.kind === 'DISCARD_INDEX')
+        .sort((a, b) => b.index - a.index);
+      const attached: CardDefinition[] = [];
+      for (const r of indices) {
+        const oppP = next.players[r.owner];
+        if (r.index < 0 || r.index >= oppP.discard.length) continue;
+        const picked = { ...oppP.discard[r.index], isMpCard: true };
+        attached.push(picked);
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [r.owner]: {
+              ...oppP,
+              discard: oppP.discard.filter((_, i) => i !== r.index),
+            },
+          },
+        };
+      }
+      if (attached.length === 0) return next;
+      if (context.sourceInstanceId) {
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          attachedMp: [...inst.attachedMp, ...attached],
+        }));
+        return pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: attached ${attached.length} card(s) from opponent's Discard as MP.`
+        );
+      }
+      // Activated from hand (e.g. Sap Mana): choose a card on actor's field to receive the stolen MP
+      return runEffectOps(
+        next,
+        [
+          {
+            op: 'MANA_LEECH_ATTACH_STOLEN',
+            stolenCards: attached,
+            fromPlayer: otherPlayer(context.actor),
+          },
+        ],
+        context,
+        cardCatalog
+      );
+    }
+
+    case 'MANA_LEECH_ATTACH_STOLEN': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return next;
+      const found = findBoardInstance(next, ref.instanceId);
+      if (!found || found.playerId !== context.actor) return next;
+      const asMp = op.stolenCards.map((c) => ({ ...c, isMpCard: true }));
+      next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+        ...inst,
+        attachedMp: [...inst.attachedMp, ...asMp],
+      }));
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: attached ${asMp.length} stolen card(s) (${asMp.map((c) => c.name).join(', ')}) as MP to ${found.instance.card.name}!`
+      );
+    }
+
+    case 'OBLITERATE_ANY_DISCARD_CARD': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'DISCARD_INDEX') return next;
+      const targetP = next.players[ref.owner];
+      if (ref.index < 0 || ref.index >= targetP.discard.length) return next;
+      const picked = { ...targetP.discard[ref.index], isMpCard: false };
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [ref.owner]: {
+            ...targetP,
+            discard: targetP.discard.filter((_, i) => i !== ref.index),
+            oblivion: [picked, ...targetP.oblivion],
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: obliterated ${picked.name} from ${targetP.name}'s Discard.`
+      );
+    }
+
+    case 'RETURN_OBLIVION_TO_DECK_TOP':
+    case 'RETURN_OBLIVION_TO_HAND': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'OBLIVION_INDEX') return next;
+      const p = next.players[ref.owner];
+      if (ref.index < 0 || ref.index >= p.oblivion.length) return next;
+      const picked = { ...p.oblivion[ref.index], isMpCard: false };
+      const remOb = p.oblivion.filter((_, i) => i !== ref.index);
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [ref.owner]: {
+            ...p,
+            oblivion: remOb,
+            deck: op.op === 'RETURN_OBLIVION_TO_DECK_TOP' ? [picked, ...p.deck] : p.deck,
+            hand: op.op === 'RETURN_OBLIVION_TO_HAND' ? [...p.hand, picked] : p.hand,
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: returned ${picked.name} from Oblivion to ${
+          op.op === 'RETURN_OBLIVION_TO_DECK_TOP' ? 'top of Deck' : 'Hand'
+        }.`
+      );
+    }
+
+    case 'RETURN_DISCARD_TO_DECK_BOTTOM': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'DISCARD_INDEX') return next;
+      const p = next.players[ref.owner];
+      if (ref.index < 0 || ref.index >= p.discard.length) return next;
+      const picked = { ...p.discard[ref.index], isMpCard: false };
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [ref.owner]: {
+            ...p,
+            discard: p.discard.filter((_, i) => i !== ref.index),
+            deck: [...p.deck, picked],
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: returned ${picked.name} from Discard to bottom of Deck.`
+      );
+    }
+
+    case 'MILL_TO_OBLIVION': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'PLAYER') return next;
+      const targetP = next.players[ref.playerId];
+      const take = Math.min(op.count, targetP.deck.length);
+      if (take > 0) {
+        const milled = targetP.deck.slice(0, take).map((c) => ({ ...c, isMpCard: false }));
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [ref.playerId]: {
+              ...targetP,
+              deck: targetP.deck.slice(take),
+              oblivion: [...milled.reverse(), ...targetP.oblivion],
+            },
+          },
+        };
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: obliterated top ${take} card(s) of ${targetP.name}'s Deck.`
+        );
+      }
+      return next;
+    }
+
+    case 'OBLITERATE_HAND_CARD': {
+      const ref = refs[0];
+      if (!ref) return next;
+      if (ref.kind === 'PLAYER') {
+        const subOp: EffectOp = {
+          op: 'OBLITERATE_HAND_CARD',
+          targetPlayer: ref.playerId === context.actor ? 'actor' : 'opponent',
+        };
+        return runEffectOps(next, [subOp], context, cardCatalog);
+      }
+      if (ref.kind !== 'HAND_INDEX') return next;
+      const targetP = next.players[ref.owner];
+      if (ref.index < 0 || ref.index >= targetP.hand.length) return next;
+      const picked = { ...targetP.hand[ref.index], isMpCard: false };
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [ref.owner]: {
+            ...targetP,
+            hand: targetP.hand.filter((_, i) => i !== ref.index),
+            oblivion: [picked, ...targetP.oblivion],
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: obliterated ${picked.name} from ${targetP.name}'s Hand.`
+      );
+    }
+
+    case 'STEAL_HAND_CARD_AS_MP': {
+      const ref = refs[0];
+      if (!ref) return next;
+      if (ref.kind === 'PLAYER') {
+        const tp = next.players[ref.playerId];
+        const handCands: PromptCandidate[] = tp.hand.map((c, index) => ({
+          id: `hand:${ref.playerId}:${index}`,
+          label: c.isMpCard ? `MP (${c.name})` : c.name,
+          sublabel: `${tp.name} Hand · ${c.type}`,
+          ref: { kind: 'HAND_INDEX', owner: ref.playerId, index },
+        }));
+        const res = promptZoneSelection(
+          next,
+          op,
+          [],
+          context,
+          handCands,
+          `${tp.name}'s Hand is empty.`,
+          {
+            player: ref.playerId,
+            title: `${context.sourceCard.name} — ${tp.name} Chooses Hand Card`,
+            description: `${tp.name}: choose a card from your hand to surrender as MP to ${next.players[context.actor].name}.`,
+          }
+        );
+        return res.state;
+      }
+      if (ref.kind !== 'HAND_INDEX') return next;
+      const victim = next.players[ref.owner];
+      if (ref.index < 0 || ref.index >= victim.hand.length) return next;
+      const stolen = { ...victim.hand[ref.index], isMpCard: true };
+      const remVictimHand = victim.hand.filter((_, i) => i !== ref.index);
+      if (ref.owner === context.actor) {
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [ref.owner]: {
+              ...victim,
+              hand: [...remVictimHand, stolen],
+            },
+          },
+        };
+      } else {
+        const thief = next.players[context.actor];
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [ref.owner]: { ...victim, hand: remVictimHand },
+            [context.actor]: { ...thief, hand: [...thief.hand, stolen] },
+          },
+        };
+      }
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: took ${stolen.name} from ${victim.name}'s hand into ${next.players[context.actor].name}'s hand as MP!`
+      );
+    }
+
+    case 'REPLAY_OWN_BOARD_CARD': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return next;
+      const found = findBoardInstance(next, ref.instanceId);
+      if (!found || found.playerId !== context.actor) return next;
+      return replayBoardCardInstance(
+        next,
+        found,
+        context.actor,
+        context.sourceCard.name,
+        Boolean(op.skipPlayTrigger),
+        cardCatalog
+      );
+    }
+
+    case 'REPLAY_TARGET_BOARD_CARD': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return next;
+      const found = findBoardInstance(next, ref.instanceId);
+      if (!found) return next;
+      return replayBoardCardInstance(
+        next,
+        found,
+        context.actor,
+        context.sourceCard.name,
+        Boolean(op.skipPlayTrigger),
+        cardCatalog
+      );
+    }
+
+    case 'ATTACH_OWN_BOARD_CARDS_TO_SELF': {
+      if (!context.sourceInstanceId) return next;
+      const attachedCards: CardDefinition[] = [];
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD' || ref.instanceId === context.sourceInstanceId) continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found || found.playerId !== context.actor) continue;
+        if (isSlotLocked(next, found.playerId, found.row, found.slotIndex)) {
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name}: ${found.instance.card.name} cannot leave its locked slot.`
+          );
+          continue;
+        }
+        const p = next.players[found.playerId];
+        const slots = found.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
+        slots[found.slotIndex] = null;
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [found.playerId]: {
+              ...p,
+              frontSlots: found.row === 'front' ? slots : p.frontSlots,
+              backSlots: found.row === 'back' ? slots : p.backSlots,
+            },
+          },
+        };
+        if (found.instance.attachedMp.length > 0) {
+          next = orphanCardsForPlayer(next, found.playerId, found.instance.attachedMp, {
+            forceMp: true,
+            reason: `${found.instance.card.name} attached as MP`,
+          });
+        }
+        if (found.instance.banishedUnder.length > 0) {
+          next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} attached as MP`);
+        }
+        const baseCard = found.instance.mimicOriginalCard ?? found.instance.card;
+        attachedCards.push({ ...baseCard, isMpCard: true });
+      }
+      if (attachedCards.length === 0) return next;
+      next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+        ...inst,
+        attachedMp: [...inst.attachedMp, ...attachedCards],
+      }));
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: attached ${attachedCards.length} field card(s) (${attachedCards.map((c) => c.name).join(', ')}) underneath self!`
+      );
+    }
+
+    case 'MIMIC_CHOOSE_FRONT_CARD': {
+      if (!context.sourceInstanceId) return next;
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return next;
+      const tgtFound = findBoardInstance(next, ref.instanceId);
+      if (!tgtFound) return next;
+      const hp = getEffectiveBoardHp(tgtFound.instance);
+      if (hp === null) return next;
+      const requiredMp = Math.max(0, hp - 1);
+      if (requiredMp === 0) {
+        return completeMimicTransform(next, context.sourceInstanceId, ref.instanceId, []);
+      }
+      const actor = next.players[context.actor];
+      const mpIndices: number[] = [];
+      actor.hand.forEach((c, idx) => {
+        if (c.isMpCard) mpIndices.push(idx);
+      });
+      if (mpIndices.length < requiredMp) {
+        return pushEvent(
+          next,
+          context.actor,
+          'ERROR',
+          `${context.sourceCard.name}: copying ${tgtFound.instance.card.name} (${hp} HP) requires attaching ${requiredMp} MP from hand (only ${mpIndices.length} in hand).`
+        );
+      }
+      return {
+        ...next,
+        pendingPrompt: {
+          kind: 'CHOOSE_COST_CARDS',
+          player: context.actor,
+          title: `${context.sourceCard.name} — Attach ${requiredMp} MP to Copy ${tgtFound.instance.card.name}`,
+          description: `Choose ${requiredMp} MP card(s) from your hand to attach to ${context.sourceCard.name} (${hp} HP → attach ${hp}-1 = ${requiredMp} MP).`,
+          minTargets: requiredMp,
+          maxTargets: requiredMp,
+          candidates: buildHandCostCandidates(actor, mpIndices, 'mimic-mp'),
+          continuation: {
+            kind: 'MIMIC_ATTACH_MP',
+            sourceInstanceId: context.sourceInstanceId,
+            targetInstanceId: ref.instanceId,
+            requiredCount: requiredMp,
+          },
+        },
+      };
+    }
+
+    case 'LOCKDOWN_MARK_SLOT': {
+      if (!context.sourceInstanceId) return next;
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_SLOT') return next;
+      const wasLastTurn = next.lastTurnLockedSlots.some(
+        (m) =>
+          m.controller === context.actor &&
+          m.owner === ref.owner &&
+          m.row === ref.row &&
+          m.slotIndex === ref.slotIndex
+      );
+      const drainNeeded = wasLastTurn ? 4 : 1;
+      const drainInfo = collectDrainSourceCandidates(next, context.sourceInstanceId, drainNeeded);
+      if (drainInfo.totalAvailable < drainNeeded) {
+        return pushEvent(
+          next,
+          context.actor,
+          'ERROR',
+          `${context.sourceCard.name} needed Drain ${drainNeeded} MP to lock ${next.players[ref.owner].name}'s ${ref.row} Slot ${ref.slotIndex + 1} (only ${drainInfo.totalAvailable} available).`
+        );
+      }
+      if (drainInfo.needsChoice) {
+        return {
+          ...next,
+          lastError: null,
+          pendingPrompt: {
+            kind: 'CHOOSE_COST_CARDS',
+            player: context.actor,
+            title: `${context.sourceCard.name} — Choose ${drainNeeded} MP to Drain`,
+            description: `Choose which ${drainNeeded} attached MP or reserve HP point${drainNeeded > 1 ? 's' : ''} to spend for Drain ${drainNeeded}.`,
+            minTargets: drainNeeded,
+            maxTargets: drainNeeded,
+            candidates: drainInfo.candidates,
+            continuation: {
+              kind: 'DRAIN_SOURCES',
+              sourceInstanceId: context.sourceInstanceId,
+              amount: drainNeeded,
+              thenOps: [],
+              remainingOps: [],
+              context,
+              mode: {
+                kind: 'LOCKDOWN_MARK_SLOT',
+                owner: ref.owner,
+                row: ref.row,
+                slotIndex: ref.slotIndex,
+                wasLastTurn,
+              },
+            },
+          },
+        };
+      }
+      const drained = drainAttachedMp(next, context.sourceInstanceId, drainNeeded, api);
+      if (drained.drained < drainNeeded) {
+        return pushEvent(
+          next,
+          context.actor,
+          'ERROR',
+          `${context.sourceCard.name} needed Drain ${drainNeeded} MP to lock ${next.players[ref.owner].name}'s ${ref.row} Slot ${ref.slotIndex + 1} (only ${drained.drained} available).`
+        );
+      }
+      next = {
+        ...drained.state,
+        lockedSlots: [
+          ...drained.state.lockedSlots,
+          {
+            owner: ref.owner,
+            row: ref.row,
+            slotIndex: ref.slotIndex,
+            sourceInstanceId: context.sourceInstanceId,
+            controller: context.actor,
+          },
+        ],
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: Drained ${drainNeeded} MP${wasLastTurn ? ' (repeat slot +3)' : ''} and locked ${next.players[ref.owner].name}'s ${ref.row} Slot ${ref.slotIndex + 1} until ${next.players[context.actor].name}'s next Start phase!`
+      );
+    }
+
+    case 'VOID_ANCHOR_AURA': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'PLAYER') return next;
+      next = {
+        ...next,
+        discardToOblivionAuras: [
+          ...next.discardToOblivionAuras,
+          {
+            sourceInstanceId: context.sourceInstanceId ?? 'void-anchor',
+            controller: context.actor,
+            targetPlayer: ref.playerId,
+            expiresOnEndOf: context.actor,
+          },
+        ],
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: until ${next.players[context.actor].name}'s next End phase, cards entering ${next.players[ref.playerId].name}'s Discard are obliterated instead!`
+      );
+    }
+
+    case 'BANISH_UNDER_SELF_UNTIL_END': {
+      if (!context.sourceInstanceId) return next;
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return next;
+      const found = findBoardInstance(next, ref.instanceId);
+      if (!found) return next;
+      if (isSlotLocked(next, found.playerId, found.row, found.slotIndex)) {
+        return pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: ${found.instance.card.name} cannot be banished from its locked slot.`
+        );
+      }
+      const p = next.players[found.playerId];
+      const slots = found.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
+      slots[found.slotIndex] = null;
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [found.playerId]: {
+            ...p,
+            frontSlots: found.row === 'front' ? slots : p.frontSlots,
+            backSlots: found.row === 'back' ? slots : p.backSlots,
+          },
+        },
+      };
+      if (found.instance.attachedMp.length > 0) {
+        next = orphanCardsForPlayer(next, found.playerId, found.instance.attachedMp, {
+          forceMp: true,
+          reason: `${found.instance.card.name} banished`,
+        });
+      }
+      if (found.instance.banishedUnder.length > 0) {
+        next = releaseBanishedUnder(next, found.instance, `${found.instance.card.name} banished`);
+      }
+      const baseCard = found.instance.mimicOriginalCard ?? found.instance.card;
+      next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+        ...inst,
+        banishedUnder: [
+          ...inst.banishedUnder,
+          {
+            card: baseCard,
+            originalOwner: found.playerId,
+            originalRow: found.row,
+            originalSlotIndex: found.slotIndex,
+            returnAtNextEnd: true,
+          },
+        ],
+      }));
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: banished ${baseCard.name} underneath ${context.sourceCard.name} (will replay at start of next End phase).`
+      );
+    }
+
+    case 'IMMORTAL_CONSTRUCT_RETALIATE_AND_DRAIN': {
+      const ref = refs[0];
+      if (ref && ref.kind === 'BOARD_CARD' && next.stage !== 'GAME_OVER') {
+        next = applyDamageToBoardCard(
+          next,
+          ref.instanceId,
+          op.amount,
+          `${context.sourceCard.name} (Auto Retaliate)`,
+          context.actor,
+          { sourceInstanceId: context.sourceInstanceId ?? undefined }
+        ).state;
+      }
+      if (context.sourceInstanceId && findBoardInstance(next, context.sourceInstanceId)) {
+        const drainInfo = collectDrainSourceCandidates(next, context.sourceInstanceId, op.amount);
+        const effDrain = Math.min(op.amount, drainInfo.totalAvailable);
+        if (effDrain > 0 && drainInfo.needsChoice) {
+          return {
+            ...next,
+            lastError: null,
+            pendingPrompt: {
+              kind: 'CHOOSE_COST_CARDS',
+              player: context.actor,
+              title: `${context.sourceCard.name} — Choose ${effDrain} MP to Drain`,
+              description: `Choose which ${effDrain} attached MP or reserve HP point${effDrain > 1 ? 's' : ''} to Drain after retaliating.`,
+              minTargets: effDrain,
+              maxTargets: effDrain,
+              candidates: drainInfo.candidates,
+              continuation: {
+                kind: 'DRAIN_SOURCES',
+                sourceInstanceId: context.sourceInstanceId,
+                amount: effDrain,
+                thenOps: [],
+                remainingOps: [],
+                context,
+                mode: {
+                  kind: 'IMMORTAL_RETALIATE_DONE',
+                  sourceLabel: op.sourceLabel,
+                  actor: op.actor,
+                  isBattleDamage: op.isBattleDamage,
+                },
+              },
+            },
+          };
+        }
+        const drained = drainAttachedMp(next, context.sourceInstanceId, op.amount, api);
+        next = pushEvent(
+          drained.state,
+          op.actor,
+          op.isBattleDamage ? 'COMBAT' : 'EFFECT',
+          `${context.sourceCard.name} took ${op.amount} damage from ${op.sourceLabel} → retaliated & Drained ${drained.drained} MP.`
+        );
+      }
+      return next;
+    }
+
+    case 'NOBLE_REDIRECT_EFFECT': {
+      const applied = applyTargetedEffectOp(
+        next,
+        op.activeOp,
+        refs,
+        op.originalContext,
+        cardCatalog
+      );
+      if (applied.pendingPrompt) return applied;
+      return runEffectOps(applied, op.remainingOps, op.originalContext, cardCatalog);
+    }
+
+    case 'NOBLE_REDIRECT_ATTACK': {
+      const ref = refs[0];
+      if (!ref) return next;
+      if (ref.kind === 'PLAYER') {
+        return enqueueAttackOnChain(
+          next,
+          op.attackerOwner,
+          op.attackerInstanceId,
+          ref.playerId,
+          null
+        );
+      }
+      if (ref.kind === 'BOARD_CARD') {
+        const tgtFound = findBoardInstance(next, ref.instanceId);
+        if (!tgtFound) return next;
+        // Check if redirected onto ANOTHER Noble (repeatable!)
+        const hook = getCardHooks(tgtFound.instance.card)?.onTargetedByAttack;
+        if (hook) {
+          const allOther = collectLegalAttackTargets(
+            next,
+            op.attackerOwner,
+            op.attackerInstanceId,
+            ref.instanceId
+          );
+          const intercepted = hook({
+            state: next,
+            self: tgtFound.instance,
+            owner: tgtFound.playerId,
+            attackerInstanceId: op.attackerInstanceId,
+            attackerOwner: op.attackerOwner,
+            hasOtherLegalTarget: allOther.length > 0,
+          });
+          if (intercepted) return intercepted;
+        }
+        return enqueueAttackOnChain(
+          next,
+          op.attackerOwner,
+          op.attackerInstanceId,
+          tgtFound.playerId,
+          ref.instanceId
+        );
+      }
+      return next;
+    }
+
+    default:
+      return next;
+  }
+}
+

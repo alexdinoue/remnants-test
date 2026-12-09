@@ -66,6 +66,10 @@ export interface CardDefinition {
   source: 'seed' | 'imported';
   /** Runtime flag: true when this physical card has been flipped facedown into a Sorcerers MP card */
   isMpCard?: boolean;
+  /** Original deck owner (Player who started the game with this physical card; GA #7) */
+  originalOwner?: PlayerId;
+  /** Optional runtime face state for flipped/transformed cards (MP, Husk, Void, etc.) */
+  faceState?: 'NORMAL' | 'MP' | 'HUSK' | 'VOID';
 }
 
 export type LoyaltyAllocation = Record<NonZalFactionId, number>;
@@ -103,7 +107,10 @@ export interface PlayerResources {
 export interface BoardCardInstance {
   instanceId: string;
   card: CardDefinition;
+  /** True physical owner (player who started the game with this card in their deck; GA #7) */
   owner: PlayerId;
+  /** Current controller (player whose board currently holds this card; GA #14) */
+  controller: PlayerId;
   row: BoardRow;
   slotIndex: number;
   currentAtk: number | null;
@@ -154,6 +161,17 @@ export interface BoardCardInstance {
   firestormSelfFinalHit: boolean;
   /** Firestorm: count of cards destroyed by this card this turn */
   firestormDestroysThisTurn: number;
+  /** Generic card-scoped numeric counters for extensible card scripts without bloating core types */
+  customCounters: Record<string, number>;
+  /** Generic card-scoped boolean flags for extensible card scripts without bloating core types */
+  customFlags: Record<string, boolean>;
+}
+
+export interface GrantedFactionRule {
+  ruleId: string;
+  faction: NonZalFactionId;
+  minTier: number;
+  expiresOnStartOf: PlayerId;
 }
 
 export interface PlayerState {
@@ -163,6 +181,10 @@ export interface PlayerState {
   life: number;
   maxLife: number;
   loyalty: LoyaltyAllocation;
+  /** Dynamic mid-game loyalty deltas applied on top of declared loyalty */
+  loyaltyModifiers: Partial<LoyaltyAllocation>;
+  /** Temporarily granted opponent/external faction rules (ignoring Loyalty restrictions) */
+  grantedFactionRules: GrantedFactionRule[];
   leadingLoyaltyOrder: NonZalFactionId[];
   usesZal: boolean;
   deck: CardDefinition[];
@@ -1053,6 +1075,8 @@ export interface MatchState {
   nextInstanceSeq: number;
   nextEventSeq: number;
   history: Array<Omit<MatchState, 'history'>>;
+  /** When true, skips undo history cloning and verbose actionLog entries for fast headless simulation */
+  fastSim?: boolean;
 }
 
 export interface BoardTopology {
@@ -1112,6 +1136,7 @@ export type MatchAction =
       p2Deck: DeckList;
       firstPlayer?: PlayerId;
       seed?: number;
+      fastSim?: boolean;
     }
   | { type: 'SUBMIT_MULLIGAN'; player: PlayerId; handIndices: number[] }
   | { type: 'SET_LOYALTY'; player: PlayerId; faction: NonZalFactionId; level: number }

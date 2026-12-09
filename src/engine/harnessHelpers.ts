@@ -3,6 +3,7 @@ import {
   getBoardAbilitiesForCard,
   getHandAbilitiesForCard,
 } from './effects';
+import { hasFactionAccess } from './factionAccess';
 import {
   computePayDiscountForCard,
   getEffectiveSpd,
@@ -227,7 +228,7 @@ export function getBoardCardAttackReadiness(
   if (shelterProvider && getCardHooks(shelterProvider.card)?.shelteredCannotAttack) {
     return { canAttackNow: false, blockReason: `Sheltered by ${shelterProvider.card.name}` };
   }
-  if (inst.row === 'back' && (ownerPlayer.loyalty.Chronites ?? 0) < 2) {
+  if (inst.row === 'back' && !hasFactionAccess(ownerPlayer, 'Chronites', 2)) {
     return { canAttackNow: false, blockReason: 'Back row cannot attack' };
   }
   if (state.mode === 'MATCH' && ownerPlayer.kingdomSkippedBattleAndDraw) {

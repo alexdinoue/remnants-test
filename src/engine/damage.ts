@@ -13,6 +13,7 @@ import {
 } from './board';
 import { getCardHooks } from './cards';
 import { drainAttachedMp as drainAttachedMpWithApi } from './costs';
+import { hasFactionAccess } from './factionAccess';
 import type {
   BoardCardInstance,
   BoardRow,
@@ -56,7 +57,7 @@ export function awardArenaCrowdOnDestruction(
 ): MatchState {
   let next = state;
   const ownerPlayer = next.players[destroyedOwner];
-  if ((ownerPlayer.loyalty.Arena ?? 0) >= 1) {
+  if (hasFactionAccess(ownerPlayer, 'Arena', 0)) {
     next = {
       ...next,
       players: {
@@ -80,7 +81,7 @@ export function awardArenaCrowdOnDestruction(
 
   if (destroyer !== 'SYSTEM' && destroyer !== destroyedOwner) {
     const killer = next.players[destroyer];
-    if ((killer.loyalty.Arena ?? 0) >= 1) {
+    if (hasFactionAccess(killer, 'Arena', 0)) {
       next = {
         ...next,
         players: {
@@ -537,9 +538,12 @@ export function destroyBoardCard(
     });
   }
   const cardToDiscard = inst.mimicOriginalCard ?? inst.card;
-  next = sendCardToDiscard(next, owner, cardToDiscard);
+  const trueOwner = cardToDiscard.originalOwner ?? inst.owner ?? owner;
+  next = sendCardToDiscard(next, owner, { ...cardToDiscard, originalOwner: trueOwner });
 
-  next = pushEvent(next, owner, 'DUR', `${inst.card.name} destroyed (${reason}) → sent to Discard.`);
+  const ownerNote =
+    trueOwner !== owner ? ` → returned to ${next.players[trueOwner].name}'s Discard` : ' → sent to Discard';
+  next = pushEvent(next, owner, 'DUR', `${inst.card.name} destroyed (${reason})${ownerNote}.`);
 
   // Release any cards banished underneath this card
   next = releaseBanishedUnder(next, inst, `${inst.card.name} left the field`);
@@ -581,7 +585,7 @@ export function destroyBoardCard(
     row === 'back' &&
     cardToDiscard.faction === 'Sorcerers' &&
     cardToDiscard.type.toLowerCase().includes('spell') &&
-    (next.players[owner].loyalty.Sorcerers ?? 0) >= 4
+    hasFactionAccess(next.players[owner], 'Sorcerers', 4)
   ) {
     next = drawCardsForPlayer(next, owner, 1, 'Sorcerers L4 Back spell destroyed');
   }
@@ -658,6 +662,7 @@ export function obliterateBoardCard(
   const latestSlots = row === 'front' ? [...latestP.frontSlots] : [...latestP.backSlots];
   latestSlots[slotIndex] = null;
   const cardToObl = inst.mimicOriginalCard ?? inst.card;
+  const trueOwner = cardToObl.originalOwner ?? inst.owner ?? owner;
   let next: MatchState = {
     ...state,
     players: {
@@ -666,7 +671,17 @@ export function obliterateBoardCard(
         ...latestP,
         frontSlots: row === 'front' ? latestSlots : latestP.frontSlots,
         backSlots: row === 'back' ? latestSlots : latestP.backSlots,
-        oblivion: [{ ...cardToObl, isMpCard: false }, ...latestP.oblivion],
+      },
+    },
+  };
+  const destOblOwner = next.players[trueOwner];
+  next = {
+    ...next,
+    players: {
+      ...next.players,
+      [trueOwner]: {
+        ...destOblOwner,
+        oblivion: [{ ...cardToObl, isMpCard: false, originalOwner: trueOwner }, ...destOblOwner.oblivion],
       },
     },
   };
@@ -694,7 +709,7 @@ export function obliterateBoardCard(
     row === 'back' &&
     inst.card.faction === 'Sorcerers' &&
     inst.card.type.toLowerCase().includes('spell') &&
-    (next.players[owner].loyalty.Sorcerers ?? 0) >= 4
+    hasFactionAccess(next.players[owner], 'Sorcerers', 4)
   ) {
     next = drawCardsForPlayer(next, owner, 1, 'Sorcerers L4 Back spell obliterated');
   }
@@ -729,6 +744,7 @@ export function convertBoardCardToMp(
   slots[found.slotIndex] = null;
   const optKey = 'SORCERERS_FIELD_TO_MP';
   const cardAsMp = found.instance.mimicOriginalCard ?? found.instance.card;
+  const trueOwner = cardAsMp.originalOwner ?? found.instance.owner ?? owner;
 
   let next: MatchState = {
     ...state,
@@ -738,7 +754,7 @@ export function convertBoardCardToMp(
         ...actor,
         frontSlots: found.row === 'front' ? slots : actor.frontSlots,
         backSlots: found.row === 'back' ? slots : actor.backSlots,
-        hand: [...actor.hand, { ...cardAsMp, isMpCard: true }],
+        hand: [...actor.hand, { ...cardAsMp, isMpCard: true, originalOwner: trueOwner }],
         optUsed: options?.fromEffect
           ? actor.optUsed
           : { ...actor.optUsed, [optKey]: (actor.optUsed[optKey] ?? 0) + 1 },

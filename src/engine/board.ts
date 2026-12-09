@@ -1,5 +1,6 @@
 import { getCardHooks } from './cards';
 import { shuffleCards } from './decks';
+import { hasFactionAccess } from './factionAccess';
 import { DEFAULT_SLOTS_PER_ROW, normalizeLeadingOrder } from './factions';
 import type {
   BoardCardInstance,
@@ -65,6 +66,8 @@ export function createPlayerState(
     life: STARTING_PLAYER_LIFE,
     maxLife: STARTING_PLAYER_LIFE,
     loyalty: { ...loyalty },
+    loyaltyModifiers: {},
+    grantedFactionRules: [],
     leadingLoyaltyOrder: normalizeLeadingOrder(loyalty, options?.leadingOrder),
     usesZal: options?.usesZal ?? false,
     deck: options?.deck ? [...options.deck] : [],
@@ -87,19 +90,25 @@ export function createPlayerState(
   };
 }
 
+export function getCardOwner(card: CardDefinition, fallback: PlayerId): PlayerId {
+  return card.originalOwner ?? fallback;
+}
+
 export function makeBoardInstance(
   instanceId: string,
   card: CardDefinition,
-  owner: PlayerId,
+  controller: PlayerId,
   row: BoardRow,
   slotIndex: number,
   exhausted: boolean,
   extras?: Partial<BoardCardInstance>
 ): BoardCardInstance {
+  const trueOwner = extras?.owner ?? card.originalOwner ?? controller;
   return {
     instanceId,
-    card: { ...card, isMpCard: false },
-    owner,
+    card: { ...card, isMpCard: false, originalOwner: trueOwner },
+    owner: trueOwner,
+    controller: extras?.controller ?? controller,
     row,
     slotIndex,
     currentAtk: card.atk,
@@ -126,6 +135,8 @@ export function makeBoardInstance(
     deathtouchUntilEot: false,
     firestormSelfFinalHit: false,
     firestormDestroysThisTurn: 0,
+    customCounters: {},
+    customFlags: {},
     ...extras,
   };
 }
@@ -304,6 +315,12 @@ export function pushEvent(
   kind: EngineEvent['kind'],
   message: string
 ): MatchState {
+  if (state.fastSim) {
+    return {
+      ...state,
+      nextEventSeq: state.nextEventSeq + 1,
+    };
+  }
   const event: EngineEvent = {
     id: state.nextEventSeq,
     turn: state.turnNumber,
@@ -320,6 +337,7 @@ export function pushEvent(
 }
 
 export function snapshotHistory(state: MatchState): Array<Omit<MatchState, 'history'>> {
+  if (state.fastSim) return [];
   return [...state.history, cloneWithoutHistory(state)].slice(-40);
 }
 
@@ -353,46 +371,205 @@ export function markPlayerDefeated(
 }
 
 /**
- * Sends a card to owner's Discard. Enforces Sorcerers [L3]: all cards entering your discard become MP!
+ * Sends a card to its true owner's Discard (GA #7: discarded and destroyed cards go to
+ * the discard of the card's owner). Enforces Sorcerers [L1] (MP reverts on entering an
+ * opponent's discard) and [L3] (all cards entering your discard become MP).
  */
 export function sendCardToDiscard(
   state: MatchState,
-  owner: PlayerId,
+  actingController: PlayerId,
   card: CardDefinition,
-  options?: { forceMp?: boolean; forceRevert?: boolean }
+  options?: { forceMp?: boolean; forceRevert?: boolean; destinationOverride?: PlayerId }
 ): MatchState {
-  const p = state.players[owner];
+  const destinationOwner = options?.destinationOverride ?? card.originalOwner ?? actingController;
+  const p = state.players[destinationOwner];
+  const destSorcererTier = Math.max(
+    0,
+    Math.min(4, (p.loyalty.Sorcerers ?? 0) + (p.loyaltyModifiers?.Sorcerers ?? 0))
+  );
+
   // Active Discard-to-Oblivion aura (e.g. Void Anchor E Exh): obliterate instead of entering discard!
   const replacedByOblivion = state.discardToOblivionAuras.some(
-    (aura) => aura.targetPlayer === 'ALL' || aura.targetPlayer === owner
+    (aura) => aura.targetPlayer === 'ALL' || aura.targetPlayer === destinationOwner
   );
   if (replacedByOblivion) {
-    const obliterated: CardDefinition = { ...card, isMpCard: false };
+    const obliterated: CardDefinition = {
+      ...card,
+      isMpCard: false,
+      originalOwner: destinationOwner,
+    };
     return {
       ...state,
       players: {
         ...state.players,
-        [owner]: {
+        [destinationOwner]: {
           ...p,
           oblivion: [obliterated, ...p.oblivion],
         },
       },
     };
   }
-  const asMp = options?.forceRevert
-    ? false
-    : Boolean(options?.forceMp || card.isMpCard || (p.loyalty.Sorcerers ?? 0) >= 3);
-  const storedCard: CardDefinition = { ...card, isMpCard: asMp };
+
+  const enteredOpponentDiscard = destinationOwner !== actingController;
+  const preserveMp = enteredOpponentDiscard ? false : Boolean(options?.forceMp || card.isMpCard);
+  const asMp = options?.forceRevert ? false : Boolean(preserveMp || destSorcererTier >= 3);
+  const storedCard: CardDefinition = {
+    ...card,
+    isMpCard: asMp,
+    originalOwner: card.originalOwner ?? destinationOwner,
+  };
   return {
     ...state,
     players: {
       ...state.players,
-      [owner]: {
+      [destinationOwner]: {
         ...p,
         discard: [storedCard, ...p.discard],
       },
     },
   };
+}
+
+/**
+ * Transfers control of an active board card to another player (e.g. control-transfer effects),
+ * preserving its true original owner (GA #7) while updating controller and field position (GA #14).
+ */
+export function transferBoardCardControl(
+  state: MatchState,
+  instanceId: string,
+  newController: PlayerId,
+  options?: { targetRow?: BoardRow; targetSlotIndex?: number; reason?: string }
+): { state: MatchState; transferred: boolean; reason?: string } {
+  const found = findBoardInstance(state, instanceId);
+  if (!found) {
+    return { state, transferred: false, reason: 'Card instance not found on the field.' };
+  }
+  const oldController = found.playerId;
+  if (isSlotLocked(state, oldController, found.row, found.slotIndex)) {
+    return { state, transferred: false, reason: 'Locked slot prevents changing control.' };
+  }
+
+  const destRow = options?.targetRow ?? found.row;
+  const destPlayer = state.players[newController];
+  const destSlots = destRow === 'front' ? [...destPlayer.frontSlots] : [...destPlayer.backSlots];
+  let destIndex = options?.targetSlotIndex ?? destSlots.findIndex((s) => s === null);
+
+  if (destIndex < 0 || destIndex >= destSlots.length || destSlots[destIndex] !== null) {
+    return {
+      state,
+      transferred: false,
+      reason: `No open ${destRow === 'front' ? 'Front' : 'Back'} slot on ${destPlayer.name}'s field.`,
+    };
+  }
+
+  const oldPlayer = state.players[oldController];
+  const oldSlots = found.row === 'front' ? [...oldPlayer.frontSlots] : [...oldPlayer.backSlots];
+  oldSlots[found.slotIndex] = null;
+
+  const movedInst: BoardCardInstance = {
+    ...found.instance,
+    owner: found.instance.owner ?? found.instance.card.originalOwner ?? oldController,
+    controller: newController,
+    row: destRow,
+    slotIndex: destIndex,
+    shelteredIds: [],
+  };
+
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [oldController]: {
+        ...oldPlayer,
+        frontSlots: found.row === 'front' ? oldSlots : oldPlayer.frontSlots,
+        backSlots: found.row === 'back' ? oldSlots : oldPlayer.backSlots,
+      },
+    },
+  };
+
+  next = removeFromShelterLists(next, oldController, instanceId);
+
+  const refreshedDest = next.players[newController];
+  const refreshedDestSlots =
+    destRow === 'front' ? [...refreshedDest.frontSlots] : [...refreshedDest.backSlots];
+  refreshedDestSlots[destIndex] = movedInst;
+
+  next = {
+    ...next,
+    players: {
+      ...next.players,
+      [newController]: {
+        ...refreshedDest,
+        frontSlots: destRow === 'front' ? refreshedDestSlots : refreshedDest.frontSlots,
+        backSlots: destRow === 'back' ? refreshedDestSlots : refreshedDest.backSlots,
+      },
+    },
+  };
+
+  next = pushEvent(
+    next,
+    newController,
+    'EFFECT',
+    `${refreshedDest.name} gained control of ${movedInst.card.name} (owner: ${next.players[movedInst.owner].name}) into ${destRow === 'front' ? 'Front' : 'Back'} Slot ${destIndex + 1}${options?.reason ? ` (${options.reason})` : ''}.`
+  );
+
+  return { state: next, transferred: true };
+}
+
+/**
+ * Steals a card from one player's non-board zone into another player's hand,
+ * preserving its originalOwner so it still returns to its owner's discard if discarded/destroyed (GA #7).
+ */
+export function stealCardToHand(
+  state: MatchState,
+  fromPlayer: PlayerId,
+  fromZone: 'hand' | 'discard' | 'oblivion',
+  cardIndex: number,
+  toPlayer: PlayerId,
+  reason?: string
+): { state: MatchState; stolenCard: CardDefinition | null } {
+  const sourceP = state.players[fromPlayer];
+  const sourceList = [...sourceP[fromZone]];
+  if (cardIndex < 0 || cardIndex >= sourceList.length) {
+    return { state, stolenCard: null };
+  }
+  const [rawCard] = sourceList.splice(cardIndex, 1);
+  const stolenCard: CardDefinition = {
+    ...rawCard,
+    originalOwner: rawCard.originalOwner ?? fromPlayer,
+  };
+
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [fromPlayer]: {
+        ...sourceP,
+        [fromZone]: sourceList,
+      },
+    },
+  };
+
+  const destP = next.players[toPlayer];
+  next = {
+    ...next,
+    players: {
+      ...next.players,
+      [toPlayer]: {
+        ...destP,
+        hand: [...destP.hand, stolenCard],
+      },
+    },
+  };
+
+  next = pushEvent(
+    next,
+    toPlayer,
+    'EFFECT',
+    `${destP.name} took ${stolenCard.name} from ${sourceP.name}'s ${fromZone} into hand${reason ? ` (${reason})` : ''}.`
+  );
+
+  return { state: next, stolenCard };
 }
 
 /**
@@ -452,7 +629,7 @@ export function drawCardsForPlayer(
     const player = next.players[playerId];
 
     if (player.deck.length === 0) {
-      if ((player.loyalty.Sorcerers ?? 0) >= 3) {
+      if (hasFactionAccess(player, 'Sorcerers', 3)) {
         return markPlayerDefeated(
           next,
           playerId,
@@ -470,7 +647,7 @@ export function drawCardsForPlayer(
 
       const { shuffled, nextSeed } = shuffleCards(player.discard, next.rngSeed);
       const machinesL4Bonus =
-        (player.loyalty.Machines ?? 0) >= 4 && (player.optUsed['MACHINES_L4_RESHUFFLE'] ?? 0) < 1;
+        hasFactionAccess(player, 'Machines', 4) && (player.optUsed['MACHINES_L4_RESHUFFLE'] ?? 0) < 1;
 
       next = {
         ...next,

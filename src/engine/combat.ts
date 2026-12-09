@@ -15,6 +15,7 @@ import {
   destroyBoardCard,
   getEngineOpsApi,
 } from './damage';
+import { hasFactionAccess } from './factionAccess';
 import type {
   AttackLegalityResult,
   AttackStackItem,
@@ -70,7 +71,7 @@ export function getAttackLegality(
   }
   if (foundAttacker.row !== 'front') {
     const chroniteL2PastAttack =
-      (state.players[actor].loyalty.Chronites ?? 0) >= 2 &&
+      hasFactionAccess(state.players[actor], 'Chronites', 2) &&
       foundAttacker.instance.card.faction === 'Chronites';
     if (!chroniteL2PastAttack) {
       return {
@@ -109,7 +110,7 @@ export function getAttackLegality(
     return { legal: false, reason: `${foundAttacker.instance.card.name} is exhausted.` };
   }
 
-  const arenaL4SelfFront = (state.players[actor].loyalty.Arena ?? 0) >= 4;
+  const arenaL4SelfFront = hasFactionAccess(state.players[actor], 'Arena', 4);
   if (targetPlayer === actor && !arenaL4SelfFront) {
     return {
       legal: false,
@@ -478,7 +479,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
 
   // Battle Order Step 5: Simultaneous ATK battle damage (0-HP destruction deferred to Step 6!)
   const allowArenaFrontNoHp =
-    (next.players[item.actor].loyalty.Arena ?? 0) >= 4 && foundTarget.row === 'front';
+    hasFactionAccess(next.players[item.actor], 'Arena', 4) && foundTarget.row === 'front';
   const dmgToTarget = applyDamageToBoardCard(
     next,
     targetInst.instanceId,

@@ -11,6 +11,7 @@ import { getCardHooks, getCardScript } from './cards';
 import { resolveAttackStackItem, resolveFinalizeBattleItem } from './combat';
 import { checkAttachedMpEmptyHook, getEngineOpsApi } from './damage';
 import { runEffectOps } from './effectRunner';
+import { hasFactionAccess } from './factionAccess';
 import { parseKingdomLevelCost } from './factions';
 import type {
   CardDefinition,
@@ -260,7 +261,7 @@ export function resolveSingleStackItem(
     }
 
     const arenaL2Unexhausted =
-      item.card.faction === 'Arena' && (actorState.loyalty.Arena ?? 0) >= 2;
+      item.card.faction === 'Arena' && hasFactionAccess(actorState, 'Arena', 2);
 
     const instance = makeBoardInstance(
       `inst-${state.nextInstanceSeq}`,

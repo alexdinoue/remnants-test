@@ -16,6 +16,7 @@ import {
 import { getCardHooks, getCardScript } from './cards';
 import { checkAttachedMpEmptyHook, destroyBoardCard, getEngineOpsApi } from './damage';
 import { runEffectOps } from './effectRunner';
+import { expireGrantedFactionRulesOnStart, hasFactionAccess } from './factionAccess';
 import { getEndPhaseHandLimit } from './factions';
 import type {
   BoardCardInstance,
@@ -39,7 +40,7 @@ export function advanceGsOpeningSetup(state: MatchState): MatchState {
     const p = next.players[pid];
     if (p.gsStartChoiceDone) continue;
 
-    if ((p.loyalty.Sorcerers ?? 0) >= 2 && p.deck.length > 0) {
+    if (hasFactionAccess(p, 'Sorcerers', 2) && p.deck.length > 0) {
       const grouped = new Map<string, { firstIndex: number; card: CardDefinition; count: number }>();
       p.deck.forEach((card, idx) => {
         const existing = grouped.get(card.id);
@@ -463,13 +464,15 @@ export function enterStartPhase(
     }
   }
 
+  next = expireGrantedFactionRulesOnStart(next, nextActive);
+
   if (next.mode === 'MATCH') {
-    if ((next.players[nextActive].loyalty.Kingdom ?? 0) >= 4) {
+    if (hasFactionAccess(next.players[nextActive], 'Kingdom', 4)) {
       next = drawCardsForPlayer(next, nextActive, 1, 'Kingdom L4 S (Auto)');
     }
     if (
       nextTurn === 1 &&
-      (next.players[nextActive].loyalty.Reanimators ?? 0) >= 2 &&
+      hasFactionAccess(next.players[nextActive], 'Reanimators', 2) &&
       next.players[nextActive].hand.length > 0
     ) {
       const p = next.players[nextActive];
@@ -566,7 +569,7 @@ export function finalizeEndPhaseAndStartNextTurn(
   const opp = otherPlayer(active);
 
   next = resolveZeroDurForPlayer(next, active, cardCatalog);
-  if ((next.players[opp].loyalty.Chronites ?? 0) < 4) {
+  if (!hasFactionAccess(next.players[opp], 'Chronites', 4)) {
     next = resolveZeroDurForPlayer(next, opp, cardCatalog);
   } else {
     const oppHasZero = [...next.players[opp].frontSlots, ...next.players[opp].backSlots].some(
@@ -622,10 +625,10 @@ export function advancePhase(
           );
         } else {
           let drawCount = 1;
-          if ((ap.loyalty.Machines ?? 0) >= 3) drawCount += 1;
-          if ((ap.loyalty.Arena ?? 0) >= 3) drawCount += 1;
-          if ((ap.loyalty.Chronites ?? 0) >= 2) drawCount += 1;
-          if ((ap.loyalty.Sorcerers ?? 0) >= 3) drawCount -= 1;
+          if (hasFactionAccess(ap, 'Machines', 3)) drawCount += 1;
+          if (hasFactionAccess(ap, 'Arena', 3)) drawCount += 1;
+          if (hasFactionAccess(ap, 'Chronites', 2)) drawCount += 1;
+          if (hasFactionAccess(ap, 'Sorcerers', 3)) drawCount -= 1;
           if (drawCount > 0) {
             next = drawCardsForPlayer(next, state.activePlayer, drawCount, 'Draw phase');
           } else {
@@ -642,7 +645,7 @@ export function advancePhase(
       // Sorcerers [L1] D (Auto): return ALL MP cards from Discard to Hand!
       if (
         next.stage !== 'GAME_OVER' &&
-        (next.players[state.activePlayer].loyalty.Sorcerers ?? 0) >= 1
+        hasFactionAccess(next.players[state.activePlayer], 'Sorcerers', 1)
       ) {
         const pCur = next.players[state.activePlayer];
         const mpInDiscard = pCur.discard.filter((c) => Boolean(c.isMpCard));
@@ -672,7 +675,7 @@ export function advancePhase(
 
       if (
         next.stage !== 'GAME_OVER' &&
-        (next.players[state.activePlayer].loyalty.Chronites ?? 0) >= 2
+        hasFactionAccess(next.players[state.activePlayer], 'Chronites', 2)
       ) {
         next = resolveZeroDurForPlayer(next, state.activePlayer, cardCatalog);
       }
@@ -768,7 +771,7 @@ export function advancePhase(
 
       const ap = next.players[state.activePlayer];
       if (
-        (ap.loyalty.Kingdom ?? 0) >= 1 &&
+        hasFactionAccess(ap, 'Kingdom', 0) &&
         ap.playedMaxKingdomLvThisTurn >= ap.resources.kingdomLv
       ) {
         const newLv = ap.resources.kingdomLv + 1;
@@ -793,7 +796,7 @@ export function advancePhase(
 
       const apLatest = next.players[state.activePlayer];
       if (
-        (apLatest.loyalty.Arena ?? 0) >= 1 &&
+        hasFactionAccess(apLatest, 'Arena', 0) &&
         (apLatest.resources.arenaCheers > 0 || apLatest.resources.arenaBoos > 0)
       ) {
         next = {

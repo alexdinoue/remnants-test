@@ -16,14 +16,12 @@ import {
 } from './storage/datasetStorage';
 import { loadCustomDecks, saveCustomDecks } from './storage/deckStorage';
 import { TopBar, type WorkspaceView } from './components/TopBar';
-import { OverviewView } from './components/OverviewView';
 import { DataImporterView } from './components/DataImporterView';
 import { DeckBuilderView } from './components/DeckBuilderView';
 import { RulesHarnessView } from './components/RulesHarnessView';
-import { ArchitectureView } from './components/ArchitectureView';
 
 export default function App() {
-  const [activeView, setActiveView] = useState<WorkspaceView>('overview');
+  const [activeView, setActiveView] = useState<WorkspaceView>('harness');
   const [selectedTab, setSelectedTab] = useState<RemnantsTabName>('Card List');
   const [dataset, setDataset] = useState<RemnantsDataset>(() => loadPersistedDataset());
   const [customDecks, setCustomDecks] = useState<DeckList[]>(() => loadCustomDecks());
@@ -51,11 +49,6 @@ export default function App() {
     const timer = window.setTimeout(() => setNotice(null), 4000);
     return () => window.clearTimeout(timer);
   }, [notice]);
-
-  const handleOpenTabInImporter = (tabName: RemnantsTabName) => {
-    setSelectedTab(tabName);
-    setActiveView('importer');
-  };
 
   const handleImportTab = (
     tabName: RemnantsTabName,
@@ -149,14 +142,6 @@ export default function App() {
       )}
 
       <main className="flex-1">
-        {activeView === 'overview' && (
-          <OverviewView
-            dataset={dataset}
-            onOpenTabInImporter={handleOpenTabInImporter}
-            onOpenHarness={() => setActiveView('harness')}
-          />
-        )}
-
         {activeView === 'importer' && (
           <DataImporterView
             dataset={dataset}
@@ -192,14 +177,6 @@ export default function App() {
             onSelectP1DeckId={setSelectedP1DeckId}
             onSelectP2DeckId={setSelectedP2DeckId}
             onOpenDeckBuilder={handleEditDeckInBuilder}
-          />
-        )}
-
-        {activeView === 'architecture' && (
-          <ArchitectureView
-            dataset={dataset}
-            onOpenTabInImporter={handleOpenTabInImporter}
-            onOpenHarness={() => setActiveView('harness')}
           />
         )}
       </main>
