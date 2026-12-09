@@ -262,6 +262,7 @@ export function parseCardCost(
     machinePower: 0,
     arenaCheers: 0,
     arenaBoos: 0,
+    arenaEitherCheerOrBoo: 0,
     sorcererMp: 0,
     chroniteCn: 0,
     reanimatorBury: 0,
@@ -283,11 +284,16 @@ export function parseCardCost(
   const mpMatch = /(\d+)\s*MP\b/i.exec(raw);
   if (mpMatch) res.sorcererMp = parseInt(mpMatch[1], 10);
 
-  const cMatch = /(\d+)\s*C\b/i.exec(raw);
-  if (cMatch) res.arenaCheers = parseInt(cMatch[1], 10);
+  const arenaOrMatch = /(\d+)\s*C\s+or\s+(\d+)\s*B\b/i.exec(raw);
+  if (arenaOrMatch) {
+    res.arenaEitherCheerOrBoo = parseInt(arenaOrMatch[1], 10);
+  } else {
+    const cMatch = /(\d+)\s*C\b/i.exec(raw);
+    if (cMatch) res.arenaCheers = parseInt(cMatch[1], 10);
 
-  const bArenaMatch = /(\d+)\s*B\b/i.exec(raw);
-  if (bArenaMatch) res.arenaBoos = parseInt(bArenaMatch[1], 10);
+    const bArenaMatch = /(\d+)\s*B\b/i.exec(raw);
+    if (bArenaMatch) res.arenaBoos = parseInt(bArenaMatch[1], 10);
+  }
 
   const cnMatch = /(\d+)\s*CN\b/i.exec(raw);
   if (cnMatch) res.chroniteCn = parseInt(cnMatch[1], 10);
@@ -497,10 +503,11 @@ export function validateCardPlay(
   }
 
   const targetSlots = row === 'front' ? player.frontSlots : player.backSlots;
-  if (slotIndex < 0 || slotIndex >= targetSlots.length) {
+  const allowArenaBackExpand = row === 'back' && card.faction === 'Arena';
+  if (slotIndex < 0 || (!allowArenaBackExpand && slotIndex >= targetSlots.length)) {
     return { legal: false, reason: `Slot ${slotIndex + 1} is out of bounds.` };
   }
-  if (targetSlots[slotIndex] !== null) {
+  if (slotIndex < targetSlots.length && targetSlots[slotIndex] !== null) {
     return { legal: false, reason: `Slot ${slotIndex + 1} is already occupied.` };
   }
 
@@ -521,7 +528,10 @@ export function validateCardPlay(
     topology.arenaFrontCap ?? (card.faction === 'Arena' ? 1 : null);
   if (row === 'front' && card.faction === 'Arena' && arenaCap !== null) {
     const activeArenaFrontCount = player.frontSlots.filter(
-      (slot) => slot !== null && slot.card.faction === 'Arena'
+      (slot) =>
+        slot !== null &&
+        slot.card.faction === 'Arena' &&
+        !slot.customFlags?.ignoreFrontCap
     ).length;
     if (activeArenaFrontCount >= arenaCap) {
       return {
@@ -578,19 +588,32 @@ export function validateCardPlay(
     }
 
     if (card.faction === 'Arena') {
-      const reqC = Math.max(0, parsedCost.arenaCheers - crossFactionPay);
-      const reqB = Math.max(0, parsedCost.arenaBoos - crossFactionPay);
-      if (reqC > player.resources.arenaCheers) {
-        return {
-          legal: false,
-          reason: `Requires ${reqC}C (have ${player.resources.arenaCheers}C).`,
-        };
-      }
-      if (reqB > player.resources.arenaBoos) {
-        return {
-          legal: false,
-          reason: `Requires ${reqB}B (have ${player.resources.arenaBoos}B).`,
-        };
+      if (parsedCost.arenaEitherCheerOrBoo > 0) {
+        const reqEither = Math.max(0, parsedCost.arenaEitherCheerOrBoo - crossFactionPay);
+        if (
+          player.resources.arenaCheers < reqEither &&
+          player.resources.arenaBoos < reqEither
+        ) {
+          return {
+            legal: false,
+            reason: `Requires ${reqEither}C or ${reqEither}B (have ${player.resources.arenaCheers}C / ${player.resources.arenaBoos}B).`,
+          };
+        }
+      } else {
+        const reqC = Math.max(0, parsedCost.arenaCheers - crossFactionPay);
+        const reqB = Math.max(0, parsedCost.arenaBoos - crossFactionPay);
+        if (reqC > player.resources.arenaCheers) {
+          return {
+            legal: false,
+            reason: `Requires ${reqC}C (have ${player.resources.arenaCheers}C).`,
+          };
+        }
+        if (reqB > player.resources.arenaBoos) {
+          return {
+            legal: false,
+            reason: `Requires ${reqB}B (have ${player.resources.arenaBoos}B).`,
+          };
+        }
       }
     }
 

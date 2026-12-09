@@ -38,6 +38,19 @@ export function getAttackLegality(
     return { legal: false, reason: 'Resolve the pending prompt before initiating a battle.' };
   }
 
+  // Check global battle-blocking auras (e.g. Halftime Show)
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const blocker = [...state.players[pid].frontSlots, ...state.players[pid].backSlots].find(
+      (b) => b !== null && !isBoardCardInactive(b) && Boolean(getCardHooks(b.card)?.blocksAllBattles)
+    );
+    if (blocker) {
+      return {
+        legal: false,
+        reason: `${blocker.card.name} prevents all battles while active.`,
+      };
+    }
+  }
+
   if (state.mode === 'MATCH') {
     if (state.phase !== 'C') {
       return {
@@ -109,6 +122,12 @@ export function getAttackLegality(
   if (foundAttacker.instance.exhausted) {
     return { legal: false, reason: `${foundAttacker.instance.card.name} is exhausted.` };
   }
+  if (foundAttacker.instance.customFlags?.lockedAttackThisTurn) {
+    return {
+      legal: false,
+      reason: `${foundAttacker.instance.card.name} cannot attack the turn it was played.`,
+    };
+  }
 
   const arenaL4SelfFront = hasFactionAccess(state.players[actor], 'Arena', 4);
   if (targetPlayer === actor && !arenaL4SelfFront) {
@@ -132,6 +151,19 @@ export function getAttackLegality(
   if (targetInstanceId === null) {
     if (targetPlayer === actor) {
       return { legal: false, reason: 'You cannot directly attack yourself.' };
+    }
+    if (
+      getCardHooks(foundAttacker.instance.card)?.blocksDirectAttackWhileDefenderHasHpCards
+    ) {
+      const defenderHasHpCard = [...defender.frontSlots, ...defender.backSlots].some(
+        (slot) => slot !== null && getEffectiveBoardHp(slot) !== null
+      );
+      if (defenderHasHpCard) {
+        return {
+          legal: false,
+          reason: `${foundAttacker.instance.card.name} cannot attack players directly while they have cards with HP on the field.`,
+        };
+      }
     }
     if (state.mode === 'MATCH' && state.turnNumber === 1 && actor === state.firstPlayer) {
       return {
@@ -283,6 +315,25 @@ export function resolveFinalizeBattleItem(
   const targetStillOnBoard = findBoardInstance(next, item.targetInstanceId);
   const targetWasDestroyed = !targetStillOnBoard;
   const attackerHooks = getCardHooks(item.attackerSnapshot.card);
+
+  if (targetWasDestroyed) {
+    const actorP = next.players[item.actor];
+    if (!actorP.destroyedInBattleInstanceIdsThisTurn.includes(item.attackerInstanceId)) {
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [item.actor]: {
+            ...actorP,
+            destroyedInBattleInstanceIdsThisTurn: [
+              ...actorP.destroyedInBattleInstanceIdsThisTurn,
+              item.attackerInstanceId,
+            ],
+          },
+        },
+      };
+    }
+  }
 
   if (attackerHooks?.onBattleDestroyedTarget && targetWasDestroyed) {
     next = attackerHooks.onBattleDestroyedTarget({
@@ -462,12 +513,34 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     );
   }
 
-  const targetHooks = getCardHooks(targetInst.card);
-  const bonus = attackerHooks?.getAttackDamageBonus
-    ? attackerHooks.getAttackDamageBonus({ self: attackerInst, target: targetInst })
+  // Pre-battle attacker hook (e.g. Cheap Shotter sets target HP to 1 until end of Combat)
+  if (attackerHooks?.onAttackBegins) {
+    next = attackerHooks.onAttackBegins({
+      state: next,
+      self: attackerInst,
+      attackerOwner: item.actor,
+      target: targetInst,
+      targetOwner: foundTarget.playerId,
+      api,
+    });
+  }
+
+  const latestTarget = findBoardInstance(next, item.targetInstanceId)?.instance ?? targetInst;
+  const targetHooks = getCardHooks(latestTarget.card);
+  const staticBonus = attackerHooks?.getAttackDamageBonus
+    ? attackerHooks.getAttackDamageBonus({ self: attackerInst, target: latestTarget })
     : 0;
-  const attackerAtk = baseAttackerAtk + bonus;
-  const targetCounterAtk = getEffectiveBoardAtk(next, foundTarget.playerId, targetInst) ?? 0;
+  const dynamicBonus = attackerHooks?.getDynamicAttackDamageBonus
+    ? attackerHooks.getDynamicAttackDamageBonus({
+        state: next,
+        self: attackerInst,
+        owner: item.actor,
+        target: latestTarget,
+        targetOwner: foundTarget.playerId,
+      })
+    : 0;
+  const attackerAtk = baseAttackerAtk + staticBonus + dynamicBonus;
+  const targetCounterAtk = getEffectiveBoardAtk(next, foundTarget.playerId, latestTarget) ?? 0;
 
   // Battle Order Step 4: Battle starts after all Replies resolve
   next = pushEvent(

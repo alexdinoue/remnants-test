@@ -86,8 +86,8 @@ test('Battle Order: — ATK cards cannot attack; — HP cards cannot be attacked
   state = placeSandboxCard(state, 'P1', 'KG009', 'front', 0);
   state = placeSandboxCard(state, 'P1', 'KG007', 'back', 0);
 
-  // Put AR025 Opening Combatant (1/1) on P2 Front 0
-  state = placeSandboxCard(state, 'P2', 'AR025', 'front', 0);
+  // Put AR030 Lost Crowd Member (2/1 vanilla) on P2 Front 0
+  state = placeSandboxCard(state, 'P2', 'AR030', 'front', 0);
 
   const castle = state.players.P1.frontSlots[0]!;
   const wealth = state.players.P1.backSlots[0]!;

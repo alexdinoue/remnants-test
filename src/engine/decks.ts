@@ -445,19 +445,37 @@ export function createStarterDecks(playableCards: CardDefinition[]): DeckList[] 
     });
   }
 
-  // 6. Pure Arena L4 (fast unexhausted fighters & Cheers/Boos)
+  // 6. Pure Arena L4 (fast unexhausted fighters, Crowd Members, Headline/Sideline & Cheers/Boos)
   const arenaPool = byFaction('Arena', 4);
   if (arenaPool.length >= 10) {
     const loyalty = { ...createEmptyLoyalty(), Arena: 4 };
     decks.push({
       id: 'starter-arena-l4',
       name: 'Pure Arena (L4)',
-      description: '3-fighter Front cap, unexhausted L2 entry, L3 extra draw, and Cheers/Boos bloodsport.',
+      description:
+        '3-fighter Front cap, unexhausted L2 entry, L3 extra draw, Crowd Members, Headline/Sideline, and Cheers/Boos bloodsport.',
       loyalty,
       leadingOrder: normalizeLeadingOrder(loyalty),
       usesZal: false,
-      cardIds: buildCurveDeckIds(arenaPool, DEFAULT_DECK_SIZE),
+      cardIds: buildCurveDeckIds(arenaPool, DEFAULT_DECK_SIZE, [
+        'AR030',
+        'AR007',
+        'AR010',
+        'AR023',
+        'AR003',
+        'AR002',
+        'AR009',
+        'AR011',
+        'AR012',
+        'AR015',
+      ]),
     });
+    decks.push(
+      buildAllFactionCardsDeck('Arena', playableCards, {
+        id: 'starter-arena-all30',
+        name: `Arena — All ${arenaPool.length} Cards (L4)`,
+      })
+    );
   }
 
   // 7. Pure Machines L4 (Material + Power economy & Drones)

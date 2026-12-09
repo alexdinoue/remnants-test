@@ -71,11 +71,11 @@ test('Sequential multi-op targeting: KG006 Fireball deals 2 DMG to a card then p
   );
   state = dispatchMatchAction(state, { type: 'ADJUST_RESOURCE', player: 'P1', key: 'kingdomLv', delta: 3 }, catalog);
 
-  // Put a 2-HP Arena fighter on P2 Front Slot 0 (AR025 Opening Combatant is 1/1 -> dies to 2 DMG)
+  // Put a 1-HP vanilla Arena fighter on P2 Front Slot 0 (AR030 Lost Crowd Member is 2/1 -> dies to 2 DMG)
   state = dispatchMatchAction(state, { type: 'SET_PRIORITY_PLAYER', player: 'P2' }, catalog);
   state = dispatchMatchAction(
     state,
-    { type: 'PLAY_CARD', player: 'P2', card: cardById('AR025'), row: 'front', slotIndex: 0 },
+    { type: 'PLAY_CARD', player: 'P2', card: cardById('AR030'), row: 'front', slotIndex: 0 },
     catalog
   );
   state = passBoth(state);
@@ -90,10 +90,10 @@ test('Sequential multi-op targeting: KG006 Fireball deals 2 DMG to a card then p
   );
   state = passBoth(state);
 
-  // Step 1 prompt: Deal 2 DMG to a board card -> target P2's Opening Combatant
+  // Step 1 prompt: Deal 2 DMG to a board card -> target P2's Lost Crowd Member
   assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
   const combatantCand = state.pendingPrompt!.candidates.find((c) =>
-    c.label.includes('Opening Combatant')
+    c.label.includes('Lost Crowd Member')
   );
   assert.ok(combatantCand);
 

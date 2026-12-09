@@ -1,4 +1,5 @@
 import type { CardAbilityDefinition, CardDefinition, CardHooks, CardScriptDefinition } from '../types';
+import { ARENA_CARDS } from './arena';
 import { KINGDOM_CARDS } from './kingdom';
 import { OTHER_FACTION_CARDS } from './otherFactions';
 import { SORCERERS_CARDS } from './sorcerers';
@@ -11,6 +12,7 @@ import { SORCERERS_CARDS } from './sorcerers';
 export const CARD_EFFECT_REGISTRY: Record<string, CardScriptDefinition> = {
   ...KINGDOM_CARDS,
   ...SORCERERS_CARDS,
+  ...ARENA_CARDS,
   ...OTHER_FACTION_CARDS,
 };
 

@@ -1,4 +1,11 @@
 import {
+  gainArenaResource as gainArenaResourceImpl,
+  headlineBoardCard as headlineBoardCardImpl,
+  isCrowdMember,
+  sidelineBoardCard as sidelineBoardCardImpl,
+  sidelineFromHand as sidelineFromHandImpl,
+} from './arena';
+import {
   drawCardsForPlayer,
   findBoardInstance,
   isSlotLocked,
@@ -45,6 +52,14 @@ export function getEngineOpsApi(): EngineOpsApi {
       dealDamageToBoardCard: applyDamageToBoardCard,
       destroyBoardCard,
       convertBoardCardToMp,
+      gainArenaResource: (state, playerId, kind, amount, reason) =>
+        gainArenaResourceImpl(state, playerId, kind, amount, reason, getEngineOpsApi()),
+      sidelineBoardCard: (state, instanceId, options) =>
+        sidelineBoardCardImpl(state, instanceId, options, getEngineOpsApi()),
+      headlineBoardCard: (state, instanceId, options) =>
+        headlineBoardCardImpl(state, instanceId, options, getEngineOpsApi()),
+      sidelineFromHand: (state, playerId, handIndex, options) =>
+        sidelineFromHandImpl(state, playerId, handIndex, options, getEngineOpsApi()),
     };
   }
   return cachedOpsApi;
@@ -53,53 +68,62 @@ export function getEngineOpsApi(): EngineOpsApi {
 export function awardArenaCrowdOnDestruction(
   state: MatchState,
   destroyedOwner: PlayerId,
-  destroyer: PlayerId | 'SYSTEM'
+  destroyer: PlayerId | 'SYSTEM',
+  destroyedInst?: BoardCardInstance
 ): MatchState {
   let next = state;
-  const ownerPlayer = next.players[destroyedOwner];
-  if (hasFactionAccess(ownerPlayer, 'Arena', 0)) {
-    next = {
-      ...next,
-      players: {
-        ...next.players,
-        [destroyedOwner]: {
-          ...ownerPlayer,
-          resources: {
-            ...ownerPlayer.resources,
-            arenaBoos: ownerPlayer.resources.arenaBoos + 1,
-          },
-        },
+  const api = getEngineOpsApi();
+  const isMinion = !destroyedInst || destroyedInst.card.type.toLowerCase().includes('minion');
+  const isClownCheer = Boolean(destroyedInst?.customFlags?.cheerInsteadOfBooOnLeave);
+
+  // Mark sidelinedOrRemovedThisTurn for both players involved
+  next = {
+    ...next,
+    players: {
+      ...next.players,
+      [destroyedOwner]: {
+        ...next.players[destroyedOwner],
+        sidelinedOrRemovedThisTurn: true,
       },
-    };
-    next = pushEvent(
+      ...(destroyer !== 'SYSTEM' && destroyer !== destroyedOwner
+        ? {
+            [destroyer]: {
+              ...next.players[destroyer],
+              sidelinedOrRemovedThisTurn: true,
+            },
+          }
+        : {}),
+    },
+  };
+
+  const ownerPlayer = next.players[destroyedOwner];
+  const ownerQualifies =
+    hasFactionAccess(ownerPlayer, 'Arena', 2) ||
+    (hasFactionAccess(ownerPlayer, 'Arena', 0) && isMinion);
+  if (ownerQualifies && (!destroyedInst || !isCrowdMember(destroyedInst))) {
+    next = gainArenaResourceImpl(
       next,
       destroyedOwner,
-      'INFO',
-      `Arena Crowd hook: ${ownerPlayer.name} gained +1 Boo from losing a unit.`
+      isClownCheer ? 'CHEER' : 'BOO',
+      1,
+      isClownCheer ? 'Clown left the field' : 'Arena Crowd: lost a card',
+      api
     );
   }
 
   if (destroyer !== 'SYSTEM' && destroyer !== destroyedOwner) {
     const killer = next.players[destroyer];
-    if (hasFactionAccess(killer, 'Arena', 0)) {
-      next = {
-        ...next,
-        players: {
-          ...next.players,
-          [destroyer]: {
-            ...killer,
-            resources: {
-              ...killer.resources,
-              arenaCheers: killer.resources.arenaCheers + 1,
-            },
-          },
-        },
-      };
-      next = pushEvent(
+    const killerQualifies =
+      hasFactionAccess(killer, 'Arena', 2) ||
+      (hasFactionAccess(killer, 'Arena', 0) && isMinion);
+    if (killerQualifies && (!destroyedInst || !isCrowdMember(destroyedInst))) {
+      next = gainArenaResourceImpl(
         next,
         destroyer,
-        'INFO',
-        `Arena Crowd hook: ${killer.name} gained +1 Cheer from destroying an enemy unit.`
+        'CHEER',
+        1,
+        'Arena Crowd: removed enemy card',
+        api
       );
     }
   }
@@ -489,6 +513,20 @@ export function destroyBoardCard(
 
   const instHooks = getCardHooks(inst.card);
 
+  // Immunity to destroy effects (e.g. Desperation Dinosaur; does not prevent 0-HP battle/damage death or 0-DUR)
+  if (
+    instHooks?.immuneToDestroyEffects &&
+    options?.fromCardOrFactionEffect &&
+    !options?.bypassSave
+  ) {
+    return pushEvent(
+      state,
+      owner,
+      'EFFECT',
+      `${inst.card.name} is immune to destroy effects (${reason}).`
+    );
+  }
+
   // Pre-destroy survival/prevention hook (e.g. Immortal Construct drain-all-MP, Mercenary -2 LV prompt)
   if (instHooks?.onBeforeDestroy) {
     const res = instHooks.onBeforeDestroy({
@@ -612,7 +650,7 @@ export function destroyBoardCard(
     }
   }
 
-  next = awardArenaCrowdOnDestruction(next, owner, destroyer);
+  next = awardArenaCrowdOnDestruction(next, owner, destroyer, inst);
   return next;
 }
 
@@ -641,6 +679,20 @@ export function obliterateBoardCard(
 
   // Allow leaving-the-field prevention hooks (e.g. Mercenary -2 LV to prevent leaving the field)
   const instHooks = getCardHooks(inst.card);
+
+  // Immunity to destroy effects (e.g. Desperation Dinosaur; does not prevent 0-HP battle/damage death or 0-DUR)
+  if (
+    instHooks?.immuneToDestroyEffects &&
+    options?.fromCardOrFactionEffect &&
+    !options?.bypassSave
+  ) {
+    return pushEvent(
+      state,
+      owner,
+      'EFFECT',
+      `${inst.card.name} is immune to destroy effects (${reason}).`
+    );
+  }
   if (instHooks?.onBeforeDestroy) {
     const res = instHooks.onBeforeDestroy({
       state,

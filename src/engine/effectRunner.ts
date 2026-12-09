@@ -1,4 +1,10 @@
 import {
+  findOrExpandSlot,
+  gainArenaResource,
+  notifyCardExhausted,
+  sidelineBoardCard,
+} from './arena';
+import {
   PHASE_LABELS,
   drawCardsForPlayer,
   findBoardInstance,
@@ -1759,6 +1765,595 @@ export function runEffectOps(
           'RESOLVE',
           `Unique rule: newly played ${item.card.name} was destroyed before (Play) effects.`
         );
+        break;
+      }
+
+      case 'GAIN_ARENA_RESOURCE': {
+        next = gainArenaResource(
+          next,
+          context.actor,
+          op.kind,
+          op.amount,
+          context.sourceCard.name,
+          api
+        );
+        break;
+      }
+
+      case 'SIDELINE_TARGET': {
+        const candidates = collectTargetCandidates(next, op.filter, context, {
+          bypassProtection: op.filter.startsWith('OWN_'),
+        });
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          'no legal cards to Sideline.',
+          {
+            minTargets: op.minTargets ?? 1,
+            maxTargets: op.maxTargets ?? 1,
+            title: `${context.sourceCard.name} — Sideline Target`,
+            description: `Choose card(s) to Sideline.`,
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'SIDELINE_FROM_HAND': {
+        const actorP = next.players[context.actor];
+        const candidates: PromptCandidate[] = actorP.hand.map((c, idx) => ({
+          id: `hand:${context.actor}:${idx}`,
+          label: `${c.name}`,
+          sublabel: `${c.faction} · Cost ${c.cost || '0'}`,
+          ref: { kind: 'HAND_INDEX', owner: context.actor, index: idx },
+        }));
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          'hand is empty — cannot Sideline from hand.',
+          {
+            minTargets: op.optional ? 0 : Math.min(op.count, candidates.length),
+            maxTargets: Math.min(op.count, candidates.length),
+            title: `${context.sourceCard.name} — Sideline from Hand`,
+            description: `Select up to ${op.count} card(s) from hand to play as Crowd Member(s).`,
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'SIDELINE_ALL_OWN_FRONT': {
+        const actorP = next.players[context.actor];
+        const frontIds = actorP.frontSlots
+          .filter(
+            (s): s is NonNullable<typeof s> =>
+              s !== null && (!op.excludeSelf || s.instanceId !== context.sourceInstanceId)
+          )
+          .map((s) => s.instanceId);
+        for (const id of frontIds) {
+          next = sidelineBoardCard(
+            next,
+            id,
+            { actor: context.actor, reason: context.sourceCard.name },
+            api
+          );
+        }
+        break;
+      }
+
+      case 'HEADLINE_TARGET': {
+        const candidates = collectTargetCandidates(next, op.filter, context, {
+          bypassProtection: op.filter === 'OWN_BACK_CARD',
+        });
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          'no Back cards available to Headline.',
+          {
+            minTargets: op.minTargets ?? 1,
+            maxTargets: 1,
+            title: `${context.sourceCard.name} — Headline Target`,
+            description: `Choose a Back card to Headline to the Front.`,
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'ENCORE_CHANT_SEQUENCE': {
+        const actorP = next.players[context.actor];
+        const frontCards = actorP.frontSlots.filter(Boolean);
+        const backCards = actorP.backSlots.filter(Boolean);
+        if (frontCards.length > 0 && backCards.length > 0) {
+          const opsSeq: EffectOp[] = [
+            { op: 'SIDELINE_TARGET', filter: 'OWN_FRONT_CARD', minTargets: 0, maxTargets: 1 },
+            { op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, minTargets: 0 },
+          ];
+          next = runEffectOps(next, opsSeq, context, cardCatalog);
+          if (next.pendingPrompt) return next;
+        }
+        const afterP = next.players[context.actor];
+        const remainingFront = afterP.frontSlots.filter(
+          (s): s is NonNullable<typeof s> => s !== null
+        );
+        if (remainingFront.length === 1) {
+          next = updateBoardInstance(next, remainingFront[0].instanceId, (inst) => ({
+            ...inst,
+            exhausted: false,
+          }));
+          const updatedP = next.players[context.actor];
+          next = {
+            ...next,
+            players: {
+              ...next.players,
+              [context.actor]: {
+                ...updatedP,
+                extraCombatPhasesQueued: updatedP.extraCombatPhasesQueued + 1,
+              },
+            },
+          };
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name}: solo Front ${remainingFront[0].card.name} unexhausted — queued an extra Combat phase after Regroup!`
+          );
+        }
+        break;
+      }
+
+      case 'MANEATER_PLAY': {
+        const candidates = collectTargetCandidates(next, 'ANY_BOARD_CARD', context, {
+          maxHp: 1,
+          requireHpStat: true,
+        });
+        if (candidates.length === 0) {
+          next = applyTargetedEffectOp(next, op, [], context, cardCatalog);
+          if (next.pendingPrompt) return next;
+          break;
+        }
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          'no cards with <=1 HP.',
+          {
+            minTargets: Math.min(3, candidates.length),
+            maxTargets: Math.min(3, candidates.length),
+            title: `${context.sourceCard.name} — Destroy up to 3 Cards (<=1 HP)`,
+            description:
+              'Destroy 3 cards with 1 or less HP (if fewer than 3 minions destroyed, destroy another own minion).',
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'DESTROY_ALL_OWN_BOARD': {
+        const actorP = next.players[context.actor];
+        const targets = [...actorP.frontSlots, ...actorP.backSlots]
+          .filter(
+            (s): s is NonNullable<typeof s> =>
+              s !== null && (!op.excludeSelf || s.instanceId !== context.sourceInstanceId)
+          )
+          .map((s) => s.instanceId);
+        for (const id of targets) {
+          const found = findBoardInstance(next, id);
+          if (!found) continue;
+          next = destroyBoardCard(
+            next,
+            found.playerId,
+            found.row,
+            found.slotIndex,
+            context.actor,
+            context.sourceCard.name,
+            { fromCardOrFactionEffect: true }
+          );
+        }
+        break;
+      }
+
+      case 'SEARCH_DECK_BY_NAME': {
+        const actorP = next.players[context.actor];
+        const needle = op.nameSubstring.toLowerCase();
+        const candidates: PromptCandidate[] = [];
+        const seenIds = new Set<string>();
+        actorP.deck.forEach((c, idx) => {
+          if (!c.name.toLowerCase().includes(needle)) return;
+          if (seenIds.has(c.id)) return;
+          seenIds.add(c.id);
+          candidates.push({
+            id: `deck:${idx}`,
+            label: c.name,
+            sublabel: `${c.id} · Cost ${c.cost || '0'} · ${c.atk ?? '—'}/${c.hp ?? '—'}`,
+            ref: { kind: 'DECK_INDEX', index: idx },
+          });
+        });
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          `no "${op.nameSubstring}" cards found in deck.`,
+          {
+            minTargets: 0,
+            maxTargets: 1,
+            title: `${context.sourceCard.name} — Search "${op.nameSubstring}"`,
+            description: op.playForFree
+              ? `Choose a "${op.nameSubstring}" card from your deck to play for free.`
+              : `Choose a "${op.nameSubstring}" card from your deck to add to hand.`,
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'MOVE_SELF_TO_BACK': {
+        if (!context.sourceInstanceId) break;
+        const found = findBoardInstance(next, context.sourceInstanceId);
+        if (!found || found.row === 'back') break;
+        const actorP = next.players[found.playerId];
+        const nextFront = [...actorP.frontSlots];
+        nextFront[found.slotIndex] = null;
+        const { nextSlots: nextBack, slotIndex: destIdx } = findOrExpandSlot(actorP.backSlots);
+        nextBack[destIdx] = {
+          ...found.instance,
+          row: 'back',
+          slotIndex: destIdx,
+        };
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [found.playerId]: {
+              ...actorP,
+              frontSlots: nextFront,
+              backSlots: nextBack,
+            },
+          },
+        };
+        next = pushEvent(
+          next,
+          found.playerId,
+          'EFFECT',
+          `${found.instance.card.name} moved to Back #${destIdx + 1}.`
+        );
+        break;
+      }
+
+      case 'MODIFY_SELF_ATK_EOT': {
+        if (!context.sourceInstanceId) break;
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          tempAtkDeltaUntilEot: inst.tempAtkDeltaUntilEot + op.delta,
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} gained ${op.delta >= 0 ? '+' : ''}${op.delta} ATK until End of Turn.`
+        );
+        break;
+      }
+
+      case 'CONFIDENT_PLAY_CHECK': {
+        if (!context.sourceInstanceId) break;
+        const actorP = next.players[context.actor];
+        if (!actorP.sidelinedOrRemovedThisTurn) {
+          next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+            ...inst,
+            currentAtk: inst.currentAtk !== null ? Math.max(0, inst.currentAtk - 1) : null,
+            currentHp: inst.currentHp !== null ? Math.max(1, inst.currentHp - 1) : null,
+            maxHp: inst.maxHp !== null ? Math.max(1, inst.maxHp - 1) : null,
+          }));
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name} (Play): no card Sidelined or removed this turn → -1 ATK / -1 HP.`
+          );
+        }
+        break;
+      }
+
+      case 'CONFIDENT_OPPONENT_TARGET_ATTACK': {
+        if (!context.sourceInstanceId) break;
+        const legalTargets = collectLegalAttackTargets(
+          next,
+          context.actor,
+          context.sourceInstanceId
+        );
+        const opp = otherPlayer(context.actor);
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          legalTargets,
+          'no legal attack targets available.',
+          {
+            player: opp,
+            minTargets: 1,
+            maxTargets: 1,
+            title: `${context.sourceCard.name} — Opponent Chooses Target`,
+            description: `Choose a legal target for ${context.sourceCard.name} to attack (+2 ATK if attacking a card).`,
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'OPENING_IMMEDIATE_ATTACK': {
+        if (!context.sourceInstanceId) break;
+        const selfFound = findBoardInstance(next, context.sourceInstanceId);
+        if (!selfFound) break;
+        const opp = otherPlayer(context.actor);
+        const oppState = next.players[opp];
+        const cardTargets: PromptCandidate[] = [];
+        for (const row of ['front', 'back'] as BoardRow[]) {
+          const slots = row === 'front' ? oppState.frontSlots : oppState.backSlots;
+          slots.forEach((inst, idx) => {
+            if (!inst) return;
+            const effHp = getEffectiveBoardHp(inst);
+            if (effHp === null) return;
+            if (row === 'back' && oppState.frontSlots.some((s) => s !== null)) return;
+            cardTargets.push({
+              id: `board:${inst.instanceId}`,
+              label: `${inst.card.name} (${oppState.name} ${row === 'front' ? 'Front' : 'Back'} #${idx + 1})`,
+              sublabel: `HP ${effHp}`,
+              ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
+            });
+          });
+        }
+        if (cardTargets.length === 0) {
+          const myAtk = getEffectiveBoardAtk(next, context.actor, selfFound.instance) ?? 1;
+          next = applyDamageToPlayer(
+            next,
+            context.actor,
+            myAtk,
+            `${context.sourceCard.name} (no legal target card)`,
+            context.actor,
+            { isBattleDamage: true }
+          ).state;
+          next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+            ...inst,
+            exhausted: true,
+          }));
+          break;
+        }
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          cardTargets,
+          'no target card.',
+          {
+            minTargets: 1,
+            maxTargets: 1,
+            title: `${context.sourceCard.name} (Play) — Immediate Attack`,
+            description: 'Choose a legal opponent card to immediately attack.',
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'SKIP_TO_REGROUP': {
+        if (next.phase === 'G' && next.activePlayer === context.actor) {
+          next = { ...next, phase: 'R' };
+          next = pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name} G (Play): skipped directly to Regroup (R) phase!`
+          );
+        }
+        break;
+      }
+
+      case 'GRANT_PERMANENT_BUFF': {
+        const actorP = next.players[context.actor];
+        const oppP = next.players[otherPlayer(context.actor)];
+        const killerIds = new Set([
+          ...actorP.destroyedInBattleInstanceIdsThisTurn,
+          ...oppP.destroyedInBattleInstanceIdsThisTurn,
+        ]);
+        const allCandidates = collectTargetCandidates(next, op.filter, context, {
+          requireHpStat: true,
+          bypassProtection: true,
+        });
+        const filtered = allCandidates.filter(
+          (c) => c.ref.kind === 'BOARD_CARD' && killerIds.has(c.ref.instanceId)
+        );
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          filtered,
+          'no card destroyed another card in battle this turn.',
+          {
+            minTargets: 1,
+            maxTargets: 1,
+            title: `${context.sourceCard.name} — Grant Permanent +${op.atk}/+${op.hp}`,
+            description: 'Choose a card that destroyed another card in battle this turn.',
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'SUMMON_CLOWNS_FROM_DISCARD': {
+        const actorP = next.players[context.actor];
+        const candidates: PromptCandidate[] = actorP.discard.map((c, idx) => ({
+          id: `discard:${context.actor}:${idx}`,
+          label: `${c.name}`,
+          sublabel: 'Play as 1/1 Clown Minion (exhausted)',
+          ref: { kind: 'DISCARD_INDEX', owner: context.actor, index: idx },
+        }));
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          'discard pile is empty.',
+          {
+            minTargets: 0,
+            maxTargets: Math.min(op.maxCount, candidates.length),
+            title: `${context.sourceCard.name} — Summon up to ${op.maxCount} Clowns`,
+            description: 'Choose up to 3 cards from your discard to play into Front as 1/1 Clowns.',
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'PLAY_CROWD_MEMBERS_FROM_DISCARD': {
+        const actorP = next.players[context.actor];
+        const candidates: PromptCandidate[] = actorP.discard.map((c, idx) => ({
+          id: `discard:${context.actor}:${idx}`,
+          label: `${c.name}`,
+          sublabel: 'Play from Discard as Crowd Member',
+          ref: { kind: 'DISCARD_INDEX', owner: context.actor, index: idx },
+        }));
+        const maxPick = Math.min(op.count, candidates.length);
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          'discard pile is empty.',
+          {
+            minTargets: 0,
+            maxTargets: maxPick,
+            title: `${context.sourceCard.name} — Play Crowd Members from Discard`,
+            description: `Play up to ${maxPick} Crowd Member(s) from your discard.`,
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'HALFTIME_SHOW_MODAL': {
+        const opp = otherPlayer(context.actor);
+        const modalEffects: Array<{ label: string; forActor: EffectOp[]; forOpp: EffectOp[] }> = [
+          {
+            label: 'Gain 2 HP',
+            forActor: [{ op: 'GAIN_PLAYER_HP', amount: 2, target: 'actor' }],
+            forOpp: [{ op: 'GAIN_PLAYER_HP', amount: 2, target: 'opponent' }],
+          },
+          {
+            label: 'Draw 2 cards',
+            forActor: [{ op: 'DRAW_CARDS', count: 2, target: 'actor' }],
+            forOpp: [{ op: 'DRAW_CARDS', count: 2, target: 'opponent' }],
+          },
+          {
+            label: 'Heal a card 5 missing HP',
+            forActor: [{ op: 'HEAL_TARGET_FULL', filter: 'OWN_BOARD_CARD', amount: 5 }],
+            forOpp: [{ op: 'HEAL_TARGET_FULL', filter: 'OPPONENT_BOARD_CARD', amount: 5 }],
+          },
+        ];
+
+        if (op.firstChosenIndex === undefined) {
+          return {
+            ...next,
+            pendingPrompt: {
+              kind: 'CHOOSE_OPTION',
+              player: context.actor,
+              title: `${context.sourceCard.name} — Choose First Effect`,
+              description: 'Pick one effect (then opponent picks a different effect; you get both!).',
+              options: modalEffects.map((m, idx) => ({
+                label: m.label,
+                ops: [...m.forActor, { op: 'HALFTIME_SHOW_MODAL', firstChosenIndex: idx }],
+              })),
+              remainingOps,
+              context,
+            },
+          };
+        }
+        return {
+          ...next,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: opp,
+            title: `${context.sourceCard.name} — Opponent Chooses Second Effect`,
+            description: 'Pick a different effect (both you and the caster receive your choice).',
+            options: modalEffects
+              .map((m, idx) => ({ m, idx }))
+              .filter(({ idx }) => idx !== op.firstChosenIndex)
+              .map(({ m }) => ({
+                label: m.label,
+                ops: [...m.forActor, ...m.forOpp],
+              })),
+            remainingOps,
+            context,
+          },
+        };
+      }
+
+      case 'EXHAUST_SELF_AND_LOCK_ATTACK_THIS_TURN': {
+        if (!context.sourceInstanceId) break;
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          exhausted: true,
+          customFlags: { ...inst.customFlags, lockedAttackThisTurn: true },
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} (Play): exhausted itself and cannot attack this turn.`
+        );
+        next = notifyCardExhausted(next, context.sourceInstanceId, api);
+        break;
+      }
+
+      case 'GRANT_COMBAT_ATK_BUFF': {
+        const candidates = collectTargetCandidates(next, op.filter, context, {
+          requireAtkStat: true,
+          bypassProtection: true,
+        });
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          'no unexhausted minion available.',
+          {
+            minTargets: 0,
+            maxTargets: 1,
+            title: `${context.sourceCard.name} — +${op.amount} ATK This Combat`,
+            description: `Choose an unexhausted minion to gain +${op.amount} ATK for this Combat phase.`,
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
         break;
       }
 

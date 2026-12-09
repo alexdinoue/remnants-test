@@ -1,4 +1,8 @@
 import {
+  exhaustCrowdMember,
+  returnSidelinedOpponentCard,
+} from './arena';
+import {
   OPENING_HAND_SIZE,
   STARTING_PLAYER_LIFE,
   createPlayerState,
@@ -904,8 +908,21 @@ export function dispatchMatchAction(
       }
 
       const reqMachineP = Math.max(0, parsedCost.machinePower - crossFactionPay);
-      const reqArenaC = Math.max(0, parsedCost.arenaCheers - crossFactionPay);
-      const reqArenaB = Math.max(0, parsedCost.arenaBoos - crossFactionPay);
+      let reqArenaC = Math.max(0, parsedCost.arenaCheers - crossFactionPay);
+      let reqArenaB = Math.max(0, parsedCost.arenaBoos - crossFactionPay);
+      if (parsedCost.arenaEitherCheerOrBoo > 0) {
+        const reqEither = Math.max(0, parsedCost.arenaEitherCheerOrBoo - crossFactionPay);
+        if (
+          actorState.resources.arenaCheers >= reqEither &&
+          actorState.resources.arenaCheers >= actorState.resources.arenaBoos
+        ) {
+          reqArenaC = reqEither;
+        } else if (actorState.resources.arenaBoos >= reqEither) {
+          reqArenaB = reqEither;
+        } else {
+          reqArenaC = reqEither;
+        }
+      }
       const reqSorcererMp = Math.max(0, parsedCost.sorcererMp - crossFactionPay);
 
       let mpHandIndices: number[] = [];
@@ -2541,6 +2558,64 @@ export function dispatchMatchAction(
           label = 'Machines S (Use): +1 Material & +4 Power';
           break;
         }
+        case 'ARENA_D_SIDELINE': {
+          if (state.phase !== 'D') {
+            return failAction(state, action.player, 'Arena D (Use) is only legal during Draw (D) phase.');
+          }
+          if (!hasFactionAccess(actor, 'Arena', 0, 'ARENA_D_SIDELINE')) {
+            return failAction(state, action.player, 'Requires Arena access (LR0+).');
+          }
+          const dUses =
+            (actor.optUsed['ARENA_D_SIDELINE'] ?? 0) + (actor.optUsed['ARENA_D_HEADLINE'] ?? 0);
+          if (dUses >= 1) {
+            return failAction(state, action.player, 'Arena D (Use) Sideline/Headline is Once Per Turn (OPT).');
+          }
+          const hasHandOrFront =
+            actor.hand.length > 0 || actor.frontSlots.some((s) => s !== null);
+          if (!hasHandOrFront) {
+            return failAction(state, action.player, 'No card in hand or Front to Sideline.');
+          }
+          workingState = {
+            ...workingState,
+            players: {
+              ...workingState.players,
+              [action.player]: {
+                ...actor,
+                optUsed: { ...actor.optUsed, [action.ruleId]: usedCount + 1 },
+              },
+            },
+          };
+          label = 'Arena D (Use): Sideline 1 (unexhausted)';
+          break;
+        }
+        case 'ARENA_D_HEADLINE': {
+          if (state.phase !== 'D') {
+            return failAction(state, action.player, 'Arena L2 D (Use) is only legal during Draw (D) phase.');
+          }
+          if (!hasFactionAccess(actor, 'Arena', 2, 'ARENA_D_HEADLINE')) {
+            return failAction(state, action.player, 'Requires Arena Loyalty 2+ to Headline in Draw phase.');
+          }
+          const dUses =
+            (actor.optUsed['ARENA_D_SIDELINE'] ?? 0) + (actor.optUsed['ARENA_D_HEADLINE'] ?? 0);
+          if (dUses >= 1) {
+            return failAction(state, action.player, 'Arena D (Use) Sideline/Headline is Once Per Turn (OPT).');
+          }
+          if (!actor.backSlots.some((s) => s !== null)) {
+            return failAction(state, action.player, 'No Back card available to Headline.');
+          }
+          workingState = {
+            ...workingState,
+            players: {
+              ...workingState.players,
+              [action.player]: {
+                ...actor,
+                optUsed: { ...actor.optUsed, [action.ruleId]: usedCount + 1 },
+              },
+            },
+          };
+          label = 'Arena L2 D (Use): Headline 1 from Back (unexhausted)';
+          break;
+        }
         case 'ARENA_GR_BOOS_TO_CHEER':
         case 'ARENA_GR_CHEERS_TO_BOO': {
           if (state.phase !== 'G' && state.phase !== 'R') {
@@ -2704,6 +2779,48 @@ export function dispatchMatchAction(
       const target = action.player ?? state.activePlayer;
       const withHistory: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
       return tickDurationForPlayer(withHistory, target, cardCatalog);
+    }
+
+    case 'EXHAUST_CROWD_MEMBER': {
+      if (state.stage !== 'ACTIVE' || state.pendingPrompt) {
+        return failAction(state, action.player, 'Cannot exhaust Crowd Member while a prompt is active.');
+      }
+      if (state.mode === 'MATCH') {
+        if (state.replyChain.active && action.player !== state.priorityPlayer) {
+          return failAction(
+            state,
+            action.player,
+            `Priority belongs to ${state.players[state.priorityPlayer].name}.`
+          );
+        }
+        if (!state.replyChain.active && action.player !== state.activePlayer) {
+          return failAction(
+            state,
+            action.player,
+            'Crowd Members can only be exhausted on an opponent turn during a Reply Opportunity.'
+          );
+        }
+      }
+      const withHistory: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
+      const res = exhaustCrowdMember(
+        withHistory,
+        action.player,
+        action.instanceId,
+        action.resource,
+        getEngineOpsApi()
+      );
+      if (res.error) return failAction(state, action.player, res.error);
+      return res.state;
+    }
+
+    case 'RETURN_SIDELINED_TO_FRONT': {
+      if (state.stage !== 'ACTIVE' || state.pendingPrompt) {
+        return failAction(state, action.player, 'Resolve the pending prompt first.');
+      }
+      const withHistory: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
+      const res = returnSidelinedOpponentCard(withHistory, action.player, action.instanceId);
+      if (res.error) return failAction(state, action.player, res.error);
+      return res.state;
     }
 
     case 'ADVANCE_PHASE': {

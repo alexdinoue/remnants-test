@@ -177,6 +177,7 @@ export function collectTargetCandidates(
         if (
           (filter === 'OTHER_BOARD_CARD' ||
             filter === 'OWN_OTHER_BOARD_CARD' ||
+            filter === 'OWN_OTHER_FRONT_CARD' ||
             filter === 'OTHER_MINION' ||
             filter === 'OWN_OTHER_MINION' ||
             filter === 'OTHER_SPELL') &&
@@ -190,7 +191,10 @@ export function collectTargetCandidates(
             filter === 'OWN_OTHER_MINION' ||
             filter === 'OWN_BUILDING' ||
             filter === 'OWN_BOARD_CARD' ||
-            filter === 'OWN_OTHER_BOARD_CARD') &&
+            filter === 'OWN_OTHER_BOARD_CARD' ||
+            filter === 'OWN_FRONT_CARD' ||
+            filter === 'OWN_OTHER_FRONT_CARD' ||
+            filter === 'OWN_BACK_CARD') &&
           pid !== context.actor
         ) {
           continue;
@@ -199,7 +203,8 @@ export function collectTargetCandidates(
         if (
           (filter === 'ENEMY_FRONT_CARD' ||
             filter === 'ENEMY_MINION_OR_BUILDING' ||
-            filter === 'OPPONENT_BOARD_CARD') &&
+            filter === 'OPPONENT_BOARD_CARD' ||
+            filter === 'OPPONENT_BACK_CARD') &&
           pid === context.actor
         ) {
           continue;
@@ -215,16 +220,31 @@ export function collectTargetCandidates(
             filter === 'OTHER_MINION' ||
             filter === 'OWN_MINION' ||
             filter === 'OWN_OTHER_MINION' ||
-            filter === 'FRONT_MINION') &&
+            filter === 'FRONT_MINION' ||
+            filter === 'UNEXHAUSTED_MINION') &&
           !isMinion
         ) {
+          continue;
+        }
+        if (filter === 'UNEXHAUSTED_MINION' && inst.exhausted) {
           continue;
         }
         if (
           (filter === 'FRONT_MINION' ||
             filter === 'ENEMY_FRONT_CARD' ||
+            filter === 'OWN_FRONT_CARD' ||
+            filter === 'OWN_OTHER_FRONT_CARD' ||
+            filter === 'ANY_FRONT_CARD' ||
             filter === 'ANY_FRONT_WITH_HP') &&
           row !== 'front'
+        ) {
+          continue;
+        }
+        if (
+          (filter === 'OWN_BACK_CARD' ||
+            filter === 'OPPONENT_BACK_CARD' ||
+            filter === 'ANY_BACK_CARD') &&
+          row !== 'back'
         ) {
           continue;
         }

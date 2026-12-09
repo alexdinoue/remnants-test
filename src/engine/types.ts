@@ -35,6 +35,8 @@ export type FactionRuleActionId =
   | 'KINGDOM_S_LEVEL_UP'
   | 'KINGDOM_E_DISCARD_LEVEL'
   | 'MACHINES_S_GENERATE'
+  | 'ARENA_D_SIDELINE'
+  | 'ARENA_D_HEADLINE'
   | 'ARENA_GR_BOOS_TO_CHEER'
   | 'ARENA_GR_CHEERS_TO_BOO'
   | 'SORCERERS_GR_DISCARD_3MP_DRAW_1';
@@ -68,8 +70,11 @@ export interface CardDefinition {
   isMpCard?: boolean;
   /** Original deck owner (Player who started the game with this physical card; GA #7) */
   originalOwner?: PlayerId;
-  /** Optional runtime face state for flipped/transformed cards (MP, Husk, Void, etc.) */
-  faceState?: 'NORMAL' | 'MP' | 'HUSK' | 'VOID';
+  /** Optional runtime face state for flipped/transformed cards (MP, Husk, Void, Crowd Member) */
+  faceState?: 'NORMAL' | 'MP' | 'HUSK' | 'VOID' | 'CROWD_MEMBER';
+  /** Permanent game-long stat bonuses applied directly to this physical card (e.g. Give Prize) */
+  permAtkBonus?: number;
+  permHpBonus?: number;
 }
 
 export type LoyaltyAllocation = Record<NonZalFactionId, number>;
@@ -205,6 +210,11 @@ export interface PlayerState {
   preventBattleDamageUntilStart: boolean;
   reanimatorHandPlaysThisTurn: number;
   optUsed: Record<string, number>;
+  /** Arena turn-scoped flags */
+  gainedCheersThisTurn: boolean;
+  sidelinedOrRemovedThisTurn: boolean;
+  destroyedInBattleInstanceIdsThisTurn: string[];
+  extraCombatPhasesQueued: number;
   gsStartChoiceDone: boolean;
   mulliganDone: boolean;
 }
@@ -220,9 +230,16 @@ export type TargetFilter =
   | 'OTHER_BOARD_CARD'
   | 'OWN_BOARD_CARD'
   | 'OWN_OTHER_BOARD_CARD'
+  | 'OWN_FRONT_CARD'
+  | 'OWN_OTHER_FRONT_CARD'
+  | 'OWN_BACK_CARD'
   | 'OPPONENT_BOARD_CARD'
+  | 'OPPONENT_BACK_CARD'
+  | 'ANY_FRONT_CARD'
+  | 'ANY_BACK_CARD'
   | 'ANY_FRONT_WITH_HP'
   | 'ANY_MINION'
+  | 'UNEXHAUSTED_MINION'
   | 'FRONT_MINION'
   | 'ENEMY_FRONT_CARD'
   | 'ENEMY_MINION_OR_BUILDING'
@@ -419,7 +436,41 @@ export type EffectOp =
       op: 'CHOOSE_ONE';
       promptTitle: string;
       options: Array<{ label: string; ops: EffectOp[] }>;
-    };
+    }
+  | { op: 'GAIN_ARENA_RESOURCE'; kind: 'CHEER' | 'BOO'; amount: number }
+  | {
+      op: 'SIDELINE_TARGET';
+      filter: TargetFilter;
+      minTargets?: number;
+      maxTargets?: number;
+      unexhausted?: boolean;
+    }
+  | { op: 'SIDELINE_FROM_HAND'; count: number; unexhausted?: boolean; optional?: boolean }
+  | { op: 'SIDELINE_ALL_OWN_FRONT'; excludeSelf?: boolean }
+  | {
+      op: 'HEADLINE_TARGET';
+      filter: TargetFilter;
+      free?: boolean;
+      unexhausted?: boolean;
+      minTargets?: number;
+      thenAttack?: boolean;
+    }
+  | { op: 'ENCORE_CHANT_SEQUENCE' }
+  | { op: 'MANEATER_PLAY' }
+  | { op: 'DESTROY_ALL_OWN_BOARD'; excludeSelf?: boolean }
+  | { op: 'SEARCH_DECK_BY_NAME'; nameSubstring: string; playForFree?: boolean }
+  | { op: 'MOVE_SELF_TO_BACK' }
+  | { op: 'MODIFY_SELF_ATK_EOT'; delta: number }
+  | { op: 'CONFIDENT_PLAY_CHECK' }
+  | { op: 'CONFIDENT_OPPONENT_TARGET_ATTACK' }
+  | { op: 'OPENING_IMMEDIATE_ATTACK' }
+  | { op: 'SKIP_TO_REGROUP' }
+  | { op: 'GRANT_PERMANENT_BUFF'; atk: number; hp: number; filter: TargetFilter }
+  | { op: 'SUMMON_CLOWNS_FROM_DISCARD'; maxCount: number }
+  | { op: 'HALFTIME_SHOW_MODAL'; firstChosenIndex?: number }
+  | { op: 'EXHAUST_SELF_AND_LOCK_ATTACK_THIS_TURN' }
+  | { op: 'PLAY_CROWD_MEMBERS_FROM_DISCARD'; count: number }
+  | { op: 'GRANT_COMBAT_ATK_BUFF'; amount: number; filter: TargetFilter };
 
 export type AbilityActivationType = 'USE' | 'EXH' | 'HAND' | 'OBL';
 
@@ -531,6 +582,29 @@ export interface EngineOpsApi {
     owner: PlayerId,
     instanceId: string,
     options?: { fromEffect?: boolean }
+  ) => MatchState;
+  gainArenaResource: (
+    state: MatchState,
+    playerId: PlayerId,
+    kind: 'CHEER' | 'BOO',
+    amount: number,
+    reason?: string
+  ) => MatchState;
+  sidelineBoardCard: (
+    state: MatchState,
+    instanceId: string,
+    options?: { unexhausted?: boolean; reason?: string }
+  ) => MatchState;
+  headlineBoardCard: (
+    state: MatchState,
+    instanceId: string,
+    options?: { free?: boolean; unexhausted?: boolean; reason?: string }
+  ) => MatchState;
+  sidelineFromHand: (
+    state: MatchState,
+    playerId: PlayerId,
+    handIndex: number,
+    options?: { unexhausted?: boolean; reason?: string }
   ) => MatchState;
 }
 
@@ -797,6 +871,89 @@ export interface CardHooks {
     context: EffectContext;
     api: EngineOpsApi;
   }) => MatchState;
+  /** Intercepts newly gained Cheers/Boos (e.g. Excite Crowd, Rile Crowd, Crowd-Fueled Fighter) */
+  interceptArenaResourceGain?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    kind: 'CHEER' | 'BOO';
+    amount: number;
+    api: EngineOpsApi;
+  }) => { state: MatchState; kind: 'CHEER' | 'BOO'; amount: number } | null;
+  /** Fires on active board cards whenever any card is Headlined */
+  onCardHeadlined?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    headlinedInstanceId: string;
+    headlinedOwner: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires on active board cards whenever any card is Sidelined */
+  onCardSidelined?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    sidelinedInstanceId: string;
+    sidelinedCard: CardDefinition;
+    sidelinedOwner: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires on active board cards when a card on owner's field is unexhausted */
+  onCardUnexhausted?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    targetCard: CardDefinition;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when this card itself becomes exhausted */
+  onSelfExhausted?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** If true, prevents ALL battles from starting while this card is active */
+  blocksAllBattles?: boolean;
+  /** If true, this attacker cannot attack players directly while defender has any card with HP */
+  blocksDirectAttackWhileDefenderHasHpCards?: boolean;
+  /** If true, this card is immune to destroy effects (e.g. Desperation Dinosaur) */
+  immuneToDestroyEffects?: boolean;
+  /** Fires when this card attacks a board target, before battle damage exchanges (e.g. Cheap Shotter) */
+  onAttackBegins?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    attackerOwner: PlayerId;
+    target: BoardCardInstance;
+    targetOwner: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires when this attacker deals > 0 battle damage to a Player (e.g. Opening Combatant, Desperation Dinosaur) */
+  onBattleDamageToPlayer?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    attackerOwner: PlayerId;
+    targetPlayer: PlayerId;
+    dealt: number;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Fires at start of opponent's specified phase (e.g. Spoilsport on opponent S and E) */
+  onOpponentPhaseStart?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    phase: TurnPhase;
+    api: EngineOpsApi;
+  }) => MatchState;
+  /** Dynamic bonus damage vs target board card (e.g. Eager Combatant +2 vs higher ATK) */
+  getDynamicAttackDamageBonus?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    target: BoardCardInstance;
+    targetOwner: PlayerId;
+  }) => number;
 }
 
 export interface CardScriptDefinition {
@@ -1121,6 +1278,8 @@ export interface ParsedCardCost {
   machinePower: number;
   arenaCheers: number;
   arenaBoos: number;
+  /** Dual "XC or XB" Arena cost where player may pay either Cheers or Boos */
+  arenaEitherCheerOrBoo: number;
   sorcererMp: number;
   chroniteCn: number;
   reanimatorBury: number;
@@ -1204,6 +1363,18 @@ export type MatchAction =
       ruleId: FactionRuleActionId;
       discardHandIndex?: number;
       mpCostSources?: string[];
+      targetInstanceId?: string;
+    }
+  | {
+      type: 'EXHAUST_CROWD_MEMBER';
+      player: PlayerId;
+      instanceId: string;
+      resource: 'CHEER' | 'BOO';
+    }
+  | {
+      type: 'RETURN_SIDELINED_TO_FRONT';
+      player: PlayerId;
+      instanceId: string;
     }
   | {
       type: 'ACTIVATE_BOARD_ABILITY';

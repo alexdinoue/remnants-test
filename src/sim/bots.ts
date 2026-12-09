@@ -1,3 +1,4 @@
+import { isCrowdMember } from '../engine/arena';
 import { getCardScript } from '../engine/cards';
 import { getHandMpCardsCount } from '../engine/factions';
 import {
@@ -414,6 +415,42 @@ export const heuristicBot: SimBot = {
                 score -= 5;
               }
             }
+
+            // Arena: avoid playing Spoilsport during Group phase if we have other plays or attackers
+            if (
+              card.effects.toLowerCase().includes('skip to your regroup phase') &&
+              state.phase === 'G'
+            ) {
+              score -= 35;
+            }
+            // Arena: don't play Give Prize if no battle kill occurred this turn
+            if (
+              card.effects.toLowerCase().includes('destroyed another card in battle this turn') &&
+              p.destroyedInBattleInstanceIdsThisTurn.length === 0 &&
+              oppP.destroyedInBattleInstanceIdsThisTurn.length === 0
+            ) {
+              score -= 40;
+            }
+            break;
+          }
+
+          case 'EXHAUST_CROWD_MEMBER': {
+            if (state.phase !== 'G' && state.phase !== 'R') {
+              score += -15;
+              break;
+            }
+            const wantsCheer = p.hand.some((c) => !c.isMpCard && /\d+C\b/i.test(c.cost));
+            const wantsBoo = p.hand.some((c) => !c.isMpCard && /\d+B\b/i.test(c.cost));
+            if (action.resource === 'CHEER') {
+              score += wantsCheer ? 34 : 18;
+            } else {
+              score += wantsBoo ? 34 : 18;
+            }
+            break;
+          }
+
+          case 'RETURN_SIDELINED_TO_FRONT': {
+            score += 30;
             break;
           }
 
@@ -478,6 +515,24 @@ export const heuristicBot: SimBot = {
                 0
               );
               score += !hasCurvePlay && myBoardAtk === 0 && p.resources.kingdomLv < 5 ? 25 : -12;
+            } else if (action.ruleId === 'ARENA_D_SIDELINE') {
+              const crowdCount = p.backSlots.filter((s) => isCrowdMember(s)).length;
+              score += crowdCount < 3 && p.hand.length >= 3 ? 32 : -8;
+            } else if (action.ruleId === 'ARENA_D_HEADLINE') {
+              const frontCount = p.frontSlots.filter(Boolean).length;
+              const backCount = p.backSlots.filter(Boolean).length;
+              score += frontCount < 2 && backCount > 0 ? 22 : -5;
+            } else if (
+              action.ruleId === 'ARENA_GR_BOOS_TO_CHEER' ||
+              action.ruleId === 'ARENA_GR_CHEERS_TO_BOO'
+            ) {
+              const needsCheer =
+                action.ruleId === 'ARENA_GR_BOOS_TO_CHEER' &&
+                p.hand.some((c) => !c.isMpCard && /\d+C\b/i.test(c.cost) && !/or/i.test(c.cost));
+              const needsBoo =
+                action.ruleId === 'ARENA_GR_CHEERS_TO_BOO' &&
+                p.hand.some((c) => !c.isMpCard && /\d+B\b/i.test(c.cost) && !/or/i.test(c.cost));
+              score += needsCheer || needsBoo ? 26 : -10;
             } else if (action.ruleId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1') {
               const handMp = getHandMpCardsCount(p);
               const faceupCount = p.hand.filter((c) => !c.isMpCard).length;

@@ -85,6 +85,10 @@ export function createPlayerState(
     preventBattleDamageUntilStart: false,
     reanimatorHandPlaysThisTurn: 0,
     optUsed: {},
+    gainedCheersThisTurn: false,
+    sidelinedOrRemovedThisTurn: false,
+    destroyedInBattleInstanceIdsThisTurn: [],
+    extraCombatPhasesQueued: 0,
     gsStartChoiceDone: false,
     mulliganDone: false,
   };
@@ -111,9 +115,12 @@ export function makeBoardInstance(
     controller: extras?.controller ?? controller,
     row,
     slotIndex,
-    currentAtk: card.atk,
-    currentHp: card.hp,
-    maxHp: card.hp,
+    currentAtk:
+      card.atk !== null ? card.atk + (card.permAtkBonus ?? 0) : null,
+    currentHp:
+      card.hp !== null ? card.hp + (card.permHpBonus ?? 0) : null,
+    maxHp:
+      card.hp !== null ? card.hp + (card.permHpBonus ?? 0) : null,
     currentDur: card.dur,
     exhausted,
     flippedFromId: null,
@@ -416,6 +423,7 @@ export function sendCardToDiscard(
   const storedCard: CardDefinition = {
     ...card,
     isMpCard: asMp,
+    faceState: asMp ? 'MP' : 'NORMAL',
     originalOwner: card.originalOwner ?? destinationOwner,
   };
   return {
@@ -746,12 +754,21 @@ export function revertTemporaryModifiers(
         }
         if (
           (phaseBoundary === 'R' || phaseBoundary === 'END_OF_TURN') &&
-          updated.tempAtkDeltaUntilCombatEnd !== 0
+          (updated.tempAtkDeltaUntilCombatEnd !== 0 ||
+            (updated.customCounters?.cheapShotSavedHp ?? 0) > 0)
         ) {
           changed = true;
+          const savedHp = updated.customCounters?.cheapShotSavedHp ?? 0;
+          const nextCounters = { ...updated.customCounters };
+          delete nextCounters.cheapShotSavedHp;
           updated = {
             ...updated,
             tempAtkDeltaUntilCombatEnd: 0,
+            currentHp:
+              savedHp > 0 && updated.currentHp !== null && updated.currentHp > 0
+                ? Math.max(updated.currentHp, savedHp)
+                : updated.currentHp,
+            customCounters: nextCounters,
           };
         }
         if (
@@ -760,7 +777,10 @@ export function revertTemporaryModifiers(
             updated.deathtouchUntilEot ||
             updated.firestormDestroysThisTurn > 0 ||
             updated.autoRefilledEmptyMpThisTurn ||
-            updated.damagePreventOptUsedThisTurn)
+            updated.damagePreventOptUsedThisTurn ||
+            updated.customFlags?.tauntingHeadlinedThisTurn ||
+            updated.customFlags?.fanFavoriteSavedThisTurn ||
+            updated.customFlags?.lockedAttackThisTurn)
         ) {
           changed = true;
           updated = {
@@ -770,6 +790,12 @@ export function revertTemporaryModifiers(
             firestormDestroysThisTurn: 0,
             autoRefilledEmptyMpThisTurn: false,
             damagePreventOptUsedThisTurn: false,
+            customFlags: {
+              ...updated.customFlags,
+              tauntingHeadlinedThisTurn: false,
+              fanFavoriteSavedThisTurn: false,
+              lockedAttackThisTurn: false,
+            },
           };
         }
         return updated;

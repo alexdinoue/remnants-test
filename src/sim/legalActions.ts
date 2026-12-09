@@ -1,3 +1,4 @@
+import { isCrowdMember } from '../engine/arena';
 import { collectMpCostCandidates } from '../engine/costs';
 import { getEffectiveLoyalty, hasFactionAccess } from '../engine/factionAccess';
 import { getPlayerFactionEffects } from '../engine/factionEffects';
@@ -115,7 +116,8 @@ function getAllowedRowsForCard(card: CardDefinition): BoardRow[] {
 function findFirstPlayableSlot(
   state: MatchState,
   playerId: PlayerId,
-  row: BoardRow
+  row: BoardRow,
+  allowExpand = false
 ): number | null {
   const p = state.players[playerId];
   const slots = row === 'front' ? p.frontSlots : p.backSlots;
@@ -130,6 +132,17 @@ function findFirstPlayableSlot(
         it.targetSlotIndex === i
     );
     if (!pendingOnStack) return i;
+  }
+  if (allowExpand) {
+    const nextIdx = slots.length;
+    const pendingOnStack = state.replyChain.items.some(
+      (it) =>
+        it.kind === 'PLAY_CARD' &&
+        it.actor === playerId &&
+        it.targetRow === row &&
+        it.targetSlotIndex === nextIdx
+    );
+    if (!pendingOnStack) return nextIdx;
   }
   return null;
 }
@@ -370,7 +383,8 @@ export function getLegalActions(
 
         let emittedForCard = false;
         for (const row of getAllowedRowsForCard(cardToPlay)) {
-          const slotIndex = findFirstPlayableSlot(state, actor, row);
+          const allowExpand = row === 'back' && cardToPlay.faction === 'Arena';
+          const slotIndex = findFirstPlayableSlot(state, actor, row, allowExpand);
           if (slotIndex === null) continue;
 
           const legality = validateCardPlay(cardToPlay, actorState, row, slotIndex, {
@@ -444,9 +458,26 @@ export function getLegalActions(
     }
   });
 
-  // 3c. Board abilities ((Use)/(Exh))
+  // 3c. Board abilities ((Use)/(Exh)) & Crowd Member exhaust (ignores Speed Floor!)
   for (const inst of [...actorState.frontSlots, ...actorState.backSlots]) {
     if (!inst) continue;
+    if (isCrowdMember(inst)) {
+      if (!inst.exhausted) {
+        actions.push({
+          type: 'EXHAUST_CROWD_MEMBER',
+          player: actor,
+          instanceId: inst.instanceId,
+          resource: 'CHEER',
+        });
+        actions.push({
+          type: 'EXHAUST_CROWD_MEMBER',
+          player: actor,
+          instanceId: inst.instanceId,
+          resource: 'BOO',
+        });
+      }
+      continue;
+    }
     const evals = getBoardCardActivations(state, actor, inst);
     for (const ev of evals) {
       if (!ev.activatableNow) continue;
@@ -505,7 +536,20 @@ export function getLegalActions(
 
   // 3e. Main-turn-only actions (not during Reply Chain)
   if (!isReply) {
-    // Faction Rule actions (Kingdom S/E, Sorcerers 3MP Draw, Machines S, Arena G/R)
+    // Return faceup Sidelined opponent cards to Front during Group phase
+    if (state.phase === 'G' && actorState.frontSlots.some((s) => s === null)) {
+      for (const inst of actorState.backSlots) {
+        if (inst && inst.customFlags?.sidelinedOpponentCard && !inst.exhausted) {
+          actions.push({
+            type: 'RETURN_SIDELINED_TO_FRONT',
+            player: actor,
+            instanceId: inst.instanceId,
+          });
+        }
+      }
+    }
+
+    // Faction Rule actions (Kingdom S/E, Sorcerers 3MP Draw, Machines S, Arena D/G/R)
     const factionEffects = getPlayerFactionEffects(state, actor);
     for (const eff of factionEffects) {
       if (eff.status === 'READY' && eff.actionRuleId) {

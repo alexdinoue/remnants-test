@@ -458,16 +458,16 @@ test('Arena L1 Front cap enforces 1 active fighter and Crowd hooks award Cheers/
     { ...createEmptyLoyalty(), Arena: 3 }
   );
 
-  const openingCombatant = cardById('AR025');
+  const lostCrowd = cardById('AR030');
   const spoilsport = cardById('AR026');
 
-  state = dispatchMatchAction(state, { type: 'PLAY_CARD', player: 'P1', card: openingCombatant, row: 'front', slotIndex: 0 }, catalog);
+  state = dispatchMatchAction(state, { type: 'PLAY_CARD', player: 'P1', card: lostCrowd, row: 'front', slotIndex: 0 }, catalog);
   state = passBoth(state);
 
   state = dispatchMatchAction(state, { type: 'PLAY_CARD', player: 'P1', card: spoilsport, row: 'front', slotIndex: 1 }, catalog);
   assert.ok(state.lastError?.includes('Arena Front limit reached'));
 
-  state = dispatchMatchAction(state, { type: 'PLAY_CARD', player: 'P2', card: openingCombatant, row: 'front', slotIndex: 0 }, catalog);
+  state = dispatchMatchAction(state, { type: 'PLAY_CARD', player: 'P2', card: lostCrowd, row: 'front', slotIndex: 0 }, catalog);
   state = passBoth(state);
 
   const p2Unit = state.players.P2.frontSlots[0]!;

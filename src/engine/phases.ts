@@ -1,3 +1,4 @@
+import { cleanupArenaEndPhase, isCrowdMember } from './arena';
 import {
   OPENING_HAND_SIZE,
   PHASE_LABELS,
@@ -423,6 +424,10 @@ export function enterStartPhase(
         activePayDiscount: null,
         reanimatorHandPlaysThisTurn: 0,
         optUsed: {},
+        gainedCheersThisTurn: false,
+        sidelinedOrRemovedThisTurn: false,
+        destroyedInBattleInstanceIdsThisTurn: [],
+        extraCombatPhasesQueued: 0,
       },
       [nextActive]: {
         ...incoming,
@@ -435,6 +440,10 @@ export function enterStartPhase(
         preventBattleDamageUntilStart: false,
         reanimatorHandPlaysThisTurn: 0,
         optUsed: {},
+        gainedCheersThisTurn: false,
+        sidelinedOrRemovedThisTurn: false,
+        destroyedInBattleInstanceIdsThisTurn: [],
+        extraCombatPhasesQueued: 0,
         resources: {
           ...incoming.resources,
           machinePower: 0,
@@ -465,6 +474,22 @@ export function enterStartPhase(
   }
 
   next = expireGrantedFactionRulesOnStart(next, nextActive);
+
+  // Trigger opponent-side onOpponentPhaseStart hooks for Start phase (e.g. Spoilsport +1 Boo)
+  const oppOfNext = otherPlayer(nextActive);
+  for (const inst of [...next.players[oppOfNext].frontSlots, ...next.players[oppOfNext].backSlots]) {
+    if (!inst || isCrowdMember(inst)) continue;
+    const hook = getCardHooks(inst.card)?.onOpponentPhaseStart;
+    if (hook) {
+      next = hook({
+        state: next,
+        self: inst,
+        owner: oppOfNext,
+        phase: 'S',
+        api: getEngineOpsApi(),
+      });
+    }
+  }
 
   if (next.mode === 'MATCH') {
     if (hasFactionAccess(next.players[nextActive], 'Kingdom', 4)) {
@@ -603,14 +628,31 @@ export function advancePhase(
   const isEndingTurn = state.phase === 'E';
 
   if (!isEndingTurn) {
-    const nextPhase = PHASE_SEQUENCE[currentIdx + 1];
+    const activeP = next.players[state.activePlayer];
+    const takingExtraCombat =
+      state.phase === 'R' && activeP.extraCombatPhasesQueued > 0;
+    const nextPhase: TurnPhase = takingExtraCombat ? 'C' : PHASE_SEQUENCE[currentIdx + 1];
+    if (takingExtraCombat) {
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [state.activePlayer]: {
+            ...activeP,
+            extraCombatPhasesQueued: activeP.extraCombatPhasesQueued - 1,
+          },
+        },
+      };
+    }
     next = revertTemporaryModifiers(next, nextPhase);
     next = { ...next, phase: nextPhase, priorityPlayer: state.activePlayer };
     next = pushEvent(
       next,
       state.activePlayer,
       'INFO',
-      `Advanced to ${PHASE_LABELS[nextPhase]} (${next.players[state.activePlayer].name}).`
+      takingExtraCombat
+        ? `Encore! Taking an extra Combat phase (C) (${next.players[state.activePlayer].name}).`
+        : `Advanced to ${PHASE_LABELS[nextPhase]} (${next.players[state.activePlayer].name}).`
     );
 
     if (nextPhase === 'D') {
@@ -794,32 +836,26 @@ export function advancePhase(
         );
       }
 
-      const apLatest = next.players[state.activePlayer];
-      if (
-        hasFactionAccess(apLatest, 'Arena', 0) &&
-        (apLatest.resources.arenaCheers > 0 || apLatest.resources.arenaBoos > 0)
-      ) {
-        next = {
-          ...next,
-          players: {
-            ...next.players,
-            [state.activePlayer]: {
-              ...apLatest,
-              resources: {
-                ...apLatest.resources,
-                arenaCheers: 0,
-                arenaBoos: 0,
-              },
-            },
-          },
-        };
-        next = pushEvent(
-          next,
-          state.activePlayer,
-          'INFO',
-          `Arena E (Auto): Cleared unused Cheers & Boos for ${apLatest.name}.`
-        );
+      // Trigger opponent-side onOpponentPhaseStart hooks for End phase (e.g. Spoilsport +1 Boo)
+      const oppOfActive = otherPlayer(state.activePlayer);
+      for (const inst of [
+        ...next.players[oppOfActive].frontSlots,
+        ...next.players[oppOfActive].backSlots,
+      ]) {
+        if (!inst || isCrowdMember(inst)) continue;
+        const hook = getCardHooks(inst.card)?.onOpponentPhaseStart;
+        if (hook) {
+          next = hook({
+            state: next,
+            self: inst,
+            owner: oppOfActive,
+            phase: 'E',
+            api: getEngineOpsApi(),
+          });
+        }
       }
+
+      next = cleanupArenaEndPhase(next, state.activePlayer, destroyBoardCard);
     }
 
     if (next.stage !== 'GAME_OVER') {

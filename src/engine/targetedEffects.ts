@@ -1,4 +1,14 @@
 import {
+  findOrExpandSlot,
+  gainArenaResource,
+  headlineBoardCard,
+  notifyCardExhausted,
+  notifyCardUnexhausted,
+  playCardAsClownFromDiscard,
+  sidelineBoardCard,
+  sidelineFromHand,
+} from './arena';
+import {
   PHASE_LABELS,
   drawCardsForPlayer,
   findBoardInstance,
@@ -168,6 +178,9 @@ export function applyTargetedEffectOp(
           'EFFECT',
           `${context.sourceCard.name} unexhausted ${found.instance.card.name}.`
         );
+        if (found.instance.exhausted) {
+          next = notifyCardUnexhausted(next, found.playerId, found.instance.card, api);
+        }
       }
       return next;
     }
@@ -1269,6 +1282,373 @@ export function applyTargetedEffectOp(
         );
       }
       return next;
+    }
+
+    case 'SIDELINE_TARGET': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        next = sidelineBoardCard(
+          next,
+          ref.instanceId,
+          {
+            unexhausted: op.unexhausted,
+            actor: context.actor,
+            reason: context.sourceCard.name,
+          },
+          api
+        );
+      }
+      return next;
+    }
+
+    case 'SIDELINE_FROM_HAND': {
+      const indices = refs
+        .filter((r): r is Extract<TargetRef, { kind: 'HAND_INDEX' }> => r.kind === 'HAND_INDEX')
+        .map((r) => r.index)
+        .sort((a, b) => b - a);
+      for (const idx of indices) {
+        next = sidelineFromHand(
+          next,
+          context.actor,
+          idx,
+          { unexhausted: op.unexhausted, reason: context.sourceCard.name },
+          api
+        );
+      }
+      return next;
+    }
+
+    case 'HEADLINE_TARGET': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        next = headlineBoardCard(
+          next,
+          ref.instanceId,
+          {
+            free: op.free,
+            unexhausted: op.unexhausted ?? true,
+            reason: context.sourceCard.name,
+          },
+          api,
+          (st, playedInst) => {
+            const script = getCardScript(playedInst.card);
+            if (script?.onPlay && script.onPlay.length > 0 && !st.pendingPrompt) {
+              return runEffectOps(
+                st,
+                script.onPlay,
+                {
+                  actor: playedInst.controller,
+                  sourceCard: playedInst.card,
+                  sourceInstanceId: playedInst.instanceId,
+                },
+                cardCatalog
+              );
+            }
+            return st;
+          }
+        );
+
+        if (op.thenAttack && context.sourceInstanceId) {
+          const tgtNow = findBoardInstance(next, ref.instanceId);
+          if (tgtNow && findBoardInstance(next, context.sourceInstanceId)) {
+            next = enqueueAttackOnChain(
+              next,
+              context.actor,
+              context.sourceInstanceId,
+              tgtNow.playerId,
+              tgtNow.instance.instanceId
+            );
+          }
+        }
+      }
+      return next;
+    }
+
+    case 'MANEATER_PLAY': {
+      let minionsDestroyed = 0;
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        const wasMinion = found.instance.card.type.toLowerCase().includes('minion');
+        next = destroyBoardCard(
+          next,
+          found.playerId,
+          found.row,
+          found.slotIndex,
+          context.actor,
+          context.sourceCard.name,
+          { fromCardOrFactionEffect: true }
+        );
+        if (wasMinion && !findBoardInstance(next, ref.instanceId)) {
+          minionsDestroyed += 1;
+        }
+      }
+      if (minionsDestroyed < 3 && !next.pendingPrompt) {
+        const ownOtherMinions = collectTargetCandidates(next, 'OWN_OTHER_MINION', context);
+        if (ownOtherMinions.length > 0) {
+          const sacrificeOp: EffectOp = {
+            op: 'DESTROY_TARGET',
+            filter: 'OWN_OTHER_MINION',
+            minTargets: 1,
+            maxTargets: 1,
+          };
+          const res = promptZoneSelection(
+            next,
+            sacrificeOp,
+            [],
+            context,
+            ownOtherMinions,
+            'no other own minion to destroy.',
+            {
+              title: `${context.sourceCard.name} — Destroy Own Minion`,
+              description: `Destroyed ${minionsDestroyed}/3 minions — destroy another minion you control.`,
+            }
+          );
+          next = res.state;
+        }
+      }
+      return next;
+    }
+
+    case 'SEARCH_DECK_BY_NAME': {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'DECK_INDEX') return next;
+      const actorP = next.players[context.actor];
+      if (ref.index < 0 || ref.index >= actorP.deck.length) return next;
+      const picked = actorP.deck[ref.index];
+      const remDeck = actorP.deck.filter((_, i) => i !== ref.index);
+      const shuf = shuffleCards(remDeck, next.rngSeed);
+
+      if (op.playForFree) {
+        const targetRow: BoardRow =
+          picked.region === 'Back' || picked.region === 'Past' ? 'back' : 'front';
+        const curSlots = targetRow === 'front' ? actorP.frontSlots : actorP.backSlots;
+        const openIdx = curSlots.findIndex((s) => s === null);
+        if (openIdx === -1) {
+          next = {
+            ...next,
+            rngSeed: shuf.nextSeed,
+            players: {
+              ...next.players,
+              [context.actor]: {
+                ...actorP,
+                deck: shuf.shuffled,
+                hand: [...actorP.hand, picked],
+              },
+            },
+          };
+          return pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name}: found ${picked.name} (no open ${targetRow} slot — added to hand).`
+          );
+        }
+        const nextSlots = [...curSlots];
+        const isMinion = picked.type.toLowerCase().includes('minion');
+        const arenaL2 = (actorP.loyalty.Arena ?? 0) >= 2 && picked.faction === 'Arena';
+        const newInst = makeBoardInstance(
+          `inst-${next.nextInstanceSeq}`,
+          picked,
+          context.actor,
+          targetRow,
+          openIdx,
+          isMinion ? !arenaL2 : false
+        );
+        nextSlots[openIdx] = newInst;
+        next = {
+          ...next,
+          rngSeed: shuf.nextSeed,
+          nextInstanceSeq: next.nextInstanceSeq + 1,
+          players: {
+            ...next.players,
+            [context.actor]: {
+              ...actorP,
+              deck: shuf.shuffled,
+              frontSlots: targetRow === 'front' ? nextSlots : actorP.frontSlots,
+              backSlots: targetRow === 'back' ? nextSlots : actorP.backSlots,
+            },
+          },
+        };
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: searched and played ${picked.name} for free into ${targetRow} #${openIdx + 1}!`
+        );
+        const script = getCardScript(picked);
+        if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
+          next = runEffectOps(
+            next,
+            script.onPlay,
+            { actor: context.actor, sourceCard: picked, sourceInstanceId: newInst.instanceId },
+            cardCatalog
+          );
+        }
+        return next;
+      }
+
+      next = {
+        ...next,
+        rngSeed: shuf.nextSeed,
+        players: {
+          ...next.players,
+          [context.actor]: {
+            ...actorP,
+            deck: shuf.shuffled,
+            hand: [...actorP.hand, picked],
+          },
+        },
+      };
+      return pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: added ${picked.name} from deck to hand and shuffled.`
+      );
+    }
+
+    case 'GRANT_PERMANENT_BUFF': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          card: {
+            ...inst.card,
+            permAtkBonus: (inst.card.permAtkBonus ?? 0) + op.atk,
+            permHpBonus: (inst.card.permHpBonus ?? 0) + op.hp,
+          },
+          currentAtk: inst.currentAtk !== null ? inst.currentAtk + op.atk : null,
+          currentHp: inst.currentHp !== null ? inst.currentHp + op.hp : null,
+          maxHp: inst.maxHp !== null ? inst.maxHp + op.hp : null,
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: permanently granted ${found.instance.card.name} +${op.atk}/+${op.hp} for the rest of the game!`
+        );
+      }
+      return next;
+    }
+
+    case 'SUMMON_CLOWNS_FROM_DISCARD': {
+      const indices = refs
+        .filter((r): r is Extract<TargetRef, { kind: 'DISCARD_INDEX' }> => r.kind === 'DISCARD_INDEX')
+        .map((r) => r.index)
+        .sort((a, b) => b - a);
+      for (const idx of indices) {
+        next = playCardAsClownFromDiscard(next, context.actor, idx);
+      }
+      return next;
+    }
+
+    case 'PLAY_CROWD_MEMBERS_FROM_DISCARD': {
+      const indices = refs
+        .filter((r): r is Extract<TargetRef, { kind: 'DISCARD_INDEX' }> => r.kind === 'DISCARD_INDEX')
+        .map((r) => r.index)
+        .sort((a, b) => b - a);
+      for (const idx of indices) {
+        const p = next.players[context.actor];
+        if (idx < 0 || idx >= p.discard.length) continue;
+        const picked = p.discard[idx];
+        const remDiscard = p.discard.filter((_, i) => i !== idx);
+        const { nextSlots, slotIndex } = findOrExpandSlot(p.backSlots);
+        const arenaL2 = (p.loyalty.Arena ?? 0) >= 2;
+        const inst = makeBoardInstance(
+          `inst-${next.nextInstanceSeq}`,
+          { ...picked, isMpCard: false, faceState: 'CROWD_MEMBER' },
+          context.actor,
+          'back',
+          slotIndex,
+          !arenaL2,
+          { currentAtk: null, currentHp: null, maxHp: null, currentDur: null }
+        );
+        nextSlots[slotIndex] = inst;
+        next = {
+          ...next,
+          nextInstanceSeq: next.nextInstanceSeq + 1,
+          players: {
+            ...next.players,
+            [context.actor]: { ...p, discard: remDiscard, backSlots: nextSlots },
+          },
+        };
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: played ${picked.name} from discard as a Crowd Member (Back #${slotIndex + 1}).`
+        );
+      }
+      return next;
+    }
+
+    case 'GRANT_COMBAT_ATK_BUFF': {
+      for (const ref of refs) {
+        if (ref.kind !== 'BOARD_CARD') continue;
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) continue;
+        next = updateBoardInstance(next, ref.instanceId, (inst) => ({
+          ...inst,
+          tempAtkDeltaUntilCombatEnd: inst.tempAtkDeltaUntilCombatEnd + op.amount,
+        }));
+        next = pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: gave ${found.instance.card.name} +${op.amount} ATK for this Combat phase!`
+        );
+      }
+      return next;
+    }
+
+    case 'CONFIDENT_OPPONENT_TARGET_ATTACK': {
+      if (!context.sourceInstanceId) return next;
+      const ref = refs[0];
+      if (!ref) return next;
+      if (ref.kind === 'PLAYER') {
+        return enqueueAttackOnChain(
+          next,
+          context.actor,
+          context.sourceInstanceId,
+          ref.playerId,
+          null
+        );
+      }
+      if (ref.kind === 'BOARD_CARD') {
+        const tgt = findBoardInstance(next, ref.instanceId);
+        if (!tgt) return next;
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          tempAtkDeltaUntilCombatEnd: inst.tempAtkDeltaUntilCombatEnd + 2,
+        }));
+        return enqueueAttackOnChain(
+          next,
+          context.actor,
+          context.sourceInstanceId,
+          tgt.playerId,
+          ref.instanceId
+        );
+      }
+      return next;
+    }
+
+    case 'OPENING_IMMEDIATE_ATTACK': {
+      if (!context.sourceInstanceId) return next;
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return next;
+      const tgt = findBoardInstance(next, ref.instanceId);
+      if (!tgt) return next;
+      return enqueueAttackOnChain(
+        next,
+        context.actor,
+        context.sourceInstanceId,
+        tgt.playerId,
+        ref.instanceId
+      );
     }
 
     default:

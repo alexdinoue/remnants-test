@@ -225,6 +225,17 @@ export function getBoardCardAttackReadiness(
   if (effAtk === null) return { canAttackNow: false, blockReason: 'Cannot attack (— ATK)' };
   if (inactive) return { canAttackNow: false, blockReason: 'Inactive' };
   if (inst.exhausted) return { canAttackNow: false, blockReason: 'Exhausted' };
+  if (inst.customFlags?.lockedAttackThisTurn) {
+    return { canAttackNow: false, blockReason: 'Cannot attack this turn' };
+  }
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const blocker = [...state.players[pid].frontSlots, ...state.players[pid].backSlots].find(
+      (b) => b !== null && !isBoardCardInactive(b) && Boolean(getCardHooks(b.card)?.blocksAllBattles)
+    );
+    if (blocker) {
+      return { canAttackNow: false, blockReason: `Blocked by ${blocker.card.name}` };
+    }
+  }
   if (shelterProvider && getCardHooks(shelterProvider.card)?.shelteredCannotAttack) {
     return { canAttackNow: false, blockReason: `Sheltered by ${shelterProvider.card.name}` };
   }

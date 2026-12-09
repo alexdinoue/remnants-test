@@ -1,7 +1,7 @@
 import type { CardScriptDefinition } from '../types';
 
 /**
- * Self-contained card definitions for Chronites, Arena, and Zal.
+ * Self-contained card definitions for Chronites and Zal.
  * Future factions can each be promoted into their own dedicated file under src/engine/cards/.
  */
 export const OTHER_FACTION_CARDS: Record<string, CardScriptDefinition> = {
@@ -38,34 +38,6 @@ export const OTHER_FACTION_CARDS: Record<string, CardScriptDefinition> = {
     phaseAuto: {
       G: [{ op: 'RETURN_BOTTOM_DISCARD_TO_HAND' }],
     },
-  },
-  AR002: {
-    cardId: 'AR002',
-    abilities: [
-      {
-        abilityId: 'ar002-c-showoff',
-        label: 'C (Use): Set ATK 0 until Regroup → +2 Boos',
-        activationType: 'USE',
-        allowedPhases: ['C'],
-        opt: true,
-        ops: [
-          { op: 'SET_SELF_ATK_TEMP', value: 0, untilPhase: 'R' },
-          { op: 'ADJUST_RESOURCE', key: 'arenaBoos', delta: 2 },
-        ],
-      },
-    ],
-  },
-  AR007: {
-    cardId: 'AR007',
-    onPlay: [{ op: 'ADJUST_RESOURCE', key: 'arenaCheers', delta: 1 }],
-  },
-  AR010: {
-    cardId: 'AR010',
-    onPlay: [{ op: 'ADJUST_RESOURCE', key: 'arenaBoos', delta: 1 }],
-  },
-  AR012: {
-    cardId: 'AR012',
-    onPlay: [{ op: 'DESTROY_TARGET', filter: 'ANY_BOARD_CARD', maxHp: 1, maxTargets: 3 }],
   },
   ZL015: {
     cardId: 'ZL015',

@@ -1,3 +1,4 @@
+import { gainArenaResource } from './arena';
 import {
   drawCardsForPlayer,
   findBoardInstance,
@@ -153,46 +154,120 @@ export function resolveSingleStackItem(
           `Resolved Machines S (Use): +1 Material (${actor.resources.machineMaterial + 1}M) & +4 Power (${actor.resources.machinePower + 4}P).`
         );
       }
-      case 'ARENA_GR_BOOS_TO_CHEER': {
-        const next: MatchState = {
-          ...state,
-          players: {
-            ...state.players,
-            [item.actor]: {
-              ...actor,
-              resources: {
-                ...actor.resources,
-                arenaCheers: actor.resources.arenaCheers + 1,
-              },
-            },
-          },
+      case 'ARENA_D_SIDELINE': {
+        const actorP = state.players[item.actor];
+        const hasHand = actorP.hand.length > 0;
+        const hasFront = actorP.frontSlots.some((s) => s !== null);
+        const arenaRuleCard: CardDefinition = {
+          num: '',
+          id: 'ARENA_RULE',
+          linkedCardId: null,
+          layout: 'Rules',
+          name: 'Arena D (Use) Sideline',
+          faction: 'Arena',
+          region: 'None',
+          type: 'Rules',
+          loyaltyLevel: 0,
+          cost: '0',
+          atk: null,
+          hp: null,
+          spd: null,
+          dur: null,
+          effects: '',
+          source: 'seed',
         };
-        return pushEvent(
-          next,
+        if (hasHand && hasFront) {
+          return runEffectOps(
+            state,
+            [
+              {
+                op: 'CHOOSE_ONE',
+                promptTitle: 'Arena D (Use) — Sideline Source',
+                options: [
+                  {
+                    label: 'Sideline 1 from Hand (unexhausted Crowd Member)',
+                    ops: [{ op: 'SIDELINE_FROM_HAND', count: 1, unexhausted: true }],
+                  },
+                  {
+                    label: 'Sideline 1 from Front (unexhausted Crowd Member)',
+                    ops: [
+                      {
+                        op: 'SIDELINE_TARGET',
+                        filter: 'OWN_FRONT_CARD',
+                        minTargets: 1,
+                        maxTargets: 1,
+                        unexhausted: true,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            { actor: item.actor, sourceCard: arenaRuleCard, sourceInstanceId: null },
+            cardCatalog
+          );
+        }
+        return runEffectOps(
+          state,
+          hasHand
+            ? [{ op: 'SIDELINE_FROM_HAND', count: 1, unexhausted: true }]
+            : [
+                {
+                  op: 'SIDELINE_TARGET',
+                  filter: 'OWN_FRONT_CARD',
+                  minTargets: 1,
+                  maxTargets: 1,
+                  unexhausted: true,
+                },
+              ],
+          { actor: item.actor, sourceCard: arenaRuleCard, sourceInstanceId: null },
+          cardCatalog
+        );
+      }
+      case 'ARENA_D_HEADLINE': {
+        const arenaRuleCard: CardDefinition = {
+          num: '',
+          id: 'ARENA_RULE',
+          linkedCardId: null,
+          layout: 'Rules',
+          name: 'Arena L2 D (Use) Headline',
+          faction: 'Arena',
+          region: 'None',
+          type: 'Rules',
+          loyaltyLevel: 2,
+          cost: '0',
+          atk: null,
+          hp: null,
+          spd: null,
+          dur: null,
+          effects: '',
+          source: 'seed',
+        };
+        return runEffectOps(
+          state,
+          [{ op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, unexhausted: true, minTargets: 1 }],
+          { actor: item.actor, sourceCard: arenaRuleCard, sourceInstanceId: null },
+          cardCatalog
+        );
+      }
+      case 'ARENA_GR_BOOS_TO_CHEER': {
+        return gainArenaResource(
+          state,
           item.actor,
-          'RESOLVE',
-          `Resolved Arena G/R (Use): +1 Cheer (${actor.resources.arenaCheers + 1}C).`
+          'CHEER',
+          1,
+          'Arena G/R (Use): 2 Boos → +1 Cheer',
+          getEngineOpsApi()
         );
       }
       case 'ARENA_GR_CHEERS_TO_BOO': {
-        const next: MatchState = {
-          ...state,
-          players: {
-            ...state.players,
-            [item.actor]: {
-              ...actor,
-              resources: {
-                ...actor.resources,
-                arenaBoos: actor.resources.arenaBoos + 1,
-              },
-            },
-          },
-        };
-        return pushEvent(
-          next,
+        return gainArenaResource(
+          state,
           item.actor,
-          'RESOLVE',
-          `Resolved Arena G/R (Use): +1 Boo (${actor.resources.arenaBoos + 1}B).`
+          'BOO',
+          1,
+          'Arena G/R (Use): 2 Cheers → +1 Boo',
+          getEngineOpsApi()
         );
       }
     }
@@ -243,6 +318,13 @@ export function resolveSingleStackItem(
 
     const targetSlots =
       item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
+    while (
+      item.targetRow === 'back' &&
+      item.card.faction === 'Arena' &&
+      targetSlots.length <= item.targetSlotIndex
+    ) {
+      targetSlots.push(null);
+    }
 
     if (targetSlots[item.targetSlotIndex] !== null) {
       let fizzled = state;

@@ -503,6 +503,52 @@ export function getPlayerFactionEffects(
       statusLabel: `${arenaFrontCount}/${cap} Front`,
     });
 
+    const dUses =
+      (player.optUsed['ARENA_D_SIDELINE'] ?? 0) + (player.optUsed['ARENA_D_HEADLINE'] ?? 0);
+    const isDrawWindow = canUseNowBase && phase === 'D';
+    const canSidelineD =
+      isDrawWindow &&
+      dUses < 1 &&
+      (player.hand.length > 0 || player.frontSlots.some((s) => s !== null));
+    entries.push({
+      id: 'ar-d-sideline',
+      faction: 'Arena',
+      minLoyalty: 0,
+      timing: 'D (Use)',
+      title: 'Sideline 1 (Unexhausted)',
+      description: 'Sideline 1 card from your hand or Front into Back as an unexhausted Crowd Member (shared D OPT).',
+      category: 'ACTIVATABLE',
+      status: dUses >= 1 ? 'USED' : canSidelineD ? 'READY' : 'INACTIVE',
+      statusLabel: dUses >= 1 ? 'Used (1/1)' : canSidelineD ? 'Ready' : inactiveTimingReason('Draw (D) only'),
+      usageText: `${dUses}/1 OPT`,
+      actionRuleId: 'ARENA_D_SIDELINE',
+      actionLabel: 'Sideline 1',
+    });
+
+    const canHeadlineD =
+      arLv >= 2 && isDrawWindow && dUses < 1 && player.backSlots.some((s) => s !== null);
+    entries.push({
+      id: 'ar-d-headline',
+      faction: 'Arena',
+      minLoyalty: 2,
+      timing: 'L2 D (Use)',
+      title: 'Headline 1 (Unexhausted)',
+      description: 'Headline 1 card from your Back to Front and unexhaust it (shared D OPT).',
+      category: 'ACTIVATABLE',
+      status: arLv < 2 ? 'LOCKED' : dUses >= 1 ? 'USED' : canHeadlineD ? 'READY' : 'INACTIVE',
+      statusLabel:
+        arLv < 2
+          ? 'Locked (L2)'
+          : dUses >= 1
+            ? 'Used (1/1)'
+            : canHeadlineD
+              ? 'Ready'
+              : inactiveTimingReason('Draw (D) only'),
+      usageText: `${dUses}/1 OPT`,
+      actionRuleId: arLv >= 2 ? 'ARENA_D_HEADLINE' : undefined,
+      actionLabel: 'Headline 1',
+    });
+
     const maxConv = arLv >= 2 ? 2 : 1;
     const usedConv =
       (player.optUsed['ARENA_GR_BOOS_TO_CHEER'] ?? 0) +
