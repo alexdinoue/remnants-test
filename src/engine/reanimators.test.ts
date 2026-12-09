@@ -19,6 +19,7 @@ import {
 import { enterStartPhase, tickDurationForPlayer } from './phases';
 import {
   buryCard,
+  canReanimateCard,
   clearLivingStatus,
   returnFromDiscard,
 } from './reanimators';
@@ -1154,4 +1155,39 @@ test('Regression: RA002 Master Animator R (Use) requires 2 OTHER cards and canno
   const candidateIds = okState.pendingPrompt!.candidates.map((c) => c.id);
   assert.ok(!candidateIds.includes(`board:${animatorId}`), 'RA002 must not appear as a bounce candidate for itself');
   assert.equal(candidateIds.length, 2, 'Only the 2 other cards are eligible bounce candidates');
+});
+
+test('Regression: RAR01 L2 Turn 1 Start prompts discard choice when hand > 1 & RA011 blocks Reanimate at >=10 discard', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Reanimators: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        hand: [cardById('RA020'), cardById('RA008')],
+        discard: Array.from({ length: 10 }, () => cardById('RA020')),
+      },
+    },
+  };
+  // RA011 Summoning Stone cannot be Reanimated when discard >= 10
+  const check11 = canReanimateCard(state, 'P1', cardById('RA011'));
+  assert.equal(check11.legal, false, 'RA011 cannot be Reanimated with 10+ cards in Discard');
+
+  // RAR01 L2 Turn 1 Start with 2 cards in hand prompts choice instead of silently discarding last card
+  const t1 = enterStartPhase(state, 'P1', 1, catalog);
+  assert.equal(t1.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Reanimators L2 Turn 1 prompts player to choose which card to discard');
+  assert.equal(t1.pendingPrompt?.player, 'P1');
+  const afterPick = dispatchMatchAction(
+    t1,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [t1.pendingPrompt!.candidates[0].id] },
+    catalog
+  );
+  assert.equal(afterPick.players.P1.hand.length, 1);
+  assert.equal(afterPick.players.P1.hand[0].id, 'RA008', 'Kept the card the player chose not to discard');
 });

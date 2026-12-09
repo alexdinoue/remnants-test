@@ -679,7 +679,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           },
         },
       };
-      next = sendCardToDiscard(next, actor, card);
+      next = sendCardToDiscard(next, actor, card, { fromHand: true });
       return pushEvent(
         next,
         actor,
@@ -694,7 +694,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const cands: PromptCandidate[] = [];
       for (const entry of getAllControlledInstances(state, context.actor)) {
         if (
-          entry.row === 'front' &&
+          entry.inst.card.region === 'Future' &&
           cardHasFaction(entry.inst.card, 'Chronites') &&
           entry.inst.card.linkedCardId
         ) {
@@ -921,7 +921,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       for (const entry of getAllControlledInstances(state, context.actor)) {
         if (entry.inst.instanceId === context.sourceInstanceId) continue;
         const isPastChronite =
-          entry.row === 'back' &&
+          entry.inst.card.region === 'Past' &&
           cardHasFaction(entry.inst.card, 'Chronites') &&
           Boolean(entry.inst.card.linkedCardId);
         const isNonChronite = !cardHasFaction(entry.inst.card, 'Chronites');
@@ -949,7 +949,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const found = findBoardInstance(state, ref.instanceId);
       if (!found) return state;
       if (
-        found.row === 'back' &&
+        found.instance.card.region === 'Past' &&
         cardHasFaction(found.instance.card, 'Chronites') &&
         found.instance.card.linkedCardId
       ) {
@@ -1065,7 +1065,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
               [actor]: { ...p, hand: p.hand.filter((_, i) => i !== idx) },
             },
           };
-          next = sendCardToDiscard(next, actor, dc);
+          next = sendCardToDiscard(next, actor, dc, { fromHand: true });
         }
       }
       const owner = continuation.sourceInstanceId
@@ -1784,6 +1784,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             [context.actor]: {
               ...pLatest,
               discard: pLatest.discard.filter((_, i) => i !== idxLatest),
+              pendingCostReduction: discount > 0 ? null : pLatest.pendingCostReduction,
             },
           },
         };
@@ -1845,7 +1846,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             [context.actor]: { ...actorP, hand: [] },
           },
         };
-        paidState = sendCardToDiscard(paidState, context.actor, dc);
+        paidState = sendCardToDiscard(paidState, context.actor, dc, { fromHand: true });
         return consumeDiscardAndHerald(paidState);
       }
       return {
@@ -1886,7 +1887,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [actor]: { ...p, hand: p.hand.filter((_, i) => i !== idx) },
         },
       };
-      next = sendCardToDiscard(next, actor, dc);
+      next = sendCardToDiscard(next, actor, dc, { fromHand: true });
 
       const discIdx = next.players[actor].discard.findIndex(
         (c) => !c.isMpCard && (c.id === 'CN024' || c.linkedCardId === 'CN024')
@@ -2231,7 +2232,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       for (const entry of getAllControlledInstances(state, context.actor)) {
         if (entry.inst.instanceId === context.sourceInstanceId) continue;
         if (
-          entry.row === 'front' &&
+          entry.inst.card.region === 'Future' &&
           cardHasFaction(entry.inst.card, 'Chronites') &&
           entry.inst.card.linkedCardId
         ) {
@@ -2277,7 +2278,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     run: ({ state, remainingOps, context, api }) => {
       const p = state.players[context.actor];
       const hasPastTarget = getAllControlledInstances(state, context.actor).some(
-        (e) => e.row === 'back' && cardHasFaction(e.inst.card, 'Chronites') && e.inst.card.linkedCardId
+        (e) => e.inst.card.region === 'Past' && cardHasFaction(e.inst.card, 'Chronites') && e.inst.card.linkedCardId
       );
       if (p.hand.length === 0 || !hasPastTarget) return state;
       const cands = buildHandCostCandidates(
@@ -2319,12 +2320,12 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [actor]: { ...p, hand: p.hand.filter((_, i) => i !== idx) },
         },
       };
-      next = sendCardToDiscard(next, actor, dc);
+      next = sendCardToDiscard(next, actor, dc, { fromHand: true });
 
       const ageCands: PromptCandidate[] = [];
       for (const entry of getAllControlledInstances(next, actor)) {
         if (
-          entry.row === 'back' &&
+          entry.inst.card.region === 'Past' &&
           cardHasFaction(entry.inst.card, 'Chronites') &&
           entry.inst.card.linkedCardId
         ) {
@@ -2376,7 +2377,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             op: 'DEAL_DAMAGE',
             amount: 1,
             filter: 'ANY_TARGET',
-            minTargets: 0,
+            minTargets: 1,
             maxTargets: x,
           },
           ...remainingOps,
@@ -2398,7 +2399,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             op: 'DEAL_DAMAGE',
             amount: x,
             filter: 'ANY_BOARD_CARD',
-            minTargets: 0,
+            minTargets: 1,
             maxTargets: 1,
           },
           ...remainingOps,
@@ -2486,7 +2487,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [actor]: { ...p, hand: p.hand.filter((_, i) => i !== idx) },
         },
       };
-      next = sendCardToDiscard(next, actor, dc);
+      next = sendCardToDiscard(next, actor, dc, { fromHand: true });
       if (continuation.sourceInstanceId) {
         next = updateBoardInstance(next, continuation.sourceInstanceId, (inst) => ({
           ...inst,
@@ -3614,11 +3615,11 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         maxHp: (inst.maxHp ?? 0) + 2,
         customCounters: {
           ...inst.customCounters,
-          cn052TempHpBonus: (inst.customCounters?.cn052TempHpBonus ?? 0) + 2,
+          tempHpUntilStartAmount: (inst.customCounters?.tempHpUntilStartAmount ?? 0) + 2,
         },
         customStringFlags: {
           ...inst.customStringFlags,
-          cn052TempHpActor: context.actor,
+          tempHpUntilStartPlayer: context.actor,
         },
       }));
       return pushEvent(
@@ -3637,14 +3638,14 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         const p = next.players[pid];
         for (const inst of [...p.frontSlots, ...p.backSlots]) {
           if (!inst) continue;
-          const bonus = inst.customCounters?.cn052TempHpBonus ?? 0;
-          if (bonus > 0 && inst.customStringFlags?.cn052TempHpActor === context.actor) {
+          const bonus = inst.customCounters?.tempHpUntilStartAmount ?? 0;
+          if (bonus > 0 && inst.customStringFlags?.tempHpUntilStartPlayer === context.actor) {
             const printedHp = inst.card.hp !== null ? inst.card.hp + (inst.card.permHpBonus ?? 0) : 1;
             next = updateBoardInstance(next, inst.instanceId, (b) => ({
               ...b,
               currentHp: Math.max(printedHp, (b.currentHp ?? printedHp) - bonus),
               maxHp: Math.max(printedHp, (b.maxHp ?? printedHp) - bonus),
-              customCounters: { ...b.customCounters, cn052TempHpBonus: 0 },
+              customCounters: { ...b.customCounters, tempHpUntilStartAmount: 0 },
             }));
           }
         }
@@ -3954,7 +3955,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [actor]: { ...p, hand: p.hand.filter((_, i) => i !== idx) },
         },
       };
-      next = sendCardToDiscard(next, actor, dc);
+      next = sendCardToDiscard(next, actor, dc, { fromHand: true });
 
       const latestP = next.players[actor];
       const zalTax = validateLoyalty(latestP.loyalty).zalTax;
@@ -4111,7 +4112,8 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
     cardId: 'CN001',
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'CN001_HERALD_BOTTOM', label: 'Herald bottom to hand' }],
     hooks: {
-      onCardHeralded: ({ state, self, owner, api }) => {
+      onCardHeralded: ({ state, self, owner, heraldActor, api }) => {
+        if (heraldActor && heraldActor !== owner) return state;
         const next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
           ...inst,
           currentAtk: (inst.currentAtk ?? 0) + 1,
@@ -4187,14 +4189,17 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
           ...inst,
           customStringFlags: { ...inst.customStringFlags, lastBattleOpponentId: attacker.instanceId },
         })),
-      onBeforeLeaveField: ({ state, self, owner, reason, api }) => {
+      onBeforeLeaveField: ({ state, self, owner, destroyerInstanceId, reason, api }) => {
         if (!reason || reason.includes('0 DUR') || reason.includes('Aged') || reason.includes('Reverted')) {
           return state;
         }
-        let targetId: string | null = null;
-        if (reason.toLowerCase().includes('battle') && self.customStringFlags?.lastBattleOpponentId) {
+        let targetId: string | null =
+          destroyerInstanceId && destroyerInstanceId !== self.instanceId
+            ? destroyerInstanceId
+            : null;
+        if (!targetId && reason.toLowerCase().includes('battle') && self.customStringFlags?.lastBattleOpponentId) {
           targetId = self.customStringFlags.lastBattleOpponentId;
-        } else {
+        } else if (!targetId) {
           const m = /(?:destroyed by|obliterated by|0 HP from|Banished by|Heralded by)\s+(.+)$/i.exec(reason);
           const sourceName = m?.[1]?.trim().toLowerCase();
           if (sourceName) {
@@ -4387,7 +4392,11 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['R'],
         opt: true,
-        preValidate: ({ state, playerId }) => {
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
+          if (sourceInstanceId) {
+            const self = findBoardInstance(state, sourceInstanceId)?.instance;
+            return self && (self.currentDur ?? 0) >= 2 ? null : 'Time Siphon requires at least 2 DUR.';
+          }
           const self = getAllControlledInstances(state, playerId).find(
             (e) => e.inst.card.id === 'CN011' && (e.inst.currentDur ?? 0) >= 2
           );
@@ -4633,7 +4642,13 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         allowedPhases: ['S', 'D', 'G', 'C', 'R', 'E'],
         repliable: true,
         opt: true,
-        preValidate: ({ state, playerId }) => {
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
+          if (sourceInstanceId) {
+            const self = findBoardInstance(state, sourceInstanceId)?.instance;
+            return self && Boolean(self.customFlags?.accelAbilityReady)
+              ? null
+              : 'Accelerate (Use) only available until start of next turn.';
+          }
           const ready = getAllControlledInstances(state, playerId).some(
             (e) => e.inst.card.id === 'CN019' && Boolean(e.inst.customFlags?.accelAbilityReady)
           );
@@ -4643,23 +4658,43 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
       },
     ],
     hooks: {
-      onOwnerPlayedCard: ({ state, owner }) => {
-        if ((state.players[owner].pendingSpdModifier ?? 0) === 0) return state;
+      onOwnerPlayedCard: ({ state, owner, playedInst }) => {
+        const mod = state.players[owner].pendingSpdModifier ?? 0;
+        if (mod === 0) return state;
+        const next = updateBoardInstance(state, playedInst.instanceId, (inst) => ({
+          ...inst,
+          customCounters: {
+            ...inst.customCounters,
+            tempSpdDeltaUntilEot: (inst.customCounters?.tempSpdDeltaUntilEot ?? 0) + mod,
+          },
+        }));
         return {
-          ...state,
+          ...next,
           players: {
-            ...state.players,
-            [owner]: { ...state.players[owner], pendingSpdModifier: 0 },
+            ...next.players,
+            [owner]: { ...next.players[owner], pendingSpdModifier: 0 },
           },
         };
       },
-      onCardActivatedEffect: ({ state, owner, actor }) => {
-        if (actor !== owner || (state.players[owner].pendingSpdModifier ?? 0) === 0) return state;
+      onCardActivatedEffect: ({ state, self, owner, sourceInstanceId, actor }) => {
+        if (sourceInstanceId === self.instanceId) return state;
+        const mod = state.players[owner].pendingSpdModifier ?? 0;
+        if (actor !== owner || mod === 0) return state;
+        let next = state;
+        if (sourceInstanceId) {
+          next = updateBoardInstance(next, sourceInstanceId, (inst) => ({
+            ...inst,
+            customCounters: {
+              ...inst.customCounters,
+              tempSpdDeltaUntilEot: (inst.customCounters?.tempSpdDeltaUntilEot ?? 0) + mod,
+            },
+          }));
+        }
         return {
-          ...state,
+          ...next,
           players: {
-            ...state.players,
-            [owner]: { ...state.players[owner], pendingSpdModifier: 0 },
+            ...next.players,
+            [owner]: { ...next.players[owner], pendingSpdModifier: 0 },
           },
         };
       },
@@ -4680,10 +4715,12 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         allowedPhases: ['S', 'D', 'G', 'C', 'R', 'E'],
         repliable: true,
         opt: true,
-        preValidate: ({ state, playerId }) => {
-          const ready = getAllControlledInstances(state, playerId).some(
-            (e) => e.inst.card.id === 'CN020' && Boolean(e.inst.customFlags?.decelAbilityReady)
-          );
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
+          const ready = sourceInstanceId
+            ? Boolean(findBoardInstance(state, sourceInstanceId)?.instance.customFlags?.decelAbilityReady)
+            : getAllControlledInstances(state, playerId).some(
+                (e) => e.inst.card.id === 'CN020' && Boolean(e.inst.customFlags?.decelAbilityReady)
+              );
           if (!ready) return 'Decelerate (Use) expired at start of turn.';
           return state.replyChain.active &&
             state.replyChain.items.some((it) => it.kind === 'PLAY_CARD' && it.actor !== playerId)
@@ -4704,7 +4741,15 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['G'],
         opt: true,
-        preValidate: ({ state, playerId }) => {
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
+          if (sourceInstanceId) {
+            const self = findBoardInstance(state, sourceInstanceId)?.instance;
+            return self &&
+              (self.currentDur ?? 0) >= 2 &&
+              self.customCounters?.cn021UsedTurn !== state.turnNumber
+              ? null
+              : 'Requires >= 2 DUR (OPT).';
+          }
           const valid = getAllControlledInstances(state, playerId).some(
             (e) =>
               e.inst.card.id === 'CN021' &&
@@ -4727,7 +4772,15 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['G'],
         opt: true,
-        preValidate: ({ state, playerId }) => {
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
+          if (sourceInstanceId) {
+            const self = findBoardInstance(state, sourceInstanceId)?.instance;
+            return self &&
+              (self.currentDur ?? 0) >= 3 &&
+              self.customCounters?.cn021UsedTurn !== state.turnNumber
+              ? null
+              : 'Requires >= 3 DUR (OPT).';
+          }
           const valid = getAllControlledInstances(state, playerId).some(
             (e) =>
               e.inst.card.id === 'CN021' &&
@@ -4746,7 +4799,8 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
       },
     ],
     hooks: {
-      onCardHeralded: ({ state, self, owner, api }) => {
+      onCardHeralded: ({ state, self, owner, heraldActor, api }) => {
+        if (heraldActor && heraldActor !== owner) return state;
         const fresh = api.findBoardInstance(state, self.instanceId);
         if (!fresh || fresh.instance.currentDur === null) return state;
         const next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
@@ -5287,15 +5341,6 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
       },
     ],
     hooks: {
-      modifyGlobalCardSpd: ({ self, card, cardOwner }) => {
-        if (
-          self.customStringFlags?.spdZeroCardId === card.id &&
-          self.customStringFlags?.spdZeroOwner === cardOwner
-        ) {
-          return -99;
-        }
-        return 0;
-      },
       onBattleComplete: ({ state, self, selfOwner, api }) => {
         if (state.pendingPrompt) return state;
         return api.runEffectOps(
@@ -5324,7 +5369,8 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
       },
     ],
     hooks: {
-      onCardHeralded: ({ state, self, owner, api }) => {
+      onCardHeralded: ({ state, self, owner, heraldActor, api }) => {
+        if (heraldActor && heraldActor !== owner) return state;
         if (state.pendingPrompt) return state;
         return api.runEffectOps(
           state,
@@ -5622,17 +5668,6 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
   CN053: {
     cardId: 'CN053',
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'CN053_SET_STATS_3', label: 'Set stats to 3' }],
-    hooks: {
-      modifyGlobalCardSpd: ({ self, card, cardOwner }) => {
-        if (
-          self.customStringFlags?.spdThreeCardId === card.id &&
-          self.customStringFlags?.spdThreeOwner === cardOwner
-        ) {
-          return 3 - (card.spd ?? 0);
-        }
-        return 0;
-      },
-    },
   },
 
   CN054: {

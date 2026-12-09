@@ -119,6 +119,7 @@ function fireOnCardHeraldedHooks(
         state: next,
         self: fresh.instance,
         owner: fresh.instance.controller,
+        heraldActor,
         heraldedCard,
         toZone,
         api,

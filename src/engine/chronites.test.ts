@@ -11,6 +11,7 @@ import { canSpendChroniteSetAside, heraldCard } from './chronites';
 import { destroyBoardCard, obliterateBoardCard } from './damage';
 import { createStarterDecks } from './decks';
 import { createEmptyLoyalty, getEffectiveSpdInState, getRowSlotCapacity } from './factions';
+import { enterStartPhase } from './phases';
 import {
   createInitialMatchState,
   dispatchMatchAction,
@@ -1559,5 +1560,55 @@ test('Regression: heraldCard DISCARD_BOTTOM honors Sorcerers L3 suppression (ZL0
     afterPurity.players.P2.discard[0]?.isMpCard,
     false,
     'heraldCard DISCARD_BOTTOM must not turn card into MP when allFactionsL0 is active'
+  );
+});
+
+test('Regression: CN019 Accelerate (Use) does not wipe its own pendingSpdModifier and CN052 Empower temp HP expires even if Empower leaves field', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Chronites: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const accel = makeBoardInstance('cn19-reg', cardById('CN019', 'P1'), 'P1', 'back', 0, false, {
+    customFlags: { accelAbilityReady: true },
+  });
+  const target = makeBoardInstance('cn52-tgt', cardById('KG030', 'P1'), 'P1', 'front', 0, false, {
+    currentHp: 4,
+    maxHp: 4,
+    customCounters: { tempHpUntilStartAmount: 2 },
+    customStringFlags: { tempHpUntilStartPlayer: 'P1' },
+  });
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        frontSlots: [target, null, null, null, null],
+        backSlots: [accel, null, null, null, null],
+      },
+    },
+  };
+
+  // Activate CN019 Accelerate (Use) -> pendingSpdModifier must stay +2 (not immediately wiped by its own activation!)
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'cn19-reg', abilityId: 'cn019-use-spd' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  assert.equal(state.players.P1.pendingSpdModifier, 2, 'CN019 Accelerate retains +2 pendingSpdModifier after resolving');
+
+  // Entering P1 Start phase reverts CN052 temp +2 HP even though CN052 is not on the field
+  const nextTurn = enterStartPhase(state, 'P1', 2, catalog);
+  assert.equal(
+    findBoardInstance(nextTurn, 'cn52-tgt')?.instance.maxHp,
+    2,
+    'CN052 Empower temp +2 HP expires at P1 Start phase even if CN052 left play'
   );
 });

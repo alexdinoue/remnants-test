@@ -689,7 +689,8 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     }
     const curAttacker = postBeginsFound.instance;
     const curAtkHooks = getEffectiveHooksForInstance(curAttacker);
-    const curBaseAtk = getEffectiveBoardAtk(next, curAttacker.controller, curAttacker) ?? 0;
+    const battleView: MatchState = { ...next, inActiveBattle: true };
+    const curBaseAtk = getEffectiveBoardAtk(battleView, curAttacker.controller, curAttacker) ?? 0;
     const targetP = next.players[item.targetPlayer];
     const syntheticPlayerTarget = makeBoardInstance(
       `__player_target_${item.targetPlayer}`,
@@ -899,8 +900,9 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
   const latestAttacker = latestAttackerFound.instance;
   const latestAttackerHooks = getEffectiveHooksForInstance(latestAttacker);
   const latestAttackerHp = getEffectiveBoardHp(latestAttacker);
+  const battleView: MatchState = { ...next, inActiveBattle: true };
   const latestBaseAttackerAtk =
-    getEffectiveBoardAtk(next, latestAttacker.controller, latestAttacker) ?? 0;
+    getEffectiveBoardAtk(battleView, latestAttacker.controller, latestAttacker) ?? 0;
 
   const latestTarget = latestTargetFound.instance;
   const latestTargetHooks = getEffectiveHooksForInstance(latestTarget);
@@ -924,7 +926,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     }
   }
   const attackerAtk = latestBaseAttackerAtk + staticBonus + dynamicBonus;
-  const targetCounterAtk = getEffectiveBoardAtk(next, targetController, latestTarget) ?? 0;
+  const targetCounterAtk = getEffectiveBoardAtk(battleView, targetController, latestTarget) ?? 0;
 
   // Battle Order Step 4: Battle starts after all Replies resolve
   next = pushEvent(

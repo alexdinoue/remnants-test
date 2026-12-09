@@ -510,7 +510,7 @@ export function getAvailableMpToSpend(player: PlayerState): number {
 }
 
 export function getReanimatorHandPlayLimit(player: PlayerState): number {
-  return 2 + Math.floor(player.discard.length / 8);
+  return 2 + (player.reanimatorHandPlayBonusThisTurn ?? Math.floor(player.discard.length / 8));
 }
 
 export function getEffectiveLoyalty(player: PlayerState, faction: NonZalFactionId): number {

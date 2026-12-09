@@ -275,6 +275,7 @@ export interface PlayerState {
   /** Enshroud: prevent battle damage to this player until their next Start phase */
   preventBattleDamageUntilStart: boolean;
   reanimatorHandPlaysThisTurn: number;
+  reanimatorHandPlayBonusThisTurn?: number | null;
   livingBuryDrawsThisTurn: number;
   pendingSpdModifier: number;
   pendingCostReduction: {
@@ -1284,11 +1285,17 @@ export interface CardHooks {
     reason: string;
     api: EngineOpsApi;
   }) => MatchState;
+  canPlayFromDiscard?: (args: {
+    state: MatchState;
+    playerId: PlayerId;
+    card: CardDefinition;
+  }) => string | null;
   /** Fires when a card is Heralded */
   onCardHeralded?: (args: {
     state: MatchState;
     self: BoardCardInstance;
     owner: PlayerId;
+    heraldActor?: PlayerId;
     heraldedCard: CardDefinition;
     toZone: string;
     api: EngineOpsApi;
@@ -1771,6 +1778,7 @@ export interface MatchState {
   nextInstanceSeq: number;
   nextEventSeq: number;
   cardsPlayedThisTurn: number;
+  inActiveBattle?: boolean;
   zoneTransitionCountThisTurn: number;
   revealedTopDeck: Record<PlayerId, boolean>;
   removedSlotCount: Record<PlayerId, { front: number; back: number }>;

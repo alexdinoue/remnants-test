@@ -12,6 +12,7 @@ import {
   sendCardToDiscard,
 } from '../board';
 import { buildHandCostCandidates } from '../costs';
+import { getEffectiveHooksForInstance } from './index';
 import { destroyBoardCardByInstanceId, obliterateBoardCardByInstanceId, releaseBanishedUnder } from '../damage';
 import { shuffleCards } from '../decks';
 import { isTargetProtectedFromEffect } from '../effects';
@@ -558,6 +559,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         filter?: 'MINION' | 'BUILDING' | 'ANY';
         maxAtk?: number;
         maxHp?: number;
+        exactHp?: number;
         maxSumAtkHp?: number;
         free?: boolean;
         fromOpponentDiscard?: boolean;
@@ -570,6 +572,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         if (payload.filter === 'BUILDING' && !isBuildingCard(c)) return false;
         if (payload.maxAtk !== undefined && (c.atk === null || c.atk > payload.maxAtk)) return false;
         if (payload.maxHp !== undefined && (c.hp === null || c.hp > payload.maxHp)) return false;
+        if (payload.exactHp !== undefined && c.hp !== payload.exactHp) return false;
         if (payload.maxSumAtkHp !== undefined) {
           if (c.hp === null && c.atk === null) return false;
           if ((c.atk ?? 0) + (c.hp ?? 0) > payload.maxSumAtkHp) return false;
@@ -1721,16 +1724,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const zalTax = validateLoyalty(state.players[context.actor].loyalty).zalTax;
       const avgCost = computeCardAverageCost(targetCard, zalTax);
 
-      let next = reanimateCardFromDiscard(
-        state,
-        context.actor,
-        ref.owner,
-        ref.index,
-        { free: true, fromOpponentDiscard: true, context },
-        cardCatalog,
-        api
-      );
-
+      let next = state;
       if (avgCost > 0 && context.sourceInstanceId && next.stage !== 'GAME_OVER') {
         const kingFound = api.findBoardInstance(next, context.sourceInstanceId);
         if (kingFound) {
@@ -1754,7 +1748,123 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           }
         }
       }
-      return next;
+      if (next.stage === 'GAME_OVER') return next;
+      // Locate target card in opponent discard in case self-damage changed indices
+      const refreshedOpp = next.players[ref.owner];
+      const freshIdx =
+        ref.index < refreshedOpp.discard.length &&
+        refreshedOpp.discard[ref.index]?.id === targetCard.id
+          ? ref.index
+          : refreshedOpp.discard.findIndex((c) => c.id === targetCard.id);
+      if (freshIdx === -1) return next;
+      return reanimateCardFromDiscard(
+        next,
+        context.actor,
+        ref.owner,
+        freshIdx,
+        { free: true, fromOpponentDiscard: true, context },
+        cardCatalog,
+        api
+      );
+    },
+  },
+
+  RA_L2_TURN1_DISCARD: {
+    run: ({ state, op, remainingOps, context, api }) => {
+      const p = state.players[context.actor];
+      if (p.hand.length === 0) return state;
+      const candidates = buildHandCostCandidates(
+        p,
+        p.hand.map((_, i) => i),
+        'ra-l2-t1-disc'
+      );
+      return api.promptZoneSelection(
+        state,
+        op,
+        remainingOps,
+        context,
+        candidates,
+        'no hand card to discard.',
+        {
+          minTargets: 1,
+          maxTargets: 1,
+          title: 'Reanimators [L2] Turn 1 (Auto) — Discard 1',
+          description: 'Choose 1 card from your hand to discard at the start of your first turn.',
+        }
+      ).state;
+    },
+    applyTargets: ({ state, refs, context, api }) => {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'HAND_INDEX') return state;
+      const p = state.players[context.actor];
+      if (ref.index < 0 || ref.index >= p.hand.length) return state;
+      const discarded = p.hand[ref.index];
+      let next: MatchState = {
+        ...state,
+        players: {
+          ...state.players,
+          [context.actor]: {
+            ...p,
+            hand: p.hand.filter((_, i) => i !== ref.index),
+          },
+        },
+      };
+      next = sendCardToDiscard(next, context.actor, discarded, { fromHand: true });
+      return api.pushEvent(
+        next,
+        context.actor,
+        'INFO',
+        `Reanimators L2 Turn 1 (Auto): ${p.name} discarded ${discarded.name} to Discard.`
+      );
+    },
+  },
+
+  RA_NECRONOMICON_G_USE: {
+    run: ({ state, remainingOps, context, cardCatalog, api }) => {
+      const p = state.players[context.actor];
+      const hasDisc = p.discard.some((c) => !c.isMpCard);
+      const hasObl = p.oblivion.length > 0;
+      const options: Array<{ label: string; ops: EffectOp[] }> = [];
+      if (hasDisc) {
+        options.push({
+          label: 'Return 1 from Discard to top of Deck',
+          ops: [
+            {
+              op: 'FACTION_CUSTOM',
+              handlerId: 'RA_RETURN_DISCARD_TO_DECK',
+              payload: { count: 1, destination: 'DECK_TOP' },
+            },
+          ],
+        });
+      }
+      if (hasObl) {
+        options.push({
+          label: 'Return 1 from Oblivion to top of Deck, then Bury Necronomicon',
+          ops: [
+            {
+              op: 'FACTION_CUSTOM',
+              handlerId: 'RA_RETURN_DISCARD_TO_DECK',
+              payload: { count: 1, fromOblivion: true, destination: 'DECK_TOP', burySelfAfter: true },
+            },
+          ],
+        });
+      }
+      if (options.length === 0) return state;
+      if (options.length === 1) {
+        return api.runEffectOps(state, [...options[0].ops, ...remainingOps], context, cardCatalog);
+      }
+      return {
+        ...state,
+        pendingPrompt: {
+          kind: 'CHOOSE_OPTION',
+          player: context.actor,
+          title: 'Necronomicon G (Use) — Return 1',
+          description: 'Choose whether to Return 1 from Discard or Oblivion.',
+          options,
+          remainingOps,
+          context,
+        },
+      };
     },
   },
 
@@ -1822,7 +1932,6 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         (inst) =>
           inst.instanceId !== context.sourceInstanceId &&
           inst.card.id !== 'RA018' &&
-          !api.findBoardInstance(state, inst.instanceId)?.instance.effectsDisabled &&
           !isTargetProtectedFromEffect(state, inst.controller, inst.instanceId, context, false),
         context
       );
@@ -1854,19 +1963,33 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (ref.kind === 'BOARD_CARD') {
         const found = api.findBoardInstance(next, ref.instanceId);
         if (!found) return next;
-        const inst = found.instance;
-        const fieldOwner = found.playerId;
+        for (const h of getEffectiveHooksForInstance(found.instance)) {
+          if (h.onBeforeLeaveField) {
+            next = h.onBeforeLeaveField({
+              state: next,
+              self: found.instance,
+              owner: found.instance.controller,
+              reason: `Banished by ${context.sourceCard.name}`,
+              api,
+            });
+          }
+        }
+        const refreshed = api.findBoardInstance(next, ref.instanceId);
+        if (!refreshed) return next;
+        const inst = refreshed.instance;
+        const fieldOwner = refreshed.playerId;
         const fp = next.players[fieldOwner];
-        const slots = found.row === 'front' ? [...fp.frontSlots] : [...fp.backSlots];
-        slots[found.slotIndex] = null;
+        const slots = refreshed.row === 'front' ? [...fp.frontSlots] : [...fp.backSlots];
+        slots[refreshed.slotIndex] = null;
         next = {
           ...next,
+          zoneTransitionCountThisTurn: (next.zoneTransitionCountThisTurn ?? 0) + 1,
           players: {
             ...next.players,
             [fieldOwner]: {
               ...fp,
-              frontSlots: found.row === 'front' ? slots : fp.frontSlots,
-              backSlots: found.row === 'back' ? slots : fp.backSlots,
+              frontSlots: refreshed.row === 'front' ? slots : fp.frontSlots,
+              backSlots: refreshed.row === 'back' ? slots : fp.backSlots,
             },
           },
         };
@@ -2210,7 +2333,7 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
             op: 'FACTION_CUSTOM',
             handlerId: 'RA_REANIMATE_FILTER',
             label: 'Reanimate 1-HP Minion',
-            payload: { filter: 'MINION', maxHp: 1 },
+            payload: { filter: 'MINION', exactHp: 1 },
           },
         ],
       },
@@ -2228,7 +2351,7 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
         op: 'FACTION_CUSTOM',
         handlerId: 'RA_REANIMATE_FILTER',
         label: 'Reanimate Building (<=2 HP)',
-        payload: { filter: 'BUILDING', maxHp: 2, optional: true },
+        payload: { filter: 'BUILDING', maxHp: 2 },
       },
     ],
     abilities: [
@@ -2401,6 +2524,12 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
         }
         return null;
       },
+      canPlayFromDiscard: ({ state, playerId }) => {
+        if (state.players[playerId].discard.length >= 10) {
+          return 'Summoning Stone cannot be played with 10 or more cards in your Discard.';
+        }
+        return null;
+      },
       onOwnerDrewCard: ({ state, self, owner, api }) => {
         if (state.players[owner].deck.length > 0 || self.customFlags?.stoneTriggered) return state;
         let next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
@@ -2523,7 +2652,7 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
           op: 'FACTION_CUSTOM',
           handlerId: 'RA_REANIMATE_FILTER',
           label: 'Reanimate <=2/<=2 Minion Free',
-          payload: { filter: 'MINION', maxAtk: 2, maxHp: 2, free: true, optional: true },
+          payload: { filter: 'MINION', maxAtk: 2, maxHp: 2, free: true },
         },
       ],
     },
@@ -2926,34 +3055,7 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
             ? null
             : 'No cards in Discard or Oblivion to Return.';
         },
-        ops: [
-          {
-            op: 'CHOOSE_ONE',
-            promptTitle: 'Necronomicon G (Use) — Return 1',
-            options: [
-              {
-                label: 'Return 1 from Discard to top of Deck',
-                ops: [
-                  {
-                    op: 'FACTION_CUSTOM',
-                    handlerId: 'RA_RETURN_DISCARD_TO_DECK',
-                    payload: { count: 1, destination: 'DECK_TOP' },
-                  },
-                ],
-              },
-              {
-                label: 'Return 1 from Oblivion to top of Deck, then Bury Necronomicon',
-                ops: [
-                  {
-                    op: 'FACTION_CUSTOM',
-                    handlerId: 'RA_RETURN_DISCARD_TO_DECK',
-                    payload: { count: 1, fromOblivion: true, destination: 'DECK_TOP', burySelfAfter: true },
-                  },
-                ],
-              },
-            ],
-          },
-        ],
+        ops: [{ op: 'FACTION_CUSTOM', handlerId: 'RA_NECRONOMICON_G_USE', label: 'Return 1' }],
       },
     ],
     hooks: {
@@ -2982,7 +3084,7 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       modifyGlobalBoardAtk: ({ state, target }) => {
         const inBattle =
-          state.phase === 'C' ||
+          Boolean(state.inActiveBattle) ||
           state.replyChain.items.some(
             (i) => i.kind === 'DECLARE_ATTACK' || i.kind === 'FINALIZE_BATTLE'
           );

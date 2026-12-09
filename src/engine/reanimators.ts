@@ -671,10 +671,15 @@ export function canReanimateCard(
     return { legal: false, reason: 'Rules cards cannot be Reanimated.', slot: null };
   }
 
+  const discardHookErr = getCardHooks(card)?.canPlayFromDiscard?.({ state, playerId, card });
+  if (discardHookErr) {
+    return { legal: false, reason: discardHookErr, slot: null };
+  }
+
   const player = state.players[playerId];
   if (!options?.fromOpponentDiscard && card.faction !== 'Zal' && !card.l0Override) {
     const req = card.loyaltyLevel ?? 0;
-    if (req > 0 && !hasFactionAccess(player, card.faction, req)) {
+    if (req > 0 && !hasFactionAccess(player, card.faction, req, undefined, state)) {
       return {
         legal: false,
         reason: `Requires ${card.faction} Loyalty ${req}.`,
@@ -688,12 +693,32 @@ export function canReanimateCard(
     return { legal: false, reason: `No open unlocked slot for ${card.name}.`, slot: null };
   }
 
+  // Check alternate Bury cost hook (e.g. Embalmed King)
+  let altBuryCost: number | null = null;
   if (!options?.free) {
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const bp = state.players[pid];
+      for (const inst of [...bp.frontSlots, ...bp.backSlots]) {
+        if (!inst || inst.controller !== playerId || inst.effectsDisabled || isBoardCardInactive(inst)) continue;
+        for (const h of getEffectiveHooksForInstance(inst)) {
+          const alt = h.getAlternateHandCost?.({ state, playerId, card });
+          if (alt && alt.kind === 'BURY') {
+            altBuryCost = altBuryCost === null ? alt.amount : Math.min(altBuryCost, alt.amount);
+          }
+        }
+      }
+    }
+  }
+
+  if (!options?.free) {
+    const canPayAltBury = altBuryCost !== null && player.hand.length >= altBuryCost;
     const effCost = getEffectivePlayCost(state, player, card);
     if (effCost.kingdomLv !== null && effCost.kingdomLv > player.resources.kingdomLv) {
+      if (canPayAltBury) return { legal: true, reason: null, slot };
       return { legal: false, reason: `Requires Kingdom LV ${effCost.kingdomLv}.`, slot };
     }
     if (effCost.machineMaterial > player.resources.machineMaterial) {
+      if (canPayAltBury) return { legal: true, reason: null, slot };
       return { legal: false, reason: `Requires ${effCost.machineMaterial}M.`, slot };
     }
     if (effCost.machinePower > 0) {
@@ -702,6 +727,7 @@ export function canReanimateCard(
         0
       );
       if (effCost.machinePower > player.resources.machinePower + storedP) {
+        if (canPayAltBury) return { legal: true, reason: null, slot };
         return { legal: false, reason: `Requires ${effCost.machinePower}P.`, slot };
       }
     }
@@ -710,6 +736,7 @@ export function canReanimateCard(
         player.resources.arenaCheers < effCost.arenaEitherCheerOrBoo &&
         player.resources.arenaBoos < effCost.arenaEitherCheerOrBoo
       ) {
+        if (canPayAltBury) return { legal: true, reason: null, slot };
         return {
           legal: false,
           reason: `Requires ${effCost.arenaEitherCheerOrBoo}C or ${effCost.arenaEitherCheerOrBoo}B.`,
@@ -718,9 +745,11 @@ export function canReanimateCard(
       }
     } else {
       if (effCost.arenaCheers > player.resources.arenaCheers) {
+        if (canPayAltBury) return { legal: true, reason: null, slot };
         return { legal: false, reason: `Requires ${effCost.arenaCheers}C.`, slot };
       }
       if (effCost.arenaBoos > player.resources.arenaBoos) {
+        if (canPayAltBury) return { legal: true, reason: null, slot };
         return { legal: false, reason: `Requires ${effCost.arenaBoos}B.`, slot };
       }
     }
@@ -735,6 +764,7 @@ export function canReanimateCard(
         }
       }
       if (effCost.geneAbsorb > totalAbs) {
+        if (canPayAltBury) return { legal: true, reason: null, slot };
         return { legal: false, reason: `Requires ${effCost.geneAbsorb} Absorb units.`, slot };
       }
     }
@@ -752,6 +782,7 @@ export function canReanimateCard(
       effCost.sorcererObliterate +
       effCost.reanimatorBury;
     if (handCardsNeeded > player.hand.length) {
+      if (canPayAltBury) return { legal: true, reason: null, slot };
       return {
         legal: false,
         reason: `Requires ${handCardsNeeded} hand card(s) to pay Reanimate cost.`,
@@ -764,6 +795,7 @@ export function canReanimateCard(
       const nonMpHand = player.hand.filter((c) => !c.isMpCard).length;
       const nonMpShortfall = Math.max(0, handCardsNeeded - nonMpHand);
       if (mpCands.length - nonMpShortfall < effCost.sorcererMp) {
+        if (canPayAltBury) return { legal: true, reason: null, slot };
         return { legal: false, reason: `Requires ${effCost.sorcererMp} MP.`, slot };
       }
     }

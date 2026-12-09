@@ -637,13 +637,27 @@ export function enterStartPhase(
     return { ...s, exhausted: false };
   };
 
+  const expireTempHpAtStart = (s: BoardCardInstance): BoardCardInstance => {
+    const bonus = s.customCounters?.tempHpUntilStartAmount ?? 0;
+    if (bonus > 0 && s.customStringFlags?.tempHpUntilStartPlayer === nextActive) {
+      const printedHp = s.card.hp !== null ? s.card.hp + (s.card.permHpBonus ?? 0) : 1;
+      return {
+        ...s,
+        currentHp: Math.max(printedHp, (s.currentHp ?? printedHp) - bonus),
+        maxHp: Math.max(printedHp, (s.maxHp ?? printedHp) - bonus),
+        customCounters: { ...s.customCounters, tempHpUntilStartAmount: 0 },
+      };
+    }
+    return s;
+  };
+
   const unexhaust = (slots: Array<BoardCardInstance | null>) =>
-    slots.map((raw) => (raw ? unexhaustInst(raw) : null));
+    slots.map((raw) => (raw ? expireTempHpAtStart(unexhaustInst(raw)) : null));
 
   const clearHandLocksFor = (slots: Array<BoardCardInstance | null>) =>
     slots.map((raw) => {
       if (!raw) return null;
-      const s = unexhaustInst(raw);
+      const s = expireTempHpAtStart(unexhaustInst(raw));
       return s.lockedUntilStartOfPlayer === nextActive
         ? { ...s, lockedUntilStartOfPlayer: null }
         : s;
@@ -708,12 +722,13 @@ export function enterStartPhase(
         hand: expireHandCostDeltas(incoming.hand),
         frontSlots: unexhaust(incoming.frontSlots),
         backSlots: unexhaust(incoming.backSlots),
-        playedMaxKingdomLvThisTurn: 0,
+        playedMaxKingdomLvThisTurn: nextActive === prevActive ? 0 : incoming.playedMaxKingdomLvThisTurn,
         kingdomLeveledThisTurn: false,
         kingdomSkippedBattleAndDraw: false,
         activePayDiscount: null,
         preventBattleDamageUntilStart: false,
         reanimatorHandPlaysThisTurn: 0,
+        reanimatorHandPlayBonusThisTurn: Math.floor(incoming.discard.length / 8),
         livingBuryDrawsThisTurn: 0,
         extraDiscardCostUntilStartOf:
           incoming.extraDiscardCostUntilStartOf === nextActive
@@ -821,24 +836,51 @@ export function enterStartPhase(
       next.players[nextActive].hand.length > 0
     ) {
       const p = next.players[nextActive];
-      const discarded = p.hand[p.hand.length - 1];
-      next = {
-        ...next,
-        players: {
-          ...next.players,
-          [nextActive]: {
-            ...p,
-            hand: p.hand.slice(0, -1),
+      if (p.hand.length === 1) {
+        const discarded = p.hand[0];
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [nextActive]: {
+              ...p,
+              hand: [],
+            },
           },
-        },
-      };
-      next = sendCardToDiscard(next, nextActive, discarded, { fromHand: true });
-      next = pushEvent(
-        next,
-        nextActive,
-        'INFO',
-        `Reanimators L2 Turn 1 (Auto): ${p.name} discarded ${discarded.name} to Discard.`
-      );
+        };
+        next = sendCardToDiscard(next, nextActive, discarded, { fromHand: true });
+        next = pushEvent(
+          next,
+          nextActive,
+          'INFO',
+          `Reanimators L2 Turn 1 (Auto): ${p.name} discarded ${discarded.name} to Discard.`
+        );
+      } else {
+        const reanimRuleCard: CardDefinition = {
+          num: '',
+          id: 'REANIMATORS_RULE',
+          linkedCardId: null,
+          layout: 'Rules',
+          name: 'Reanimators [L2] GS (Auto)',
+          faction: 'Reanimators',
+          region: 'None',
+          type: 'Rules',
+          loyaltyLevel: 2,
+          cost: '0',
+          atk: null,
+          hp: null,
+          spd: null,
+          dur: null,
+          effects: '',
+          source: 'seed',
+        };
+        next = runEffectOps(
+          next,
+          [{ op: 'FACTION_CUSTOM', handlerId: 'RA_L2_TURN1_DISCARD', label: 'Discard 1 from hand' }],
+          { actor: nextActive, sourceCard: reanimRuleCard, sourceInstanceId: null },
+          cardCatalog
+        );
+      }
     }
     next = runBoardPhaseAutoEffects(next, nextActive, 'S', cardCatalog);
   }
