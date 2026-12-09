@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle2, AlertCircle, Pencil, Shuffle } from 'lucide-react';
+import { ArrowRight, Bot, CheckCircle2, AlertCircle, Pencil, Shuffle, Users } from 'lucide-react';
 import { validateDeck } from '../engine/decks';
 import {
   FACTION_COLORS,
@@ -17,6 +17,8 @@ interface DeckSetupPanelProps {
   onSelectP1DeckId: (deckId: string) => void;
   onSelectP2DeckId: (deckId: string) => void;
   cardCatalog: Map<string, CardDefinition>;
+  p2IsBot: boolean;
+  onChangeP2IsBot: (next: boolean) => void;
   onStartMatch: (p1Deck: DeckList, p2Deck: DeckList, firstPlayer: PlayerId, seed: number) => void;
   onEditInDeckBuilder: (playerId: PlayerId | null, deckId?: string) => void;
 }
@@ -46,6 +48,8 @@ export function DeckSetupPanel({
   onSelectP1DeckId,
   onSelectP2DeckId,
   cardCatalog,
+  p2IsBot,
+  onChangeP2IsBot,
   onStartMatch,
   onEditInDeckBuilder,
 }: DeckSetupPanelProps) {
@@ -295,6 +299,33 @@ export function DeckSetupPanel({
           <div className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 text-xs">
             <button
               type="button"
+              onClick={() => onChangeP2IsBot(true)}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer whitespace-nowrap ${
+                p2IsBot
+                  ? 'bg-[#7C3AED] text-white'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Solo vs Bot</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeP2IsBot(false)}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer whitespace-nowrap ${
+                !p2IsBot
+                  ? 'bg-[#D97706] text-[#0F172A]'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>2P Hotseat</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 text-xs">
+            <button
+              type="button"
               onClick={() => setFirstPlayer('P1')}
               className={`rounded px-2.5 py-1 font-medium cursor-pointer whitespace-nowrap ${
                 firstPlayer === 'P1'
@@ -340,8 +371,15 @@ export function DeckSetupPanel({
       </div>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        {renderDeckCard('P1', 'Player 1 Deck', p1Deck, onSelectP1DeckId, setP1LeadingOverride, p1Validation)}
-        {renderDeckCard('P2', 'Player 2 Deck', p2Deck, onSelectP2DeckId, setP2LeadingOverride, p2Validation)}
+        {renderDeckCard('P1', 'Player 1 Deck (You)', p1Deck, onSelectP1DeckId, setP1LeadingOverride, p1Validation)}
+        {renderDeckCard(
+          'P2',
+          p2IsBot ? 'Player 2 Deck (Heuristic Bot)' : 'Player 2 Deck',
+          p2Deck,
+          onSelectP2DeckId,
+          setP2LeadingOverride,
+          p2Validation
+        )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#334155]/70 bg-[#1E293B]/50 px-4 py-3 text-xs text-[#94A3B8]">

@@ -1,12 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
+  Eye,
+  EyeOff,
   FastForward,
   Layers,
+  Pause,
+  Play,
   RotateCcw,
   Sparkles,
   Trophy,
   Undo2,
 } from 'lucide-react';
+import { heuristicBot } from '../sim/bots';
+import { getLegalActions } from '../sim/legalActions';
 import {
   getEffectiveLoyaltyAllocation,
   hasFactionAccess,
@@ -81,6 +88,18 @@ export function RulesHarnessView({
   );
   // Hotseat QOL: Reply Auto-Pass defaults ON so actions resolve immediately until testing replies
   const [autoPassReplies, setAutoPassReplies] = useState(true);
+  // Solo Play vs Bot + Hidden Opponent Hand
+  const [p2IsBot, setP2IsBot] = useState(true);
+  const [botPaused, setBotPaused] = useState(false);
+  const [hideP2Hand, setHideP2Hand] = useState(true);
+  const botSeedRef = useRef(0x5eed1234);
+
+  const nextBotFloat = () => {
+    let t = (botSeedRef.current += 0x6d2b79f5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 
   // Match mode hand card selection
   const [selectedHandCard, setSelectedHandCard] = useState<{
@@ -99,6 +118,36 @@ export function RulesHarnessView({
     () => new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c])),
     [dataset.cards]
   );
+
+  const p2NeedsBotMove = useMemo(() => {
+    if (!p2IsBot || botPaused || match.mode !== 'MATCH') return false;
+    if (match.stage === 'PRE_GAME' || match.stage === 'GAME_OVER') return false;
+    const legal = getLegalActions(match, cardCatalog);
+    return legal.actor === 'P2' && legal.actions.length > 0;
+  }, [p2IsBot, botPaused, match, cardCatalog]);
+
+  useEffect(() => {
+    if (!p2NeedsBotMove) return;
+    const timer = window.setTimeout(() => {
+      setMatch((prev) => {
+        const legal = getLegalActions(prev, cardCatalog);
+        if (legal.actor !== 'P2' || legal.actions.length === 0) return prev;
+        const chosen = heuristicBot.chooseAction(prev, legal.actions, 'P2', nextBotFloat, cardCatalog);
+        let next = dispatchWithAutoPass(prev, chosen, cardCatalog, autoPassReplies);
+        if (next.lastError) {
+          for (const fallback of legal.actions) {
+            const attempt = dispatchWithAutoPass(prev, fallback, cardCatalog, autoPassReplies);
+            if (!attempt.lastError) {
+              next = attempt;
+              break;
+            }
+          }
+        }
+        return next;
+      });
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [p2NeedsBotMove, match, cardCatalog, autoPassReplies]);
 
   const dispatch = (action: MatchAction) => {
     setMatch((prev) => dispatchWithAutoPass(prev, action, cardCatalog, autoPassReplies));
@@ -168,6 +217,8 @@ export function RulesHarnessView({
     seed: number
   ) => {
     clearSelections();
+    botSeedRef.current = (seed ^ 0x9e3779b9) >>> 0;
+    setBotPaused(false);
     dispatch({ type: 'START_MATCH', p1Deck, p2Deck, firstPlayer, seed });
   };
 
@@ -363,7 +414,16 @@ export function RulesHarnessView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <h2 className="font-semibold text-[#F8FAFC]">{player.name}</h2>
+              <h2 className="font-semibold text-[#F8FAFC]">
+                {player.name}
+                {playerId === 'P2' && p2IsBot ? ' (Bot)' : ''}
+              </h2>
+              {playerId === 'P2' && p2NeedsBotMove && (
+                <span className="inline-flex items-center gap-1 rounded bg-[#7C3AED]/25 border border-[#A78BFA]/60 px-2 py-0.5 text-[11px] font-medium text-[#DDD6FE] animate-pulse">
+                  <Bot className="h-3 w-3" aria-hidden="true" />
+                  <span>Thinking…</span>
+                </span>
+              )}
               {match.mode === 'MATCH' && (
                 <span className="text-xs text-[#94A3B8]">({player.deckName})</span>
               )}
@@ -771,6 +831,7 @@ export function RulesHarnessView({
             match={match}
             playerId={playerId}
             cardCatalog={cardCatalog}
+            hidden={hideP2Hand && playerId === 'P2'}
             selectedHandIndex={
               selectedHandCard?.player === playerId ? selectedHandCard.handIndex : null
             }
@@ -802,7 +863,9 @@ export function RulesHarnessView({
       {match.stage !== 'PRE_GAME' && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#334155] bg-[#1E293B] px-4 py-2">
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <span className="font-semibold text-[#F8FAFC]">Hotseat Match Tester</span>
+            <span className="font-semibold text-[#F8FAFC]">
+              {p2IsBot ? 'Solo Match (vs Heuristic Bot)' : 'Hotseat Match Tester'}
+            </span>
             <span aria-hidden="true" className="text-[#475569]">·</span>
             <span className="font-mono text-[#94A3B8]">
               {match.players.P1.deckName} vs {match.players.P2.deckName}
@@ -810,6 +873,69 @@ export function RulesHarnessView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setP2IsBot((prev) => {
+                  const next = !prev;
+                  setHideP2Hand(next);
+                  setBotPaused(false);
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                p2IsBot
+                  ? 'border-[#A78BFA]/70 bg-[#7C3AED]/20 text-[#DDD6FE] hover:bg-[#7C3AED]/30'
+                  : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>P2 Bot: {p2IsBot ? 'ON' : 'OFF'}</span>
+            </button>
+            {p2IsBot && (
+              <button
+                type="button"
+                onClick={() => setBotPaused((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  botPaused
+                    ? 'border-[#D97706] bg-[#D97706]/20 text-[#FDE68A]'
+                    : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                }`}
+              >
+                {botPaused ? (
+                  <>
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                    <span>Resume Bot</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause className="h-3 w-3" aria-hidden="true" />
+                    <span>Pause Bot</span>
+                  </>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setHideP2Hand((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                hideP2Hand
+                  ? 'border-[#38BDF8]/60 bg-[#0284C7]/15 text-[#BAE6FD]'
+                  : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              {hideP2Hand ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>P2 Hand Hidden</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>P2 Hand Visible</span>
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => onOpenDeckBuilder(null)}
@@ -843,6 +969,12 @@ export function RulesHarnessView({
           onSelectP1DeckId={onSelectP1DeckId}
           onSelectP2DeckId={onSelectP2DeckId}
           cardCatalog={cardCatalog}
+          p2IsBot={p2IsBot}
+          onChangeP2IsBot={(next) => {
+            setP2IsBot(next);
+            setHideP2Hand(next);
+            setBotPaused(false);
+          }}
           onStartMatch={handleStartMatch}
           onEditInDeckBuilder={onOpenDeckBuilder}
         />
@@ -934,6 +1066,7 @@ export function RulesHarnessView({
                     type="button"
                     disabled={match.history.length === 0}
                     onClick={() => {
+                      if (p2IsBot) setBotPaused(true);
                       dispatch({ type: 'UNDO' });
                       setAttackingInstId(null);
                     }}
