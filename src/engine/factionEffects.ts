@@ -903,50 +903,77 @@ export function getPlayerFactionEffects(
       statusLabel: 'Active',
     });
 
-    const huskUsed = (player.optUsed['GENE_GR_HAND_TO_HUSK'] ?? 0) >= 1;
-    const huskReady = ghHasGrantedHusk && isGrWindow && !huskUsed && player.hand.length > 0;
+    const ghL1Repeatable = hasFactionAccess(player, 'Gene Hunters', 1, undefined, state);
+    const huskUsedCount = player.optUsed['GENE_GR_HAND_TO_HUSK'] ?? 0;
+    const huskUsed = !ghL1Repeatable && huskUsedCount >= 1;
+    const hasHuskHand = player.hand.some((c) => !c.isMpCard && c.faceState !== 'VOID');
+    const hasOpenSlot = [...player.frontSlots, ...player.backSlots].some((s) => s === null);
+    const huskReady = ghHasGrantedHusk && isGrWindow && !huskUsed && hasHuskHand && hasOpenSlot;
     entries.push({
       id: 'gh-gr-husk',
       faction: 'Gene Hunters',
       minLoyalty: 0,
       timing: 'G/R (Use)',
       title: 'Play Hand Card as Husk',
-      description: 'During Group or Regroup, play a card from hand face-down as a 0/1 Husk.',
+      description: 'During Group or Regroup, play a card from hand face-down as a 0/1 Husk. [L1] Repeatable.',
       category: 'ACTIVATABLE',
       status: !ghHasGrantedHusk ? 'LOCKED' : huskUsed ? 'USED' : huskReady ? 'READY' : 'INACTIVE',
-      statusLabel: !ghHasGrantedHusk ? 'Locked' : huskUsed ? 'Used' : huskReady ? 'Ready' : inactiveTimingReason('G/R only'),
+      statusLabel: !ghHasGrantedHusk
+        ? 'Locked'
+        : huskUsed
+          ? 'Used'
+          : huskReady
+            ? 'Ready'
+            : inactiveTimingReason(!hasHuskHand ? 'Need hand card' : !hasOpenSlot ? 'Board full' : 'G/R only'),
       actionRuleId: ghHasGrantedHusk ? 'GENE_GR_HAND_TO_HUSK' : undefined,
       actionLabel: 'Play Husk',
     });
 
     const boardCount = [...player.frontSlots, ...player.backSlots].filter((s) => s !== null).length;
-    const absorbReady = ghHasGrantedAbsorb && isGrWindow && boardCount >= 2;
+    const absorbUsedCount = player.optUsed['GENE_GR_ABSORB_BOARD'] ?? 0;
+    const absorbUsed = !ghL1Repeatable && absorbUsedCount >= 1;
+    const absorbReady = ghHasGrantedAbsorb && isGrWindow && !absorbUsed && boardCount >= 2;
     entries.push({
       id: 'gh-gr-absorb',
       faction: 'Gene Hunters',
       minLoyalty: 0,
       timing: 'G/R (Use)',
       title: 'Absorb Own Card onto Ally',
-      description: 'During Group or Regroup, Absorb a controlled board card under another ally.',
+      description: 'During Group or Regroup, Absorb a controlled board card under another ally. [L1] Repeatable.',
       category: 'ACTIVATABLE',
-      status: !ghHasGrantedAbsorb ? 'LOCKED' : absorbReady ? 'READY' : 'INACTIVE',
-      statusLabel: !ghHasGrantedAbsorb ? 'Locked' : absorbReady ? 'Ready' : inactiveTimingReason('G/R (2+ cards)'),
+      status: !ghHasGrantedAbsorb ? 'LOCKED' : absorbUsed ? 'USED' : absorbReady ? 'READY' : 'INACTIVE',
+      statusLabel: !ghHasGrantedAbsorb
+        ? 'Locked'
+        : absorbUsed
+          ? 'Used'
+          : absorbReady
+            ? 'Ready'
+            : inactiveTimingReason('G/R (2+ cards)'),
       actionRuleId: ghHasGrantedAbsorb ? 'GENE_GR_ABSORB_BOARD' : undefined,
       actionLabel: 'Absorb Ally',
     });
 
-    const moveReady = ghHasGrantedMove && isGrWindow && boardCount >= 1;
+    const hasMovableAny = [...player.frontSlots, ...player.backSlots].some(
+      (b) =>
+        b !== null &&
+        b.card.region === 'Any' &&
+        (player.optUsed[`GENE_L3_MOVE:${b.instanceId}`] ?? 0) < 1
+    );
+    const moveReady = ghHasGrantedMove && isGrWindow && hasMovableAny && hasOpenSlot;
     entries.push({
       id: 'gh-l3-move',
       faction: 'Gene Hunters',
       minLoyalty: 3,
       timing: 'L3 G/R (Use)',
       title: 'Move Any Card',
-      description: 'During Group or Regroup, relocate a controlled board card to an open slot.',
+      description: 'During Group or Regroup, relocate a controlled "Any"-region board card to an open slot (OPT per card).',
       category: 'ACTIVATABLE',
       status: !ghHasGrantedMove ? 'LOCKED' : moveReady ? 'READY' : 'INACTIVE',
-      statusLabel:
-        !ghHasGrantedMove ? 'Locked (L3)' : moveReady ? 'Ready' : inactiveTimingReason('G/R only'),
+      statusLabel: !ghHasGrantedMove
+        ? 'Locked (L3)'
+        : moveReady
+          ? 'Ready'
+          : inactiveTimingReason(!hasMovableAny ? 'Need Any card' : 'G/R only'),
       actionRuleId: ghHasGrantedMove ? 'GENE_L3_MOVE_ANY' : undefined,
       actionLabel: 'Move Card',
     });
