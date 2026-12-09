@@ -603,6 +603,18 @@ export function resolveSingleStackItem(
             }
           }
         }
+        const absOwnHook = getCardHooks(absEntry.card)?.onCardAbsorbed;
+        if (absOwnHook) {
+          const latestSelf = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
+          next = absOwnHook({
+            state: next,
+            self: latestSelf,
+            owner: latestSelf.controller,
+            absorberInst: latestSelf,
+            absorbedCard: absEntry.card,
+            api,
+          });
+        }
       }
     }
 

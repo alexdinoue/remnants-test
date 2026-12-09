@@ -793,9 +793,9 @@ export function destroyBoardCard(
   if ((latestInst.absorbedCards ?? []).length > 0) {
     for (const abs of latestInst.absorbedCards) {
       const absCard = abs.faceDownHusk
-        ? { ...abs.card, faceState: 'HUSK' as const }
-        : abs.card;
-      next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+        ? { ...abs.card, originalOwner: abs.originalOwner, faceState: 'HUSK' as const }
+        : { ...abs.card, originalOwner: abs.originalOwner };
+      next = rescueOrphanedHusksL3(next, latestInst.controller, [absCard], {
         reason: `${latestInst.card.name} destroyed (absorbed)`,
         api,
       });
@@ -1066,9 +1066,9 @@ export function obliterateBoardCard(
   if ((latestOblInst.absorbedCards ?? []).length > 0) {
     for (const abs of latestOblInst.absorbedCards) {
       const absCard = abs.faceDownHusk
-        ? { ...abs.card, faceState: 'HUSK' as const }
-        : abs.card;
-      next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+        ? { ...abs.card, originalOwner: abs.originalOwner, faceState: 'HUSK' as const }
+        : { ...abs.card, originalOwner: abs.originalOwner };
+      next = rescueOrphanedHusksL3(next, latestOblInst.controller, [absCard], {
         reason: `${latestOblInst.card.name} obliterated (absorbed)`,
         api: getEngineOpsApi(),
       });
@@ -1407,9 +1407,14 @@ export function convertBoardCardToMp(
   if ((latestFound.instance.absorbedCards ?? []).length > 0) {
     for (const abs of latestFound.instance.absorbedCards) {
       const absCard = abs.faceDownHusk
-        ? { ...abs.card, originalFace: abs.card.originalFace ?? abs.card, faceState: 'HUSK' as const }
-        : abs.card;
-      next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+        ? {
+            ...abs.card,
+            originalOwner: abs.originalOwner,
+            originalFace: abs.card.originalFace ?? abs.card,
+            faceState: 'HUSK' as const,
+          }
+        : { ...abs.card, originalOwner: abs.originalOwner };
+      next = rescueOrphanedHusksL3(next, latestFound.instance.controller, [absCard], {
         reason: `${latestFound.instance.card.name} turned into MP (absorbed)`,
         api,
       });

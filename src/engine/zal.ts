@@ -448,9 +448,9 @@ export function removeBoardCardForNonDestroyLeave(
   }
   for (const abs of inst.absorbedCards ?? []) {
     const absCard = abs.faceDownHusk
-      ? { ...abs.card, faceState: 'HUSK' as const }
-      : abs.card;
-    next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
+      ? { ...abs.card, originalOwner: abs.originalOwner, faceState: 'HUSK' as const }
+      : { ...abs.card, originalOwner: abs.originalOwner };
+    next = rescueOrphanedHusksL3(next, inst.controller, [absCard], {
       reason,
       api: opsApi,
     });

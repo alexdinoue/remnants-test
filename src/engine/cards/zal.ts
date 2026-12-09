@@ -111,7 +111,7 @@ function performDiscardFromCandidates(
     },
   };
   for (const dc of discarded) {
-    next = api.sendCardToDiscard(next, actor, dc);
+    next = api.sendCardToDiscard(next, actor, dc, { fromHand: true });
   }
   return next;
 }
@@ -239,12 +239,14 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const cands: PromptCandidate[] = [];
       for (const pid of ['P1', 'P2'] as PlayerId[]) {
         const p = state.players[pid];
+        const isHiddenOppHand = pid !== context.actor;
         p.hand.forEach((c, index) => {
           if (c.isMpCard || c.faceState === 'VOID') return;
+          const visible = !isHiddenOppHand || Boolean(c.revealedInHand);
           cands.push({
             id: `hand:${pid}:${index}`,
-            label: `${c.name} (${p.name})`,
-            sublabel: `${c.type} · Cost ${c.cost || '0'}`,
+            label: visible ? `${c.name} (${p.name})` : `Hidden Card #${index + 1} (${p.name})`,
+            sublabel: visible ? `${c.type} · Cost ${c.cost || '0'}` : `${p.name} Hand`,
             ref: { kind: 'HAND_INDEX', owner: pid, index },
           });
         });
@@ -1075,7 +1077,9 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     run: ({ state, context, api }) => {
       const p = state.players[context.actor];
       if (p.discard.length === 0) return state;
-      const openFront = p.frontSlots.findIndex((s) => s === null);
+      const openFront = p.frontSlots.findIndex(
+        (s, idx) => s === null && !isSlotLocked(state, context.actor, 'front', idx)
+      );
       if (openFront === -1) return state;
       const top = p.discard[0];
       if (top.faceState === 'VOID') return state;
@@ -1125,9 +1129,9 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   },
 
   ZL016_MONUMENT_G: {
-    run: ({ state, context, api }) => {
+    run: ({ state, context }) => {
       const p = state.players[context.actor];
-      if (p.hand.length === 0) return api.drawCards(state, context.actor, 1, `${context.sourceCard.name} G (Exh)`);
+      if (p.hand.length === 0) return state;
       return chooseDiscardIndicesAndRun(
         state,
         1,
@@ -1199,7 +1203,9 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (p.deck.length === 0) return state;
       const [top, ...rest] = p.deck;
       if (top.faceState === 'VOID') return state;
-      const openIdx = p.backSlots.findIndex((s) => s === null);
+      const openIdx = p.backSlots.findIndex(
+        (s, idx) => s === null && !isSlotLocked(state, context.actor, 'back', idx)
+      );
       const slotIndex = openIdx !== -1 ? openIdx : p.backSlots.length;
       const tokenCard: CardDefinition = {
         ...top,
@@ -1326,6 +1332,11 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         bFound.playerId,
         bFound.instance.instanceId
       );
+      // Zal Arena: "choose one to attack the other and exhaust them" -> also exhaust the defender
+      next = api.updateBoardInstance(next, bFound.instance.instanceId, (inst) => ({
+        ...inst,
+        exhausted: true,
+      }));
       // Mark the newly pushed attack item with returnDestroyedToHand: true
       const items = [...next.replyChain.items];
       if (items.length > 0) {
@@ -1875,7 +1886,11 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (opp.hand.length === 0) return state;
       const cands: PromptCandidate[] = opp.hand.map((c, index) => ({
         id: `hand:${oppId}:${index}`,
-        label: c.isMpCard ? `MP (${opp.name} Hand #${index + 1})` : c.name,
+        label: c.isMpCard
+          ? `MP (${opp.name} Hand #${index + 1})`
+          : c.revealedInHand
+            ? c.name
+            : `Hidden Card #${index + 1} (${opp.name})`,
         sublabel: `${opp.name} Hand`,
         ref: { kind: 'HAND_INDEX', owner: oppId, index },
       }));
@@ -2475,7 +2490,7 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
     ],
     hooks: {
       onIncomingDamage: ({ state, self, options }) => {
-        if (options?.isFrontSource === false && options?.sourceInstanceId !== self.instanceId) {
+        if (options?.isBackSource === true && options?.sourceInstanceId !== self.instanceId) {
           return { state, handled: true, destroyed: false, dealt: 0 };
         }
         return { state, handled: false, destroyed: false, dealt: 0 };

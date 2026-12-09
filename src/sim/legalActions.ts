@@ -524,10 +524,10 @@ export function getLegalActions(
             });
           });
 
-        const isOffFactionL2ForPurity =
+        const isL2ForPurity =
           cardToPlay.faction !== 'Zal' &&
           (cardToPlay.loyaltyLevel ?? 0) >= 2 &&
-          !hasFactionAccess(actorState, cardToPlay.faction, cardToPlay.loyaltyLevel ?? 0);
+          !cardToPlay.l0Override;
 
         const playModes: Array<{ useAlternateCost: boolean; asPurityToken: boolean }> = [];
         if (cardToPlay.faceState !== 'VOID') {
@@ -536,7 +536,7 @@ export function getLegalActions(
             playModes.push({ useAlternateCost: true, asPurityToken: false });
           }
         }
-        if (hasPurityGranter && (cardToPlay.faceState === 'VOID' || isOffFactionL2ForPurity)) {
+        if (hasPurityGranter && (cardToPlay.faceState === 'VOID' || isL2ForPurity)) {
           playModes.push({ useAlternateCost: false, asPurityToken: true });
         }
 

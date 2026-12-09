@@ -1176,10 +1176,46 @@ export function validateCardPlay(
     }
 
     if (effCost.geneAbsorb > 0) {
-      const totalAbsorbable = [...player.frontSlots, ...player.backSlots].reduce(
-        (sum, s) => sum + (s ? 1 + (s.absorbedCards?.length ?? 0) : 0),
-        0
-      );
+      const mState = options?.state;
+      const isLockedInState = (pid: PlayerId, r: BoardRow, idx: number): boolean =>
+        Boolean(
+          mState?.lockedSlots.some((l) => l.owner === pid && l.row === r && l.slotIndex === idx)
+        );
+      const isInstInactiveLocal = (s: BoardCardInstance): boolean => {
+        if (getEffectiveHooksForInstance(s).some((h) => Boolean(h.isInactive?.(s)))) return true;
+        if (
+          s.card.faction === 'Sorcerers' &&
+          !s.card.isMpCard &&
+          s.card.faceState !== 'CROWD_MEMBER' &&
+          s.card.faceState !== 'DRONE' &&
+          s.card.faceState !== 'HUSK' &&
+          s.card.faceState !== 'VOID' &&
+          !instIsSpell(s) &&
+          s.attachedMp.length === 0
+        ) {
+          return true;
+        }
+        return false;
+      };
+      let totalAbsorbable = 0;
+      const boardsToScan: Array<{ pid: PlayerId; p: PlayerState }> = mState
+        ? [
+            { pid: 'P1', p: mState.players.P1 },
+            { pid: 'P2', p: mState.players.P2 },
+          ]
+        : [{ pid: player.id, p: player }];
+      for (const { pid, p } of boardsToScan) {
+        p.frontSlots.forEach((s, idx) => {
+          if (s && s.controller === player.id && !isInstInactiveLocal(s) && !isLockedInState(pid, 'front', idx)) {
+            totalAbsorbable += 1 + (s.absorbedCards?.length ?? 0);
+          }
+        });
+        p.backSlots.forEach((s, idx) => {
+          if (s && s.controller === player.id && !isInstInactiveLocal(s) && !isLockedInState(pid, 'back', idx)) {
+            totalAbsorbable += 1 + (s.absorbedCards?.length ?? 0);
+          }
+        });
+      }
       if (effCost.geneAbsorb > totalAbsorbable) {
         return {
           legal: false,

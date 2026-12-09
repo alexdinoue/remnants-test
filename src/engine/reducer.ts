@@ -15,6 +15,7 @@ import {
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
+  removeFromShelterLists,
   sendCardToDiscard,
   snapshotHistory,
   updateBoardInstance,
@@ -843,17 +844,11 @@ export function dispatchMatchAction(
         if (!hasPurityGranter) {
           return failAction(state, action.player, 'No active Purity Token converter on your field.');
         }
-        const offFactionL2 =
+        const eligibleL2ForPurity =
           cardToPlay.faction !== 'Zal' &&
           (cardToPlay.loyaltyLevel ?? 0) >= 2 &&
-          !hasFactionAccess(
-            actorState,
-            cardToPlay.faction,
-            cardToPlay.loyaltyLevel ?? 0,
-            undefined,
-            state
-          );
-        if (cardToPlay.faceState !== 'VOID' && !offFactionL2) {
+          !cardToPlay.l0Override;
+        if (cardToPlay.faceState !== 'VOID' && !eligibleL2ForPurity) {
           return failAction(
             state,
             action.player,
@@ -1146,14 +1141,24 @@ export function dispatchMatchAction(
         }> = [];
         for (const pid of ['P1', 'P2'] as PlayerId[]) {
           const p = state.players[pid];
-          for (const inst of [...p.frontSlots, ...p.backSlots]) {
-            if (!inst || inst.controller !== action.player) continue;
+          p.frontSlots.forEach((inst, idx) => {
+            if (!inst || inst.controller !== action.player || isBoardCardInactive(inst)) return;
+            if (isSlotLocked(state, pid, 'front', idx)) return;
             controlledInstances.push({
               playerId: pid,
               inst,
               units: getAbsorbableUnitCountForInstance(inst),
             });
-          }
+          });
+          p.backSlots.forEach((inst, idx) => {
+            if (!inst || inst.controller !== action.player || isBoardCardInactive(inst)) return;
+            if (isSlotLocked(state, pid, 'back', idx)) return;
+            controlledInstances.push({
+              playerId: pid,
+              inst,
+              units: getAbsorbableUnitCountForInstance(inst),
+            });
+          });
         }
         const totalUnitsAvailable = controlledInstances.reduce((acc, e) => acc + e.units, 0);
         if (totalUnitsAvailable < requiredAbsorbs) {
@@ -1433,6 +1438,7 @@ export function dispatchMatchAction(
             },
           },
         };
+        workingState = removeFromShelterLists(workingState, absOwner, absInst.instanceId);
         if (absInst.attachedMp.length > 0) {
           workingState = orphanCardsForPlayer(workingState, absInst.owner, absInst.attachedMp, {
             forceMp: true,

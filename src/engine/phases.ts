@@ -693,6 +693,7 @@ export function enterStartPhase(
         kingdomLeveledThisTurn: false,
         kingdomSkippedBattleAndDraw: false,
         activePayDiscount: null,
+        pendingCostReduction: null,
         reanimatorHandPlaysThisTurn: 0,
         livingBuryDrawsThisTurn: 0,
         extraDiscardCostUntilStartOf:

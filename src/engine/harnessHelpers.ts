@@ -919,12 +919,9 @@ export function canPlayCardAsPurityToken(
       Boolean(inst.customFlags?.grantsPurityTokenPlay)
   );
   if (!hasPurityGranter) return false;
-  const actorState = state.players[playerId];
-  const offFactionL2 =
-    card.faction !== 'Zal' &&
-    (card.loyaltyLevel ?? 0) >= 2 &&
-    !hasFactionAccess(actorState, card.faction, card.loyaltyLevel ?? 0, undefined, state);
-  return card.faceState === 'VOID' || offFactionL2;
+  const eligibleL2ForPurity =
+    card.faction !== 'Zal' && (card.loyaltyLevel ?? 0) >= 2 && !card.l0Override;
+  return card.faceState === 'VOID' || eligibleL2ForPurity;
 }
 
 /**
