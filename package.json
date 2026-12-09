@@ -13,6 +13,7 @@
     "test": "tsx --test \"src/**/*.test.ts\"",
     "sim": "tsx scripts/sim.ts",
     "import-decks": "tsx scripts/import-decks.ts",
+    "sync-art": "tsx scripts/sync-card-art.ts",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {

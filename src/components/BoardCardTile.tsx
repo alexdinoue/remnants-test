@@ -1,4 +1,5 @@
 import { Sparkles, Swords, Zap } from 'lucide-react';
+import { getCardArtUrl } from '../data/cardArt';
 import { getCardScript } from '../engine/effects';
 import { hasFactionAccess } from '../engine/factionAccess';
 import { cardHasFaction, getEffectiveSpdInState, getHandMpCardsCount } from '../engine/factions';
@@ -153,12 +154,32 @@ export function BoardCardTile({
       'border-[#F59E0B]/85 bg-[#261B0A]/55 hover:border-[#FBBF24] shadow-[0_0_12px_rgba(245,158,11,0.28)]';
   }
 
+  const artUrl = getCardArtUrl(inst.card);
+
   return (
     <div
       data-activatable={hasActivatableEffect ? 'true' : 'false'}
       data-can-attack={canAttackNow ? 'true' : 'false'}
-      className={`min-h-[84px] rounded-md border transition-all flex flex-col justify-between ${frameClass}`}
+      className={`relative overflow-hidden min-h-[88px] rounded-md border transition-all flex flex-col justify-between ${frameClass}`}
     >
+      {artUrl && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <img
+            src={artUrl}
+            alt=""
+            loading="lazy"
+            className={`h-full w-full object-cover object-center transition-all ${
+              inactive
+                ? 'opacity-15 grayscale'
+                : inst.exhausted
+                  ? 'opacity-20 saturate-50'
+                  : 'opacity-30'
+            }`}
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#0F172A]/82 via-[#0F172A]/68 to-[#0F172A]/92" />
+        </div>
+      )}
+
       {/* Main clickable card surface (inspect / target / attach) */}
       <button
         type="button"
@@ -167,7 +188,7 @@ export function BoardCardTile({
           hasActivatableEffect ? ' (Effect Activatable)' : ''
         }${canAttackNow ? ' (Ready to Attack)' : ''}${slotLocked ? ' (Locked)' : ''}`}
         title={inst.card.effects ? `${inst.card.name}\n${inst.card.effects}` : inst.card.name}
-        className="w-full flex-1 p-2 text-left flex flex-col justify-between gap-1 cursor-pointer focus-visible:outline-offset-[-2px]"
+        className="relative z-10 w-full flex-1 p-2 text-left flex flex-col justify-between gap-1 cursor-pointer focus-visible:outline-offset-[-2px]"
       >
         <div className="space-y-0.5">
           <div className="flex items-center justify-between gap-1">
@@ -240,7 +261,7 @@ export function BoardCardTile({
 
       {/* Direct On-Card Action Buttons — immediately usable right on the card! */}
       {showDirectActions && (
-        <div className="border-t border-[#334155]/70 px-1.5 py-1 flex flex-col gap-1 bg-[#0F172A]/60 rounded-b-md">
+        <div className="relative z-10 border-t border-[#334155]/70 px-1.5 py-1 flex flex-col gap-1 bg-[#0F172A]/85 rounded-b-md">
           {liveAbilities.map(({ ability }) => (
             <button
               key={ability.abilityId}

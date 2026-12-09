@@ -1,4 +1,5 @@
 import { Sparkles, Swords, X, Zap } from 'lucide-react';
+import { CardArtThumb } from './CardArtThumb';
 import {
   computeEffectiveKingdomLvCost,
   getEffectiveSpd,
@@ -101,10 +102,12 @@ export function InlineCardDrawer({
         aria-label={`${player.name} Selected Card Actions: ${inst.card.name}`}
         className="rounded-md border border-[#D97706]/80 bg-[#0F172A] p-3 space-y-2.5"
       >
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="space-y-0.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <h3 className="text-sm font-semibold text-[#F8FAFC]">{inst.card.name}</h3>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <CardArtThumb card={inst.card} className="w-16 h-24 sm:w-20 sm:h-28" expandable />
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <h3 className="text-sm font-semibold text-[#F8FAFC]">{inst.card.name}</h3>
               <span className="font-mono text-[11px] text-[#94A3B8]">
                 {boardEntry.row === 'front' ? 'Front' : 'Back'} #{boardEntry.slotIndex + 1} · {inst.card.id}
               </span>
@@ -177,6 +180,7 @@ export function InlineCardDrawer({
                 )}
               </div>
             )}
+            </div>
           </div>
 
           <button
@@ -333,12 +337,14 @@ export function InlineCardDrawer({
           isMp ? 'border-[#A855F7]/80' : 'border-[#D97706]/80'
         }`}
       >
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="space-y-0.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <h3 className="text-sm font-semibold text-[#F8FAFC]">
-                {isMp ? `MP Card (${resolvedSelectedHandDef.name})` : resolvedSelectedHandDef.name}
-              </h3>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <CardArtThumb card={resolvedSelectedHandDef} className="w-16 h-24 sm:w-20 sm:h-28" expandable />
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <h3 className="text-sm font-semibold text-[#F8FAFC]">
+                  {isMp ? `MP Card (${resolvedSelectedHandDef.name})` : resolvedSelectedHandDef.name}
+                </h3>
               <span className="font-mono text-[11px] text-[#94A3B8]">
                 Hand · {resolvedSelectedHandDef.id} · {resolvedSelectedHandDef.faction} L
                 {resolvedSelectedHandDef.loyaltyLevel ?? 0}
@@ -359,6 +365,7 @@ export function InlineCardDrawer({
                   </span>
                 </>
               )}
+              </div>
             </div>
           </div>
 

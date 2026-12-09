@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Sparkles, Zap } from 'lucide-react';
+import { CARD_SLEEVE_ART, getCardArtUrl } from '../data/cardArt';
 import { getCardScript } from '../engine/effects';
 import { hasFactionAccess } from '../engine/factionAccess';
 import {
@@ -29,6 +30,7 @@ interface HandZoneProps {
   cardCatalog: Map<string, CardDefinition>;
   selectedHandIndex: number | null;
   playFutureSide: boolean;
+  hidden?: boolean;
   onSelectHandCard: (playerId: PlayerId, handIndex: number | null) => void;
   onToggleFutureSide: (next: boolean) => void;
   onSubmitMulligan: (playerId: PlayerId, indices: number[]) => void;
@@ -43,6 +45,7 @@ export function HandZone({
   cardCatalog,
   selectedHandIndex,
   playFutureSide,
+  hidden = false,
   onSelectHandCard,
   onToggleFutureSide,
   onSubmitMulligan,
@@ -222,6 +225,27 @@ export function HandZone({
 
       {player.hand.length === 0 ? (
         <p className="text-xs text-[#64748B] py-1">No cards in hand.</p>
+      ) : hidden ? (
+        <div className="flex flex-wrap items-center gap-1.5 py-1" aria-label={`${player.name} hidden hand (${player.hand.length} cards)`}>
+          {player.hand.map((card, idx) => (
+            <div
+              key={`hidden-${idx}-${card.isMpCard ? 'mp' : 'card'}`}
+              title={card.isMpCard ? 'Facedown MP Card' : 'Hidden hand card'}
+              className="relative h-14 w-10 rounded overflow-hidden border border-[#334155] bg-[#0F172A] shadow-xs"
+            >
+              <img
+                src={card.isMpCard ? '/cards/SRB01.png' : CARD_SLEEVE_ART}
+                alt={card.isMpCard ? 'MP Card' : 'Hidden card'}
+                className="h-full w-full object-cover"
+              />
+              {card.isMpCard && (
+                <span className="absolute bottom-0 inset-x-0 bg-[#2E1065]/90 text-center font-mono text-[9px] font-bold text-[#E9D5FF]">
+                  MP
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
       ) : (
         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
           {player.hand.map((card, idx) => {
@@ -292,14 +316,28 @@ export function HandZone({
               containerClass = 'border-[#334155] bg-[#0F172A] hover:border-[#475569]';
             }
 
+            const cardArtUrl = getCardArtUrl(card);
+
             return (
               <div
                 key={`${card.id}-${idx}-${isMp ? 'mp' : 'face'}`}
                 data-activatable={hasLiveHandFx ? 'true' : 'false'}
                 data-playable={playableNow ? 'true' : 'false'}
                 style={{ borderTopWidth: '2px', borderTopColor: accent }}
-                className={`min-w-0 rounded-md border transition-all flex flex-col justify-between ${containerClass}`}
+                className={`relative overflow-hidden min-w-0 rounded-md border transition-all flex flex-col justify-between ${containerClass}`}
               >
+                {cardArtUrl && (
+                  <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+                    <img
+                      src={cardArtUrl}
+                      alt=""
+                      loading="lazy"
+                      className="h-full w-full object-cover object-center opacity-25"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-b from-[#0F172A]/82 via-[#0F172A]/72 to-[#0F172A]/92" />
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={handleClick}
@@ -317,7 +355,7 @@ export function HandZone({
                           hasLiveHandFx ? ' (Hand Effect Activatable)' : ''
                         }${playableNow ? ' (Playable)' : ''}`
                   }
-                  className="w-full flex-1 p-2 text-left flex flex-col justify-between gap-1 cursor-pointer focus-visible:outline-offset-[-2px]"
+                  className="relative z-10 w-full flex-1 p-2 text-left flex flex-col justify-between gap-1 cursor-pointer focus-visible:outline-offset-[-2px]"
                 >
                   {isMp ? (
                     <>
@@ -387,7 +425,7 @@ export function HandZone({
 
                 {/* Direct On-Card Hand Actions: Activatable (Hand) Abilities + Sorcerers Quick Flip to MP */}
                 {showFooterActions && (
-                  <div className="border-t border-[#334155]/70 px-1.5 py-1 flex flex-col gap-1 bg-[#0F172A]/65 rounded-b-md">
+                  <div className="relative z-10 border-t border-[#334155]/70 px-1.5 py-1 flex flex-col gap-1 bg-[#0F172A]/85 rounded-b-md">
                     {liveHandAbilities.map(({ ability }) => (
                       <button
                         key={ability.abilityId}

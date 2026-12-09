@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RemnantsDataset } from '../data/tabs';
+import { CardArtThumb } from './CardArtThumb';
 import { getCardScript } from '../engine/effects';
 import {
   DEFAULT_DECK_SIZE,
@@ -731,6 +732,7 @@ export function DeckBuilderView({
                       count > 0 ? 'bg-[#1E293B]/60' : 'hover:bg-[#1E293B]/30'
                     } ${!legality.legal ? 'opacity-65' : ''}`}
                   >
+                    <CardArtThumb card={card} className="w-11 h-16" expandable />
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                         <span className="text-sm font-semibold text-[#F8FAFC]">{card.name}</span>
