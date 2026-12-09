@@ -133,6 +133,12 @@ export function getAttackLegality(
         reason: 'Only Front cards can initiate normal battles (Chronites L2+ can attack from Past).',
       };
     }
+    if ((state.players[actor].optUsed['CHRONITES_L2_PAST_ATTACK'] ?? 0) >= 1) {
+      return {
+        legal: false,
+        reason: 'Chronites L2 C (Use) Past attack is Once Per Turn (OPT).',
+      };
+    }
   }
   if (isSlotLocked(state, foundAttacker.playerId, foundAttacker.row, foundAttacker.slotIndex)) {
     return {
@@ -190,6 +196,12 @@ export function getAttackLegality(
   });
 
   if (targetInstanceId === null) {
+    if (foundAttacker.row === 'back') {
+      return {
+        legal: false,
+        reason: 'Chronites L2 C (Use) Past attacks can only target opponent cards with HP, not players.',
+      };
+    }
     if (targetPlayer === actor) {
       return { legal: false, reason: 'You cannot directly attack yourself.' };
     }
@@ -223,8 +235,8 @@ export function getAttackLegality(
   if (!foundTarget || foundTarget.instance.controller !== targetPlayer) {
     return { legal: false, reason: 'Target card is not on the opposing field.' };
   }
-  if (foundTarget.instance.controller === actor && !arenaL4SelfFront) {
-    return { legal: false, reason: 'You cannot attack your own controlled card.' };
+  if (foundTarget.instance.controller === actor && (!arenaL4SelfFront || foundTarget.row !== 'front')) {
+    return { legal: false, reason: 'You can only attack your own Front cards with Arena L4.' };
   }
   if (foundTarget.instance.instanceId === attackerInstanceId) {
     return { legal: false, reason: 'A card cannot attack itself.' };
@@ -250,12 +262,14 @@ export function getAttackLegality(
     };
   }
 
-  // Attacker front-bypass hook (e.g. Sapper may attack Buildings in Back directly)
-  const bypassFront = attackerEffectiveHooks.some(
-    (h) =>
-      h.canBypassFrontToAttack &&
-      h.canBypassFrontToAttack({ self: foundAttacker.instance, target: foundTarget.instance })
-  );
+  // Attacker front-bypass hook (e.g. Sapper may attack Buildings in Back directly, or Chronites L2 Past attack "from anywhere")
+  const bypassFront =
+    foundAttacker.row === 'back' ||
+    attackerEffectiveHooks.some(
+      (h) =>
+        h.canBypassFrontToAttack &&
+        h.canBypassFrontToAttack({ self: foundAttacker.instance, target: foundTarget.instance })
+    );
 
   if (foundTarget.row === 'back' && hasBlockingFront && !bypassFront) {
     return {
@@ -446,8 +460,11 @@ export function resolveFinalizeBattleItem(
 
   // Step 7: Post-battle hooks after 0-HP destruction has resolved
   const targetStillOnBoard = findBoardInstance(next, item.targetInstanceId);
+  const attackerStillOnBoard = findBoardInstance(next, item.attackerInstanceId);
   const targetWasDestroyed = !targetStillOnBoard;
+  const attackerWasDestroyed = !attackerStillOnBoard;
   const attackerHooks = getEffectiveHooksForInstance(item.attackerSnapshot);
+  const targetHooks = getEffectiveHooksForInstance(item.targetSnapshot);
 
   if (targetWasDestroyed) {
     const actorP = next.players[item.actor];
@@ -461,6 +478,24 @@ export function resolveFinalizeBattleItem(
             destroyedInBattleInstanceIdsThisTurn: [
               ...actorP.destroyedInBattleInstanceIdsThisTurn,
               item.attackerInstanceId,
+            ],
+          },
+        },
+      };
+    }
+  }
+  if (attackerWasDestroyed) {
+    const defP = next.players[item.targetPlayer];
+    if (!defP.destroyedInBattleInstanceIdsThisTurn.includes(item.targetInstanceId)) {
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [item.targetPlayer]: {
+            ...defP,
+            destroyedInBattleInstanceIdsThisTurn: [
+              ...defP.destroyedInBattleInstanceIdsThisTurn,
+              item.targetInstanceId,
             ],
           },
         },
@@ -482,12 +517,26 @@ export function resolveFinalizeBattleItem(
       }
     }
   }
+  if (attackerWasDestroyed) {
+    for (const h of targetHooks) {
+      if (h.onBattleDestroyedTarget) {
+        next = h.onBattleDestroyedTarget({
+          state: next,
+          self: item.targetSnapshot,
+          attackerOwner: item.targetPlayer,
+          target: item.attackerSnapshot,
+          targetOwner: item.actor,
+          api,
+        });
+      }
+    }
+  }
 
-  // Failed-to-destroy battle hook (e.g. Whirling Golem C Auto: Drain all attached cards for X*2 DMG)
+  // Failed-to-destroy battle hook (e.g. Whirling Golem / Knockout Killjoy)
   if (
     !targetWasDestroyed &&
     targetStillOnBoard &&
-    (instIsMinion(item.targetSnapshot) || instIsBuilding(item.targetSnapshot))
+    (instIsMinion(item.targetSnapshot) || instIsBuilding(item.targetSnapshot) || hasFactionAccess(next.players[item.actor], 'Arena', 4, undefined, next))
   ) {
     const latestAttacker = findBoardInstance(next, item.attackerInstanceId);
     if (latestAttacker) {
@@ -499,6 +548,27 @@ export function resolveFinalizeBattleItem(
             attackerOwner: item.actor,
             target: targetStillOnBoard.instance,
             targetOwner: item.targetPlayer,
+            api,
+          });
+        }
+      }
+    }
+  }
+  if (
+    !attackerWasDestroyed &&
+    attackerStillOnBoard &&
+    (instIsMinion(item.attackerSnapshot) || instIsBuilding(item.attackerSnapshot))
+  ) {
+    const latestDef = findBoardInstance(next, item.targetInstanceId);
+    if (latestDef) {
+      for (const h of targetHooks) {
+        if (h.onBattleFailedToDestroyTarget) {
+          next = h.onBattleFailedToDestroyTarget({
+            state: next,
+            self: latestDef.instance,
+            attackerOwner: item.targetPlayer,
+            target: attackerStillOnBoard.instance,
+            targetOwner: item.actor,
             api,
           });
         }
@@ -887,8 +957,9 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
   );
   next = dmgToTarget.state;
 
+  let dmgToAttackerDealt = 0;
   if (targetCounterAtk > 0 && findBoardInstance(next, latestAttacker.instanceId)) {
-    next = applyDamageToBoardCard(
+    const counterRes = applyDamageToBoardCard(
       next,
       latestAttacker.instanceId,
       targetCounterAtk,
@@ -901,7 +972,9 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
         deferZeroHpDestroy: true,
         sourceInstanceId: latestTarget.instanceId,
       }
-    ).state;
+    );
+    next = counterRes.state;
+    dmgToAttackerDealt = counterRes.dealt;
   }
 
   // Battle Order Step 5 Triggers (run BEFORE Step 6 sends 0-HP cards to Discard!):
@@ -916,6 +989,21 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
           target: latestTarget,
           targetOwner: targetController,
           dealt: dmgToTarget.dealt,
+          api,
+        });
+      }
+    }
+  }
+  if (dmgToAttackerDealt > 0) {
+    for (const h of latestTargetHooks) {
+      if (h.onBattleDamageDealt) {
+        next = h.onBattleDamageDealt({
+          state: next,
+          self: latestTarget,
+          attackerOwner: targetController,
+          target: latestAttacker,
+          targetOwner: item.actor,
+          dealt: dmgToAttackerDealt,
           api,
         });
       }

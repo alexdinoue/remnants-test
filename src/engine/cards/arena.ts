@@ -60,6 +60,12 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
         const selfStillAlive = api.findBoardInstance(state, self.instanceId);
         const oppStillAlive = api.findBoardInstance(state, opponent.instanceId);
         if (!selfStillAlive || !oppStillAlive) return state;
+        if (
+          (selfStillAlive.instance.currentHp !== null && selfStillAlive.instance.currentHp <= 0) ||
+          (oppStillAlive.instance.currentHp !== null && oppStillAlive.instance.currentHp <= 0)
+        ) {
+          return state;
+        }
         let next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
           ...inst,
           currentHp: (inst.currentHp ?? 0) + 1,
@@ -82,8 +88,10 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // C (Auto): If this card attacks a card and it survives, Sideline that card
     hooks: {
       onBattleFailedToDestroyTarget: ({ state, self, attackerOwner, target, api }) => {
+        if (state.phase !== 'C') return state;
         if (!api.findBoardInstance(state, target.instanceId)) return state;
         const next = api.sidelineBoardCard(state, target.instanceId, {
+          actor: attackerOwner,
           reason: `${self.card.name} C (Auto) knocked out survivor`,
         });
         return api.pushEvent(
@@ -440,9 +448,14 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     onPlay: [{ op: 'SIDELINE_TARGET', filter: 'ANY_FRONT_CARD', minTargets: 0, maxTargets: 1 }],
     hooks: {
       onBattleComplete: ({ state, self, selfOwner, opponent, api }) => {
+        const liveSelf = api.findBoardInstance(state, self.instanceId);
+        const liveOpp = api.findBoardInstance(state, opponent.instanceId);
+        if (!liveSelf || !liveOpp) {
+          return state;
+        }
         if (
-          !api.findBoardInstance(state, self.instanceId) ||
-          !api.findBoardInstance(state, opponent.instanceId)
+          (liveSelf.instance.currentHp !== null && liveSelf.instance.currentHp <= 0) ||
+          (liveOpp.instance.currentHp !== null && liveOpp.instance.currentHp <= 0)
         ) {
           return state;
         }
@@ -633,6 +646,17 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // (Auto): Only playable on a card that destroyed another card in battle this turn
     // (Play): Permanently raise a card's ATK and HP by 3 for the duration of the game
     onPlay: [{ op: 'GRANT_PERMANENT_BUFF', atk: 3, hp: 3, filter: 'ANY_BOARD_CARD' }],
+    hooks: {
+      canPlayFromHand: ({ state }) => {
+        const hasBattleKiller =
+          state.players.P1.destroyedInBattleInstanceIdsThisTurn.length > 0 ||
+          state.players.P2.destroyedInBattleInstanceIdsThisTurn.length > 0;
+        if (!hasBattleKiller) {
+          return 'Give Prize is only playable if a card destroyed another card in battle this turn.';
+        }
+        return null;
+      },
+    },
   },
 
   AR028: {
@@ -649,6 +673,12 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // (Auto): No battles can start while this card is active
     onPlay: [{ op: 'HALFTIME_SHOW_MODAL' }],
     hooks: {
+      canPlayFromHand: ({ state }) => {
+        if (state.mode === 'MATCH' && state.phase !== 'C') {
+          return 'Halftime Show can only be played during Combat (C) phase.';
+        }
+        return null;
+      },
       blocksAllBattles: true,
     },
   },

@@ -837,7 +837,11 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       }
       const candidates: PromptCandidate[] = ownerP.hand.map((c, idx) => ({
         id: `hand:${fieldOwner}:${idx}`,
-        label: c.isMpCard ? 'Facedown MP Card' : c.name,
+        label: c.isMpCard
+          ? `Facedown MP Card #${idx + 1}`
+          : c.revealedInHand
+            ? `${c.name} (Already Revealed)`
+            : `${ownerP.name} Hand Card #${idx + 1}`,
         sublabel: `${ownerP.name}'s Hand #${idx + 1}`,
         ref: { kind: 'HAND_INDEX', owner: fieldOwner, index: idx },
       }));
@@ -2081,7 +2085,13 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['G', 'R'],
         opt: true,
-        preValidate: ({ state, playerId }) => {
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
+          if (sourceInstanceId) {
+            const selfInst = findBoardInstance(state, sourceInstanceId)?.instance;
+            return selfInst && selfInst.banishedUnder.length > 0
+              ? null
+              : 'Repair Spire has no banished cards to replay.';
+          }
           const hasBanished = collectControlledInstances(state, playerId).some(
             (inst) => inst.card.id === 'MC007' && inst.banishedUnder.length > 0
           );
@@ -2179,7 +2189,10 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
           `${self.card.name} (Auto): lowered ${target.card.name}'s ATK by 1 until End of Turn.`
         );
       },
-      onDefendedBattle: ({ state, self, defenderOwner, attacker, api }) => {
+      onBeforeJoinBattle: (args) => {
+        const { state, self, owner, attacker, api } = args;
+        const target = (args as { target?: BoardCardInstance }).target;
+        if (!target || target.instanceId !== self.instanceId) return state;
         if (getEffectiveBoardAtk(state, attacker.controller, attacker) === null) return state;
         const next = api.updateBoardInstance(state, attacker.instanceId, (inst) => ({
           ...inst,
@@ -2187,9 +2200,9 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
         }));
         return api.pushEvent(
           next,
-          defenderOwner,
+          owner,
           'EFFECT',
-          `${self.card.name} (Auto): lowered ${attacker.card.name}'s ATK by 1 until End of Turn.`
+          `${self.card.name} (Auto): lowered attacker ${attacker.card.name}'s ATK by 1 until End of Turn.`
         );
       },
     },
@@ -2397,9 +2410,18 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'USE',
         allowedPhases: ['C'],
         opt: false,
-        preValidate: ({ state, playerId }) => {
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
           if (getTotalAvailableMachinePowerInState(state, playerId) < 2) {
             return 'Requires 2 Power to Discharge.';
+          }
+          if (sourceInstanceId) {
+            const inst = findBoardInstance(state, sourceInstanceId)?.instance;
+            if (!inst) return 'Striker not found.';
+            const uses =
+              inst.customCounters?.strikerUsedTurn === state.turnNumber
+                ? inst.customCounters?.strikerUses ?? 0
+                : 0;
+            return uses < 3 ? null : 'Striker Repeatable 2 limit (3 uses) reached this turn.';
           }
           const hasUseLeft = collectControlledInstances(state, playerId).some((inst) => {
             if (inst.card.id !== 'MC016') return false;

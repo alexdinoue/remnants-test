@@ -176,6 +176,7 @@ export function applyTargetedEffectOp(
         if (ref.kind !== 'BOARD_CARD') continue;
         const found = findBoardInstance(next, ref.instanceId);
         if (!found) continue;
+        const wasExhausted = found.instance.exhausted;
         next = updateBoardInstance(next, ref.instanceId, (inst) => ({
           ...inst,
           exhausted: true,
@@ -202,6 +203,9 @@ export function applyTargetedEffectOp(
                   : ''
           }.`
         );
+        if (!wasExhausted) {
+          next = notifyCardExhausted(next, ref.instanceId, api);
+        }
       }
       if (op.lockWhileActive && context.sourceInstanceId && lockedIds.length > 0) {
         next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
@@ -217,7 +221,23 @@ export function applyTargetedEffectOp(
         if (ref.kind !== 'BOARD_CARD') continue;
         const found = findBoardInstance(next, ref.instanceId);
         if (!found) continue;
-        if (found.instance.lockedUntilStartOfPlayer || found.instance.lockedUntilEndOfPlayer) {
+        const activeMudslideLock = [
+          ...next.players.P1.frontSlots,
+          ...next.players.P1.backSlots,
+          ...next.players.P2.frontSlots,
+          ...next.players.P2.backSlots,
+        ].some(
+          (b) =>
+            b !== null &&
+            !isBoardCardInactive(b) &&
+            !b.effectsDisabled &&
+            b.lockedExhaustedIds.includes(ref.instanceId)
+        );
+        if (
+          found.instance.lockedUntilStartOfPlayer ||
+          found.instance.lockedUntilEndOfPlayer ||
+          activeMudslideLock
+        ) {
           next = pushEvent(
             next,
             context.actor,

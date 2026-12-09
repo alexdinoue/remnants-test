@@ -397,8 +397,11 @@ export function getPlayerFactionEffects(
     const draw3MpRepeatable = srLv >= 3;
     const draw3MpSpent = !draw3MpRepeatable && draw3MpUsed;
     const availHandPoolMp = handMpCount + player.resources.sorcererMp;
+    const canDrawFrom3Mp =
+      player.deck.length > 0 ||
+      (!hasFactionAccess(player, 'Sorcerers', 3, undefined, state) && player.discard.length > 0);
     const draw3MpReady =
-      draw3MpUnlocked && isGrWindow && !draw3MpSpent && availHandPoolMp >= 3 && player.deck.length > 0;
+      draw3MpUnlocked && isGrWindow && !draw3MpSpent && availHandPoolMp >= 3 && canDrawFrom3Mp;
     entries.push({
       id: 'sr-gr-3mp-draw',
       faction: 'Sorcerers',
@@ -479,7 +482,7 @@ export function getPlayerFactionEffects(
       statusLabel: mcLv < 3 ? 'Locked (L3)' : mcDrawRan ? 'Drew +1 (D)' : 'Limit 5 Active',
     });
 
-    const reshuffleUsed = (player.optUsed['MACHINES_L4_RESHUFFLE_DRAW4'] ?? 0) >= 1;
+    const reshuffleUsed = (player.optUsed['MACHINES_L4_RESHUFFLE'] ?? 0) >= 1;
     entries.push({
       id: 'mc-l4-reshuffle',
       faction: 'Machines',
@@ -610,8 +613,8 @@ export function getPlayerFactionEffects(
   const arTier = getEffectiveFactionTier(player, 'Arena', state);
   const arHasGrantedSideline = hasFactionAccess(player, 'Arena', 0, 'ARENA_D_SIDELINE', state);
   const arHasGrantedHeadline = hasFactionAccess(player, 'Arena', 2, 'ARENA_D_HEADLINE', state);
-  const arHasGrantedB2C = hasFactionAccess(player, 'Arena', 1, 'ARENA_GR_BOOS_TO_CHEER', state);
-  const arHasGrantedC2B = hasFactionAccess(player, 'Arena', 1, 'ARENA_GR_CHEERS_TO_BOO', state);
+  const arHasGrantedB2C = hasFactionAccess(player, 'Arena', 0, 'ARENA_GR_BOOS_TO_CHEER', state);
+  const arHasGrantedC2B = hasFactionAccess(player, 'Arena', 0, 'ARENA_GR_CHEERS_TO_BOO', state);
   if (arTier !== null || arHasGrantedSideline || arHasGrantedHeadline || arHasGrantedB2C || arHasGrantedC2B) {
     const arLv = arTier ?? 0;
     const arenaFrontCount = player.frontSlots.filter((s) => s?.card.faction === 'Arena').length;
@@ -695,14 +698,14 @@ export function getPlayerFactionEffects(
     entries.push({
       id: 'ar-gr-b2c',
       faction: 'Arena',
-      minLoyalty: 1,
+      minLoyalty: 0,
       timing: arLv >= 2 ? 'L2 G/R (Use)' : 'G/R (Use)',
       title: '2 Boos → +1 Cheer',
       description: `Convert 2 Boos into 1 Cheer (shared ${maxConv}/turn conversion cap).`,
       category: 'ACTIVATABLE',
       status: !arHasGrantedB2C ? 'LOCKED' : convExhausted ? 'USED' : b2cReady ? 'READY' : 'INACTIVE',
       statusLabel: !arHasGrantedB2C
-        ? 'Locked (L1)'
+        ? 'Locked'
         : convExhausted
           ? `Used (${usedConv}/${maxConv})`
           : b2cReady
@@ -719,14 +722,14 @@ export function getPlayerFactionEffects(
     entries.push({
       id: 'ar-gr-c2b',
       faction: 'Arena',
-      minLoyalty: 1,
+      minLoyalty: 0,
       timing: arLv >= 2 ? 'L2 G/R (Use)' : 'G/R (Use)',
       title: '2 Cheers → +1 Boo',
       description: `Convert 2 Cheers into 1 Boo (shared ${maxConv}/turn conversion cap).`,
       category: 'ACTIVATABLE',
       status: !arHasGrantedC2B ? 'LOCKED' : convExhausted ? 'USED' : c2bReady ? 'READY' : 'INACTIVE',
       statusLabel: !arHasGrantedC2B
-        ? 'Locked (L1)'
+        ? 'Locked'
         : convExhausted
           ? `Used (${usedConv}/${maxConv})`
           : c2bReady

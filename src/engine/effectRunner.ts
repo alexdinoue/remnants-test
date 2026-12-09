@@ -2,6 +2,7 @@ import {
   findOrExpandSlot,
   gainArenaResource,
   notifyCardExhausted,
+  notifyCardUnexhausted,
   sidelineBoardCard,
 } from './arena';
 import {
@@ -123,16 +124,32 @@ export function runEffectOps(
     switch (op.op) {
       case 'UNEXHAUST_SELF': {
         if (context.sourceInstanceId) {
-          next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
-            ...inst,
-            exhausted: false,
-          }));
-          next = pushEvent(
-            next,
-            context.actor,
-            'EFFECT',
-            `${context.sourceCard.name} (Play): entered play unexhausted.`
-          );
+          const curFound = findBoardInstance(next, context.sourceInstanceId);
+          if (
+            curFound &&
+            !curFound.instance.lockedUntilStartOfPlayer &&
+            !curFound.instance.lockedUntilEndOfPlayer
+          ) {
+            const wasExhausted = curFound.instance.exhausted;
+            next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+              ...inst,
+              exhausted: false,
+            }));
+            next = pushEvent(
+              next,
+              context.actor,
+              'EFFECT',
+              `${context.sourceCard.name} (Play): entered play unexhausted.`
+            );
+            if (wasExhausted) {
+              next = notifyCardUnexhausted(
+                next,
+                curFound.instance.controller,
+                curFound.instance.card,
+                api
+              );
+            }
+          }
         }
         break;
       }
@@ -2076,23 +2093,34 @@ export function runEffectOps(
         const actorP = next.players[context.actor];
         const frontCards = actorP.frontSlots.filter(Boolean);
         const backCards = actorP.backSlots.filter(Boolean);
-        if (frontCards.length > 0 && backCards.length > 0) {
-          const opsSeq: EffectOp[] = [
-            { op: 'SIDELINE_TARGET', filter: 'OWN_FRONT_CARD', minTargets: 0, maxTargets: 1 },
-            { op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, minTargets: 0 },
-          ];
-          next = runEffectOps(next, opsSeq, context, cardCatalog);
-          if (next.pendingPrompt) return next;
+        const opsSeq: EffectOp[] = [];
+        if (frontCards.length > 0) {
+          opsSeq.push({ op: 'SIDELINE_TARGET', filter: 'OWN_FRONT_CARD', minTargets: 0, maxTargets: 1 });
         }
+        if (backCards.length > 0) {
+          opsSeq.push({ op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, minTargets: 0 });
+        }
+        opsSeq.push({ op: 'ENCORE_CHANT_FINISH' });
+        return runEffectOps(next, [...opsSeq, ...remainingOps], context, cardCatalog);
+      }
+
+      case 'ENCORE_CHANT_FINISH': {
         const afterP = next.players[context.actor];
         const remainingFront = afterP.frontSlots.filter(
           (s): s is NonNullable<typeof s> => s !== null
         );
         if (remainingFront.length === 1) {
-          next = updateBoardInstance(next, remainingFront[0].instanceId, (inst) => ({
-            ...inst,
-            exhausted: false,
-          }));
+          const solo = remainingFront[0];
+          const wasExh = solo.exhausted;
+          if (!solo.lockedUntilStartOfPlayer && !solo.lockedUntilEndOfPlayer) {
+            next = updateBoardInstance(next, solo.instanceId, (inst) => ({
+              ...inst,
+              exhausted: false,
+            }));
+            if (wasExh) {
+              next = notifyCardUnexhausted(next, solo.controller, solo.card, api);
+            }
+          }
           const updatedP = next.players[context.actor];
           next = {
             ...next,
@@ -2108,7 +2136,7 @@ export function runEffectOps(
             next,
             context.actor,
             'EFFECT',
-            `${context.sourceCard.name}: solo Front ${remainingFront[0].card.name} unexhausted — queued an extra Combat phase after Regroup!`
+            `${context.sourceCard.name}: solo Front ${solo.card.name} unexhausted — queued an extra Combat phase after Regroup!`
           );
         }
         break;

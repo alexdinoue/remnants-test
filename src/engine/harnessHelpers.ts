@@ -273,8 +273,13 @@ export function getBoardCardAttackReadiness(
   if (shelterProvider && getEffectiveHooksForInstance(shelterProvider).some((h) => h.shelteredCannotAttack)) {
     return { canAttackNow: false, blockReason: `Sheltered by ${shelterProvider.card.name}` };
   }
-  if (inst.row === 'back' && !hasFactionAccess(ownerPlayer, 'Chronites', 2, undefined, state)) {
-    return { canAttackNow: false, blockReason: 'Back row cannot attack' };
+  if (inst.row === 'back') {
+    if (!hasFactionAccess(ownerPlayer, 'Chronites', 2, undefined, state)) {
+      return { canAttackNow: false, blockReason: 'Back row cannot attack' };
+    }
+    if ((ownerPlayer.optUsed['CHRONITES_L2_PAST_ATTACK'] ?? 0) >= 1) {
+      return { canAttackNow: false, blockReason: 'Past attack OPT used' };
+    }
   }
   if (state.mode === 'MATCH' && ownerPlayer.kingdomSkippedBattleAndDraw) {
     return { canAttackNow: false, blockReason: 'Battles skipped (L2 S Use)' };
@@ -874,10 +879,7 @@ export function canTransferMachinePowerNow(
   ) {
     return { canStore: false, canWithdraw: false, stored, capacity };
   }
-  if (
-    state.mode === 'MATCH' &&
-    (state.activePlayer !== playerId || (state.phase !== 'G' && state.phase !== 'R'))
-  ) {
+  if (state.mode === 'MATCH' && state.activePlayer !== playerId) {
     return { canStore: false, canWithdraw: false, stored, capacity };
   }
   const pool = state.players[playerId].resources.machinePower;

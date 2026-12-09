@@ -1,5 +1,6 @@
 import {
   exhaustCrowdMember,
+  notifyCardExhausted,
   returnSidelinedOpponentCard,
 } from './arena';
 import {
@@ -231,44 +232,6 @@ function enqueueCardPlay(args: {
   };
   const handTag = fromHand ? ' from hand' : '';
   const suffix = costNote ?? '';
-
-  const playerHasSuppressReplyOnAge =
-    !isReply &&
-    !state.replyChain.active &&
-    cardHasFaction(card, 'Chronites') &&
-    (card.region === 'Future' || row === 'front') &&
-    [
-      ...state.players.P1.frontSlots,
-      ...state.players.P1.backSlots,
-      ...state.players.P2.frontSlots,
-      ...state.players.P2.backSlots,
-    ].some((b) => {
-      if (!b) return false;
-      if (
-        b.controller === player &&
-        !isBoardCardInactive(b) &&
-        getEffectiveHooksForInstance(b).some((h) => h.suppressesReplyOnAge === true)
-      ) {
-        return true;
-      }
-      return (b.attachedActiveCards ?? []).some(
-        (att) =>
-          att.controller === player &&
-          !isBoardCardInactive(att) &&
-          getEffectiveHooksForInstance(att).some((h) => h.suppressesReplyOnAge === true)
-      );
-    });
-
-  if (playerHasSuppressReplyOnAge) {
-    let resolved = pushEvent(
-      { ...state, lastError: null },
-      player,
-      'PLAY',
-      `${actorName} played ${card.name}${handTag}${suffix} (SPD ${spd}) targeting ${row === 'front' ? 'Front' : 'Back'} Slot ${slotIndex + 1} (Reply suppressed on Future/Aged play — resolving immediately).`
-    );
-    resolved = resolveSingleStackItem(resolved, stackItem, cardCatalog);
-    return resolved.pendingPrompt ? resolved : drainResolutionQueue(resolved, cardCatalog);
-  }
 
   const next = pushStackItem(state, player, stackItem, newSpeedFloor);
   return pushEvent(
@@ -1958,10 +1921,14 @@ export function dispatchMatchAction(
 
       let next: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
       if (ability.activationType === 'EXH') {
+        const wasExh = found.instance.exhausted;
         next = updateBoardInstance(next, found.instance.instanceId, (inst) => ({
           ...inst,
           exhausted: true,
         }));
+        if (!wasExh) {
+          next = notifyCardExhausted(next, found.instance.instanceId, getEngineOpsApi());
+        }
       }
       if (ability.opt || (next.players[action.player].pendingSpdModifier ?? 0) !== 0) {
         const latestActor = next.players[action.player];
@@ -2514,8 +2481,8 @@ export function dispatchMatchAction(
       if (state.pendingPrompt || state.replyChain.active) {
         return failAction(state, action.player, 'Resolve prompts and Reply Chains before transferring Power.');
       }
-      if (state.mode === 'MATCH' && (action.player !== state.activePlayer || (state.phase !== 'G' && state.phase !== 'R'))) {
-        return failAction(state, action.player, 'Power transfer is only legal during your Group or Regroup phase.');
+      if (state.mode === 'MATCH' && action.player !== state.activePlayer) {
+        return failAction(state, action.player, 'Power transfer is only legal during your own turn.');
       }
       return resolveTransferMachinePower(
         { ...state, history: snapshotHistory(state), lastError: null },
@@ -3086,6 +3053,7 @@ export function dispatchMatchAction(
       const boardOwnerState = state.players[foundAttacker.playerId];
       const boardOwnerSlots =
         foundAttacker.row === 'front' ? [...boardOwnerState.frontSlots] : [...boardOwnerState.backSlots];
+      const wasAttackerExhausted = foundAttacker.instance.exhausted;
       boardOwnerSlots[foundAttacker.slotIndex] = { ...foundAttacker.instance, exhausted: true };
 
       const stackItem: StackItem = {
@@ -3100,7 +3068,12 @@ export function dispatchMatchAction(
         spd,
       };
 
-      const withExhausted: MatchState = {
+      const nextOptUsed =
+        foundAttacker.row === 'back'
+          ? { ...actorState.optUsed, CHRONITES_L2_PAST_ATTACK: (actorState.optUsed['CHRONITES_L2_PAST_ATTACK'] ?? 0) + 1 }
+          : actorState.optUsed;
+
+      let withExhausted: MatchState = {
         ...state,
         history: snapshotHistory(state),
         players: {
@@ -3109,9 +3082,21 @@ export function dispatchMatchAction(
             ...boardOwnerState,
             frontSlots: foundAttacker.row === 'front' ? boardOwnerSlots : boardOwnerState.frontSlots,
             backSlots: foundAttacker.row === 'back' ? boardOwnerSlots : boardOwnerState.backSlots,
+            ...(foundAttacker.playerId === action.player ? { optUsed: nextOptUsed } : {}),
           },
+          ...(foundAttacker.playerId !== action.player
+            ? {
+                [action.player]: {
+                  ...actorState,
+                  optUsed: nextOptUsed,
+                },
+              }
+            : {}),
         },
       };
+      if (!wasAttackerExhausted) {
+        withExhausted = notifyCardExhausted(withExhausted, action.attackerInstanceId, getEngineOpsApi());
+      }
 
       const next = pushStackItem(withExhausted, action.player, stackItem, newFloor);
       return pushEvent(
@@ -3657,7 +3642,12 @@ export function dispatchMatchAction(
       const withHistory: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
       const res = returnSidelinedOpponentCard(withHistory, action.player, action.instanceId);
       if (res.error) return failAction(state, action.player, res.error);
-      return res.state;
+      let returnedState = res.state;
+      const movedBack = findBoardInstance(returnedState, action.instanceId);
+      if (movedBack) {
+        returnedState = notifyCardExhausted(returnedState, movedBack.instance.instanceId, getEngineOpsApi());
+      }
+      return returnedState;
     }
 
     case 'ADVANCE_PHASE': {

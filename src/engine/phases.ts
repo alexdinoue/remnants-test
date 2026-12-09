@@ -1,4 +1,4 @@
-import { cleanupArenaEndPhase, isCrowdMember } from './arena';
+import { cleanupArenaEndPhase, isCrowdMember, notifyCardUnexhausted } from './arena';
 import {
   OPENING_HAND_SIZE,
   PHASE_LABELS,
@@ -755,13 +755,25 @@ export function enterStartPhase(
     }${lockedIds.size > 0 ? ` (${lockedIds.size} locked exhausted)` : ''}`
   );
 
-  // Trigger any onAttachedMpEmpty hooks on active board cards (e.g. Starved Wraith)
-  for (const inst of [
-    ...next.players[nextActive].frontSlots,
-    ...next.players[nextActive].backSlots,
-  ]) {
-    if (inst) {
-      next = checkAttachedMpEmptyHook(next, inst.instanceId);
+  // Notify unexhaust triggers (e.g. Beverage Distributor +2 Cheers for Tired cards)
+  const startUnexhaustApi = getEngineOpsApi();
+  for (const rawPrev of [...incoming.frontSlots, ...incoming.backSlots]) {
+    if (!rawPrev || !rawPrev.exhausted || rawPrev.controller !== nextActive) continue;
+    const nowInst = findBoardInstance(next, rawPrev.instanceId)?.instance;
+    if (nowInst && !nowInst.exhausted) {
+      next = notifyCardUnexhausted(next, nextActive, nowInst.card, startUnexhaustApi);
+    }
+  }
+
+  // Trigger any onAttachedMpEmpty hooks on active board cards for BOTH players (e.g. Starved Wraith "each turn")
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    for (const inst of [
+      ...next.players[pid].frontSlots,
+      ...next.players[pid].backSlots,
+    ]) {
+      if (inst) {
+        next = checkAttachedMpEmptyHook(next, inst.instanceId);
+      }
     }
   }
 
@@ -910,7 +922,10 @@ export function finalizeEndPhaseAndStartNextTurn(
   const active = next.activePlayer;
   const opp = otherPlayer(active);
 
-  next = resolveZeroDurForPlayer(next, active, cardCatalog, { promptOnMultipleChronites: true });
+  // Chronites L2+ resolves its own 0-DUR cards during its Draw phase instead of its End phase
+  if (!hasFactionAccess(next.players[active], 'Chronites', 2, undefined, next)) {
+    next = resolveZeroDurForPlayer(next, active, cardCatalog, { promptOnMultipleChronites: true });
+  }
   if (next.pendingPrompt) {
     return {
       ...next,

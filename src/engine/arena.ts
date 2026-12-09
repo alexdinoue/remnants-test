@@ -608,6 +608,7 @@ export function playCardAsClownFromDiscard(
   if (discardIndex < 0 || discardIndex >= p.discard.length) return state;
 
   const rawCard = p.discard[discardIndex];
+  if (rawCard.faceState === 'VOID') return state;
   const nextDiscard = p.discard.filter((_, i) => i !== discardIndex);
   const { nextSlots: nextFront, slotIndex } = findOrExpandSlot(p.frontSlots);
 
@@ -633,6 +634,7 @@ export function playCardAsClownFromDiscard(
     {
       mimicOriginalCard: rawCard,
       customFlags: {
+        isClownToken: true,
         isClown: true,
         ignoreFrontCap: true,
         cheerInsteadOfBooOnLeave: true,

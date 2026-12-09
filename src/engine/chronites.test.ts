@@ -279,12 +279,60 @@ test('Chronites L2: Future play from hand, Draw-phase 0-DUR flip, full-row (Play
   state = passBoth(state);
   assert.equal(state.players.P1.frontSlots[0]?.card.id, 'CN002', 'Played Future face from hand at L2');
 
-  // Advance G -> C: Non-Chronite KG030 in Past (Back) can attack at Chronites L2!
+  // Advance G -> C: Non-Chronite KG030 in Past (Back) can battle an opponent card with HP from anywhere (OPT),
+  // but cannot attack the opponent player directly!
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
   assert.equal(state.phase, 'C');
   const kgInst = state.players.P1.backSlots[0]!;
-  const pastAttack = getAttackLegality(state, 'P1', kgInst.instanceId, 'P2', null);
-  assert.equal(pastAttack.legal, true, 'Chronites L2 allows any card in Past to initiate battle');
+  const directPlayerAttack = getAttackLegality(state, 'P1', kgInst.instanceId, 'P2', null);
+  assert.equal(directPlayerAttack.legal, false, 'Chronites L2 Past C (Use) targets an opponent card with HP, not the player directly');
+
+  // Put an opponent card in P2 Back (and one in P2 Front to prove Past attack bypasses Front)
+  const p2FrontDummy = {
+    ...kgInst,
+    instanceId: 'p2-front-blocker',
+    owner: 'P2' as const,
+    controller: 'P2' as const,
+    row: 'front' as const,
+    slotIndex: 0,
+    exhausted: false,
+  };
+  const p2BackTarget = {
+    ...kgInst,
+    instanceId: 'p2-back-target',
+    owner: 'P2' as const,
+    controller: 'P2' as const,
+    row: 'back' as const,
+    slotIndex: 0,
+    exhausted: false,
+  };
+  const withOppTargets = {
+    ...state,
+    players: {
+      ...state.players,
+      P2: {
+        ...state.players.P2,
+        frontSlots: [p2FrontDummy, null, null, null, null],
+        backSlots: [p2BackTarget, null, null, null, null],
+      },
+    },
+  };
+  const pastAttackBack = getAttackLegality(withOppTargets, 'P1', kgInst.instanceId, 'P2', p2BackTarget.instanceId);
+  assert.equal(pastAttackBack.legal, true, 'Chronites L2 allows a card in Past to battle an opponent card with HP from anywhere (bypassing Front)');
+
+  // Verify Chronites L2 Past attack is Once Per Turn (C (Use))
+  const afterOptUsed = {
+    ...withOppTargets,
+    players: {
+      ...withOppTargets.players,
+      P1: {
+        ...withOppTargets.players.P1,
+        optUsed: { ...withOppTargets.players.P1.optUsed, CHRONITES_L2_PAST_ATTACK: 1 },
+      },
+    },
+  };
+  const secondPastAttack = getAttackLegality(afterOptUsed, 'P1', kgInst.instanceId, 'P2', p2BackTarget.instanceId);
+  assert.equal(secondPastAttack.legal, false, 'Chronites L2 Past C (Use) is Once Per Turn');
 
   // L2 Full-row Herald/Age/Revert triggers (Play) then destroys card
   // Fill P1 Front slots 0..4 and Herald CN043 Helpful Chronite (Play: +1 HP to controller) to Front -> should heal P1 +1 HP and destroy CN043 to Discard!

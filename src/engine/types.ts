@@ -550,6 +550,7 @@ export type EffectOp =
       thenAttack?: boolean;
     }
   | { op: 'ENCORE_CHANT_SEQUENCE' }
+  | { op: 'ENCORE_CHANT_FINISH' }
   | { op: 'MANEATER_PLAY' }
   | { op: 'DESTROY_ALL_OWN_BOARD'; excludeSelf?: boolean }
   | { op: 'SEARCH_DECK_BY_NAME'; nameSubstring: string; playForFree?: boolean }
@@ -697,7 +698,7 @@ export interface EngineOpsApi {
   sidelineBoardCard: (
     state: MatchState,
     instanceId: string,
-    options?: { unexhausted?: boolean; reason?: string }
+    options?: { unexhausted?: boolean; reason?: string; actor?: PlayerId }
   ) => MatchState;
   headlineBoardCard: (
     state: MatchState,
