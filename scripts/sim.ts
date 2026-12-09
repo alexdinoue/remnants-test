@@ -90,6 +90,15 @@ if (args.matrix) {
     decided: number;
     avgTurns: number;
   }> = [];
+  const totalTerminations: Record<string, number> = {
+    GAME_OVER: 0,
+    TURN_CAP: 0,
+    ACTION_CAP: 0,
+    STUCK: 0,
+    ENGINE_ERROR: 0,
+    INVARIANT_VIOLATION: 0,
+  };
+  const errorSamples: string[] = [];
 
   for (let i = 0; i < matrixDecks.length; i++) {
     winGrid[matrixDecks[i].id][matrixDecks[i].id] = '  --  ';
@@ -114,6 +123,18 @@ if (args.matrix) {
       overall[d1.id].games += decided;
       overall[d2.id].wins += rep.p2Wins;
       overall[d2.id].games += decided;
+      for (const [k, v] of Object.entries(rep.terminationCounts)) {
+        totalTerminations[k] = (totalTerminations[k] ?? 0) + v;
+      }
+      if (rep.sampleFailures.length > 0 && errorSamples.length < 10) {
+        for (const f of rep.sampleFailures) {
+          if (errorSamples.length < 10) {
+            errorSamples.push(
+              `${d1.name} vs ${d2.name} (seed ${f.seed}, ${f.termination}): ${f.errorDetail ?? 'no detail'}`
+            );
+          }
+        }
+      }
       matchupReports.push({
         p1: d1.name,
         p2: d2.name,
@@ -142,6 +163,17 @@ if (args.matrix) {
     console.log(row);
   }
   console.log('========================================================================');
+  const totalGames = Object.values(totalTerminations).reduce((a, b) => a + b, 0);
+  console.log(
+    `Terminations (${totalGames} games): ` +
+      Object.entries(totalTerminations)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(' · ')
+  );
+  if (errorSamples.length > 0) {
+    console.log('Sample errors/violations:');
+    for (const s of errorSamples) console.log(`  - ${s}`);
+  }
 
   if (typeof args.out === 'string') {
     const outPath = path.resolve(process.cwd(), args.out);
