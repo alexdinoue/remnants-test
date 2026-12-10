@@ -4,7 +4,6 @@ import { getCardScript } from '../engine/effects';
 import { hasFactionAccess } from '../engine/factionAccess';
 import {
   cardHasFaction,
-  getEffectiveSpdInState,
   getHandMpCardsCount,
   isCardUnique,
 } from '../engine/factions';
@@ -19,13 +18,31 @@ import {
 } from '../engine/harnessHelpers';
 import {
   getAttackLegality,
-  getEffectiveBoardAtk,
-  getEffectiveBoardHp,
   getShelterProvider,
   isBoardCardInactive,
   isSlotLocked,
 } from '../engine/reducer';
 import type { BoardCardInstance, BoardRow, MatchState, PlayerId } from '../engine/types';
+import { computeBoardCardStatDiff, type HpVisualTone, type StatDeltaTone } from './statDiff';
+
+function statValueColorClass(tone: StatDeltaTone): string {
+  if (tone === 'buff') return 'text-[#4ADE80] font-semibold';
+  if (tone === 'debuff') return 'text-[#FB7185] font-semibold';
+  return 'text-[#CBD5E1]';
+}
+
+function hpValueColorClass(tone: HpVisualTone): string {
+  if (tone === 'buff') return 'text-[#4ADE80] font-semibold';
+  if (tone === 'damaged-buffed') return 'text-[#FBBF24] font-semibold';
+  if (tone === 'debuff') return 'text-[#FB7185] font-semibold';
+  return 'text-[#CBD5E1]';
+}
+
+function badgeStatColorClass(tone: StatDeltaTone): string {
+  if (tone === 'buff') return 'text-[#4ADE80] font-semibold';
+  if (tone === 'debuff') return 'text-[#FB7185] font-semibold';
+  return 'text-[#D97706]';
+}
 
 interface BoardCardTileProps {
   match: MatchState;
@@ -124,8 +141,9 @@ export function BoardCardTile({
   const isSelected = inst.instanceId === selectedBoardInstId;
   const isAttackingThis = inst.instanceId === attackingInstId;
 
-  const effAtk = getEffectiveBoardAtk(match, controllerId, inst);
-  const effHp = getEffectiveBoardHp(inst);
+  const statDiff = computeBoardCardStatDiff(match, controllerId, inst);
+  const effAtk = statDiff.atk.current;
+  const effHp = statDiff.hp.current;
   const inactive = isBoardCardInactive(inst);
   const shelterProvider = getShelterProvider(match, controllerId, inst.instanceId);
 
@@ -200,6 +218,22 @@ export function BoardCardTile({
   }
 
   const artUrl = getCardArtUrl(inst.card);
+  const tileTitleLines: string[] = [
+    `${face.displayName}${face.underlyingName ? ` (${face.underlyingName})` : ''}`,
+  ];
+  if (statDiff.tooltipSummary) {
+    tileTitleLines.push(statDiff.tooltipSummary);
+  }
+  if (face.displayEffects) {
+    tileTitleLines.push(face.displayEffects);
+  }
+  const tileTitle = tileTitleLines.join('\n');
+
+  const hpTileDeltaTag = statDiff.hp.compactDelta
+    ? `(${statDiff.hp.compactDelta})`
+    : statDiff.hp.isDamaged
+      ? `(↓${statDiff.hp.damage})`
+      : '';
 
   return (
     <div
@@ -234,11 +268,7 @@ export function BoardCardTile({
         }${canCrowdExhaust ? ' (Crowd Member Ready)' : ''}${canAttackNow ? ' (Ready to Attack)' : ''}${
           slotLocked ? ' (Locked)' : ''
         }`}
-        title={
-          face.displayEffects
-            ? `${face.displayName}${face.underlyingName ? ` (${face.underlyingName})` : ''}\n${face.displayEffects}`
-            : face.displayName
-        }
+        title={tileTitle}
         className="relative z-10 w-full flex-1 p-2 text-left flex flex-col justify-between gap-1 cursor-pointer focus-visible:outline-offset-[-2px]"
       >
         <div className="space-y-0.5">
@@ -299,17 +329,44 @@ export function BoardCardTile({
         </div>
 
         <div className="space-y-1 pt-0.5">
-          <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-            <span className="text-[#CBD5E1]">
-              {effAtk !== null || effHp !== null
-                ? `${effAtk ?? '—'}/${effHp ?? '—'}`
-                : face.tokenBadge
-                  ? face.tokenBadge
-                  : cardTypeLabel}
+          <div className="flex items-center justify-between gap-1 font-mono text-[11px] tabular-nums">
+            <span className="truncate text-[#CBD5E1]">
+              {effAtk !== null || effHp !== null ? (
+                <>
+                  <span className={statValueColorClass(statDiff.atk.tone)}>
+                    {effAtk ?? '—'}
+                    {statDiff.atk.compactDelta && (
+                      <span className="text-[9px] font-normal opacity-90">
+                        ({statDiff.atk.compactDelta})
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[#64748B]">/</span>
+                  <span className={hpValueColorClass(statDiff.hp.visualTone)}>
+                    {effHp ?? '—'}
+                    {hpTileDeltaTag && (
+                      <span className="text-[9px] font-normal opacity-90">{hpTileDeltaTag}</span>
+                    )}
+                  </span>
+                </>
+              ) : face.tokenBadge ? (
+                face.tokenBadge
+              ) : (
+                cardTypeLabel
+              )}
             </span>
-            <span className="text-[#D97706]">
-              S{getEffectiveSpdInState(match, inst.card, controllerId, inst)}
-              {inst.currentDur !== null ? `·D${inst.currentDur}` : ''}
+            <span className="shrink-0">
+              <span className={badgeStatColorClass(statDiff.spd.tone)}>
+                S{statDiff.spd.current ?? 0}
+              </span>
+              {statDiff.dur.current !== null && (
+                <>
+                  <span className="text-[#64748B]">·</span>
+                  <span className={badgeStatColorClass(statDiff.dur.tone)}>
+                    D{statDiff.dur.current}
+                  </span>
+                </>
+              )}
             </span>
           </div>
 

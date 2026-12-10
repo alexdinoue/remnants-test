@@ -24,13 +24,25 @@ import {
 } from '../engine/harnessHelpers';
 import {
   findBoardInstance,
-  getEffectiveBoardAtk,
-  getEffectiveBoardHp,
   getShelterProvider,
   isBoardCardInactive,
   isSlotLocked,
 } from '../engine/reducer';
 import type { BoardRow, CardDefinition, MatchState, PlayerId } from '../engine/types';
+import { computeBoardCardStatDiff, type HpVisualTone, type StatDeltaTone } from './statDiff';
+
+function inspectorStatPillClass(tone: StatDeltaTone | HpVisualTone): string {
+  if (tone === 'buff') {
+    return 'border-[#4ADE80]/45 bg-[#4ADE80]/10 text-[#4ADE80]';
+  }
+  if (tone === 'damaged-buffed') {
+    return 'border-[#FBBF24]/45 bg-[#FBBF24]/10 text-[#FBBF24]';
+  }
+  if (tone === 'debuff') {
+    return 'border-[#FB7185]/45 bg-[#FB7185]/10 text-[#FB7185]';
+  }
+  return 'border-[#334155]/80 bg-[#1E293B]/65 text-[#CBD5E1]';
+}
 
 interface InlineCardDrawerProps {
   match: MatchState;
@@ -104,8 +116,7 @@ export function InlineCardDrawer({
   const boardEntry = selectedBoardInstId ? findBoardInstance(match, selectedBoardInstId) : null;
   if (boardEntry && boardEntry.playerId === playerId) {
     const inst = boardEntry.instance;
-    const effAtk = getEffectiveBoardAtk(match, playerId, inst);
-    const effHp = getEffectiveBoardHp(inst);
+    const statDiff = computeBoardCardStatDiff(match, playerId, inst);
     const inactive = isBoardCardInactive(inst);
     const shelterProvider = getShelterProvider(match, playerId, inst.instanceId);
     const shelteredNames = inst.shelteredIds
@@ -146,7 +157,7 @@ export function InlineCardDrawer({
         className="rounded-md border border-[#D97706]/80 bg-[#0F172A] p-3 space-y-2.5"
       >
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="space-y-0.5 min-w-0">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <h3 className="text-sm font-semibold text-[#F8FAFC]">{face.displayName}</h3>
               <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#E2E8F0]">
@@ -162,11 +173,56 @@ export function InlineCardDrawer({
                 {face.tokenBadge ? `${face.tokenBadge}${face.underlyingName ? ` (${face.underlyingName})` : ''}` : inst.card.id}
                 {' · '}
                 {inst.card.faction} L{inst.card.loyaltyLevel ?? 0}
+                {' · '}
+                {inactive ? 'Inactive' : inst.exhausted ? 'Exhausted' : 'Ready'}
               </span>
-              <span aria-hidden="true" className="text-[#475569]">·</span>
-              <span className="font-mono text-[11px] tabular-nums text-[#CBD5E1]">
-                ATK {effAtk ?? '—'} / HP {effHp ?? '—'} · SPD {getEffectiveSpdInState(match, inst.card, playerId, inst)} · DUR{' '}
-                {inst.currentDur ?? '—'} · {inactive ? 'Inactive' : inst.exhausted ? 'Exhausted' : 'Ready'}
+            </div>
+
+            <div
+              aria-label="Board card stats"
+              className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums"
+            >
+              <span
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${inspectorStatPillClass(statDiff.atk.tone)}`}
+              >
+                <span>ATK {statDiff.atk.current ?? '—'}</span>
+                {statDiff.atk.detailText && (
+                  <span className="font-semibold">({statDiff.atk.detailText})</span>
+                )}
+              </span>
+
+              <span
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${inspectorStatPillClass(statDiff.hp.visualTone)}`}
+              >
+                <span>
+                  HP{' '}
+                  {statDiff.hp.current === null
+                    ? '—'
+                    : statDiff.hp.isDamaged || statDiff.hp.isMaxModified
+                      ? `${statDiff.hp.current}/${statDiff.hp.maxHp}`
+                      : statDiff.hp.current}
+                </span>
+                {statDiff.hp.inspectorBreakdown && (
+                  <span className="font-semibold">({statDiff.hp.inspectorBreakdown})</span>
+                )}
+              </span>
+
+              <span
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${inspectorStatPillClass(statDiff.spd.tone)}`}
+              >
+                <span>SPD {statDiff.spd.current ?? 0}</span>
+                {statDiff.spd.detailText && (
+                  <span className="font-semibold">({statDiff.spd.detailText})</span>
+                )}
+              </span>
+
+              <span
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${inspectorStatPillClass(statDiff.dur.tone)}`}
+              >
+                <span>DUR {statDiff.dur.current ?? '—'}</span>
+                {statDiff.dur.detailText && (
+                  <span className="font-semibold">({statDiff.dur.detailText})</span>
+                )}
               </span>
             </div>
 

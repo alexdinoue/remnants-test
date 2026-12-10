@@ -6,6 +6,9 @@ This document records confirmed canonical rulings and card-wording errata agreed
 
 ## Core Faction & General Clarifications
 
+- **Public vs. Hidden Knowledge (Cardbacks, MP & Tokens):**
+  - Any card flipped over into a cardback (MP, Crowd Member, Drone, Husk, Clown, Void, Purity) becomes **public knowledge** — both its cardback/token state AND its original face are public until it reverts and returns to a hand or enters a deck.
+  - MP cards and their backsides are always public knowledge (in hand, on board, in discard, or in orphans), and tokens' original faces remain public even while in a hand (e.g., Husks created in hand).
 - **Reanimators (`RAR01` / `RAR02`):**
   - `2 + floor(discard / 8)` is the per-turn cap on playing Reanimators cards **from your hand** (cards in Discard are NOT passively playable as a second hand).
   - Playing cards from Discard happens only via **Reanimate** effects (pick a card from Discard, pay its cost unless "for free", and immediately play it onto the field) or explicit `(Dis)` abilities.
