@@ -16,9 +16,11 @@ import {
 } from '../engine/factions';
 import {
   formatCompactAbilityLabel,
+  getDisplayFaceInfo,
   getHandCardActivations,
   isHandCardPlayableNow,
 } from '../engine/harnessHelpers';
+import { isHiddenCard } from '../engine/projection';
 import type {
   CardDefinition,
   MatchState,
@@ -32,6 +34,7 @@ interface HandZoneProps {
   selectedHandIndex: number | null;
   playFutureSide: boolean;
   hidden?: boolean;
+  compactStrip?: boolean;
   onSelectHandCard: (playerId: PlayerId, handIndex: number | null) => void;
   onToggleFutureSide: (next: boolean) => void;
   onSubmitMulligan: (playerId: PlayerId, indices: number[]) => void;
@@ -47,6 +50,7 @@ export function HandZone({
   selectedHandIndex,
   playFutureSide,
   hidden = false,
+  compactStrip = false,
   onSelectHandCard,
   onToggleFutureSide,
   onSubmitMulligan,
@@ -112,6 +116,156 @@ export function HandZone({
 
   const handMpCount = getHandMpCardsCount(player);
   const batteryReserveMp = getManaBatteryReserveHp(player);
+
+  if (compactStrip) {
+    return (
+      <div
+        aria-label={`${player.name} compact hand strip (${player.hand.length} cards)`}
+        className="flex flex-wrap items-center gap-2 rounded-md border border-[#334155]/80 bg-[#0F172A]/70 px-2.5 py-1.5"
+      >
+        <div className="flex items-center gap-1.5 text-[11px] shrink-0">
+          <span className="inline-flex items-center gap-1 rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5 font-medium text-[#E2E8F0]">
+            <span>Hand</span>
+            <span className="font-mono tabular-nums font-semibold text-[#F8FAFC]">
+              {player.hand.length}
+            </span>
+          </span>
+          {handMpCount > 0 && (
+            <span className="rounded border border-[#7E22CE]/60 bg-[#2E1065]/50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#E9D5FF] tabular-nums">
+              MP {handMpCount}
+            </span>
+          )}
+        </div>
+
+        {player.hand.length === 0 ? (
+          <span className="text-[11px] text-[#64748B]">Empty</span>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {player.hand.map((card, idx) => {
+              const isPublicFace =
+                Boolean(card.revealedInHand) ||
+                Boolean(card.isMpCard) ||
+                (card.faceState !== undefined && card.faceState !== 'NORMAL');
+              const isRedacted = isHiddenCard(card) || (hidden && !isPublicFace);
+              const isSelected = selectedHandIndex === idx;
+
+              if (isRedacted) {
+                return (
+                  <div
+                    key={`strip-hidden-${idx}-${card.num || idx}`}
+                    title="Hidden hand card"
+                    className="relative h-10 w-7 shrink-0 rounded overflow-hidden border border-[#334155] bg-[#0F172A] shadow-xs"
+                  >
+                    <img
+                      src={CARD_SLEEVE_ART}
+                      alt="Hidden card"
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+                );
+              }
+
+              if (card.isMpCard) {
+                return (
+                  <button
+                    key={`strip-mp-${idx}-${card.id}`}
+                    type="button"
+                    onClick={() => onSelectHandCard(playerId, isSelected ? null : idx)}
+                    title={`Facedown MP (${card.name}) — click to inspect`}
+                    aria-label={`Inspect ${player.name} MP card (${card.name})`}
+                    className={`inline-flex items-center gap-1.5 h-10 max-w-[160px] rounded border px-1.5 py-1 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-[#C084FC] bg-[#4C1D95]/70 ring-1 ring-[#C084FC]/70'
+                        : 'border-[#7E22CE]/80 bg-[#2E1065]/60 hover:border-[#A855F7]'
+                    }`}
+                  >
+                    <img
+                      src="/cards/SRB01.png"
+                      alt=""
+                      className="h-7 w-5 shrink-0 rounded-xs object-cover border border-[#A855F7]/50"
+                    />
+                    <div className="min-w-0 leading-tight">
+                      <span className="block font-mono text-[9px] font-bold text-[#D8B4FE]">MP</span>
+                      <span className="block truncate text-[10px] font-medium text-[#F5F3FF]">
+                        {card.name}
+                      </span>
+                    </div>
+                  </button>
+                );
+              }
+
+              if (card.faceState && card.faceState !== 'NORMAL') {
+                const tokenFace = getDisplayFaceInfo(card);
+                const tokenArt = getCardArtUrl(card);
+                return (
+                  <button
+                    key={`strip-token-${idx}-${card.id}-${card.faceState}`}
+                    type="button"
+                    onClick={() => onSelectHandCard(playerId, isSelected ? null : idx)}
+                    title={`${tokenFace.displayName} (${card.name}) — click to inspect`}
+                    aria-label={`Inspect ${player.name} ${tokenFace.displayName} (${card.name})`}
+                    className={`inline-flex items-center gap-1.5 h-10 max-w-[168px] rounded border px-1.5 py-1 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-[#F59E0B] bg-[#451A03]/70 ring-1 ring-[#F59E0B]/70'
+                        : 'border-[#475569] bg-[#1E293B]/85 hover:border-[#94A3B8]'
+                    }`}
+                  >
+                    {tokenArt && (
+                      <img
+                        src={tokenArt}
+                        alt=""
+                        className="h-7 w-5 shrink-0 rounded-xs object-cover border border-[#475569]"
+                      />
+                    )}
+                    <div className="min-w-0 leading-tight">
+                      <span className="block font-mono text-[9px] font-bold text-[#FDE68A]">
+                        {tokenFace.tokenBadge ?? tokenFace.displayName}
+                      </span>
+                      <span className="block truncate text-[10px] font-medium text-[#F8FAFC]">
+                        {card.name}
+                      </span>
+                    </div>
+                  </button>
+                );
+              }
+
+              const revArt = getCardArtUrl(card);
+              return (
+                <button
+                  key={`strip-rev-${idx}-${card.id}`}
+                  type="button"
+                  onClick={() => onSelectHandCard(playerId, isSelected ? null : idx)}
+                  title={`Revealed: ${card.name} (${card.cost || '0'})${card.effects ? `\n${card.effects}` : ''}`}
+                  aria-label={`Inspect ${player.name} revealed card ${card.name}`}
+                  className={`inline-flex items-center gap-1.5 h-10 max-w-[176px] rounded border px-1.5 py-1 text-left transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-[#38BDF8] bg-[#0C4A6E]/80 ring-1 ring-[#38BDF8]/70'
+                      : 'border-[#38BDF8]/75 bg-[#0F172A] hover:border-[#7DD3FC]'
+                  }`}
+                >
+                  {revArt && (
+                    <img
+                      src={revArt}
+                      alt=""
+                      className="h-7 w-5 shrink-0 rounded-xs object-cover border border-[#38BDF8]/40"
+                    />
+                  )}
+                  <div className="min-w-0 leading-tight">
+                    <span className="block truncate text-[10px] font-semibold text-[#F8FAFC]">
+                      {card.name}
+                    </span>
+                    <span className="block font-mono text-[9px] text-[#7DD3FC]">
+                      {card.revealedInHand ? 'Revealed' : card.faction} · {card.cost || '0'}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="border-t border-[#334155] pt-2.5 space-y-2">
@@ -229,13 +383,33 @@ export function HandZone({
       ) : hidden ? (
         <div className="flex flex-wrap items-center gap-1.5 py-1" aria-label={`${player.name} hidden hand (${player.hand.length} cards)`}>
           {player.hand.map((card, idx) => {
+            if (isHiddenCard(card)) {
+              return (
+                <div
+                  key={`hidden-${idx}-${card.num || idx}`}
+                  title="Hidden hand card"
+                  className="relative h-14 w-10 rounded overflow-hidden border border-[#334155] bg-[#0F172A] shadow-xs"
+                >
+                  <img
+                    src={CARD_SLEEVE_ART}
+                    alt="Hidden card"
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+              );
+            }
+            const isSelected = selectedHandIndex === idx;
             if (card.revealedInHand) {
               const revArt = getCardArtUrl(card);
               return (
-                <div
+                <button
                   key={`hidden-rev-${idx}-${card.id}`}
+                  type="button"
+                  onClick={() => onSelectHandCard(playerId, isSelected ? null : idx)}
                   title={`Revealed: ${card.name} (${card.cost || '0'})\n${card.effects}`}
-                  className="relative h-14 w-24 rounded overflow-hidden border border-[#38BDF8] bg-[#0F172A] px-1.5 py-1 flex flex-col justify-between shadow-xs"
+                  className={`relative h-14 w-24 rounded overflow-hidden border bg-[#0F172A] px-1.5 py-1 flex flex-col justify-between text-left shadow-xs cursor-pointer ${
+                    isSelected ? 'border-[#7DD3FC] ring-1 ring-[#38BDF8]/70' : 'border-[#38BDF8]'
+                  }`}
                 >
                   {revArt && (
                     <img
@@ -250,25 +424,66 @@ export function HandZone({
                   <span className="relative font-mono text-[9px] text-[#7DD3FC]">
                     Revealed · {card.cost || '0'}
                   </span>
-                </div>
+                </button>
+              );
+            }
+            if (card.isMpCard) {
+              return (
+                <button
+                  key={`hidden-${idx}-mp-${card.id}`}
+                  type="button"
+                  onClick={() => onSelectHandCard(playerId, isSelected ? null : idx)}
+                  title={`Facedown MP Card (${card.name})`}
+                  className={`relative h-14 w-10 rounded overflow-hidden border bg-[#0F172A] shadow-xs cursor-pointer ${
+                    isSelected ? 'border-[#C084FC] ring-1 ring-[#A855F7]/70' : 'border-[#7E22CE]/80'
+                  }`}
+                >
+                  <img
+                    src="/cards/SRB01.png"
+                    alt={`MP Card (${card.name})`}
+                    className="h-full w-full object-cover"
+                  />
+                  <span className="absolute bottom-0 inset-x-0 bg-[#2E1065]/90 text-center font-mono text-[9px] font-bold text-[#E9D5FF]">
+                    MP
+                  </span>
+                </button>
+              );
+            }
+            if (card.faceState && card.faceState !== 'NORMAL') {
+              const tokenFace = getDisplayFaceInfo(card);
+              const tokenArt = getCardArtUrl(card);
+              return (
+                <button
+                  key={`hidden-${idx}-token-${card.id}-${card.faceState}`}
+                  type="button"
+                  onClick={() => onSelectHandCard(playerId, isSelected ? null : idx)}
+                  title={`${tokenFace.displayName} (${card.name})`}
+                  className={`relative h-14 w-12 rounded overflow-hidden border bg-[#0F172A] shadow-xs cursor-pointer ${
+                    isSelected ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]/70' : 'border-[#475569]'
+                  }`}
+                >
+                  <img
+                    src={tokenArt ?? CARD_SLEEVE_ART}
+                    alt={`${tokenFace.displayName} (${card.name})`}
+                    className="h-full w-full object-cover"
+                  />
+                  <span className="absolute bottom-0 inset-x-0 bg-[#0F172A]/90 text-center font-mono text-[8px] font-bold text-[#FDE68A] truncate px-0.5">
+                    {tokenFace.tokenBadge ?? tokenFace.displayName}
+                  </span>
+                </button>
               );
             }
             return (
               <div
-                key={`hidden-${idx}-${card.isMpCard ? 'mp' : 'card'}`}
-                title={card.isMpCard ? `Facedown MP Card (${card.name})` : 'Hidden hand card'}
+                key={`hidden-${idx}-card`}
+                title="Hidden hand card"
                 className="relative h-14 w-10 rounded overflow-hidden border border-[#334155] bg-[#0F172A] shadow-xs"
               >
                 <img
-                  src={card.isMpCard ? '/cards/SRB01.png' : CARD_SLEEVE_ART}
-                  alt={card.isMpCard ? `MP Card (${card.name})` : 'Hidden card'}
+                  src={CARD_SLEEVE_ART}
+                  alt="Hidden card"
                   className="h-full w-full object-cover"
                 />
-                {card.isMpCard && (
-                  <span className="absolute bottom-0 inset-x-0 bg-[#2E1065]/90 text-center font-mono text-[9px] font-bold text-[#E9D5FF]">
-                    MP
-                  </span>
-                )}
               </div>
             );
           })}
@@ -276,6 +491,21 @@ export function HandZone({
       ) : (
         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
           {player.hand.map((card, idx) => {
+            if (isHiddenCard(card)) {
+              return (
+                <div
+                  key={`grid-hidden-${idx}-${card.num || idx}`}
+                  title="Hidden hand card"
+                  className="relative overflow-hidden min-h-[76px] rounded-md border border-[#334155] bg-[#0F172A] flex items-center justify-center"
+                >
+                  <img
+                    src={CARD_SLEEVE_ART}
+                    alt="Hidden card"
+                    className="h-16 w-12 rounded object-cover opacity-90"
+                  />
+                </div>
+              );
+            }
             const isSelectedForPlay = selectedHandIndex === idx;
             const isSelectedMulligan = isMulliganTurn && mulliganSelected.includes(idx);
             const isSelectedDiscard = isDiscardPrompt && discardSelected.includes(idx);

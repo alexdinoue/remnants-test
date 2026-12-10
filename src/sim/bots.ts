@@ -893,11 +893,18 @@ export const heuristicBot: SimBot = {
   },
 };
 
+import { createHybridBot, hybridBot, type HybridBotOptions } from './ai/hybridBot';
+
+export { createHybridBot, hybridBot, type HybridBotOptions };
+
 export function getBotByName(name: string): SimBot {
   switch (name.toLowerCase()) {
     case 'random':
     case 'fuzz':
       return randomBot;
+    case 'hybrid':
+    case 'ai':
+      return hybridBot;
     case 'heuristic':
     case 'smart':
     default:

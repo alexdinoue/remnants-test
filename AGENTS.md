@@ -35,6 +35,12 @@ description: Core architecture, rules guardrails, and dev workflow for the Remna
   npm.cmd run import-decks
   ```
 
+## Anti-Stall & Watchdog Protocol (All Agents & Subagents)
+1. **Mandatory `NotificationTimeoutSeconds` on every non-daemon `run_command`:** Never run a command without `NotificationTimeoutSeconds` (use `60` for checks/builds/tests, `120–180` for sim benchmarks). If notified that a command is still running with no new output, inspect its log and kill it rather than waiting indefinitely.
+2. **No multiline `npx.cmd tsx -e "..."` in PowerShell 5.1:** Multiline inline `-e` strings frequently hang in Windows PowerShell 5.1 (quoting/stdin quirks). Write diagnostic scripts to a scratch `.ts` file and run `npx.cmd tsx <file.ts>` instead.
+3. **Coordinator Watchdog Timers:** Whenever delegating a long-running subagent, the coordinator MUST arm a `schedule` timer (`DurationSeconds: 180`–`300`, `TimerCondition: "<subagent-conversation-id>"` or `"any"`). If the timer fires before the subagent reports back, the coordinator inspects the subagent's live state/transcript tail, unblocks/kills hung commands, or reassigns the task—and never lets one stalled track hold up unrelated tracks.
+4. **Decoupled Tracks & Non-Overlapping File Scopes:** Keep independent workstreams (e.g., AI vs. UI vs. Multiplayer) in separate subagents with disjoint file ownership so a stall in one track never blocks progress on another.
+
 ## Current Faction Implementation Status
 - **Complete (8/8 factions, all 270 playable cards + tests + sim):** Kingdom, Sorcerers, Arena, Chronites (60 Past/Future rows), Reanimators, Machines, Gene Hunters, Zal
 - **All 12 playtest decks & 9 starter decks:** 100% scripted and verified under `npm.cmd run check` and `sim --matrix`.

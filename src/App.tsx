@@ -19,10 +19,12 @@ import { loadCustomDecks, saveCustomDecks } from './storage/deckStorage';
 import { TopBar, type WorkspaceView } from './components/TopBar';
 import { DataImporterView } from './components/DataImporterView';
 import { DeckBuilderView } from './components/DeckBuilderView';
+import { PlayLobby } from './components/PlayLobby';
 import { RulesHarnessView } from './components/RulesHarnessView';
 
 export default function App() {
-  const [activeView, setActiveView] = useState<WorkspaceView>('harness');
+  const [activeView, setActiveView] = useState<WorkspaceView>('play');
+  const [returnMatchView, setReturnMatchView] = useState<'play' | 'harness'>('play');
   const [selectedTab, setSelectedTab] = useState<RemnantsTabName>('Card List');
   const [dataset, setDataset] = useState<RemnantsDataset>(() => loadPersistedDataset());
   const [customDecks, setCustomDecks] = useState<DeckList[]>(() => loadCustomDecks());
@@ -101,7 +103,12 @@ export default function App() {
     }
   };
 
-  const handleEditDeckInBuilder = (playerId: PlayerId | null, deckId?: string) => {
+  const handleEditDeckInBuilder = (
+    playerId: PlayerId | null,
+    deckId?: string,
+    fromView: 'play' | 'harness' = 'harness'
+  ) => {
+    setReturnMatchView(fromView);
     setDeckBuilderInitialDeckId(deckId ?? null);
     setDeckBuilderAssignHint(playerId);
     setActiveView('deckbuilder');
@@ -113,8 +120,12 @@ export default function App() {
     } else {
       setSelectedP2DeckId(deck.id);
     }
-    setActiveView('harness');
-    setNotice(`Assigned "${deck.name}" to ${player === 'P1' ? 'Player 1' : 'Player 2'} for Match Mode.`);
+    setActiveView(returnMatchView);
+    setNotice(
+      `Assigned "${deck.name}" to ${player === 'P1' ? 'Player 1' : 'Player 2'} for ${
+        returnMatchView === 'play' ? 'Play' : 'Lab / Harness'
+      }.`
+    );
   };
 
   return (
@@ -146,6 +157,19 @@ export default function App() {
       )}
 
       <main className="flex-1">
+        {activeView === 'play' && (
+          <PlayLobby
+            dataset={dataset}
+            starterDecks={starterDecks}
+            customDecks={customDecks}
+            selectedP1DeckId={selectedP1DeckId}
+            selectedP2DeckId={selectedP2DeckId}
+            onSelectP1DeckId={setSelectedP1DeckId}
+            onSelectP2DeckId={setSelectedP2DeckId}
+            onOpenDeckBuilder={(pid, did) => handleEditDeckInBuilder(pid, did, 'play')}
+          />
+        )}
+
         {activeView === 'importer' && (
           <DataImporterView
             dataset={dataset}
@@ -180,7 +204,7 @@ export default function App() {
             selectedP2DeckId={selectedP2DeckId}
             onSelectP1DeckId={setSelectedP1DeckId}
             onSelectP2DeckId={setSelectedP2DeckId}
-            onOpenDeckBuilder={handleEditDeckInBuilder}
+            onOpenDeckBuilder={(pid, did) => handleEditDeckInBuilder(pid, did, 'harness')}
           />
         )}
       </main>

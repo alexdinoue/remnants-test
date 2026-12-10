@@ -1007,8 +1007,68 @@ export function RulesHarnessView({
                   asPurityToken,
                 }).legal);
 
+            const nonSlotBeforeRegular = flipRowOrder ? row === 'back' : row === 'front';
+
+            const nonSlotSection =
+              overflowEntries.length > 0 || canPlayToNonSlotZone ? (
+                <div className="rounded-md border border-[#334155]/80 bg-[#0F172A]/60 p-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wide text-[#94A3B8]">
+                    <span>{label} Non-Slot / Overflow Zone</span>
+                    <span className="tabular-nums">{overflowEntries.length} active</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {overflowEntries.map(({ inst, slotIndex }) => {
+                      const isAttachMpTarget =
+                        isAttachingHandMp &&
+                        selectedHandCard?.player === playerId &&
+                        inst.card.faction === 'Sorcerers' &&
+                        (match.mode === 'SANDBOX' || inst.attachedMp.length === 0);
+
+                      return (
+                        <BoardCardTile
+                          key={inst.instanceId}
+                          match={match}
+                          playerId={playerId}
+                          row={row}
+                          rowLabel={label}
+                          slotIndex={slotIndex}
+                          inst={inst}
+                          actingPlayerId={actingPlayerId}
+                          attackingInstId={attackingInstId}
+                          selectedBoardInstId={selectedBoardInstId}
+                          isPlaceableTarget={false}
+                          isAttachMpTarget={isAttachMpTarget}
+                          isNonSlot
+                          onSlotClick={handleSlotClick}
+                          onActivateBoardAbility={handleActivateBoardAbility}
+                          onToggleAttackMode={handleToggleAttackMode}
+                          onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
+                          onExhaustCrowdMember={handleExhaustCrowdMember}
+                          onReturnSidelinedToFront={handleReturnSidelinedToFront}
+                          onTransferMachinePower={handleTransferMachinePower}
+                        />
+                      );
+                    })}
+                    {canPlayToNonSlotZone && (
+                      <button
+                        type="button"
+                        onClick={() => handleSlotClick(playerId, row, overflowTargetIdx, null)}
+                        aria-label={`Play ${activePlacementCard?.name ?? 'card'} to ${player.name} ${label} Non-Slot Zone`}
+                        className="min-h-[84px] rounded-md border border-dashed border-[#D97706] bg-[#D97706]/12 hover:bg-[#D97706]/22 p-2 text-left transition-colors flex flex-col justify-between cursor-pointer shadow-[0_0_10px_rgba(217,119,6,0.2)]"
+                      >
+                        <span className="font-mono text-[10px] text-[#FDE68A]">Non-Slot</span>
+                        <span className="text-xs font-semibold text-[#FDE68A]">
+                          + Play to Non-Slot Zone
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : null;
+
             return (
               <div key={row} className="space-y-1.5">
+                {nonSlotBeforeRegular && nonSlotSection}
                 <div className="flex items-center justify-between text-[11px] text-[#94A3B8]">
                   <span>{label}</span>
                   <span className="font-mono tabular-nums">
@@ -1074,62 +1134,7 @@ export function RulesHarnessView({
                     );
                   })}
                 </div>
-
-                {(overflowEntries.length > 0 || canPlayToNonSlotZone) && (
-                  <div className="rounded-md border border-[#334155]/80 bg-[#0F172A]/60 p-2 space-y-1.5">
-                    <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wide text-[#94A3B8]">
-                      <span>{label} Non-Slot / Overflow Zone</span>
-                      <span className="tabular-nums">{overflowEntries.length} active</span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                      {overflowEntries.map(({ inst, slotIndex }) => {
-                        const isAttachMpTarget =
-                          isAttachingHandMp &&
-                          selectedHandCard?.player === playerId &&
-                          inst.card.faction === 'Sorcerers' &&
-                          (match.mode === 'SANDBOX' || inst.attachedMp.length === 0);
-
-                        return (
-                          <BoardCardTile
-                            key={inst.instanceId}
-                            match={match}
-                            playerId={playerId}
-                            row={row}
-                            rowLabel={label}
-                            slotIndex={slotIndex}
-                            inst={inst}
-                            actingPlayerId={actingPlayerId}
-                            attackingInstId={attackingInstId}
-                            selectedBoardInstId={selectedBoardInstId}
-                            isPlaceableTarget={false}
-                            isAttachMpTarget={isAttachMpTarget}
-                            isNonSlot
-                            onSlotClick={handleSlotClick}
-                            onActivateBoardAbility={handleActivateBoardAbility}
-                            onToggleAttackMode={handleToggleAttackMode}
-                            onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
-                            onExhaustCrowdMember={handleExhaustCrowdMember}
-                            onReturnSidelinedToFront={handleReturnSidelinedToFront}
-                            onTransferMachinePower={handleTransferMachinePower}
-                          />
-                        );
-                      })}
-                      {canPlayToNonSlotZone && (
-                        <button
-                          type="button"
-                          onClick={() => handleSlotClick(playerId, row, overflowTargetIdx, null)}
-                          aria-label={`Play ${activePlacementCard?.name ?? 'card'} to ${player.name} ${label} Non-Slot Zone`}
-                          className="min-h-[84px] rounded-md border border-dashed border-[#D97706] bg-[#D97706]/12 hover:bg-[#D97706]/22 p-2 text-left transition-colors flex flex-col justify-between cursor-pointer shadow-[0_0_10px_rgba(217,119,6,0.2)]"
-                        >
-                          <span className="font-mono text-[10px] text-[#FDE68A]">Non-Slot</span>
-                          <span className="text-xs font-semibold text-[#FDE68A]">
-                            + Play to Non-Slot Zone
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
+                {!nonSlotBeforeRegular && nonSlotSection}
               </div>
             );
           })}

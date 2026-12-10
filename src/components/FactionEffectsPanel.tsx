@@ -10,15 +10,17 @@ import type { FactionRuleActionId, MatchState, PlayerId } from '../engine/types'
 interface FactionEffectsPanelProps {
   match: MatchState;
   playerId: PlayerId;
+  defaultExpanded?: boolean;
   onActivateFactionRule: (playerId: PlayerId, ruleId: FactionRuleActionId) => void;
 }
 
 export function FactionEffectsPanel({
   match,
   playerId,
+  defaultExpanded = true,
   onActivateFactionRule,
 }: FactionEffectsPanelProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [showLocked, setShowLocked] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
 

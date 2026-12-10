@@ -55,8 +55,187 @@ const games = typeof args.games === 'string' ? Math.max(1, parseInt(args.games, 
 const seed = typeof args.seed === 'string' ? parseInt(args.seed, 10) || 20261209 : 20261209;
 const maxTurns = typeof args['max-turns'] === 'string' ? parseInt(args['max-turns'], 10) || 40 : 40;
 const defaultBot = typeof args.bot === 'string' ? args.bot : 'heuristic';
-const p1Bot = getBotByName(typeof args['p1-bot'] === 'string' ? args['p1-bot'] : defaultBot);
-const p2Bot = getBotByName(typeof args['p2-bot'] === 'string' ? args['p2-bot'] : defaultBot);
+const p1Bot = getBotByName(
+  typeof args['p1-bot'] === 'string' ? args['p1-bot'] : args.ab ? 'hybrid' : defaultBot
+);
+const p2Bot = getBotByName(
+  typeof args['p2-bot'] === 'string' ? args['p2-bot'] : args.ab ? 'heuristic' : defaultBot
+);
+
+// Head-to-head A/B bot benchmark mode (--ab <games>, mirror matches across key decks or --decks)
+if (args.ab) {
+  const abGames =
+    typeof args.ab === 'string' ? Math.max(1, parseInt(args.ab, 10) || games) : games;
+  const defaultAbDeckIds = [
+    'playtest-arena-ramp',
+    'playtest-full-machines',
+    'playtest-full-reanimators',
+    'playtest-gene-converter-heaven',
+    'playtest-minion-sorcs',
+    'playtest-kingdom-chronites',
+  ];
+
+  let abDecks: DeckList[];
+  if (typeof args.decks === 'string') {
+    if (args.decks.trim().toLowerCase() === 'all') {
+      abDecks = playtestDecks.filter((d) => getDeckScriptCoverage(d, catalog).fullyScripted);
+    } else {
+      const ids = args.decks
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      abDecks = ids
+        .map((id) => allDecks.find((d) => d.id === id))
+        .filter((d): d is DeckList => Boolean(d));
+    }
+  } else {
+    abDecks = defaultAbDeckIds
+      .map((id) => allDecks.find((d) => d.id === id))
+      .filter((d): d is DeckList => Boolean(d));
+  }
+
+  if (abDecks.length === 0) {
+    console.error('No valid decks found for --ab mode.');
+    process.exit(1);
+  }
+
+  const startMs = performance.now();
+  let totalP1Wins = 0;
+  let totalP2Wins = 0;
+  let totalUnresolved = 0;
+  let totalGames = 0;
+  const totalTerminations: Record<string, number> = {
+    GAME_OVER: 0,
+    TURN_CAP: 0,
+    ACTION_CAP: 0,
+    STUCK: 0,
+    ENGINE_ERROR: 0,
+    INVARIANT_VIOLATION: 0,
+  };
+  const perDeck: Array<{
+    deckId: string;
+    deckName: string;
+    p1Wins: number;
+    p2Wins: number;
+    unresolved: number;
+    p1WinRate: number;
+    avgTurns: number;
+    avgActions: number;
+    gamesPerSec: number;
+    terminations: Record<string, number>;
+  }> = [];
+
+  console.log('==================================================================================');
+  console.log(
+    `REMNANTS HEAD-TO-HEAD A/B BENCHMARK (${abGames} games/deck · P1=${p1Bot.name} vs P2=${p2Bot.name})`
+  );
+  console.log('==================================================================================');
+  console.log(
+    'Deck'.padEnd(28) +
+      `${p1Bot.name}`.padStart(8) +
+      `${p2Bot.name}`.padStart(10) +
+      'Unres'.padStart(7) +
+      'P1 WR'.padStart(9) +
+      'AvgT'.padStart(7) +
+      'Acts'.padStart(7) +
+      'G/s'.padStart(7)
+  );
+  console.log('-'.repeat(83));
+
+  for (let i = 0; i < abDecks.length; i++) {
+    const deck = abDecks[i];
+    const rep = runBatchSimulation({
+      p1Deck: deck,
+      p2Deck: deck,
+      p1Bot,
+      p2Bot,
+      cardCatalog: catalog,
+      games: abGames,
+      baseSeed: (seed + i * 1009) | 0,
+      alternateFirstPlayer: !args['no-alternate'],
+      maxTurns,
+    });
+
+    totalP1Wins += rep.p1Wins;
+    totalP2Wins += rep.p2Wins;
+    totalUnresolved += rep.unresolved;
+    totalGames += rep.gamesRequested;
+    for (const [k, v] of Object.entries(rep.terminationCounts)) {
+      totalTerminations[k] = (totalTerminations[k] ?? 0) + v;
+    }
+
+    perDeck.push({
+      deckId: deck.id,
+      deckName: deck.name,
+      p1Wins: rep.p1Wins,
+      p2Wins: rep.p2Wins,
+      unresolved: rep.unresolved,
+      p1WinRate: rep.p1WinRate,
+      avgTurns: rep.turns.avg,
+      avgActions: rep.avgActionsPerGame,
+      gamesPerSec: rep.gamesPerSec,
+      terminations: rep.terminationCounts,
+    });
+
+    const wr =
+      rep.p1Wins + rep.p2Wins > 0 ? `${(rep.p1WinRate * 100).toFixed(1)}%` : '  -  ';
+    console.log(
+      deck.name.slice(0, 27).padEnd(28) +
+        String(rep.p1Wins).padStart(8) +
+        String(rep.p2Wins).padStart(10) +
+        String(rep.unresolved).padStart(7) +
+        wr.padStart(9) +
+        rep.turns.avg.toFixed(1).padStart(7) +
+        rep.avgActionsPerGame.toFixed(0).padStart(7) +
+        rep.gamesPerSec.toFixed(1).padStart(7)
+    );
+  }
+
+  const totalMs = Math.max(1, Math.round(performance.now() - startMs));
+  const overallGps = ((totalGames / totalMs) * 1000).toFixed(1);
+  const totalDecided = totalP1Wins + totalP2Wins;
+  const overallWr =
+    totalDecided > 0 ? `${((totalP1Wins / totalDecided) * 100).toFixed(1)}%` : '-';
+
+  console.log('==================================================================================');
+  console.log(
+    `OVERALL (${totalGames} games in ${totalMs}ms · ${overallGps} games/s): ` +
+      `${p1Bot.name} ${totalP1Wins} - ${totalP2Wins} ${p2Bot.name} (${overallWr} WR, ${totalUnresolved} unresolved)`
+  );
+  console.log(
+    `Terminations: ` +
+      Object.entries(totalTerminations)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(' · ')
+  );
+
+  if (typeof args.out === 'string') {
+    const outPath = path.resolve(process.cwd(), args.out);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(
+      outPath,
+      JSON.stringify(
+        {
+          gamesPerDeck: abGames,
+          p1Bot: p1Bot.name,
+          p2Bot: p2Bot.name,
+          totalMs,
+          overallGps: Number(overallGps),
+          totalP1Wins,
+          totalP2Wins,
+          totalUnresolved,
+          totalTerminations,
+          perDeck,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    console.log(`Saved A/B telemetry to ${outPath}`);
+  }
+  process.exit(0);
+}
 
 // Round-robin matrix mode across all 100%-scripted playtest decks (or custom comma-separated --decks)
 if (args.matrix) {
@@ -145,9 +324,12 @@ if (args.matrix) {
     }
   }
 
-  const totalMs = Math.round(performance.now() - startMs);
+  const totalMs = Math.max(1, Math.round(performance.now() - startMs));
+  const totalGames = Object.values(totalTerminations).reduce((a, b) => a + b, 0);
+  const matrixGps = ((totalGames / totalMs) * 1000).toFixed(1);
+  const botLabel = p1Bot.name === p2Bot.name ? `${p1Bot.name} bot` : `${p1Bot.name} vs ${p2Bot.name}`;
   console.log('========================================================================');
-  console.log(`REMNANTS ROUND-ROBIN MATRIX (${games} games/pair · ${p1Bot.name} bot · ${totalMs}ms)`);
+  console.log(`REMNANTS ROUND-ROBIN MATRIX (${games} games/pair · ${botLabel} · ${totalMs}ms · ${matrixGps} games/s)`);
   console.log('========================================================================');
   const colWidth = 10;
   const header = 'Deck'.padEnd(26) + matrixDecks.map((d) => d.name.slice(0, 8).padStart(colWidth)).join('') + '   Overall';
@@ -163,7 +345,6 @@ if (args.matrix) {
     console.log(row);
   }
   console.log('========================================================================');
-  const totalGames = Object.values(totalTerminations).reduce((a, b) => a + b, 0);
   console.log(
     `Terminations (${totalGames} games): ` +
       Object.entries(totalTerminations)

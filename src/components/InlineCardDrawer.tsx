@@ -28,6 +28,7 @@ import {
   isBoardCardInactive,
   isSlotLocked,
 } from '../engine/reducer';
+import { isHiddenCard } from '../engine/projection';
 import type { BoardRow, CardDefinition, MatchState, PlayerId } from '../engine/types';
 import { computeBoardCardStatDiff, type HpVisualTone, type StatDeltaTone } from './statDiff';
 
@@ -56,6 +57,7 @@ interface InlineCardDrawerProps {
   attachMpOnPlayCount: number;
   cardCatalog: Map<string, CardDefinition>;
   attackingInstId: string | null;
+  readOnly?: boolean;
   onCloseBoard: () => void;
   onCloseHand: () => void;
   onToggleFutureSide: (next: boolean) => void;
@@ -92,6 +94,7 @@ export function InlineCardDrawer({
   attachMpOnPlayCount,
   cardCatalog,
   attackingInstId,
+  readOnly = false,
   onCloseBoard,
   onCloseHand,
   onToggleFutureSide,
@@ -377,6 +380,7 @@ export function InlineCardDrawer({
         )}
 
         {/* Inline Action Buttons Row */}
+        {!readOnly && (
         <div className="flex flex-wrap items-center gap-2">
           {canCrowdExhaust && (
             <>
@@ -532,12 +536,18 @@ export function InlineCardDrawer({
             </>
           )}
         </div>
+        )}
       </div>
     );
   }
 
   // 2. Selected Hand Card belonging to this player
-  if (match.mode === 'MATCH' && selectedHandIndex !== null && resolvedSelectedHandDef) {
+  if (
+    match.mode === 'MATCH' &&
+    selectedHandIndex !== null &&
+    resolvedSelectedHandDef &&
+    !isHiddenCard(resolvedSelectedHandDef)
+  ) {
     const isMp = Boolean(resolvedSelectedHandDef.isMpCard);
     const baseKingdomLv =
       !isMp && resolvedSelectedHandDef.faction === 'Kingdom'
@@ -645,18 +655,27 @@ export function InlineCardDrawer({
           <button
             type="button"
             onClick={onCloseHand}
-            aria-label={`Cancel selection of ${resolvedSelectedHandDef.name}`}
+            aria-label={`${readOnly ? 'Close' : 'Cancel selection of'} ${resolvedSelectedHandDef.name}`}
             className="inline-flex items-center gap-1 rounded border border-[#334155] px-2 py-1 text-[11px] text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#475569] cursor-pointer shrink-0"
           >
             <X className="h-3 w-3" aria-hidden="true" />
-            <span>Cancel</span>
+            <span>{readOnly ? 'Close' : 'Cancel'}</span>
           </button>
         </div>
 
         {isMp ? (
-          <p className="text-xs text-[#C084FC]">
-            Counts as 1 MP while in hand. Click a highlighted Sorcerer card on {player.name}&apos;s board to Attach, or keep in hand to pay MP costs.
-          </p>
+          <div className="space-y-1.5">
+            <p className="text-xs text-[#C084FC]">
+              {readOnly
+                ? `Counts as 1 MP while in ${player.name}'s hand. Original face: ${resolvedSelectedHandDef.name} (${resolvedSelectedHandDef.faction} · Cost ${resolvedSelectedHandDef.cost || '0'}).`
+                : `Counts as 1 MP while in hand. Click a highlighted Sorcerer card on ${player.name}'s board to Attach, or keep in hand to pay MP costs.`}
+            </p>
+            {readOnly && resolvedSelectedHandDef.effects && (
+              <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
+                {resolvedSelectedHandDef.effects}
+              </p>
+            )}
+          </div>
         ) : (
           <>
             {handFace.displayEffects && (
@@ -665,6 +684,7 @@ export function InlineCardDrawer({
               </p>
             )}
 
+            {!readOnly && (
             <div className="flex flex-wrap items-center gap-2">
               {evaluatedHandAbilities.map(({ ability, activatableNow, disabledReason }) => (
                 <button
@@ -770,6 +790,7 @@ export function InlineCardDrawer({
                 Click a highlighted {asPurityToken ? 'Front' : resolvedSelectedHandDef.region} slot above to play.
               </span>
             </div>
+            )}
           </>
         )}
       </div>

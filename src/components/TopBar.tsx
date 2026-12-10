@@ -1,6 +1,6 @@
 import { Download } from 'lucide-react';
 
-export type WorkspaceView = 'harness' | 'deckbuilder' | 'importer';
+export type WorkspaceView = 'play' | 'harness' | 'deckbuilder' | 'importer';
 
 interface TopBarProps {
   activeView: WorkspaceView;
@@ -9,7 +9,8 @@ interface TopBarProps {
 }
 
 const NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
-  { id: 'harness', label: 'Rules Harness' },
+  { id: 'play', label: 'Play' },
+  { id: 'harness', label: 'Lab / Harness' },
   { id: 'deckbuilder', label: 'Deck Builder' },
   { id: 'importer', label: 'Data Importer' },
 ];
@@ -20,8 +21,8 @@ export function TopBar({ activeView, onSelectView, onExportJson }: TopBarProps) 
       <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-8 px-6 py-3.5">
         <button
           type="button"
-          onClick={() => onSelectView('harness')}
-          className="font-display text-lg font-bold tracking-tight text-[#F8FAFC] whitespace-nowrap shrink-0 hover:text-[#D97706] transition-colors"
+          onClick={() => onSelectView('play')}
+          className="font-display text-lg font-bold tracking-tight text-[#F8FAFC] whitespace-nowrap shrink-0 hover:text-[#D97706] transition-colors cursor-pointer"
         >
           Remnants
         </button>

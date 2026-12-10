@@ -57,6 +57,7 @@ interface BoardCardTileProps {
   isPlaceableTarget: boolean;
   isAttachMpTarget: boolean;
   isNonSlot?: boolean;
+  interactive?: boolean;
   onSlotClick: (
     owner: PlayerId,
     row: BoardRow,
@@ -89,6 +90,7 @@ export function BoardCardTile({
   isPlaceableTarget,
   isAttachMpTarget,
   isNonSlot,
+  interactive = true,
   onSlotClick,
   onActivateBoardAbility,
   onToggleAttackMode,
@@ -147,12 +149,14 @@ export function BoardCardTile({
   const inactive = isBoardCardInactive(inst);
   const shelterProvider = getShelterProvider(match, controllerId, inst.instanceId);
 
-  const evaluatedAbilities = getBoardCardActivations(match, controllerId, inst);
-  const liveAbilities = evaluatedAbilities.filter((e) => e.activatableNow);
+  const evaluatedAbilities = interactive ? getBoardCardActivations(match, controllerId, inst) : [];
+  const liveAbilities = interactive ? evaluatedAbilities.filter((e) => e.activatableNow) : [];
   const hasActivatableEffect = liveAbilities.length > 0;
 
-  const attackReadiness = getBoardCardAttackReadiness(match, controllerId, inst);
-  const canAttackNow = attackReadiness.canAttackNow && !attackingInstId;
+  const attackReadiness = interactive
+    ? getBoardCardAttackReadiness(match, controllerId, inst)
+    : { canAttackNow: false, blockReason: null };
+  const canAttackNow = interactive && attackReadiness.canAttackNow && !attackingInstId;
 
   const face = getDisplayFaceInfo(inst.card, inst);
   const cardTypeLabel =
@@ -162,11 +166,12 @@ export function BoardCardTile({
         ? 'Void'
         : inst.card.type;
   const cardIsUnique = !face.isTokenFace && isCardUnique(inst.card);
-  const canCrowdExhaust = canExhaustCrowdMemberNow(match, controllerId, inst);
-  const canReturnSidelined = canReturnSidelinedNow(match, controllerId, inst);
+  const canCrowdExhaust = interactive && canExhaustCrowdMemberNow(match, controllerId, inst);
+  const canReturnSidelined = interactive && canReturnSidelinedNow(match, controllerId, inst);
   const storeInfo = canTransferMachinePowerNow(match, controllerId, inst);
 
   const canQuickAttachMp =
+    interactive &&
     match.stage === 'ACTIVE' &&
     !match.replyChain.active &&
     match.pendingPrompt === null &&
@@ -179,6 +184,7 @@ export function BoardCardTile({
     (match.mode === 'SANDBOX' || inst.attachedMp.length === 0);
 
   const showDirectActions =
+    interactive &&
     !attackingInstId &&
     !isAttachMpTarget &&
     (liveAbilities.length > 0 ||
