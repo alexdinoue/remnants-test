@@ -1,5 +1,4 @@
 import {
-  findOrExpandSlot,
   gainArenaResource,
   headlineBoardCard,
   notifyCardExhausted,
@@ -12,12 +11,15 @@ import {
   PHASE_LABELS,
   drawCardsForPlayer,
   findBoardInstance,
+  findControlledUniqueConflict,
+  findOrExpandOverflowSlot,
   getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -56,7 +58,9 @@ import { hasFactionAccess } from './factionAccess';
 import {
   canPayHeadlineCrowdMemberCost,
   computePayDiscountForCard,
+  doesCardIgnoreSlotLimit,
   doesCardMatchPayFilter,
+  doesInstanceIgnoreSlotLimit,
   getEffectivePlayCost,
   getEffectiveSpd,
   getRowSlotCapacity,
@@ -1069,6 +1073,7 @@ export function applyTargetedEffectOp(
             },
           },
         };
+        next = normalizePlayerBoardSlots(next, found.playerId);
         if (found.instance.attachedMp.length > 0) {
           next = orphanCardsForPlayer(next, found.instance.controller, found.instance.attachedMp, {
             forceMp: true,
@@ -1315,6 +1320,7 @@ export function applyTargetedEffectOp(
           },
         },
       };
+      next = normalizePlayerBoardSlots(next, found.playerId);
       if (found.instance.attachedMp.length > 0) {
         next = orphanCardsForPlayer(next, found.instance.controller, found.instance.attachedMp, {
           forceMp: true,
@@ -1465,7 +1471,8 @@ export function applyTargetedEffectOp(
             next,
             op.attackerOwner,
             op.attackerInstanceId,
-            ref.instanceId
+            ref.instanceId,
+            { fromEffect: true }
           );
           const intercepted = h.onTargetedByAttack({
             state: next,
@@ -1648,30 +1655,39 @@ export function applyTargetedEffectOp(
           picked.region === 'Back' || picked.region === 'Past' ? 'back' : 'front';
         const curSlots = targetRow === 'front' ? actorP.frontSlots : actorP.backSlots;
         const rowCap = getRowSlotCapacity(next, actorP, targetRow);
-        const openIdx = curSlots.findIndex((s, i) => s === null && i < rowCap);
+        const ignoresLimit = doesCardIgnoreSlotLimit(picked, targetRow);
+        let openIdx = -1;
+        let nextSlots: Array<NonNullable<typeof curSlots[number]> | null> = [...curSlots];
+        if (ignoresLimit) {
+          const ov = findOrExpandOverflowSlot(next, context.actor, targetRow);
+          nextSlots = ov.nextSlots;
+          openIdx = ov.slotIndex;
+        } else {
+          const nonIgnoredOccupied = curSlots.filter(
+            (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, targetRow)
+          ).length;
+          if (nonIgnoredOccupied < rowCap) {
+            while (nextSlots.length < rowCap) nextSlots.push(null);
+            for (let i = 0; i < rowCap; i++) {
+              if (nextSlots[i] === null && !isSlotLocked(next, context.actor, targetRow, i)) {
+                openIdx = i;
+                break;
+              }
+            }
+          }
+        }
         const arenaCapBlocked =
           targetRow === 'front' &&
           picked.faction === 'Arena' &&
           actorP.frontSlots.filter(
-            (s) => s !== null && !isBoardCardInactive(s) && s.card.faction === 'Arena'
+            (s) =>
+              s !== null &&
+              !isBoardCardInactive(s) &&
+              s.card.faction === 'Arena' &&
+              !doesInstanceIgnoreSlotLimit(s, 'front')
           ).length >= (hasFactionAccess(actorP, 'Arena', 3, undefined, next) ? 3 : 1);
         const uniqueBlocked =
-          isCardUnique(picked) &&
-          [
-            ...next.players.P1.frontSlots,
-            ...next.players.P1.backSlots,
-            ...next.players.P2.frontSlots,
-            ...next.players.P2.backSlots,
-          ].some(
-            (b) =>
-              b !== null &&
-              b.controller === context.actor &&
-              b.card.faceState !== 'CROWD_MEMBER' &&
-              b.card.faceState !== 'DRONE' &&
-              b.card.faceState !== 'HUSK' &&
-              b.card.faceState !== 'VOID' &&
-              b.card.name.toLowerCase() === picked.name.toLowerCase()
-          );
+          isCardUnique(picked) && findControlledUniqueConflict(next, context.actor, picked) !== null;
         if (openIdx === -1 || arenaCapBlocked || uniqueBlocked) {
           next = {
             ...next,
@@ -1692,7 +1708,6 @@ export function applyTargetedEffectOp(
             `${context.sourceCard.name}: found ${picked.name} (${uniqueBlocked ? 'Unique already on field' : arenaCapBlocked ? 'Arena Front cap reached' : `no open ${targetRow} slot`} — added to hand).`
           );
         }
-        const nextSlots = [...curSlots];
         const isMinion = isMinionCard(picked);
         const arenaL2 = hasFactionAccess(actorP, 'Arena', 2, undefined, next) && picked.faction === 'Arena';
         const newInst = makeBoardInstance(
@@ -1718,11 +1733,13 @@ export function applyTargetedEffectOp(
             },
           },
         };
+        next = normalizePlayerBoardSlots(next, context.actor);
+        const livePlayed = findBoardInstance(next, newInst.instanceId)?.instance ?? newInst;
         next = pushEvent(
           next,
           context.actor,
           'EFFECT',
-          `${context.sourceCard.name}: searched and played ${picked.name} for free into ${targetRow} #${openIdx + 1}!`
+          `${context.sourceCard.name}: searched and played ${picked.name} for free into ${targetRow} #${livePlayed.slotIndex + 1}!`
         );
         const api = getEngineOpsApi();
         const watcherIds = [
@@ -1836,7 +1853,7 @@ export function applyTargetedEffectOp(
         const picked = p.discard[idx];
         if (picked.faceState === 'VOID') continue;
         const remDiscard = p.discard.filter((_, i) => i !== idx);
-        const { nextSlots, slotIndex } = findOrExpandSlot(p.backSlots);
+        const { nextSlots, slotIndex } = findOrExpandOverflowSlot(next, context.actor, 'back');
         const arenaL2 = hasFactionAccess(p, 'Arena', 2, undefined, next);
         const inst = makeBoardInstance(
           `inst-${next.nextInstanceSeq}`,

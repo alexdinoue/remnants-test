@@ -9,9 +9,11 @@ import {
   createPlayerState,
   drawCardsForPlayer,
   findBoardInstance,
+  findOrExpandOverflowSlot,
   isBoardCardInactive,
   isSlotLocked,
   markPlayerDefeated,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -64,11 +66,13 @@ import {
   cardHasFaction,
   computePayDiscountForCard,
   createEmptyLoyalty,
+  doesCardIgnoreSlotLimit,
   doesCardMatchPayFilter,
   getEffectiveLoyalty,
   getEffectivePlayCost,
   getEffectiveSpdInState,
   getHandMpCardsCount,
+  getRowSlotCapacity,
   isCardCombatPlayable,
   isCardRepliable,
   normalizeLeadingOrder,
@@ -731,20 +735,41 @@ export function dispatchMatchAction(
       if (state.pendingPrompt) {
         return failAction(state, action.player, 'Resolve the pending effect prompt first.');
       }
-      if (isSlotLocked(state, action.player, action.row, action.slotIndex)) {
+      const actorState = state.players[action.player];
+      const rowCap = getRowSlotCapacity(state, actorState, action.row);
+      const targetSlots = action.row === 'front' ? actorState.frontSlots : actorState.backSlots;
+      let targetSlotIndex = action.slotIndex;
+      if (doesCardIgnoreSlotLimit(action.card, action.row)) {
+        const requestedValidOverflow =
+          targetSlotIndex >= rowCap &&
+          !isSlotLocked(state, action.player, action.row, targetSlotIndex) &&
+          (targetSlots[targetSlotIndex] ?? null) === null &&
+          !state.replyChain.items.some(
+            (it) =>
+              it.kind === 'PLAY_CARD' &&
+              it.actor === action.player &&
+              it.targetRow === action.row &&
+              it.targetSlotIndex === targetSlotIndex
+          );
+        if (!requestedValidOverflow) {
+          targetSlotIndex = findOrExpandOverflowSlot(state, action.player, action.row, {
+            excludePendingStack: true,
+          }).slotIndex;
+        }
+      }
+      if (isSlotLocked(state, action.player, action.row, targetSlotIndex)) {
         return failAction(
           state,
           action.player,
-          `Cannot play into ${action.row} Slot ${action.slotIndex + 1} — slot is locked.`
+          `Cannot play into ${action.row} Slot ${targetSlotIndex + 1} — slot is locked.`
         );
       }
-      const actorState = state.players[action.player];
       const cardLegality = validateCardPlay(
         action.card,
         actorState,
         action.row,
-        action.slotIndex,
-        { bypassCostChecks: action.bypassCostChecks }
+        targetSlotIndex,
+        { bypassCostChecks: action.bypassCostChecks, state }
       );
       if (!cardLegality.legal) {
         return failAction(state, action.player, cardLegality.reason ?? 'Card play is illegal.');
@@ -761,13 +786,13 @@ export function dispatchMatchAction(
           it.kind === 'PLAY_CARD' &&
           it.actor === action.player &&
           it.targetRow === action.row &&
-          it.targetSlotIndex === action.slotIndex
+          it.targetSlotIndex === targetSlotIndex
       );
       if (slotPending) {
         return failAction(
           state,
           action.player,
-          `Another card on the Reply Chain is already targeting ${action.row} Slot ${action.slotIndex + 1}.`
+          `Another card on the Reply Chain is already targeting ${action.row} Slot ${targetSlotIndex + 1}.`
         );
       }
 
@@ -795,7 +820,7 @@ export function dispatchMatchAction(
         player: action.player,
         card: action.card,
         row: action.row,
-        slotIndex: action.slotIndex,
+        slotIndex: targetSlotIndex,
         spd,
         isReply: state.replyChain.active,
         fromHand: false,
@@ -916,11 +941,33 @@ export function dispatchMatchAction(
         }
       }
 
-      if (isSlotLocked(state, action.player, action.row, action.slotIndex)) {
+      const rowCap = getRowSlotCapacity(state, actorState, action.row);
+      const targetSlots = action.row === 'front' ? actorState.frontSlots : actorState.backSlots;
+      let targetSlotIndex = action.slotIndex;
+      if (!asPurityToken && doesCardIgnoreSlotLimit(cardToPlay, action.row)) {
+        const requestedValidOverflow =
+          targetSlotIndex >= rowCap &&
+          !isSlotLocked(state, action.player, action.row, targetSlotIndex) &&
+          (targetSlots[targetSlotIndex] ?? null) === null &&
+          !state.replyChain.items.some(
+            (it) =>
+              it.kind === 'PLAY_CARD' &&
+              it.actor === action.player &&
+              it.targetRow === action.row &&
+              it.targetSlotIndex === targetSlotIndex
+          );
+        if (!requestedValidOverflow) {
+          targetSlotIndex = findOrExpandOverflowSlot(state, action.player, action.row, {
+            excludePendingStack: true,
+          }).slotIndex;
+        }
+      }
+
+      if (isSlotLocked(state, action.player, action.row, targetSlotIndex)) {
         return failAction(
           state,
           action.player,
-          `Cannot play into ${action.row} Slot ${action.slotIndex + 1} — slot is locked.`
+          `Cannot play into ${action.row} Slot ${targetSlotIndex + 1} — slot is locked.`
         );
       }
 
@@ -928,7 +975,7 @@ export function dispatchMatchAction(
         cardToPlay,
         actorState,
         action.row,
-        action.slotIndex,
+        targetSlotIndex,
         {
           fromHand: true,
           state,
@@ -951,13 +998,13 @@ export function dispatchMatchAction(
           it.kind === 'PLAY_CARD' &&
           it.actor === action.player &&
           it.targetRow === action.row &&
-          it.targetSlotIndex === action.slotIndex
+          it.targetSlotIndex === targetSlotIndex
       );
       if (slotPending) {
         return failAction(
           state,
           action.player,
-          `Another card on the Reply Chain is already targeting ${action.row} Slot ${action.slotIndex + 1}.`
+          `Another card on the Reply Chain is already targeting ${action.row} Slot ${targetSlotIndex + 1}.`
         );
       }
 
@@ -1456,6 +1503,7 @@ export function dispatchMatchAction(
           },
         };
         workingState = removeFromShelterLists(workingState, absOwner, absInst.instanceId);
+        workingState = normalizePlayerBoardSlots(workingState, absOwner);
         if (absInst.attachedMp.length > 0) {
           workingState = orphanCardsForPlayer(workingState, absInst.owner, absInst.attachedMp, {
             forceMp: true,
@@ -1521,7 +1569,7 @@ export function dispatchMatchAction(
         player: action.player,
         card: cardToPlay,
         row: action.row,
-        slotIndex: action.slotIndex,
+        slotIndex: targetSlotIndex,
         spd,
         isReply,
         fromHand: true,
@@ -3051,7 +3099,8 @@ export function dispatchMatchAction(
                 state,
                 action.player,
                 action.attackerInstanceId,
-                action.targetInstanceId
+                action.targetInstanceId,
+                { fromEffect: true }
               );
               const intercepted = h.onTargetedByAttack({
                 state: { ...state, history: snapshotHistory(state), lastError: null },

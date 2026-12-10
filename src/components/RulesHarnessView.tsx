@@ -9,6 +9,7 @@ import {
   Play,
   RotateCcw,
   Sparkles,
+  StepForward,
   Trophy,
   Undo2,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import {
   FACTION_COLORS,
   NON_ZAL_FACTIONS,
   cardHasFaction,
+  doesCardIgnoreSlotLimit,
   getBoardTopology,
   getEndPhaseHandLimit,
   getHandMpCardsCount,
@@ -52,10 +54,12 @@ import type {
   BoardRow,
   CardDefinition,
   DeckList,
+  EngineEvent,
   FactionRuleActionId,
   MatchAction,
   MatchState,
   PlayerId,
+  TurnPhase,
 } from '../engine/types';
 import type { RemnantsDataset } from '../data/tabs';
 import { BoardCardTile } from './BoardCardTile';
@@ -64,6 +68,43 @@ import { EffectPromptPanel } from './EffectPromptPanel';
 import { FactionEffectsPanel } from './FactionEffectsPanel';
 import { HandZone } from './HandZone';
 import { InlineCardDrawer } from './InlineCardDrawer';
+
+type BotSpeedMs = 120 | 320 | 750;
+type LogFilter = 'all' | 'plays' | 'combat' | 'errors';
+
+const BOT_SPEED_OPTIONS: Array<{ ms: BotSpeedMs; label: string }> = [
+  { ms: 120, label: 'Fast 120ms' },
+  { ms: 320, label: 'Normal 320ms' },
+  { ms: 750, label: 'Slow 750ms' },
+];
+
+const SHORT_PHASE_NAMES: Record<TurnPhase, string> = {
+  S: 'Start',
+  D: 'Draw',
+  G: 'Group',
+  C: 'Combat',
+  R: 'Regroup',
+  E: 'End',
+};
+
+const COMBAT_LOG_RE =
+  /\b(damage|dealt|deals|destroy|destroyed|destroys|attack|attacks|battle|obliterate|obliterated|defeated)\b/i;
+
+function matchesLogFilter(ev: EngineEvent, filter: LogFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'plays') {
+    return (
+      ev.kind === 'PLAY' ||
+      ev.kind === 'REPLY' ||
+      ev.kind === 'RESOLVE' ||
+      ev.kind === 'EFFECT'
+    );
+  }
+  if (filter === 'combat') {
+    return ev.kind === 'COMBAT' || COMBAT_LOG_RE.test(ev.message);
+  }
+  return ev.kind === 'ERROR';
+}
 
 interface RulesHarnessViewProps {
   dataset: RemnantsDataset;
@@ -91,11 +132,17 @@ export function RulesHarnessView({
   );
   // Hotseat QOL: Reply Auto-Pass defaults ON so actions resolve immediately until testing replies
   const [autoPassReplies, setAutoPassReplies] = useState(true);
-  // Solo Play vs Bot + Hidden Opponent Hand
+  // Bot Controls (Solo vs Bot, 2P Hotseat, Bot vs Bot Spectate) + Pause-on-Phase Breakpoints
+  const [p1IsBot, setP1IsBot] = useState(false);
   const [p2IsBot, setP2IsBot] = useState(true);
   const [botPaused, setBotPaused] = useState(false);
+  const [botSpeedMs, setBotSpeedMs] = useState<BotSpeedMs>(320);
+  const [pauseOnPhases, setPauseOnPhases] = useState<Set<TurnPhase>>(() => new Set());
+  const [pauseBadge, setPauseBadge] = useState<string | null>(null);
   const [hideP2Hand, setHideP2Hand] = useState(true);
   const botSeedRef = useRef(0x5eed1234);
+  const prevPhaseKeyRef = useRef<string | null>(null);
+  const pausedForPhaseKeyRef = useRef<string | null>(null);
 
   const nextBotFloat = () => {
     let t = (botSeedRef.current += 0x6d2b79f5);
@@ -118,6 +165,7 @@ export function RulesHarnessView({
   const [attackingInstId, setAttackingInstId] = useState<string | null>(null);
   const [editingLoyaltyFor, setEditingLoyaltyFor] = useState<PlayerId | null>(null);
   const [logNewestFirst, setLogNewestFirst] = useState(true);
+  const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [sidebarTab, setSidebarTab] = useState<'log' | 'zones'>('log');
 
   const cardCatalog = useMemo(
@@ -125,35 +173,162 @@ export function RulesHarnessView({
     [dataset.cards]
   );
 
-  const p2NeedsBotMove = useMemo(() => {
-    if (!p2IsBot || botPaused || match.mode !== 'MATCH') return false;
-    if (match.stage === 'PRE_GAME' || match.stage === 'GAME_OVER') return false;
-    const legal = getLegalActions(match, cardCatalog);
-    return legal.actor === 'P2' && legal.actions.length > 0;
-  }, [p2IsBot, botPaused, match, cardCatalog]);
+  const anyBotActive = p1IsBot || p2IsBot;
+  const isBotPlayer = (pid: PlayerId): boolean => (pid === 'P1' ? p1IsBot : p2IsBot);
 
-  useEffect(() => {
-    if (!p2NeedsBotMove) return;
-    const timer = window.setTimeout(() => {
-      setMatch((prev) => {
-        const legal = getLegalActions(prev, cardCatalog);
-        if (legal.actor !== 'P2' || legal.actions.length === 0) return prev;
-        const chosen = heuristicBot.chooseAction(prev, legal.actions, 'P2', nextBotFloat, cardCatalog);
-        let next = dispatchWithAutoPass(prev, chosen, cardCatalog, autoPassReplies);
-        if (next.lastError) {
-          for (const fallback of legal.actions) {
-            const attempt = dispatchWithAutoPass(prev, fallback, cardCatalog, autoPassReplies);
-            if (!attempt.lastError) {
-              next = attempt;
-              break;
-            }
+  const currentPhaseKey =
+    match.stage === 'ACTIVE'
+      ? `${match.turnNumber}:${match.activePlayer}:${match.phase}`
+      : null;
+
+  const pendingBotActor: PlayerId | null = useMemo(() => {
+    if (!anyBotActive || match.mode !== 'MATCH') return null;
+    if (match.stage === 'PRE_GAME' || match.stage === 'GAME_OVER') return null;
+    const legal = getLegalActions(match, cardCatalog);
+    if (legal.actions.length === 0) return null;
+    if (legal.actor === 'P1' && p1IsBot) return 'P1';
+    if (legal.actor === 'P2' && p2IsBot) return 'P2';
+    return null;
+  }, [anyBotActive, p1IsBot, p2IsBot, match, cardCatalog]);
+
+  const botNeedsAutoStep = pendingBotActor !== null && !botPaused;
+
+  const executeSingleBotStep = () => {
+    setMatch((prev) => {
+      if (prev.mode !== 'MATCH' || prev.stage === 'PRE_GAME' || prev.stage === 'GAME_OVER') {
+        return prev;
+      }
+      const legal = getLegalActions(prev, cardCatalog);
+      const actor = legal.actor;
+      if (!actor || legal.actions.length === 0) return prev;
+      const actorIsBot =
+        (actor === 'P1' && p1IsBot) || (actor === 'P2' && p2IsBot);
+      if (!actorIsBot) return prev;
+      const chosen = heuristicBot.chooseAction(
+        prev,
+        legal.actions,
+        actor,
+        nextBotFloat,
+        cardCatalog
+      );
+      let next = dispatchWithAutoPass(prev, chosen, cardCatalog, autoPassReplies);
+      if (next.lastError) {
+        for (const fallback of legal.actions) {
+          const attempt = dispatchWithAutoPass(prev, fallback, cardCatalog, autoPassReplies);
+          if (!attempt.lastError) {
+            next = attempt;
+            break;
           }
         }
-        return next;
-      });
-    }, 320);
+      }
+      return next;
+    });
+  };
+
+  const handleResumeBots = () => {
+    pausedForPhaseKeyRef.current = null;
+    setPauseBadge(null);
+    setBotPaused(false);
+  };
+
+  const handlePauseBots = (reason?: string) => {
+    setBotPaused(true);
+    setPauseBadge(reason ?? null);
+  };
+
+  const togglePausePhase = (phase: TurnPhase) => {
+    setPauseOnPhases((prev) => {
+      const next = new Set(prev);
+      if (next.has(phase)) {
+        next.delete(phase);
+      } else {
+        next.add(phase);
+      }
+      return next;
+    });
+  };
+
+  // Pause-on-Phase Breakpoint Detector (runs before auto-step effect so breakpoint cancels timer immediately)
+  useEffect(() => {
+    const prevKey = prevPhaseKeyRef.current;
+    prevPhaseKeyRef.current = currentPhaseKey;
+
+    if (currentPhaseKey === null) {
+      pausedForPhaseKeyRef.current = null;
+      setPauseBadge(null);
+      return;
+    }
+
+    if (currentPhaseKey === prevKey) return;
+
+    if (anyBotActive && pauseOnPhases.has(match.phase)) {
+      const label = `Paused at T${match.turnNumber} · ${SHORT_PHASE_NAMES[match.phase]} (${match.activePlayer})`;
+      setPauseBadge(label);
+      if (!botPaused) {
+        pausedForPhaseKeyRef.current = currentPhaseKey;
+        setBotPaused(true);
+      }
+    } else if (botPaused) {
+      setPauseBadge(null);
+    }
+  }, [
+    currentPhaseKey,
+    match.turnNumber,
+    match.activePlayer,
+    match.phase,
+    anyBotActive,
+    botPaused,
+    pauseOnPhases,
+  ]);
+
+  // Generalized Bot Auto-Step (fires whenever active legal actor is a bot)
+  useEffect(() => {
+    if (!botNeedsAutoStep) return;
+    if (currentPhaseKey !== null && pausedForPhaseKeyRef.current === currentPhaseKey) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      executeSingleBotStep();
+    }, botSpeedMs);
     return () => window.clearTimeout(timer);
-  }, [p2NeedsBotMove, match, cardCatalog, autoPassReplies]);
+  }, [
+    botNeedsAutoStep,
+    match,
+    cardCatalog,
+    autoPassReplies,
+    botSpeedMs,
+    p1IsBot,
+    p2IsBot,
+    currentPhaseKey,
+  ]);
+
+  const annotatedActionLog = useMemo(() => {
+    // Walk oldest -> newest to infer exact turn active player across round-based turn numbers
+    let turnOwner: PlayerId = match.firstPlayer;
+    const chronological: Array<{ ev: EngineEvent; turnOwner: PlayerId }> = [];
+    for (let i = match.actionLog.length - 1; i >= 0; i--) {
+      const ev = match.actionLog[i];
+      if (
+        ev.kind === 'INFO' &&
+        ev.actor !== 'SYSTEM' &&
+        ev.message.includes('Start phase (S)')
+      ) {
+        turnOwner = ev.actor;
+      }
+      chronological.push({ ev, turnOwner });
+    }
+    return logNewestFirst ? chronological.reverse() : chronological;
+  }, [match.actionLog, match.firstPlayer, logNewestFirst]);
+
+  const errorLogCount = useMemo(
+    () => match.actionLog.reduce((acc, ev) => acc + (ev.kind === 'ERROR' ? 1 : 0), 0),
+    [match.actionLog]
+  );
+
+  const displayedLogEntries = useMemo(
+    () => annotatedActionLog.filter(({ ev }) => matchesLogFilter(ev, logFilter)),
+    [annotatedActionLog, logFilter]
+  );
 
   const dispatch = (action: MatchAction) => {
     setMatch((prev) => dispatchWithAutoPass(prev, action, cardCatalog, autoPassReplies));
@@ -229,6 +404,9 @@ export function RulesHarnessView({
   ) => {
     clearSelections();
     botSeedRef.current = (seed ^ 0x9e3779b9) >>> 0;
+    prevPhaseKeyRef.current = null;
+    pausedForPhaseKeyRef.current = null;
+    setPauseBadge(null);
     setBotPaused(false);
     dispatch({ type: 'START_MATCH', p1Deck, p2Deck, firstPlayer, seed });
   };
@@ -273,14 +451,41 @@ export function RulesHarnessView({
       return;
     }
 
-    // 2. Match Mode: place selected hand card onto own open slot
+    // 2. Match Mode: place selected hand card onto own open slot (strictly guarded by placement legality)
     if (
       match.mode === 'MATCH' &&
       selectedHandCard &&
       !isAttachingHandMp &&
+      activePlacementCard !== null &&
       owner === selectedHandCard.player &&
       existing === null
     ) {
+      const targetPlayer = match.players[owner];
+      const rowCap = getRowSlotCapacity(match, targetPlayer, row);
+      const cardIgnoresLimit =
+        !asPurityToken && doesCardIgnoreSlotLimit(activePlacementCard, row);
+      const rowAllowed = asPurityToken
+        ? row === 'front'
+        : isRowAllowedForCard(activePlacementCard, row);
+      const slotPartitionValid = cardIgnoresLimit
+        ? slotIndex >= rowCap
+        : slotIndex >= 0 && slotIndex < rowCap;
+      const canPlaceHere =
+        rowAllowed &&
+        slotPartitionValid &&
+        !isSlotLocked(match, owner, row, slotIndex) &&
+        validateCardPlay(activePlacementCard, targetPlayer, row, slotIndex, {
+          bypassCostChecks: true,
+          fromHand: true,
+          state: match,
+          useAlternateCost,
+          asPurityToken,
+        }).legal;
+
+      if (!canPlaceHere) {
+        return;
+      }
+
       const attachMpHandIndices: number[] = [];
       if (attachMpOnPlayCount > 0 && !asPurityToken) {
         const hand = match.players[selectedHandCard.player].hand;
@@ -419,26 +624,19 @@ export function RulesHarnessView({
 
     const frontCap = getRowSlotCapacity(match, player, 'front');
     const backCap = getRowSlotCapacity(match, player, 'back');
-    const paddedFront: Array<BoardCardInstance | null> = Array.from(
-      { length: Math.max(player.frontSlots.length, frontCap) },
-      (_, i) => player.frontSlots[i] ?? null
-    );
-    const paddedBack: Array<BoardCardInstance | null> = Array.from(
-      { length: Math.max(player.backSlots.length, backCap) },
-      (_, i) => player.backSlots[i] ?? null
-    );
     const rowsToRender: Array<{
       row: BoardRow;
       label: string;
-      slots: Array<BoardCardInstance | null>;
+      rowCap: number;
+      rawSlots: Array<BoardCardInstance | null>;
     }> = flipRowOrder
       ? [
-          { row: 'back', label: topology.backLabel, slots: paddedBack },
-          { row: 'front', label: topology.frontLabel, slots: paddedFront },
+          { row: 'back', label: topology.backLabel, rowCap: backCap, rawSlots: player.backSlots },
+          { row: 'front', label: topology.frontLabel, rowCap: frontCap, rawSlots: player.frontSlots },
         ]
       : [
-          { row: 'front', label: topology.frontLabel, slots: paddedFront },
-          { row: 'back', label: topology.backLabel, slots: paddedBack },
+          { row: 'front', label: topology.frontLabel, rowCap: frontCap, rawSlots: player.frontSlots },
+          { row: 'back', label: topology.backLabel, rowCap: backCap, rawSlots: player.backSlots },
         ];
 
     const oblEntries =
@@ -479,9 +677,9 @@ export function RulesHarnessView({
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <h2 className="font-semibold text-[#F8FAFC]">
                 {player.name}
-                {playerId === 'P2' && p2IsBot ? ' (Bot)' : ''}
+                {isBotPlayer(playerId) ? ' (Bot)' : ''}
               </h2>
-              {playerId === 'P2' && p2NeedsBotMove && (
+              {pendingBotActor === playerId && !botPaused && (
                 <span className="inline-flex items-center gap-1 rounded bg-[#7C3AED]/25 border border-[#A78BFA]/60 px-2 py-0.5 text-[11px] font-medium text-[#DDD6FE] animate-pulse">
                   <Bot className="h-3 w-3" aria-hidden="true" />
                   <span>Thinking…</span>
@@ -774,74 +972,167 @@ export function RulesHarnessView({
           </div>
         )}
 
-        {/* 5x2 Spatial Slots with Activatable Glow & Direct On-Card Action Buttons */}
+        {/* Spatial Regular Slots (0..rowCap-1) + Non-Slot / Overflow Zone (>= rowCap) */}
         <div className="space-y-2">
-          {rowsToRender.map(({ row, label, slots }) => (
-            <div key={row} className="space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-[#94A3B8]">
-                <span>{label}</span>
-                <span className="font-mono tabular-nums">
-                  {slots.filter(Boolean).length} / {slots.length} occupied
-                </span>
-              </div>
-              <div
-                className={`grid gap-2 ${
-                  slots.length > 5 ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-5'
-                }`}
-              >
-                {slots.map((inst, idx) => {
-                  const slotLocked = isSlotLocked(match, playerId, row, idx);
-                  const rowCap = getRowSlotCapacity(match, player, row);
-                  const isPlaceableTarget =
-                    !slotLocked &&
-                    idx < rowCap &&
-                    activePlacementCard !== null &&
-                    activePlacementOwner === playerId &&
-                    inst === null &&
-                    (asPurityToken ? row === 'front' : isRowAllowedForCard(activePlacementCard, row)) &&
-                    (match.mode === 'SANDBOX' ||
-                      validateCardPlay(activePlacementCard, player, row, idx, {
-                        bypassCostChecks: true,
-                        fromHand: true,
-                        state: match,
-                        useAlternateCost,
-                        asPurityToken,
-                      }).legal);
+          {rowsToRender.map(({ row, label, rowCap, rawSlots }) => {
+            const regularSlots: Array<BoardCardInstance | null> = Array.from(
+              { length: rowCap },
+              (_, i) => rawSlots[i] ?? null
+            );
+            const overflowEntries: Array<{ inst: BoardCardInstance; slotIndex: number }> = [];
+            for (let i = rowCap; i < rawSlots.length; i++) {
+              const cardInst = rawSlots[i];
+              if (cardInst) {
+                overflowEntries.push({ inst: cardInst, slotIndex: i });
+              }
+            }
 
-                  const isAttachMpTarget =
-                    isAttachingHandMp &&
-                    selectedHandCard?.player === playerId &&
-                    inst !== null &&
-                    inst.card.faction === 'Sorcerers' &&
-                    (match.mode === 'SANDBOX' || inst.attachedMp.length === 0);
+            const placementIgnoresLimit = Boolean(
+              activePlacementCard !== null &&
+                !asPurityToken &&
+                doesCardIgnoreSlotLimit(activePlacementCard, row)
+            );
+            const overflowTargetIdx = Math.max(rawSlots.length, rowCap);
+            const canPlayToNonSlotZone =
+              activePlacementCard !== null &&
+              activePlacementOwner === playerId &&
+              placementIgnoresLimit &&
+              isRowAllowedForCard(activePlacementCard, row) &&
+              (match.mode === 'SANDBOX' ||
+                validateCardPlay(activePlacementCard, player, row, overflowTargetIdx, {
+                  bypassCostChecks: true,
+                  fromHand: true,
+                  state: match,
+                  useAlternateCost,
+                  asPurityToken,
+                }).legal);
 
-                  return (
-                    <BoardCardTile
-                      key={idx}
-                      match={match}
-                      playerId={playerId}
-                      row={row}
-                      rowLabel={label}
-                      slotIndex={idx}
-                      inst={inst}
-                      actingPlayerId={actingPlayerId}
-                      attackingInstId={attackingInstId}
-                      selectedBoardInstId={selectedBoardInstId}
-                      isPlaceableTarget={isPlaceableTarget}
-                      isAttachMpTarget={isAttachMpTarget}
-                      onSlotClick={handleSlotClick}
-                      onActivateBoardAbility={handleActivateBoardAbility}
-                      onToggleAttackMode={handleToggleAttackMode}
-                      onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
-                      onExhaustCrowdMember={handleExhaustCrowdMember}
-                      onReturnSidelinedToFront={handleReturnSidelinedToFront}
-                      onTransferMachinePower={handleTransferMachinePower}
-                    />
-                  );
-                })}
+            return (
+              <div key={row} className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-[#94A3B8]">
+                  <span>{label}</span>
+                  <span className="font-mono tabular-nums">
+                    {regularSlots.filter(Boolean).length} / {rowCap} occupied
+                    {overflowEntries.length > 0 ? ` · +${overflowEntries.length} non-slot` : ''}
+                  </span>
+                </div>
+                <div
+                  className={`grid gap-2 ${
+                    rowCap >= 6 ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-5'
+                  }`}
+                >
+                  {regularSlots.map((inst, idx) => {
+                    const slotLocked = isSlotLocked(match, playerId, row, idx);
+                    const isPlaceableTarget =
+                      !slotLocked &&
+                      !placementIgnoresLimit &&
+                      idx < rowCap &&
+                      activePlacementCard !== null &&
+                      activePlacementOwner === playerId &&
+                      inst === null &&
+                      (asPurityToken
+                        ? row === 'front'
+                        : isRowAllowedForCard(activePlacementCard, row)) &&
+                      (match.mode === 'SANDBOX' ||
+                        validateCardPlay(activePlacementCard, player, row, idx, {
+                          bypassCostChecks: true,
+                          fromHand: true,
+                          state: match,
+                          useAlternateCost,
+                          asPurityToken,
+                        }).legal);
+
+                    const isAttachMpTarget =
+                      isAttachingHandMp &&
+                      selectedHandCard?.player === playerId &&
+                      inst !== null &&
+                      inst.card.faction === 'Sorcerers' &&
+                      (match.mode === 'SANDBOX' || inst.attachedMp.length === 0);
+
+                    return (
+                      <BoardCardTile
+                        key={idx}
+                        match={match}
+                        playerId={playerId}
+                        row={row}
+                        rowLabel={label}
+                        slotIndex={idx}
+                        inst={inst}
+                        actingPlayerId={actingPlayerId}
+                        attackingInstId={attackingInstId}
+                        selectedBoardInstId={selectedBoardInstId}
+                        isPlaceableTarget={isPlaceableTarget}
+                        isAttachMpTarget={isAttachMpTarget}
+                        onSlotClick={handleSlotClick}
+                        onActivateBoardAbility={handleActivateBoardAbility}
+                        onToggleAttackMode={handleToggleAttackMode}
+                        onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
+                        onExhaustCrowdMember={handleExhaustCrowdMember}
+                        onReturnSidelinedToFront={handleReturnSidelinedToFront}
+                        onTransferMachinePower={handleTransferMachinePower}
+                      />
+                    );
+                  })}
+                </div>
+
+                {(overflowEntries.length > 0 || canPlayToNonSlotZone) && (
+                  <div className="rounded-md border border-[#334155]/80 bg-[#0F172A]/60 p-2 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wide text-[#94A3B8]">
+                      <span>{label} Non-Slot / Overflow Zone</span>
+                      <span className="tabular-nums">{overflowEntries.length} active</span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      {overflowEntries.map(({ inst, slotIndex }) => {
+                        const isAttachMpTarget =
+                          isAttachingHandMp &&
+                          selectedHandCard?.player === playerId &&
+                          inst.card.faction === 'Sorcerers' &&
+                          (match.mode === 'SANDBOX' || inst.attachedMp.length === 0);
+
+                        return (
+                          <BoardCardTile
+                            key={inst.instanceId}
+                            match={match}
+                            playerId={playerId}
+                            row={row}
+                            rowLabel={label}
+                            slotIndex={slotIndex}
+                            inst={inst}
+                            actingPlayerId={actingPlayerId}
+                            attackingInstId={attackingInstId}
+                            selectedBoardInstId={selectedBoardInstId}
+                            isPlaceableTarget={false}
+                            isAttachMpTarget={isAttachMpTarget}
+                            isNonSlot
+                            onSlotClick={handleSlotClick}
+                            onActivateBoardAbility={handleActivateBoardAbility}
+                            onToggleAttackMode={handleToggleAttackMode}
+                            onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
+                            onExhaustCrowdMember={handleExhaustCrowdMember}
+                            onReturnSidelinedToFront={handleReturnSidelinedToFront}
+                            onTransferMachinePower={handleTransferMachinePower}
+                          />
+                        );
+                      })}
+                      {canPlayToNonSlotZone && (
+                        <button
+                          type="button"
+                          onClick={() => handleSlotClick(playerId, row, overflowTargetIdx, null)}
+                          aria-label={`Play ${activePlacementCard?.name ?? 'card'} to ${player.name} ${label} Non-Slot Zone`}
+                          className="min-h-[84px] rounded-md border border-dashed border-[#D97706] bg-[#D97706]/12 hover:bg-[#D97706]/22 p-2 text-left transition-colors flex flex-col justify-between cursor-pointer shadow-[0_0_10px_rgba(217,119,6,0.2)]"
+                        >
+                          <span className="font-mono text-[10px] text-[#FDE68A]">Non-Slot</span>
+                          <span className="text-xs font-semibold text-[#FDE68A]">
+                            + Play to Non-Slot Zone
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Contextual Inline Card Action Drawer (right next to the clicked board or hand card!) */}
@@ -1004,101 +1295,243 @@ export function RulesHarnessView({
     <div className="mx-auto max-w-[1520px] px-4 py-4 space-y-3.5">
       {/* Slim Top Match Toolbar (when in active match) */}
       {match.stage !== 'PRE_GAME' && (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#334155] bg-[#1E293B] px-4 py-2">
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <span className="font-semibold text-[#F8FAFC]">
-              {p2IsBot ? 'Solo Match (vs Heuristic Bot)' : 'Hotseat Match Tester'}
-            </span>
-            <span aria-hidden="true" className="text-[#475569]">·</span>
-            <span className="font-mono text-[#94A3B8]">
-              {match.players.P1.deckName} vs {match.players.P2.deckName}
-            </span>
-          </div>
+        <section className="rounded-lg border border-[#334155] bg-[#1E293B] px-4 py-2 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <span className="font-semibold text-[#F8FAFC]">
+                {p1IsBot && p2IsBot
+                  ? 'Bot vs Bot (Spectate)'
+                  : p2IsBot
+                    ? 'Solo Match (vs Heuristic Bot)'
+                    : p1IsBot
+                      ? 'Match (P1 Bot vs P2)'
+                      : 'Hotseat Match Tester'}
+              </span>
+              <span aria-hidden="true" className="text-[#475569]">·</span>
+              <span className="font-mono text-[#94A3B8]">
+                {match.players.P1.deckName} vs {match.players.P2.deckName}
+              </span>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setP2IsBot((prev) => {
-                  const next = !prev;
-                  setHideP2Hand(next);
-                  setBotPaused(false);
-                  return next;
-                });
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                p2IsBot
-                  ? 'border-[#A78BFA]/70 bg-[#7C3AED]/20 text-[#DDD6FE] hover:bg-[#7C3AED]/30'
-                  : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
-              }`}
-            >
-              <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>P2 Bot: {p2IsBot ? 'ON' : 'OFF'}</span>
-            </button>
-            {p2IsBot && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setBotPaused((prev) => !prev)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  botPaused
-                    ? 'border-[#D97706] bg-[#D97706]/20 text-[#FDE68A]'
+                onClick={() => {
+                  const nextP1 = !p1IsBot;
+                  setP1IsBot(nextP1);
+                  if (nextP1 && p2IsBot) {
+                    setHideP2Hand(false);
+                  }
+                  if (!nextP1 && !p2IsBot) {
+                    handleResumeBots();
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  p1IsBot
+                    ? 'border-[#38BDF8]/70 bg-[#0284C7]/20 text-[#BAE6FD] hover:bg-[#0284C7]/30'
                     : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
                 }`}
               >
-                {botPaused ? (
+                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>P1 Bot: {p1IsBot ? 'ON' : 'OFF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextP2 = !p2IsBot;
+                  setP2IsBot(nextP2);
+                  if (p1IsBot && nextP2) {
+                    setHideP2Hand(false);
+                  } else if (!p1IsBot) {
+                    setHideP2Hand(nextP2);
+                  }
+                  if (!p1IsBot && !nextP2) {
+                    handleResumeBots();
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  p2IsBot
+                    ? 'border-[#A78BFA]/70 bg-[#7C3AED]/20 text-[#DDD6FE] hover:bg-[#7C3AED]/30'
+                    : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>P2 Bot: {p2IsBot ? 'ON' : 'OFF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setHideP2Hand((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  hideP2Hand
+                    ? 'border-[#38BDF8]/60 bg-[#0284C7]/15 text-[#BAE6FD]'
+                    : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:text-[#F8FAFC]'
+                }`}
+              >
+                {hideP2Hand ? (
                   <>
-                    <Play className="h-3 w-3" aria-hidden="true" />
-                    <span>Resume Bot</span>
+                    <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>P2 Hand Hidden</span>
                   </>
                 ) : (
                   <>
-                    <Pause className="h-3 w-3" aria-hidden="true" />
-                    <span>Pause Bot</span>
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>P2 Hand Visible</span>
                   </>
                 )}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setHideP2Hand((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                hideP2Hand
-                  ? 'border-[#38BDF8]/60 bg-[#0284C7]/15 text-[#BAE6FD]'
-                  : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:text-[#F8FAFC]'
-              }`}
-            >
-              {hideP2Hand ? (
-                <>
-                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>P2 Hand Hidden</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>P2 Hand Visible</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenDeckBuilder(null)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
-            >
-              <Layers className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
-              <span>Deck Builder</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                clearSelections();
-                dispatch({ type: 'RESET', mode: 'MATCH' });
-              }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] px-3 py-1 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>New Match Setup</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => onOpenDeckBuilder(null)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
+              >
+                <Layers className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
+                <span>Deck Builder</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearSelections();
+                  prevPhaseKeyRef.current = null;
+                  pausedForPhaseKeyRef.current = null;
+                  setPauseBadge(null);
+                  setBotPaused(false);
+                  dispatch({ type: 'RESET', mode: 'MATCH' });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#334155] px-3 py-1 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#475569] whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>New Match Setup</span>
+              </button>
+            </div>
           </div>
+
+          {/* Compact Bot Playback, Speed & Pause-on-Phase Breakpoints Bar */}
+          {anyBotActive && (
+            <div
+              aria-label="Bot Playback and Phase Breakpoints"
+              className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#334155]/70 pt-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => (botPaused ? handleResumeBots() : handlePauseBots())}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    botPaused
+                      ? 'border-[#D97706] bg-[#D97706]/20 text-[#FDE68A] hover:bg-[#D97706]/30'
+                      : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                  }`}
+                >
+                  {botPaused ? (
+                    <>
+                      <Play className="h-3 w-3" aria-hidden="true" />
+                      <span>Resume</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="h-3 w-3" aria-hidden="true" />
+                      <span>Pause</span>
+                    </>
+                  )}
+                </button>
+
+                {botPaused && (
+                  <button
+                    type="button"
+                    disabled={pendingBotActor === null}
+                    onClick={executeSingleBotStep}
+                    title={
+                      pendingBotActor
+                        ? `Execute 1 bot action for ${pendingBotActor} and stay paused`
+                        : 'Waiting for a bot decision'
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/60 bg-[#0284C7]/15 px-2.5 py-1 text-xs font-medium text-[#BAE6FD] hover:bg-[#0284C7]/25 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <StepForward className="h-3 w-3" aria-hidden="true" />
+                    <span>Step 1 Action</span>
+                  </button>
+                )}
+
+                <div
+                  role="group"
+                  aria-label="Bot speed"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-[#334155] bg-[#0F172A] p-0.5"
+                >
+                  {BOT_SPEED_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.ms}
+                      type="button"
+                      aria-pressed={botSpeedMs === opt.ms}
+                      onClick={() => setBotSpeedMs(opt.ms)}
+                      className={`rounded px-2 py-0.5 font-mono text-[11px] whitespace-nowrap cursor-pointer transition-colors ${
+                        botSpeedMs === opt.ms
+                          ? 'bg-[#334155] font-semibold text-[#F8FAFC]'
+                          : 'text-[#94A3B8] hover:text-[#CBD5E1]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {botPaused && pauseBadge && (
+                  <span
+                    role="status"
+                    className="inline-flex items-center rounded border border-[#D97706]/50 bg-[#D97706]/15 px-2 py-0.5 font-mono text-[11px] font-medium text-[#FDE68A]"
+                  >
+                    {pauseBadge}
+                  </span>
+                )}
+              </div>
+
+              {/* Pause on Phase Breakpoint Chips */}
+              <div
+                role="group"
+                aria-label="Pause on Phase breakpoints"
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <span className="text-[11px] font-medium text-[#94A3B8]">Pause on Phase:</span>
+                <div className="inline-flex items-center gap-0.5 rounded-md border border-[#334155] bg-[#0F172A] p-0.5 font-mono">
+                  {PHASE_SEQUENCE.map((p) => {
+                    const active = pauseOnPhases.has(p);
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => togglePausePhase(p)}
+                        title={`Auto-pause when entering ${PHASE_LABELS[p]}`}
+                        className={`rounded px-1.5 py-0.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#D97706] text-[#0F172A]'
+                            : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    );
+                  })}
+                </div>
+                {pauseOnPhases.size < PHASE_SEQUENCE.length && (
+                  <button
+                    type="button"
+                    onClick={() => setPauseOnPhases(new Set(PHASE_SEQUENCE))}
+                    className="rounded border border-[#334155] bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1] hover:border-[#D97706] hover:text-[#FDE68A] cursor-pointer whitespace-nowrap"
+                  >
+                    Every Phase
+                  </button>
+                )}
+                {pauseOnPhases.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPauseOnPhases(new Set())}
+                    className="rounded border border-[#334155] bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-[#94A3B8] hover:border-[#475569] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
+                  >
+                    Off
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1112,12 +1545,18 @@ export function RulesHarnessView({
           onSelectP1DeckId={onSelectP1DeckId}
           onSelectP2DeckId={onSelectP2DeckId}
           cardCatalog={cardCatalog}
+          p1IsBot={p1IsBot}
           p2IsBot={p2IsBot}
-          onChangeP2IsBot={(next) => {
-            setP2IsBot(next);
-            setHideP2Hand(next);
+          onChangeBotPlayers={({ p1IsBot: nextP1, p2IsBot: nextP2 }) => {
+            setP1IsBot(nextP1);
+            setP2IsBot(nextP2);
+            setHideP2Hand(!nextP1 && nextP2);
+            pausedForPhaseKeyRef.current = null;
+            setPauseBadge(null);
             setBotPaused(false);
           }}
+          hideP2Hand={hideP2Hand}
+          onChangeHideP2Hand={setHideP2Hand}
           onStartMatch={handleStartMatch}
           onEditInDeckBuilder={onOpenDeckBuilder}
         />
@@ -1209,7 +1648,9 @@ export function RulesHarnessView({
                     type="button"
                     disabled={match.history.length === 0}
                     onClick={() => {
-                      if (p2IsBot) setBotPaused(true);
+                      if (anyBotActive) {
+                        handlePauseBots('Paused (Undo)');
+                      }
                       dispatch({ type: 'UNDO' });
                       setAttackingInstId(null);
                     }}
@@ -1240,6 +1681,10 @@ export function RulesHarnessView({
                     type="button"
                     onClick={() => {
                       clearSelections();
+                      prevPhaseKeyRef.current = null;
+                      pausedForPhaseKeyRef.current = null;
+                      setPauseBadge(null);
+                      setBotPaused(false);
                       dispatch({ type: 'RESET', mode: match.mode });
                     }}
                     className="rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer"
@@ -1499,35 +1944,159 @@ export function RulesHarnessView({
               </div>
 
               {sidebarTab === 'log' ? (
-                <ol className="max-h-[calc(100vh-190px)] overflow-y-auto divide-y divide-[#334155]/60 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
-                  {(logNewestFirst ? match.actionLog : [...match.actionLog].reverse()).map((ev) => (
-                    <li key={ev.id} className="px-2.5 py-2 space-y-0.5">
-                      <div className="flex items-center justify-between font-mono text-[10px] text-[#94A3B8]">
-                        <span>
-                          <span className="text-[#64748B]">#{ev.id}</span> · T{ev.turn}·{ev.phase} · {ev.actor}
-                        </span>
-                        <span
-                          className={
-                            ev.kind === 'ERROR'
-                              ? 'text-[#FCA5A5]'
-                              : ev.kind === 'COMBAT'
-                                ? 'text-[#F87171]'
-                                : ev.kind === 'EFFECT'
-                                  ? 'text-[#C4B5FD]'
-                                  : ev.kind === 'REPLY' || ev.kind === 'RESOLVE'
-                                    ? 'text-[#D97706]'
-                                    : ev.kind === 'DUR'
-                                      ? 'text-[#38BDF8]'
-                                      : 'text-[#94A3B8]'
-                          }
+                <div className="space-y-2">
+                  {/* Compact Log Filter Pills */}
+                  <div
+                    role="group"
+                    aria-label="Action log filter"
+                    className="flex flex-wrap items-center gap-1 text-[10px]"
+                  >
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'plays', label: 'Plays & Effects' },
+                        { id: 'combat', label: 'Combat' },
+                        {
+                          id: 'errors',
+                          label: errorLogCount > 0 ? `Errors (${errorLogCount})` : 'Errors',
+                        },
+                      ] as Array<{ id: LogFilter; label: string }>
+                    ).map((pill) => {
+                      const active = logFilter === pill.id;
+                      const isErrWithCount = pill.id === 'errors' && errorLogCount > 0;
+                      return (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setLogFilter(pill.id)}
+                          className={`rounded-full border px-2 py-0.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                            active
+                              ? pill.id === 'errors'
+                                ? 'border-[#EF4444] bg-[#DC2626]/25 text-[#FECACA]'
+                                : pill.id === 'combat'
+                                  ? 'border-[#F43F5E]/80 bg-[#F43F5E]/20 text-[#FDA4AF]'
+                                  : 'border-[#D97706] bg-[#D97706]/20 text-[#FDE68A]'
+                              : isErrWithCount
+                                ? 'border-[#DC2626]/50 bg-[#DC2626]/10 text-[#FCA5A5] hover:border-[#EF4444]'
+                                : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:border-[#475569] hover:text-[#CBD5E1]'
+                          }`}
                         >
-                          {ev.kind}
-                        </span>
-                      </div>
-                      <p className="leading-snug text-[#CBD5E1]">{ev.message}</p>
-                    </li>
-                  ))}
-                </ol>
+                          {pill.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <ol className="max-h-[calc(100vh-226px)] overflow-y-auto divide-y divide-[#334155]/50 rounded-md border border-[#334155] bg-[#0F172A] text-xs">
+                    {displayedLogEntries.length === 0 ? (
+                      <li className="px-3 py-4 text-center text-[11px] text-[#64748B]">
+                        No log entries match this filter.
+                      </li>
+                    ) : (
+                      displayedLogEntries.flatMap(({ ev, turnOwner }, idx) => {
+                        const prev = idx > 0 ? displayedLogEntries[idx - 1] : null;
+                        const groupKey = `${ev.turn}:${turnOwner}:${ev.phase}`;
+                        const prevGroupKey = prev
+                          ? `${prev.ev.turn}:${prev.turnOwner}:${prev.ev.phase}`
+                          : null;
+                        const showGroupHeader = groupKey !== prevGroupKey;
+
+                        const actorBorderClass =
+                          ev.actor === 'P1'
+                            ? 'border-l-[#60A5FA]'
+                            : ev.actor === 'P2'
+                              ? 'border-l-[#34D399]'
+                              : 'border-l-[#64748B]';
+
+                        const actorTagClass =
+                          ev.actor === 'P1'
+                            ? 'border-[#3B82F6]/40 bg-[#3B82F6]/15 text-[#93C5FD]'
+                            : ev.actor === 'P2'
+                              ? 'border-[#10B981]/40 bg-[#10B981]/15 text-[#6EE7B7]'
+                              : 'border-[#475569]/50 bg-[#334155]/40 text-[#CBD5E1]';
+
+                        const rowHighlightClass =
+                          ev.kind === 'ERROR'
+                            ? 'bg-[#DC2626]/15'
+                            : ev.kind === 'COMBAT'
+                              ? 'bg-[#F43F5E]/10'
+                              : '';
+
+                        const kindBadgeClass =
+                          ev.kind === 'ERROR'
+                            ? 'rounded border border-[#EF4444]/50 bg-[#DC2626]/25 px-1.5 py-px font-semibold text-[#FCA5A5]'
+                            : ev.kind === 'COMBAT'
+                              ? 'rounded border border-[#F43F5E]/40 bg-[#F43F5E]/20 px-1.5 py-px font-semibold text-[#FDA4AF]'
+                              : ev.kind === 'EFFECT'
+                                ? 'text-[#C4B5FD]'
+                                : ev.kind === 'PLAY' || ev.kind === 'REPLY' || ev.kind === 'RESOLVE'
+                                  ? 'text-[#FBBF24]'
+                                  : ev.kind === 'DUR'
+                                    ? 'text-[#38BDF8]'
+                                    : 'text-[#94A3B8]';
+
+                        const items = [];
+                        if (showGroupHeader) {
+                          items.push(
+                            <li
+                              key={`grp-${ev.id}-${groupKey}`}
+                              className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[#1E293B]/95 px-2.5 py-1 font-mono text-[10px] font-semibold tracking-wide border-b border-[#334155]/80"
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <span className="text-[#CBD5E1]">Turn {ev.turn}</span>
+                                <span aria-hidden="true" className="text-[#475569]">·</span>
+                                <span
+                                  className={
+                                    turnOwner === 'P1' ? 'text-[#93C5FD]' : 'text-[#6EE7B7]'
+                                  }
+                                >
+                                  {turnOwner}
+                                </span>
+                                <span aria-hidden="true" className="text-[#475569]">·</span>
+                                <span className="text-[#FDE68A]">
+                                  {SHORT_PHASE_NAMES[ev.phase]}
+                                </span>
+                              </span>
+                              <span className="text-[#64748B] font-normal">{ev.phase}</span>
+                            </li>
+                          );
+                        }
+
+                        items.push(
+                          <li
+                            key={ev.id}
+                            className={`border-l-[3px] ${actorBorderClass} ${rowHighlightClass} px-2.5 py-1.5 space-y-0.5`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5 font-mono text-[10px]">
+                              <span className="inline-flex items-center gap-1.5 text-[#94A3B8]">
+                                <span className="text-[#64748B]">#{ev.id}</span>
+                                <span
+                                  className={`rounded border px-1 py-px text-[9px] font-semibold leading-none ${actorTagClass}`}
+                                >
+                                  {ev.actor}
+                                </span>
+                              </span>
+                              <span className={kindBadgeClass}>{ev.kind}</span>
+                            </div>
+                            <p
+                              className={`leading-snug ${
+                                ev.kind === 'ERROR'
+                                  ? 'text-[#FECACA]'
+                                  : ev.kind === 'COMBAT'
+                                    ? 'text-[#FFE4E6]'
+                                    : 'text-[#CBD5E1]'
+                              }`}
+                            >
+                              {ev.message}
+                            </p>
+                          </li>
+                        );
+                        return items;
+                      })
+                    )}
+                  </ol>
+                </div>
               ) : (
                 <div className="max-h-[calc(100vh-190px)] overflow-y-auto space-y-3 pr-0.5">
                   {(['P2', 'P1'] as PlayerId[]).map((pid) => {

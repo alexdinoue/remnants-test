@@ -1,5 +1,5 @@
 import { isCrowdMember } from './arena';
-import { isSlotLocked } from './board';
+import { findOrExpandOverflowSlot, isSlotLocked } from './board';
 import {
   getDiscardAbilitiesForCard,
   getEffectiveAbilitiesForInstance,
@@ -11,6 +11,8 @@ import { hasFactionAccess } from './factionAccess';
 import {
   cardHasFaction,
   computePayDiscountForCard,
+  doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
   getEffectivePlayCost,
   getEffectiveSpdInState,
   getManaBatteryReserveHp,
@@ -490,10 +492,18 @@ export function isHandCardPlayableNow(
 
   const rows: Array<'front' | 'back'> = ['front', 'back'];
   for (const row of rows) {
+    if (!options?.asPurityToken && doesCardIgnoreSlotLimit(card, row)) {
+      const overflowIdx = findOrExpandOverflowSlot(state, playerId, row, {
+        excludePendingStack: true,
+      }).slotIndex;
+      if (tryValidate(row, overflowIdx)) {
+        return true;
+      }
+    }
     const slots = row === 'front' ? player.frontSlots : player.backSlots;
     const cap = getRowSlotCapacity(state, player, row);
     for (let idx = 0; idx < cap; idx++) {
-      if (slots[idx] !== null) continue;
+      if ((slots[idx] ?? null) !== null) continue;
       if (isSlotLocked(state, playerId, row, idx)) continue;
       if (tryValidate(row, idx)) {
         return true;
@@ -860,7 +870,15 @@ export function canReturnSidelinedNow(
   if (state.mode === 'MATCH' && (state.phase !== 'G' || state.activePlayer !== playerId)) {
     return false;
   }
-  return state.players[playerId].frontSlots.some((s) => s === null);
+  if (doesInstanceIgnoreSlotLimit(inst, 'front')) return true;
+  const p = state.players[playerId];
+  const frontCap = getRowSlotCapacity(state, p, 'front');
+  for (let i = 0; i < frontCap; i++) {
+    if ((p.frontSlots[i] ?? null) === null && !isSlotLocked(state, playerId, 'front', i)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

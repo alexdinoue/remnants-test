@@ -1,9 +1,11 @@
 import {
   findBoardInstance,
+  findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
   isSlotLocked,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   removeFromShelterLists,
@@ -16,6 +18,8 @@ import { shuffleCards } from '../decks';
 import {
   cardHasFaction,
   cardMatchesName,
+  doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
   getRowSlotCapacity,
   instIsBuilding,
   instIsMinion,
@@ -75,21 +79,39 @@ function playCardFreeOntoBoard(
   const p = state.players[actor];
   const card: CardDefinition = { ...rawCard, isMpCard: false };
   const exhausted = isMinionCard(card);
+  const customFlags: Record<string, boolean> = {
+    playedForFree: true,
+    ...(card.faceState === 'DRONE' ? { ignoreFrontCap: true } : {}),
+  };
+  const ignoresLimit = doesCardIgnoreSlotLimit(card, preferredRow, customFlags);
+
+  let nextSlots: Array<BoardCardInstance | null>;
+  let resolvedSlotIndex = slotIndex;
+  if (ignoresLimit) {
+    const ov = findOrExpandOverflowSlot(state, actor, preferredRow);
+    nextSlots = ov.nextSlots;
+    resolvedSlotIndex = ov.slotIndex;
+  } else {
+    nextSlots = preferredRow === 'front' ? [...p.frontSlots] : [...p.backSlots];
+    while (nextSlots.length <= resolvedSlotIndex) {
+      nextSlots.push(null);
+    }
+  }
+
   const inst = api.makeBoardInstance(
     `inst-${state.nextInstanceSeq}`,
     card,
     actor,
     preferredRow,
-    slotIndex,
+    resolvedSlotIndex,
     exhausted,
     {
       owner: card.originalOwner ?? actor,
       controller: actor,
-      customFlags: { playedForFree: true },
+      customFlags,
     }
   );
-  const nextSlots = preferredRow === 'front' ? [...p.frontSlots] : [...p.backSlots];
-  nextSlots[slotIndex] = inst;
+  nextSlots[resolvedSlotIndex] = inst;
   let next: MatchState = {
     ...state,
     nextInstanceSeq: state.nextInstanceSeq + 1,
@@ -103,23 +125,25 @@ function playCardFreeOntoBoard(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, actor);
+  const liveInst = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
   next = api.pushEvent(
     next,
     actor,
     'RESOLVE',
-    `Played ${card.name} for free into ${preferredRow} Slot ${slotIndex + 1}.`
+    `Played ${card.name} for free into ${preferredRow} Slot ${liveInst.slotIndex + 1}.`
   );
-  next = notifyBoardCardPlayed(next, actor, inst, api);
+  next = notifyBoardCardPlayed(next, actor, liveInst, api);
   const script = getCardScript(card);
   if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
     next = api.runEffectOps(
       next,
       script.onPlay,
-      { actor, sourceCard: card, sourceInstanceId: inst.instanceId },
+      { actor, sourceCard: card, sourceInstanceId: liveInst.instanceId },
       cardCatalog
     );
   }
-  return { state: next, inst };
+  return { state: next, inst: liveInst };
 }
 
 function pickBestRowForCard(state: MatchState, playerId: PlayerId, card: CardDefinition): { row: BoardRow; slotIndex: number } | null {
@@ -129,6 +153,12 @@ function pickBestRowForCard(state: MatchState, playerId: PlayerId, card: CardDef
       : card.region === 'Back' || card.region === 'Past'
         ? ['back']
         : ['front', 'back'];
+  for (const row of allowedRows) {
+    if (doesCardIgnoreSlotLimit(card, row)) {
+      const ov = findOrExpandOverflowSlot(state, playerId, row);
+      return { row, slotIndex: ov.slotIndex };
+    }
+  }
   return findOpenUnlockedSlot(state, playerId, allowedRows);
 }
 
@@ -295,13 +325,6 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const nextBack = [...p.backSlots];
       if (found.row === 'front') nextFront[found.slotIndex] = null;
       else nextBack[found.slotIndex] = null;
-      const movedInst: BoardCardInstance = {
-        ...found.instance,
-        row: cand.ref.row,
-        slotIndex: cand.ref.slotIndex,
-      };
-      if (cand.ref.row === 'front') nextFront[cand.ref.slotIndex] = movedInst;
-      else nextBack[cand.ref.slotIndex] = movedInst;
 
       let next: MatchState = {
         ...state,
@@ -311,15 +334,52 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             ...p,
             frontSlots: nextFront,
             backSlots: nextBack,
-            optUsed: { ...p.optUsed, [`GENE_L3_MOVE:${movedId}`]: 1 },
           },
         },
       };
+      next = normalizePlayerBoardSlots(next, cand.ref.owner);
+
+      const destP = next.players[cand.ref.owner];
+      const isNonSlot = doesInstanceIgnoreSlotLimit(found.instance, cand.ref.row);
+      let destSlots: Array<BoardCardInstance | null>;
+      let destSlotIdx = cand.ref.slotIndex;
+      if (isNonSlot) {
+        const ov = findOrExpandOverflowSlot(next, cand.ref.owner, cand.ref.row);
+        destSlots = ov.nextSlots;
+        destSlotIdx = ov.slotIndex;
+      } else {
+        destSlots = cand.ref.row === 'front' ? [...destP.frontSlots] : [...destP.backSlots];
+        while (destSlots.length <= destSlotIdx) {
+          destSlots.push(null);
+        }
+      }
+
+      const movedInst: BoardCardInstance = {
+        ...found.instance,
+        row: cand.ref.row,
+        slotIndex: destSlotIdx,
+      };
+      destSlots[destSlotIdx] = movedInst;
+
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [cand.ref.owner]: {
+            ...destP,
+            frontSlots: cand.ref.row === 'front' ? destSlots : destP.frontSlots,
+            backSlots: cand.ref.row === 'back' ? destSlots : destP.backSlots,
+            optUsed: { ...destP.optUsed, [`GENE_L3_MOVE:${movedId}`]: 1 },
+          },
+        },
+      };
+      next = normalizePlayerBoardSlots(next, cand.ref.owner);
+      const liveMoved = findBoardInstance(next, movedId)?.instance ?? movedInst;
       next = api.pushEvent(
         next,
         continuation.context.actor,
         'EFFECT',
-        `Gene Hunters L3 G/R (Use): moved ${movedInst.card.name} to ${cand.ref.row} Slot ${cand.ref.slotIndex + 1}.`
+        `Gene Hunters L3 G/R (Use): moved ${liveMoved.card.name} to ${cand.ref.row} Slot ${liveMoved.slotIndex + 1}.`
       );
       return fireOnCardMovedHooks(next, movedId, api);
     },

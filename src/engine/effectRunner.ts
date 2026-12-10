@@ -1,5 +1,6 @@
 import {
-  findOrExpandSlot,
+  completeHeadlinedUniquePlacement,
+  findOpenRegularOrOverflowSlot,
   gainArenaResource,
   notifyCardExhausted,
   notifyCardUnexhausted,
@@ -9,12 +10,15 @@ import {
   PHASE_LABELS,
   drawCardsForPlayer,
   findBoardInstance,
+  findControlledUniqueConflict,
+  findOrExpandOverflowSlot,
   getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -23,6 +27,10 @@ import {
   updateBoardInstance,
 } from './board';
 import { getCardHooks, getCardScript, getCustomOpHandler, getEffectiveHooksForInstance } from './cards';
+import {
+  completeChroniteFlipUniquePlacement,
+  completeHeraldUniquePlacement,
+} from './chronites';
 import { getAttackLegality } from './combat';
 import {
   applyChosenDrainSources,
@@ -48,7 +56,9 @@ import {
   canPayHeadlineCrowdMemberCost,
   cardHasFaction,
   computePayDiscountForCard,
+  doesCardIgnoreSlotLimit,
   doesCardMatchPayFilter,
+  doesInstanceIgnoreSlotLimit,
   getEffectiveSpd,
   getRowSlotCapacity,
   isBuildingCard,
@@ -741,8 +751,9 @@ export function runEffectOps(
 
       case 'PLAY_FIRESTORM_DISCOUNTED': {
         const actor = next.players[context.actor];
+        const backCap = getRowSlotCapacity(next, actor, 'back');
         const openBack = actor.backSlots.findIndex(
-          (s, idx) => s === null && !isSlotLocked(next, context.actor, 'back', idx)
+          (s, idx) => idx < backCap && s === null && !isSlotLocked(next, context.actor, 'back', idx)
         );
         if (openBack === -1) {
           next = pushEvent(
@@ -1286,8 +1297,9 @@ export function runEffectOps(
 
       case 'CONJURE_OBL_SKIP_TO_REGROUP_REPLAY': {
         const actor = next.players[context.actor];
+        const backCap = getRowSlotCapacity(next, actor, 'back');
         const openBack = actor.backSlots.findIndex(
-          (s, idx) => s === null && !isSlotLocked(next, context.actor, 'back', idx)
+          (s, idx) => idx < backCap && s === null && !isSlotLocked(next, context.actor, 'back', idx)
         );
         if (openBack === -1) {
           next = pushEvent(
@@ -1665,7 +1677,8 @@ export function runEffectOps(
           next,
           op.attackerOwner,
           op.attackerInstanceId,
-          op.nobleInstanceId
+          op.nobleInstanceId,
+          { fromEffect: true }
         );
         const res = promptZoneSelection(
           next,
@@ -1784,49 +1797,100 @@ export function runEffectOps(
       }
 
       case 'UNIQUE_DESTROY_EXISTING': {
+        const item = op.stackItem;
+        const asPurity = Boolean(item.playModeFlags?.asPurityToken);
+        const discardIncomingForUnique = (reasonMsg: string) => {
+          next = sendCardToDiscard(next, item.actor, {
+            ...item.card,
+            destroyedBeforeDiscard: true,
+          });
+          for (const mp of item.attachedMpOnPlay ?? []) {
+            next = sendCardToDiscard(next, item.actor, mp, { forceMp: true });
+          }
+          for (const abs of item.absorbedOnPlay ?? []) {
+            const orphanCard = abs.faceDownHusk
+              ? {
+                  ...abs.card,
+                  originalFace: abs.card.originalFace ?? abs.card,
+                  faceState: 'HUSK' as const,
+                }
+              : abs.card;
+            next = orphanCardsForPlayer(next, abs.originalOwner, [orphanCard], {
+              reason: `${item.card.name} Unique conflict`,
+            });
+          }
+          next = pushEvent(next, item.actor, 'RESOLVE', reasonMsg);
+        };
+
         const existingFound = findBoardInstance(next, op.existingInstanceId);
-        if (existingFound) {
+        if (
+          existingFound &&
+          !isSlotLocked(next, existingFound.playerId, existingFound.row, existingFound.slotIndex)
+        ) {
           next = destroyBoardCard(
             next,
             existingFound.playerId,
             existingFound.row,
             existingFound.slotIndex,
             'SYSTEM',
-            `Unique rule conflict (${op.stackItem.card.name})`
+            `Unique rule conflict (${item.card.name})`
           );
         }
-        const item = op.stackItem;
-        const actorState = next.players[item.actor];
-        const targetSlots =
-          item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
-        const rowCap = getRowSlotCapacity(next, actorState, item.targetRow);
-        const previewInst = makeBoardInstance(
-          'preview',
-          item.card,
-          item.actor,
-          item.targetRow,
-          item.targetSlotIndex,
-          false
-        );
-        const cardIgnoresLimit = Boolean(
-          item.card.faceState === 'DRONE' ||
-            getCardHooks(item.card)?.ignoreSlotLimit?.(previewInst)
-        );
-        const nonIgnoredOccupied = targetSlots.filter(
-          (s) =>
-            s !== null &&
-            !getEffectiveHooksForInstance(s).some((h) => h.ignoreSlotLimit?.(s)) &&
-            s.card.faceState !== 'DRONE'
-        ).length;
-        const allowExpand =
-          (item.targetRow === 'back' && cardHasFaction(item.card, 'Arena')) ||
-          cardIgnoresLimit ||
-          nonIgnoredOccupied < rowCap;
-        while (allowExpand && targetSlots.length <= item.targetSlotIndex) {
-          targetSlots.push(null);
+
+        // Verify the existing Unique actually left the board (could be locked or saved by a replacement effect)
+        const existingStillPresent = Boolean(findBoardInstance(next, op.existingInstanceId));
+        const otherUniqueConflict =
+          !asPurity && findControlledUniqueConflict(next, item.actor, item.card) !== null;
+        if (existingStillPresent || otherUniqueConflict) {
+          discardIncomingForUnique(
+            `Unique rule: existing ${item.card.name} remained on the field — incoming copy was destroyed before (Play) effects.`
+          );
+          break;
         }
 
-        if (item.targetSlotIndex >= targetSlots.length || targetSlots[item.targetSlotIndex] !== null) {
+        const actorState = next.players[item.actor];
+        const rowCap = getRowSlotCapacity(next, actorState, item.targetRow);
+        const cardIgnoresLimit = Boolean(
+          !asPurity && doesCardIgnoreSlotLimit(item.card, item.targetRow)
+        );
+        let targetSlots =
+          item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
+        let resolvedSlotIndex = item.targetSlotIndex;
+        let slotFizzleReason: string | null = null;
+
+        if (cardIgnoresLimit) {
+          if (
+            resolvedSlotIndex >= rowCap &&
+            !isSlotLocked(next, item.actor, item.targetRow, resolvedSlotIndex) &&
+            (targetSlots[resolvedSlotIndex] ?? null) === null
+          ) {
+            while (targetSlots.length <= resolvedSlotIndex) {
+              targetSlots.push(null);
+            }
+          } else {
+            const ov = findOrExpandOverflowSlot(next, item.actor, item.targetRow);
+            targetSlots = ov.nextSlots;
+            resolvedSlotIndex = ov.slotIndex;
+          }
+        } else {
+          while (targetSlots.length < rowCap) {
+            targetSlots.push(null);
+          }
+          const nonIgnoredOccupied = targetSlots.filter(
+            (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, item.targetRow)
+          ).length;
+          if (resolvedSlotIndex < 0 || resolvedSlotIndex >= rowCap) {
+            slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is out of bounds (cap ${rowCap})`;
+          } else if (isSlotLocked(next, item.actor, item.targetRow, resolvedSlotIndex)) {
+            slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is locked`;
+          } else if (targetSlots[resolvedSlotIndex] !== null) {
+            slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is no longer open`;
+          } else if (nonIgnoredOccupied >= rowCap) {
+            slotFizzleReason = `${item.targetRow} row slot cap (${rowCap}) reached`;
+          }
+        }
+
+        if (slotFizzleReason) {
           if (item.fromHand) {
             next = sendCardToDiscard(next, item.actor, item.card);
           }
@@ -1849,12 +1913,11 @@ export function runEffectOps(
             next,
             item.actor,
             'ERROR',
-            `${item.card.name} fizzled on resolution: ${item.targetRow} slot ${item.targetSlotIndex + 1} is no longer open${item.fromHand ? ' → sent to Discard' : ''}.`
+            `${item.card.name} fizzled on resolution: ${slotFizzleReason}${item.fromHand ? ' → sent to Discard' : ''}.`
           );
           break;
         }
 
-        const asPurity = Boolean(item.playModeFlags?.asPurityToken);
         const resolvedCard: CardDefinition = asPurity
           ? {
               ...item.card,
@@ -1881,7 +1944,7 @@ export function runEffectOps(
           resolvedCard,
           item.actor,
           item.targetRow,
-          item.targetSlotIndex,
+          resolvedSlotIndex,
           isMinion ? !(arenaL2Unexhausted || droneL3Unexhausted) : false,
           {
             attachedMp: item.attachedMpOnPlay ? [...item.attachedMpOnPlay] : [],
@@ -1891,7 +1954,7 @@ export function runEffectOps(
             customFlags: item.playModeFlags?.free ? { playedForFree: true } : {},
           }
         );
-        targetSlots[item.targetSlotIndex] = inst;
+        targetSlots[resolvedSlotIndex] = inst;
         const playedLv =
           resolvedCard.faction === 'Kingdom' && !asPurity
             ? parseKingdomLevelCost(resolvedCard.cost) ?? 0
@@ -1910,11 +1973,13 @@ export function runEffectOps(
             },
           },
         };
+        next = normalizePlayerBoardSlots(next, item.actor);
+        const liveInst = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
         next = pushEvent(
           next,
           item.actor,
           'RESOLVE',
-          `Unique rule: replaced existing copy — ${resolvedCard.name} entered ${item.targetRow} Slot ${item.targetSlotIndex + 1}.`
+          `Unique rule: replaced existing copy — ${resolvedCard.name} entered ${item.targetRow} Slot ${liveInst.slotIndex + 1}.`
         );
 
         const oppId = otherPlayer(item.actor);
@@ -2025,6 +2090,115 @@ export function runEffectOps(
           'RESOLVE',
           `Unique rule: newly played ${item.card.name} was destroyed before (Play) effects.`
         );
+        break;
+      }
+
+      case 'UNIQUE_RESOLVE_DIRECT': {
+        if (op.mode === 'DESTROY_NEW') {
+          next = sendCardToDiscard(next, op.owner, {
+            ...op.card,
+            originalOwner: op.trueOwner,
+            destroyedBeforeDiscard: true,
+          });
+          next = pushEvent(
+            next,
+            op.owner,
+            'RESOLVE',
+            `Unique rule: newly ${op.placementKind === 'HEADLINE' ? 'Headlined' : op.placementKind === 'HERALD' ? 'Heralded' : 'flipped'} ${op.card.name} was destroyed before (Play) effects.`
+          );
+          break;
+        }
+
+        const existingFound = findBoardInstance(next, op.existingInstanceId);
+        if (
+          existingFound &&
+          !isSlotLocked(next, existingFound.playerId, existingFound.row, existingFound.slotIndex)
+        ) {
+          next = destroyBoardCard(
+            next,
+            existingFound.playerId,
+            existingFound.row,
+            existingFound.slotIndex,
+            'SYSTEM',
+            `Unique rule conflict (${op.card.name})`
+          );
+        }
+
+        if (
+          findBoardInstance(next, op.existingInstanceId) ||
+          findControlledUniqueConflict(next, op.owner, op.card)
+        ) {
+          next = sendCardToDiscard(next, op.owner, {
+            ...op.card,
+            originalOwner: op.trueOwner,
+            destroyedBeforeDiscard: true,
+          });
+          next = pushEvent(
+            next,
+            op.owner,
+            'RESOLVE',
+            `Unique rule: existing ${op.card.name} remained on the field — incoming copy was destroyed before (Play) effects.`
+          );
+          break;
+        }
+
+        if (op.placementKind === 'HEADLINE') {
+          next = completeHeadlinedUniquePlacement(
+            next,
+            op.owner,
+            op.trueOwner,
+            op.card,
+            {
+              exhausted: op.exhausted,
+              wasExhausted: op.wasExhausted,
+              setAtk: op.setAtk,
+              setHp: op.setHp,
+              customFlags: op.customFlags,
+              reason: op.reason,
+            },
+            api,
+            (s, inst) => {
+              const sc = getCardScript(inst.card);
+              if (!sc?.onPlay || sc.onPlay.length === 0) return s;
+              return runEffectOps(
+                s,
+                sc.onPlay,
+                { actor: op.owner, sourceCard: inst.card, sourceInstanceId: inst.instanceId },
+                cardCatalog
+              );
+            }
+          );
+        } else if (op.placementKind === 'HERALD') {
+          next = completeHeraldUniquePlacement(next, {
+            owner: op.owner,
+            trueOwner: op.trueOwner,
+            actor: op.actor,
+            card: op.card,
+            destRow: op.destRow,
+            exhausted: op.exhausted,
+            setAtk: op.setAtk,
+            setHp: op.setHp,
+            effectsDisabled: op.effectsDisabled,
+            skipPlayEffects: op.skipPlayEffects,
+            customFlags: op.customFlags,
+            customCounters: op.customCounters,
+            afterPlayOps: op.afterPlayOps,
+            reason: op.reason,
+            cardCatalog,
+          });
+        } else {
+          next = completeChroniteFlipUniquePlacement(next, {
+            owner: op.owner,
+            trueOwner: op.trueOwner,
+            card: op.card,
+            destRow: op.destRow,
+            exhausted: op.exhausted,
+            flippedFromId: op.flippedFromId,
+            flippedFromStats: op.flippedFromStats,
+            flipDirection: op.flipDirection,
+            cardCatalog,
+          });
+        }
         break;
       }
 
@@ -2298,7 +2472,10 @@ export function runEffectOps(
         const actorP = next.players[found.playerId];
         const nextFront = [...actorP.frontSlots];
         nextFront[found.slotIndex] = null;
-        const { nextSlots: nextBack, slotIndex: destIdx } = findOrExpandSlot(actorP.backSlots);
+        const backIsNonSlot = doesInstanceIgnoreSlotLimit(found.instance, 'back');
+        const { nextSlots: nextBack, slotIndex: destIdx } = backIsNonSlot
+          ? findOrExpandOverflowSlot(next, found.playerId, 'back')
+          : findOpenRegularOrOverflowSlot(next, found.playerId, 'back');
         nextBack[destIdx] = {
           ...found.instance,
           row: 'back',
@@ -2315,11 +2492,13 @@ export function runEffectOps(
             },
           },
         };
+        next = normalizePlayerBoardSlots(next, found.playerId);
+        const liveMoved = findBoardInstance(next, found.instance.instanceId)?.instance;
         next = pushEvent(
           next,
           found.playerId,
           'EFFECT',
-          `${found.instance.card.name} moved to Back #${destIdx + 1}.`
+          `${found.instance.card.name} moved to Back #${(liveMoved?.slotIndex ?? destIdx) + 1}.`
         );
         break;
       }
@@ -2394,7 +2573,9 @@ export function runEffectOps(
         const cardTargets = collectLegalAttackTargets(
           next,
           context.actor,
-          context.sourceInstanceId
+          context.sourceInstanceId,
+          undefined,
+          { fromEffect: true }
         ).filter((c) => c.ref.kind === 'BOARD_CARD');
         if (cardTargets.length === 0) {
           const myAtk = getEffectiveBoardAtk(next, context.actor, selfFound.instance) ?? 1;

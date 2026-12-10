@@ -1,5 +1,13 @@
-import { getEffectiveBoardHp, isBoardCardInactive, isSlotLocked, revertCardToOriginalFace } from '../board';
+import {
+  findOrExpandOverflowSlot,
+  getEffectiveBoardHp,
+  isBoardCardInactive,
+  isSlotLocked,
+  normalizePlayerBoardSlots,
+  revertCardToOriginalFace,
+} from '../board';
 import { applyNonHandMpSpend, collectMpCostCandidates, parseMpCostSourceIds } from '../costs';
+import { returnBanishedEntryToBoard } from '../damage';
 import { shuffleCards } from '../decks';
 import {
   grantTemporaryFactionRule,
@@ -9,7 +17,9 @@ import {
   cardHasFaction,
   cardMatchesName,
   computeCardAverageCost,
+  doesCardIgnoreSlotLimit,
   doesCardMatchPayFilter,
+  doesInstanceIgnoreSlotLimit,
   getEffectivePlayCost,
   getRowSlotCapacity,
   isCardUnique,
@@ -129,10 +139,18 @@ function findOpenSlotForCard(
         ? ['back']
         : ['front', 'back'];
   for (const row of rows) {
+    if (doesCardIgnoreSlotLimit(card, row)) {
+      const ov = findOrExpandOverflowSlot(state, playerId, row);
+      return { row, slotIndex: ov.slotIndex };
+    }
     const slots = row === 'front' ? p.frontSlots : p.backSlots;
     const cap = getRowSlotCapacity(state, p, row);
-    for (let i = 0; i < Math.min(slots.length, cap); i++) {
-      if (slots[i] === null && !isSlotLocked(state, playerId, row, i)) {
+    const nonIgnoredOccupied = slots.filter(
+      (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
+    ).length;
+    if (nonIgnoredOccupied >= cap) continue;
+    for (let i = 0; i < cap; i++) {
+      if ((slots[i] ?? null) === null && !isSlotLocked(state, playerId, row, i)) {
         return { row, slotIndex: i };
       }
     }
@@ -634,6 +652,9 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       );
       const nextSlots =
         playSlot.row === 'front' ? [...freshOwner.frontSlots] : [...freshOwner.backSlots];
+      while (nextSlots.length <= playSlot.slotIndex) {
+        nextSlots.push(null);
+      }
       nextSlots[playSlot.slotIndex] = inst;
       next = {
         ...next,
@@ -649,6 +670,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           },
         },
       };
+      next = normalizePlayerBoardSlots(next, handOwner);
       for (const absId of absorbPool) {
         next = absorbTargetOntoHost(
           next,
@@ -787,49 +809,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         exhausted: op.payload?.exhaustSelf ? true : inst.exhausted,
       }));
       for (const entry of entries) {
-        const ownerP = next.players[entry.originalOwner];
-        const slots =
-          entry.originalRow === 'front' ? [...ownerP.frontSlots] : [...ownerP.backSlots];
-        if (
-          slots[entry.originalSlotIndex] === null &&
-          !isSlotLocked(next, entry.originalOwner, entry.originalRow, entry.originalSlotIndex)
-        ) {
-          const inst = api.makeBoardInstance(
-            `inst-${next.nextInstanceSeq}`,
-            entry.card,
-            entry.originalOwner,
-            entry.originalRow,
-            entry.originalSlotIndex,
-            isMinionCard(entry.card),
-            {
-              owner: entry.card.originalOwner ?? entry.originalOwner,
-              controller: entry.originalOwner,
-            }
-          );
-          slots[entry.originalSlotIndex] = inst;
-          next = {
-            ...next,
-            nextInstanceSeq: next.nextInstanceSeq + 1,
-            players: {
-              ...next.players,
-              [entry.originalOwner]: {
-                ...ownerP,
-                frontSlots: entry.originalRow === 'front' ? slots : ownerP.frontSlots,
-                backSlots: entry.originalRow === 'back' ? slots : ownerP.backSlots,
-              },
-            },
-          };
-          next = api.pushEvent(
-            next,
-            entry.originalOwner,
-            'EFFECT',
-            `${found.instance.card.name} Start: returned banished ${entry.card.name} to ${entry.originalRow} #${entry.originalSlotIndex + 1}.`
-          );
-        } else {
-          next = api.orphanCardsForPlayer(next, entry.card.originalOwner ?? entry.originalOwner, [entry.card], {
-            reason: `${entry.card.name} could not return to occupied/locked slot`,
-          });
-        }
+        next = returnBanishedEntryToBoard(next, entry, `${found.instance.card.name} Start`).state;
       }
       return next;
     },
@@ -1203,10 +1183,11 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (p.deck.length === 0) return state;
       const [top, ...rest] = p.deck;
       if (top.faceState === 'VOID') return state;
-      const openIdx = p.backSlots.findIndex(
-        (s, idx) => s === null && !isSlotLocked(state, context.actor, 'back', idx)
+      const { nextSlots: nextBack, slotIndex } = findOrExpandOverflowSlot(
+        state,
+        context.actor,
+        'back'
       );
-      const slotIndex = openIdx !== -1 ? openIdx : p.backSlots.length;
       const tokenCard: CardDefinition = {
         ...top,
         id: ZAL_GENERATOR_SPELL_CARD_ID,
@@ -1233,8 +1214,6 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         false,
         { owner: tokenCard.originalOwner ?? context.actor, controller: context.actor }
       );
-      const nextBack = [...p.backSlots];
-      while (nextBack.length <= slotIndex) nextBack.push(null);
       nextBack[slotIndex] = inst;
       let next: MatchState = {
         ...state,
@@ -1245,6 +1224,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [context.actor]: { ...p, deck: rest, backSlots: nextBack },
         },
       };
+      next = normalizePlayerBoardSlots(next, context.actor);
       next = api.pushEvent(
         next,
         context.actor,
@@ -1701,44 +1681,8 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         ...inst,
         banishedUnder: [newEntry],
       }));
-      // Return previous banished spell
-      const opP = next.players[prevBanished.originalOwner];
-      const retSlots = prevBanished.originalRow === 'front' ? [...opP.frontSlots] : [...opP.backSlots];
-      if (
-        retSlots[prevBanished.originalSlotIndex] === null &&
-        !isSlotLocked(next, prevBanished.originalOwner, prevBanished.originalRow, prevBanished.originalSlotIndex)
-      ) {
-        retSlots[prevBanished.originalSlotIndex] = api.makeBoardInstance(
-          `inst-${next.nextInstanceSeq}`,
-          prevBanished.card,
-          prevBanished.originalOwner,
-          prevBanished.originalRow,
-          prevBanished.originalSlotIndex,
-          isMinionCard(prevBanished.card),
-          {
-            owner: prevBanished.card.originalOwner ?? prevBanished.originalOwner,
-            controller: prevBanished.originalOwner,
-          }
-        );
-        next = {
-          ...next,
-          nextInstanceSeq: next.nextInstanceSeq + 1,
-          players: {
-            ...next.players,
-            [prevBanished.originalOwner]: {
-              ...opP,
-              frontSlots: prevBanished.originalRow === 'front' ? retSlots : opP.frontSlots,
-              backSlots: prevBanished.originalRow === 'back' ? retSlots : opP.backSlots,
-            },
-          },
-        };
-      } else {
-        next = api.orphanCardsForPlayer(
-          next,
-          prevBanished.card.originalOwner ?? prevBanished.originalOwner,
-          [prevBanished.card]
-        );
-      }
+      // Return previous banished spell via unified banish return helper
+      next = returnBanishedEntryToBoard(next, prevBanished, `${context.sourceCard.name} swap`).state;
       return api.pushEvent(
         next,
         context.actor,

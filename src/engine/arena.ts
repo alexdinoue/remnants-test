@@ -1,15 +1,24 @@
 import {
   findBoardInstance,
+  findControlledUniqueConflict,
+  findOrExpandOverflowSlot,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   pushEvent,
   removeFromShelterLists,
+  sendCardToDiscard,
   updateBoardInstance,
 } from './board';
 import { getCardHooks, getCardScript } from './cards';
 import { hasFactionAccess } from './factionAccess';
-import { getEffectiveLoyalty } from './factions';
+import {
+  doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
+  getEffectiveLoyalty,
+  getRowSlotCapacity,
+} from './factions';
 import type {
   BoardCardInstance,
   BoardRow,
@@ -28,15 +37,25 @@ export function isArenaNonSlotBackCard(inst: BoardCardInstance | null | undefine
   return isCrowdMember(inst) || inst.card.faction === 'Arena';
 }
 
-export function findOrExpandSlot(slots: Array<BoardCardInstance | null>): {
-  nextSlots: Array<BoardCardInstance | null>;
-  slotIndex: number;
-} {
-  const openIdx = slots.findIndex((s) => s === null);
-  if (openIdx !== -1) {
-    return { nextSlots: [...slots], slotIndex: openIdx };
+export function findOpenRegularOrOverflowSlot(
+  state: MatchState,
+  playerId: PlayerId,
+  row: BoardRow,
+  slotsOverride?: Array<BoardCardInstance | null>
+): { nextSlots: Array<BoardCardInstance | null>; slotIndex: number } {
+  const p = state.players[playerId];
+  const rowCap = getRowSlotCapacity(state, p, row);
+  const raw = slotsOverride ?? (row === 'front' ? p.frontSlots : p.backSlots);
+  const nextSlots = [...raw];
+  while (nextSlots.length < rowCap) {
+    nextSlots.push(null);
   }
-  return { nextSlots: [...slots, null], slotIndex: slots.length };
+  for (let i = 0; i < rowCap; i++) {
+    if (nextSlots[i] === null && !isSlotLocked(state, playerId, row, i)) {
+      return { nextSlots, slotIndex: i };
+    }
+  }
+  return findOrExpandOverflowSlot(state, playerId, row, { slotsOverride: nextSlots });
 }
 
 export function notifyCardExhausted(
@@ -187,7 +206,7 @@ export function sidelineFromHand(
 
   const rawCard = p.hand[handIndex];
   const nextHand = p.hand.filter((_, i) => i !== handIndex);
-  const { nextSlots, slotIndex } = findOrExpandSlot(p.backSlots);
+  const { nextSlots, slotIndex } = findOrExpandOverflowSlot(state, playerId, 'back');
   const arenaL2 = hasFactionAccess(p, 'Arena', 2, undefined, state);
   const exhausted = options?.unexhausted ? false : !arenaL2;
 
@@ -316,7 +335,11 @@ export function sidelineBoardCard(
     nextBackBase[found.slotIndex] = null;
   }
 
-  const { nextSlots: nextBack, slotIndex: destIdx } = findOrExpandSlot(nextBackBase);
+  const destIsNonSlot =
+    becomesCrowdMember || doesInstanceIgnoreSlotLimit(found.instance, 'back');
+  const { nextSlots: nextBack, slotIndex: destIdx } = destIsNonSlot
+    ? findOrExpandOverflowSlot(state, owner, 'back', { slotsOverride: nextBackBase })
+    : findOpenRegularOrOverflowSlot(state, owner, 'back', nextBackBase);
   const arenaL2 = hasFactionAccess(p, 'Arena', 2, undefined, state);
   const exhausted = isOpponentTarget
     ? true
@@ -372,6 +395,7 @@ export function sidelineBoardCard(
   }
 
   next = removeFromShelterLists(next, owner, targetInstanceId);
+  next = normalizePlayerBoardSlots(next, owner);
   next = pushEvent(
     next,
     owner,
@@ -416,7 +440,18 @@ export function headlineBoardCard(
 
   const nextBack = [...p.backSlots];
   nextBack[found.slotIndex] = null;
-  const { nextSlots: nextFront, slotIndex: destIdx } = findOrExpandSlot(p.frontSlots);
+
+  let afterBackRemoved: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...p,
+        backSlots: nextBack,
+      },
+    },
+  };
+  afterBackRemoved = normalizePlayerBoardSlots(afterBackRemoved, owner);
 
   const restoredCard: CardDefinition = {
     ...found.instance.card,
@@ -426,36 +461,112 @@ export function headlineBoardCard(
   const baseAtk = restoredCard.atk !== null ? restoredCard.atk + (restoredCard.permAtkBonus ?? 0) : null;
   const baseHp = restoredCard.hp !== null ? restoredCard.hp + (restoredCard.permHpBonus ?? 0) : null;
   const needsTempHp = baseHp === null;
+  const resolvedExhausted = options?.unexhausted === false ? found.instance.exhausted : false;
+  const resolvedCustomFlags: Record<string, boolean> = {
+    ...found.instance.customFlags,
+    sidelinedOpponentCard: false,
+    ...(needsTempHp ? { tempHeadlineHp: true } : {}),
+  };
+
+  // Keyword #66 (Unique): flipping a facedown Crowd Member faceup into a Unique card
+  // triggers Unique conflict resolution if controller already controls that Unique name.
+  if (wasCrowdMember) {
+    const existingUnique = findControlledUniqueConflict(
+      afterBackRemoved,
+      owner,
+      restoredCard,
+      found.instance.instanceId
+    );
+    if (existingUnique) {
+      const trueOwner = found.instance.owner ?? restoredCard.originalOwner ?? owner;
+      if (isSlotLocked(afterBackRemoved, existingUnique.playerId, existingUnique.row, existingUnique.slotIndex)) {
+        let destroyedIncoming = sendCardToDiscard(afterBackRemoved, owner, {
+          ...restoredCard,
+          originalOwner: trueOwner,
+          destroyedBeforeDiscard: true,
+        });
+        return pushEvent(
+          destroyedIncoming,
+          owner,
+          'RESOLVE',
+          `Unique rule: existing ${restoredCard.name} is in a locked slot — newly Headlined ${restoredCard.name} was destroyed before (Play) effects.`
+        );
+      }
+      const baseDirectOp = {
+        op: 'UNIQUE_RESOLVE_DIRECT' as const,
+        existingInstanceId: existingUnique.instance.instanceId,
+        placementKind: 'HEADLINE' as const,
+        owner,
+        trueOwner,
+        actor: owner,
+        card: restoredCard,
+        destRow: 'front' as const,
+        exhausted: resolvedExhausted,
+        wasExhausted,
+        setAtk: baseAtk ?? undefined,
+        setHp: needsTempHp ? 1 : (baseHp ?? undefined),
+        customFlags: resolvedCustomFlags,
+        reason: options?.reason,
+      };
+      return {
+        ...afterBackRemoved,
+        pendingPrompt: {
+          kind: 'CHOOSE_OPTION',
+          player: owner,
+          title: `Unique Card Conflict — ${restoredCard.name}`,
+          description: `You already control a Unique "${restoredCard.name}" on the field. Destroy the existing one to Headline the new copy, or destroy the newly Headlined copy before its (Play) effects trigger.`,
+          options: [
+            {
+              label: `Destroy existing ${restoredCard.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & Headline new copy`,
+              ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+            },
+            {
+              label: `Destroy newly Headlined ${restoredCard.name} (keep existing)`,
+              ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
+            },
+          ],
+          remainingOps: [],
+          context: {
+            actor: owner,
+            sourceCard: restoredCard,
+            sourceInstanceId: null,
+          },
+        },
+      };
+    }
+  }
+
+  const frontIsNonSlot = doesCardIgnoreSlotLimit(restoredCard, 'front', resolvedCustomFlags);
+  const { nextSlots: nextFront, slotIndex: destIdx } = frontIsNonSlot
+    ? findOrExpandOverflowSlot(afterBackRemoved, owner, 'front')
+    : findOpenRegularOrOverflowSlot(afterBackRemoved, owner, 'front');
 
   const movedInst: BoardCardInstance = {
     ...found.instance,
     card: restoredCard,
     row: 'front',
     slotIndex: destIdx,
-    exhausted: options?.unexhausted === false ? found.instance.exhausted : false,
+    exhausted: resolvedExhausted,
     currentAtk: wasCrowdMember ? baseAtk : found.instance.currentAtk,
     currentHp: wasCrowdMember ? (needsTempHp ? 1 : baseHp) : (found.instance.currentHp ?? 1),
     maxHp: wasCrowdMember ? (needsTempHp ? 1 : baseHp) : (found.instance.maxHp ?? 1),
     currentDur: wasCrowdMember ? restoredCard.dur : found.instance.currentDur,
-    customFlags: {
-      ...found.instance.customFlags,
-      sidelinedOpponentCard: false,
-      ...(needsTempHp ? { tempHeadlineHp: true } : {}),
-    },
+    customFlags: resolvedCustomFlags,
   };
   nextFront[destIdx] = movedInst;
 
+  const latestP = afterBackRemoved.players[owner];
   let next: MatchState = {
-    ...state,
+    ...afterBackRemoved,
     players: {
-      ...state.players,
+      ...afterBackRemoved.players,
       [owner]: {
-        ...p,
+        ...latestP,
         frontSlots: nextFront,
-        backSlots: nextBack,
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, owner);
 
   next = pushEvent(
     next,
@@ -500,6 +611,112 @@ export function headlineBoardCard(
     if (stillOnFront && stillOnFront.row === 'front') {
       const script = getCardScript(stillOnFront.instance.card);
       if (script?.onPlay && script.onPlay.length > 0) {
+        next = runPlayOps(next, stillOnFront.instance);
+      }
+    }
+  }
+
+  return next;
+}
+
+/**
+ * Completes placing a Crowd Member Headlined into Front after Unique conflict resolution
+ * confirmed the existing Unique copy left the field.
+ */
+export function completeHeadlinedUniquePlacement(
+  state: MatchState,
+  owner: PlayerId,
+  trueOwner: PlayerId,
+  restoredCard: CardDefinition,
+  options: {
+    exhausted: boolean;
+    wasExhausted?: boolean;
+    setAtk?: number;
+    setHp?: number;
+    customFlags?: Record<string, boolean>;
+    reason?: string;
+  },
+  api: EngineOpsApi,
+  runPlayOps?: (state: MatchState, inst: BoardCardInstance) => MatchState
+): MatchState {
+  const customFlags = options.customFlags ? { ...options.customFlags } : {};
+  const frontIsNonSlot = doesCardIgnoreSlotLimit(restoredCard, 'front', customFlags);
+  const { nextSlots: nextFront, slotIndex: destIdx } = frontIsNonSlot
+    ? findOrExpandOverflowSlot(state, owner, 'front')
+    : findOpenRegularOrOverflowSlot(state, owner, 'front');
+
+  const movedInst = makeBoardInstance(
+    `inst-${state.nextInstanceSeq}`,
+    restoredCard,
+    owner,
+    'front',
+    destIdx,
+    options.exhausted,
+    {
+      owner: trueOwner,
+      controller: owner,
+      currentAtk: options.setAtk !== undefined ? options.setAtk : restoredCard.atk,
+      currentHp: options.setHp !== undefined ? options.setHp : (restoredCard.hp ?? 1),
+      maxHp: options.setHp !== undefined ? options.setHp : (restoredCard.hp ?? 1),
+      customFlags,
+    }
+  );
+  nextFront[destIdx] = movedInst;
+
+  const p = state.players[owner];
+  let next: MatchState = {
+    ...state,
+    nextInstanceSeq: state.nextInstanceSeq + 1,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...p,
+        frontSlots: nextFront,
+      },
+    },
+  };
+  next = normalizePlayerBoardSlots(next, owner);
+  next = pushEvent(
+    next,
+    owner,
+    'EFFECT',
+    `Unique rule: replaced existing copy — Headlined ${restoredCard.name} to ${p.name}'s Front #${destIdx + 1} (flipped faceup)${options.reason ? ` — ${options.reason}` : ''}.`
+  );
+
+  if (options.wasExhausted && !movedInst.exhausted) {
+    next = notifyCardUnexhausted(next, owner, restoredCard, api);
+  }
+
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
+      (b) =>
+        b !== null &&
+        b.instanceId !== movedInst.instanceId &&
+        !isCrowdMember(b) &&
+        Boolean(getCardHooks(b.card)?.onCardHeadlined)
+    );
+    for (const w of watchers) {
+      const fresh = findBoardInstance(next, w!.instanceId);
+      if (!fresh) continue;
+      const hook = getCardHooks(fresh.instance.card)?.onCardHeadlined;
+      if (hook) {
+        next = hook({
+          state: next,
+          self: fresh.instance,
+          owner: pid,
+          headlinedInstanceId: movedInst.instanceId,
+          headlinedOwner: owner,
+          api,
+        });
+      }
+    }
+  }
+
+  if (runPlayOps) {
+    const stillOnFront = findBoardInstance(next, movedInst.instanceId);
+    if (stillOnFront && stillOnFront.row === 'front') {
+      const script = getCardScript(stillOnFront.instance.card);
+      if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
         next = runPlayOps(next, stillOnFront.instance);
       }
     }
@@ -563,14 +780,33 @@ export function returnSidelinedOpponentCard(
     return { state, error: `${found.instance.card.name} must be unexhausted to exhaust and return to Front.` };
   }
   const p = state.players[playerId];
-  const openFront = p.frontSlots.findIndex((s) => s === null);
-  if (openFront === -1) {
-    return { state, error: 'No open Front slot available to return this Sidelined card.' };
+  const frontCap = getRowSlotCapacity(state, p, 'front');
+  const isNonSlot = doesInstanceIgnoreSlotLimit(found.instance, 'front');
+
+  let nextFront: Array<BoardCardInstance | null>;
+  let openFront = -1;
+  if (isNonSlot) {
+    const ov = findOrExpandOverflowSlot(state, playerId, 'front');
+    nextFront = ov.nextSlots;
+    openFront = ov.slotIndex;
+  } else {
+    for (let i = 0; i < frontCap; i++) {
+      if ((p.frontSlots[i] ?? null) === null && !isSlotLocked(state, playerId, 'front', i)) {
+        openFront = i;
+        break;
+      }
+    }
+    if (openFront === -1) {
+      return { state, error: 'No open Front slot available to return this Sidelined card.' };
+    }
+    nextFront = [...p.frontSlots];
+    while (nextFront.length < frontCap) {
+      nextFront.push(null);
+    }
   }
 
   const nextBack = [...p.backSlots];
   nextBack[found.slotIndex] = null;
-  const nextFront = [...p.frontSlots];
   nextFront[openFront] = {
     ...found.instance,
     row: 'front',
@@ -590,11 +826,14 @@ export function returnSidelinedOpponentCard(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, playerId);
+  const liveReturned = findBoardInstance(next, found.instance.instanceId)?.instance;
+  const finalSlot = liveReturned?.slotIndex ?? openFront;
   next = pushEvent(
     next,
     playerId,
     'EFFECT',
-    `${p.name} exhausted Sidelined ${found.instance.card.name} to return it to Front Slot ${openFront + 1}.`
+    `${p.name} exhausted Sidelined ${found.instance.card.name} to return it to Front Slot ${finalSlot + 1}.`
   );
   return { state: next, error: null };
 }
@@ -614,7 +853,7 @@ export function playCardAsClownFromDiscard(
   const rawCard = p.discard[discardIndex];
   if (rawCard.faceState === 'VOID') return state;
   const nextDiscard = p.discard.filter((_, i) => i !== discardIndex);
-  const { nextSlots: nextFront, slotIndex } = findOrExpandSlot(p.frontSlots);
+  const { nextSlots: nextFront, slotIndex } = findOrExpandOverflowSlot(state, playerId, 'front');
 
   const clownCard: CardDefinition = {
     ...rawCard,
@@ -723,7 +962,7 @@ export function cleanupArenaEndPhase(
     const arenaCap = arenaLv >= 3 ? 3 : 1;
     const arenaFrontIndices: number[] = [];
     latestP.frontSlots.forEach((slot, idx) => {
-      if (slot && slot.card.faction === 'Arena' && !slot.customFlags?.ignoreFrontCap) {
+      if (slot && slot.card.faction === 'Arena' && !doesInstanceIgnoreSlotLimit(slot, 'front')) {
         arenaFrontIndices.push(idx);
       }
     });
@@ -742,49 +981,43 @@ export function cleanupArenaEndPhase(
     }
   }
 
-  // 3. Destroy any Front cards past slot 5 (excluding ignoreFrontCap Clowns)
-  const afterFront = next.players[playerId];
-  for (let i = afterFront.frontSlots.length - 1; i >= 5; i--) {
-    const slot = afterFront.frontSlots[i];
-    if (slot && !slot.customFlags?.ignoreFrontCap) {
+  // 3. Destroy any temporary Front/Back overflow cards past rowCap (preserving non-slot cards)
+  const frontCap = getRowSlotCapacity(next, next.players[playerId], 'front');
+  for (let i = next.players[playerId].frontSlots.length - 1; i >= frontCap; i--) {
+    const curSlots = next.players[playerId].frontSlots;
+    if (i >= curSlots.length) continue;
+    const slot = curSlots[i];
+    if (slot && !doesInstanceIgnoreSlotLimit(slot, 'front')) {
       next = destroyCard(
         next,
         playerId,
         'front',
         i,
         'SYSTEM',
-        'Arena E (Auto) Front 5-slot overflow'
+        `Arena E (Auto) Front ${frontCap}-slot overflow`
       );
     }
   }
 
-  // Trim trailing null overflow slots back down to 5
-  const trimmedP = next.players[playerId];
-  const trimToFive = (slots: Array<BoardCardInstance | null>) => {
-    const copy = [...slots];
-    while (copy.length > 5 && copy[copy.length - 1] === null) {
-      copy.pop();
+  const backCap = getRowSlotCapacity(next, next.players[playerId], 'back');
+  for (let i = next.players[playerId].backSlots.length - 1; i >= backCap; i--) {
+    const curSlots = next.players[playerId].backSlots;
+    if (i >= curSlots.length) continue;
+    const slot = curSlots[i];
+    if (slot && !doesInstanceIgnoreSlotLimit(slot, 'back')) {
+      next = destroyCard(
+        next,
+        playerId,
+        'back',
+        i,
+        'SYSTEM',
+        `Arena E (Auto) Back ${backCap}-slot overflow`
+      );
     }
-    return copy;
-  };
-  const trimmedFront = trimToFive(trimmedP.frontSlots);
-  const trimmedBack = trimToFive(trimmedP.backSlots);
-  if (
-    trimmedFront.length !== trimmedP.frontSlots.length ||
-    trimmedBack.length !== trimmedP.backSlots.length
-  ) {
-    next = {
-      ...next,
-      players: {
-        ...next.players,
-        [playerId]: {
-          ...trimmedP,
-          frontSlots: trimmedFront,
-          backSlots: trimmedBack,
-        },
-      },
-    };
   }
+
+  // 4. Trim trailing null overflow slots back down to current rowCap
+  next = normalizePlayerBoardSlots(next, playerId);
 
   return next;
 }

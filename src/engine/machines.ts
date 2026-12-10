@@ -1,10 +1,11 @@
-import { findOrExpandSlot } from './arena';
 import {
   findBoardInstance,
+  findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   pushEvent,
   sendCardToDiscard,
   updateBoardInstance,
@@ -385,7 +386,7 @@ export function deployDroneFromCard(
   }
 
   const p = state.players[playerId];
-  const { nextSlots, slotIndex } = findOrExpandSlot(p.frontSlots);
+  const { nextSlots, slotIndex } = findOrExpandOverflowSlot(state, playerId, 'front');
   const machinesL3 = hasFactionAccess(p, 'Machines', 3);
   const exhausted = options?.exhausted !== undefined ? options.exhausted : !machinesL3;
   const droneCard = makeDroneCardDefinition(baseCard, baseCard.originalOwner ?? playerId);
@@ -416,13 +417,15 @@ export function deployDroneFromCard(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, playerId);
+  const liveInst = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
   next = pushEvent(
     next,
     playerId,
     'EFFECT',
-    `${p.name} deployed ${droneCard.originalFace?.name ?? baseCard.name} as a 1/1 Drone in Front #${slotIndex + 1} (${exhausted ? 'exhausted' : 'unexhausted'}${options?.reason ? ` — ${options.reason}` : ''}).`
+    `${p.name} deployed ${droneCard.originalFace?.name ?? baseCard.name} as a 1/1 Drone in Front #${liveInst.slotIndex + 1} (${exhausted ? 'exhausted' : 'unexhausted'}${options?.reason ? ` — ${options.reason}` : ''}).`
   );
-  return { state: next, instance: inst };
+  return { state: next, instance: liveInst };
 }
 
 export function playTopDeckAsDrone(

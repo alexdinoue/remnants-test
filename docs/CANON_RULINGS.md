@@ -22,6 +22,12 @@ This document records confirmed canonical rulings and card-wording errata agreed
   - **Creating a Husk (`#20`):** `G/R (Use): Create 1 Husk from any card in your hand (flip it around)` flips the card into a Husk **in your hand only** (it does not force you to play it immediately and does not require an open board slot; playing it from hand is a fresh action).
 - **Zal (`ZLR01` / `ZLR02`):**
   - **Zal Is Not a Faction (`#21`):** Zal is a non-faction that all factions can use without Loyalty conflicts (though it must still be declared pre-game). Consequently, Zal cards do **not** satisfy `"of a different faction"` checks (e.g. `GH017` Gene Vault, `GH025` Crazed Repurposer) and do not count toward declared-faction totals.
+- **Banish Return (`GenKeywords #17`):**
+  - Banished cards returning to the field return to **any open unlocked slot in their original row** (trying their exact previous slot index first, then falling back to the first open unlocked slot in that row; they are only orphaned if no open unlocked slot exists anywhere in their original row).
+  - Non-slot cards (Drones, Crowd Members, Arena Back cards, etc.) return cleanly to their row's non-slot zone instead of being orphaned or consuming regular slots.
+- **Effect-Initiated Battles (`AR025` Opening Combatant, Noble Redirect, etc.):**
+  - Effect-initiated battles are legal outside the Combat (`C`) phase (e.g. during Group `G` or Regroup `R`) and ignore entry exhaustion (while still enforcing battle-blocking auras, slot locks, Shelter, Front-row protection, ATK/HP legality, and the Turn-1 direct player attack rule).
+  - `AR025` Opening Combatant only attacks its own controller when no legal targetable card exists on the field.
 
 ---
 
@@ -82,3 +88,12 @@ This document records confirmed canonical rulings and card-wording errata agreed
 
 16. **`ZL009` Zal Sympathizer (`#18`)**
     - **Ruling:** `X` is the number of declared (non-Zal) factions (up to 3), granting `+X ATK` total on `(Play)`.
+
+17. **`ZL015` Zal Cell**
+    - **Ruling:** Zal Cell is **not** capped at 1 banished minion — if it is unexhausted multiple times, it may banish multiple minions, and **all** banished cards underneath it return at the start of the Zal Cell controller's next turn.
+
+---
+
+## Planned Reworks / Balance Backlog
+
+- **`SR015` Lockdown:** Flagged for future rework (underpowered card + moving away from exact slot-number targeting like `#1` vs `#3`).

@@ -8,7 +8,11 @@ import { hasFactionAccess } from './factionAccess';
 import {
   DEFAULT_SLOTS_PER_ROW,
   cardHasFaction,
+  cardMatchesName,
   computeCardAverageCost,
+  doesInstanceIgnoreSlotLimit,
+  getRowSlotCapacity,
+  isCardUnique,
   isMinionCard,
   normalizeLeadingOrder,
 } from './factions';
@@ -258,6 +262,185 @@ export function isSlotLocked(
     const src = findBoardInstance(state, m.sourceInstanceId);
     return Boolean(src && !isBoardCardInactive(src.instance) && !src.instance.effectsDisabled);
   });
+}
+
+/**
+ * Finds an open unlocked slot strictly in the non-slot / overflow partition (`>= rowCap`),
+ * scanning `i = rowCap .. slots.length - 1` first, else expanding to `Math.max(slots.length, rowCap)`.
+ */
+export function findOrExpandOverflowSlot(
+  state: MatchState,
+  playerId: PlayerId,
+  row: BoardRow,
+  options?: {
+    excludePendingStack?: boolean;
+    slotsOverride?: Array<BoardCardInstance | null>;
+  }
+): { nextSlots: Array<BoardCardInstance | null>; slotIndex: number } {
+  const player = state.players[playerId];
+  const rowCap = getRowSlotCapacity(state, player, row);
+  const raw = options?.slotsOverride ?? (row === 'front' ? player.frontSlots : player.backSlots);
+  const nextSlots = [...raw];
+  while (nextSlots.length < rowCap) {
+    nextSlots.push(null);
+  }
+
+  const isPending = (idx: number): boolean =>
+    Boolean(
+      options?.excludePendingStack &&
+        state.replyChain.items.some(
+          (it) =>
+            it.kind === 'PLAY_CARD' &&
+            it.actor === playerId &&
+            it.targetRow === row &&
+            it.targetSlotIndex === idx
+        )
+    );
+
+  for (let i = rowCap; i < nextSlots.length; i++) {
+    if (nextSlots[i] === null && !isSlotLocked(state, playerId, row, i) && !isPending(i)) {
+      return { nextSlots, slotIndex: i };
+    }
+  }
+
+  let nextIdx = Math.max(nextSlots.length, rowCap);
+  while (isSlotLocked(state, playerId, row, nextIdx) || isPending(nextIdx)) {
+    nextIdx += 1;
+  }
+  while (nextSlots.length <= nextIdx) {
+    nextSlots.push(null);
+  }
+  return { nextSlots, slotIndex: nextIdx };
+}
+
+/**
+ * Normalizes a player's row slots to preserve the strict regular (`0..rowCap-1`) vs
+ * non-slot/overflow (`>= rowCap`) partition:
+ * 1. Ensures `slots.length >= rowCap`.
+ * 2. If `rowCap` grew and any unlocked non-slot card sits at `< rowCap`, shifts it to `>= rowCap`
+ *    updating its `slotIndex` so newly unlocked regular slots are immediately open.
+ * 3. Immediately trims trailing `null` entries above `rowCap` so phantom empty 6th slots never linger.
+ */
+export function normalizeRowSlots(
+  state: MatchState,
+  playerId: PlayerId,
+  row: BoardRow
+): MatchState {
+  const player = state.players[playerId];
+  const rowCap = getRowSlotCapacity(state, player, row);
+  const origSlots = row === 'front' ? player.frontSlots : player.backSlots;
+
+  let needsChange = origSlots.length < rowCap;
+  if (!needsChange) {
+    for (let i = 0; i < Math.min(rowCap, origSlots.length); i++) {
+      const inst = origSlots[i];
+      if (inst && doesInstanceIgnoreSlotLimit(inst, row) && !isSlotLocked(state, playerId, row, i)) {
+        needsChange = true;
+        break;
+      }
+    }
+  }
+  if (!needsChange && origSlots.length > rowCap && origSlots[origSlots.length - 1] === null) {
+    needsChange = true;
+  }
+  if (!needsChange) return state;
+
+  const slots = [...origSlots];
+  while (slots.length < rowCap) {
+    slots.push(null);
+  }
+
+  for (let i = 0; i < rowCap; i++) {
+    const inst = slots[i];
+    if (!inst || !doesInstanceIgnoreSlotLimit(inst, row)) continue;
+    if (isSlotLocked(state, playerId, row, i)) continue;
+    let dest = -1;
+    for (let j = rowCap; j < slots.length; j++) {
+      if (slots[j] === null && !isSlotLocked(state, playerId, row, j)) {
+        dest = j;
+        break;
+      }
+    }
+    if (dest === -1) {
+      dest = slots.length;
+      while (isSlotLocked(state, playerId, row, dest)) {
+        dest += 1;
+      }
+      while (slots.length <= dest) {
+        slots.push(null);
+      }
+    }
+    slots[i] = null;
+    slots[dest] = { ...inst, slotIndex: dest };
+  }
+
+  while (slots.length > rowCap && slots[slots.length - 1] === null) {
+    slots.pop();
+  }
+
+  return {
+    ...state,
+    players: {
+      ...state.players,
+      [playerId]: {
+        ...player,
+        frontSlots: row === 'front' ? slots : player.frontSlots,
+        backSlots: row === 'back' ? slots : player.backSlots,
+      },
+    },
+  };
+}
+
+export function normalizePlayerBoardSlots(state: MatchState, playerId: PlayerId): MatchState {
+  const afterFront = normalizeRowSlots(state, playerId, 'front');
+  return normalizeRowSlots(afterFront, playerId, 'back');
+}
+
+/**
+ * Finds an existing faceup Unique card controlled by `controller` matching `card`'s name
+ * (General Keywords #66). Ignores facedown token/non-card faces (Crowd Member, Drone, Husk, Void).
+ */
+export function findControlledUniqueConflict(
+  state: MatchState,
+  controller: PlayerId,
+  card: CardDefinition,
+  excludeInstanceId?: string
+): { playerId: PlayerId; row: BoardRow; slotIndex: number; instance: BoardCardInstance } | null {
+  if (!isCardUnique(card)) return null;
+  if (
+    card.faceState === 'CROWD_MEMBER' ||
+    card.faceState === 'DRONE' ||
+    card.faceState === 'HUSK' ||
+    card.faceState === 'VOID'
+  ) {
+    return null;
+  }
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = state.players[pid];
+    for (const row of ['front', 'back'] as BoardRow[]) {
+      const slots = row === 'front' ? p.frontSlots : p.backSlots;
+      for (let i = 0; i < slots.length; i++) {
+        const b = slots[i];
+        if (!b || b.controller !== controller) continue;
+        if (excludeInstanceId && b.instanceId === excludeInstanceId) continue;
+        if (
+          b.card.faceState === 'CROWD_MEMBER' ||
+          b.card.faceState === 'DRONE' ||
+          b.card.faceState === 'HUSK' ||
+          b.card.faceState === 'VOID'
+        ) {
+          continue;
+        }
+        if (
+          isCardUnique(b.card) &&
+          (cardMatchesName(b.card, card.name) || cardMatchesName(card, b.card.name))
+        ) {
+          return { playerId: pid, row, slotIndex: i, instance: b };
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -626,29 +809,54 @@ export function transferBoardCardControl(
 
   const destRow = options?.targetRow ?? found.row;
   const destPlayer = state.players[newController];
-  const destSlots = destRow === 'front' ? [...destPlayer.frontSlots] : [...destPlayer.backSlots];
-  let destIndex = options?.targetSlotIndex ?? destSlots.findIndex((s) => s === null);
+  const destRowCap = getRowSlotCapacity(state, destPlayer, destRow);
+  const movedPreview: BoardCardInstance = {
+    ...found.instance,
+    owner: found.instance.owner ?? found.instance.card.originalOwner ?? oldController,
+    controller: newController,
+    row: destRow,
+    shelteredIds: [],
+  };
+  const isNonSlotCard = doesInstanceIgnoreSlotLimit(movedPreview, destRow);
 
-  if (destIndex < 0 || destIndex >= destSlots.length || destSlots[destIndex] !== null) {
-    return {
-      state,
-      transferred: false,
-      reason: `No open ${destRow === 'front' ? 'Front' : 'Back'} slot on ${destPlayer.name}'s field.`,
-    };
+  let regularDestIndex = -1;
+  if (!isNonSlotCard) {
+    if (options?.targetSlotIndex !== undefined) {
+      regularDestIndex = options.targetSlotIndex;
+      const destSlots = destRow === 'front' ? destPlayer.frontSlots : destPlayer.backSlots;
+      if (
+        regularDestIndex < 0 ||
+        regularDestIndex >= destRowCap ||
+        isSlotLocked(state, newController, destRow, regularDestIndex) ||
+        (regularDestIndex < destSlots.length && destSlots[regularDestIndex] !== null)
+      ) {
+        return {
+          state,
+          transferred: false,
+          reason: `No open ${destRow === 'front' ? 'Front' : 'Back'} slot on ${destPlayer.name}'s field.`,
+        };
+      }
+    } else {
+      const destSlots = destRow === 'front' ? destPlayer.frontSlots : destPlayer.backSlots;
+      for (let i = 0; i < destRowCap; i++) {
+        if ((destSlots[i] ?? null) === null && !isSlotLocked(state, newController, destRow, i)) {
+          regularDestIndex = i;
+          break;
+        }
+      }
+      if (regularDestIndex < 0) {
+        return {
+          state,
+          transferred: false,
+          reason: `No open ${destRow === 'front' ? 'Front' : 'Back'} slot on ${destPlayer.name}'s field.`,
+        };
+      }
+    }
   }
 
   const oldPlayer = state.players[oldController];
   const oldSlots = found.row === 'front' ? [...oldPlayer.frontSlots] : [...oldPlayer.backSlots];
   oldSlots[found.slotIndex] = null;
-
-  const movedInst: BoardCardInstance = {
-    ...found.instance,
-    owner: found.instance.owner ?? found.instance.card.originalOwner ?? oldController,
-    controller: newController,
-    row: destRow,
-    slotIndex: destIndex,
-    shelteredIds: [],
-  };
 
   let next: MatchState = {
     ...state,
@@ -663,10 +871,28 @@ export function transferBoardCardControl(
   };
 
   next = removeFromShelterLists(next, oldController, instanceId);
+  next = normalizePlayerBoardSlots(next, oldController);
 
   const refreshedDest = next.players[newController];
-  const refreshedDestSlots =
-    destRow === 'front' ? [...refreshedDest.frontSlots] : [...refreshedDest.backSlots];
+  let refreshedDestSlots: Array<BoardCardInstance | null>;
+  let destIndex: number;
+  if (isNonSlotCard) {
+    const ov = findOrExpandOverflowSlot(next, newController, destRow);
+    refreshedDestSlots = ov.nextSlots;
+    destIndex = ov.slotIndex;
+  } else {
+    destIndex = regularDestIndex;
+    refreshedDestSlots =
+      destRow === 'front' ? [...refreshedDest.frontSlots] : [...refreshedDest.backSlots];
+    while (refreshedDestSlots.length <= destIndex) {
+      refreshedDestSlots.push(null);
+    }
+  }
+
+  const movedInst: BoardCardInstance = {
+    ...movedPreview,
+    slotIndex: destIndex,
+  };
   refreshedDestSlots[destIndex] = movedInst;
 
   next = {
@@ -680,12 +906,14 @@ export function transferBoardCardControl(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, newController);
+  const liveMoved = findBoardInstance(next, movedInst.instanceId)?.instance ?? movedInst;
 
   next = pushEvent(
     next,
     newController,
     'EFFECT',
-    `${refreshedDest.name} gained control of ${movedInst.card.name} (owner: ${next.players[movedInst.owner].name}) into ${destRow === 'front' ? 'Front' : 'Back'} Slot ${destIndex + 1}${options?.reason ? ` (${options.reason})` : ''}.`
+    `${refreshedDest.name} gained control of ${liveMoved.card.name} (owner: ${next.players[liveMoved.owner].name}) into ${destRow === 'front' ? 'Front' : 'Back'} Slot ${liveMoved.slotIndex + 1}${options?.reason ? ` (${options.reason})` : ''}.`
   );
 
   return { state: next, transferred: true };

@@ -1,11 +1,13 @@
 import { isCrowdMember } from '../engine/arena';
-import { makeBoardInstance } from '../engine/board';
+import { findOrExpandOverflowSlot } from '../engine/board';
 import { getCardHooks } from '../engine/cards';
 import { collectMpCostCandidates } from '../engine/costs';
 import { hasFactionAccess } from '../engine/factionAccess';
 import { getPlayerFactionEffects } from '../engine/factionEffects';
 import {
   cardHasFaction,
+  doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
   getEffectivePlayCost,
   getEffectiveSpdInState,
   getRowSlotCapacity,
@@ -123,17 +125,19 @@ function getAllowedRowsForCard(card: CardDefinition): BoardRow[] {
   }
 }
 
-function findFirstPlayableSlot(
+function findFirstPlayableRegularSlot(
   state: MatchState,
   playerId: PlayerId,
-  row: BoardRow,
-  allowExpand = false
+  row: BoardRow
 ): number | null {
   const p = state.players[playerId];
   const slots = row === 'front' ? p.frontSlots : p.backSlots;
   const cap = getRowSlotCapacity(state, p, row);
-  const scanLen = Math.max(slots.length, cap);
-  for (let i = 0; i < scanLen; i++) {
+  const nonIgnoredOccupied = slots.filter(
+    (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
+  ).length;
+  if (nonIgnoredOccupied >= cap) return null;
+  for (let i = 0; i < cap; i++) {
     if ((slots[i] ?? null) !== null) continue;
     if (isSlotLocked(state, playerId, row, i)) continue;
     const pendingOnStack = state.replyChain.items.some(
@@ -144,22 +148,6 @@ function findFirstPlayableSlot(
         it.targetSlotIndex === i
     );
     if (!pendingOnStack) return i;
-  }
-  if (allowExpand) {
-    let nextIdx = scanLen;
-    while (
-      isSlotLocked(state, playerId, row, nextIdx) ||
-      state.replyChain.items.some(
-        (it) =>
-          it.kind === 'PLAY_CARD' &&
-          it.actor === playerId &&
-          it.targetRow === row &&
-          it.targetSlotIndex === nextIdx
-      )
-    ) {
-      nextIdx += 1;
-    }
-    return nextIdx;
   }
   return null;
 }
@@ -581,25 +569,12 @@ export function getLegalActions(
             : getAllowedRowsForCard(cardToPlay);
 
           for (const row of allowedRows) {
-            const targetSlots = row === 'front' ? actorState.frontSlots : actorState.backSlots;
-            const rowCap = getRowSlotCapacity(state, actorState, row);
-            const allowArenaBackExpand = row === 'back' && cardHasFaction(cardToPlay, 'Arena');
             const cardIgnoresLimit = Boolean(
-              cardToPlay.faceState === 'DRONE' ||
-                getCardHooks(cardToPlay)?.ignoreSlotLimit?.(
-                  makeBoardInstance('preview', cardToPlay, actor, row, 0, false)
-                )
+              !asPurityToken && doesCardIgnoreSlotLimit(cardToPlay, row)
             );
-            const nonIgnoredOccupied = targetSlots.filter(
-              (s) =>
-                s !== null &&
-                !getCardHooks(s.card)?.ignoreSlotLimit?.(s) &&
-                s.card.faceState !== 'DRONE'
-            ).length;
-            const allowExpand =
-              allowArenaBackExpand || cardIgnoresLimit || nonIgnoredOccupied < rowCap;
-
-            const slotIndex = findFirstPlayableSlot(state, actor, row, allowExpand);
+            const slotIndex = cardIgnoresLimit
+              ? findOrExpandOverflowSlot(state, actor, row, { excludePendingStack: true }).slotIndex
+              : findFirstPlayableRegularSlot(state, actor, row);
             if (slotIndex === null) continue;
 
             const legality = validateCardPlay(cardToPlay, actorState, row, slotIndex, {
@@ -782,7 +757,11 @@ export function getLegalActions(
   // 3e. Main-turn-only actions (not during Reply Chain)
   if (!isReply) {
     // Return faceup Sidelined opponent cards to Front during Group phase
-    if (state.phase === 'G' && actorState.frontSlots.some((s) => s === null)) {
+    const frontCap = getRowSlotCapacity(state, actorState, 'front');
+    const hasOpenRegularFront = Array.from({ length: frontCap }, (_, i) => i).some(
+      (i) => (actorState.frontSlots[i] ?? null) === null && !isSlotLocked(state, actor, 'front', i)
+    );
+    if (state.phase === 'G' && hasOpenRegularFront) {
       for (const inst of actorState.backSlots) {
         if (inst && inst.customFlags?.sidelinedOpponentCard && !inst.exhausted) {
           actions.push({

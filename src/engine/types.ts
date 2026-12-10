@@ -535,6 +535,30 @@ export type EffectOp =
       stackItem: PlayCardStackItem;
     }
   | {
+      op: 'UNIQUE_RESOLVE_DIRECT';
+      mode: 'DESTROY_EXISTING' | 'DESTROY_NEW';
+      existingInstanceId: string;
+      placementKind: 'HERALD' | 'CHRONITE_FLIP' | 'HEADLINE';
+      owner: PlayerId;
+      trueOwner: PlayerId;
+      actor: PlayerId;
+      card: CardDefinition;
+      destRow: BoardRow;
+      exhausted: boolean;
+      wasExhausted?: boolean;
+      setAtk?: number;
+      setHp?: number;
+      effectsDisabled?: boolean;
+      skipPlayEffects?: boolean;
+      customFlags?: Record<string, boolean>;
+      customCounters?: Record<string, number>;
+      flippedFromId?: string | null;
+      flippedFromStats?: BoardCardInstance['flippedFromStats'];
+      flipDirection?: 'AGE' | 'REVERT';
+      afterPlayOps?: EffectOp[];
+      reason?: string;
+    }
+  | {
       op: 'CHOOSE_ONE';
       promptTitle: string;
       options: Array<{ label: string; ops: EffectOp[] }>;
@@ -1599,6 +1623,25 @@ export interface ContinueEndPhaseStackItem {
   step: 'OPP_ZERO_DUR' | 'ORPHANS_AND_NEXT_TURN';
 }
 
+export interface ContinuePhaseAutosStackItem {
+  kind: 'CONTINUE_PHASE_AUTOS';
+  id: string;
+  actor: PlayerId;
+  phase: TurnPhase;
+  label: string;
+  spd: number;
+  collectFresh?: boolean;
+  remainingBoardEntries: Array<{
+    instanceId: string;
+    sourceCard: CardDefinition;
+    ops: EffectOp[];
+  }>;
+  remainingDiscardEntries: Array<{
+    sourceCard: CardDefinition;
+    ops: EffectOp[];
+  }>;
+}
+
 export type StackItem =
   | PlayCardStackItem
   | AttackStackItem
@@ -1606,7 +1649,8 @@ export type StackItem =
   | CardEffectStackItem
   | FinalizeBattleStackItem
   | ContinueZeroDurStackItem
-  | ContinueEndPhaseStackItem;
+  | ContinueEndPhaseStackItem
+  | ContinuePhaseAutosStackItem;
 
 export interface ReplyChainState {
   active: boolean;

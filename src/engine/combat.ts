@@ -33,8 +33,10 @@ export function getAttackLegality(
   actor: PlayerId,
   attackerInstanceId: string,
   targetPlayer: PlayerId,
-  targetInstanceId: string | null
+  targetInstanceId: string | null,
+  options?: { fromEffect?: boolean }
 ): AttackLegalityResult {
+  const fromEffect = Boolean(options?.fromEffect);
   if (state.stage !== 'ACTIVE') {
     return { legal: false, reason: 'Battles can only be initiated during an active match.' };
   }
@@ -66,30 +68,32 @@ export function getAttackLegality(
   }
 
   // Check controller-wide natural attack blocker (e.g. Zal Arena)
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const ownBlocker = [...state.players[pid].frontSlots, ...state.players[pid].backSlots].find(
-      (b) =>
-        b !== null &&
-        b.controller === actor &&
-        !isBoardCardInactive(b) &&
-        getEffectiveHooksForInstance(b).some((h) => h.blocksOwnNaturalAttacks)
-    );
-    if (ownBlocker) {
-      return {
-        legal: false,
-        reason: `${ownBlocker.card.name} prevents your cards from declaring natural attacks.`,
-      };
+  if (!fromEffect) {
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const ownBlocker = [...state.players[pid].frontSlots, ...state.players[pid].backSlots].find(
+        (b) =>
+          b !== null &&
+          b.controller === actor &&
+          !isBoardCardInactive(b) &&
+          getEffectiveHooksForInstance(b).some((h) => h.blocksOwnNaturalAttacks)
+      );
+      if (ownBlocker) {
+        return {
+          legal: false,
+          reason: `${ownBlocker.card.name} prevents your cards from declaring natural attacks.`,
+        };
+      }
     }
   }
 
   if (state.mode === 'MATCH') {
-    if (state.phase !== 'C') {
+    if (!fromEffect && state.phase !== 'C') {
       return {
         legal: false,
         reason: `Battles can only be initiated during Combat phase (current: ${PHASE_LABELS[state.phase]}).`,
       };
     }
-    if (actor !== state.activePlayer) {
+    if (!fromEffect && actor !== state.activePlayer) {
       return { legal: false, reason: 'Only the Active Player can initiate battles during Combat.' };
     }
     if (state.players[actor].kingdomSkippedBattleAndDraw) {
@@ -98,7 +102,7 @@ export function getAttackLegality(
         reason: 'Blocked by Kingdom L2 S (Use): cannot start battles this turn.',
       };
     }
-    if (state.replyChain.items.some((item) => item.kind === 'DECLARE_ATTACK')) {
+    if (!fromEffect && state.replyChain.items.some((item) => item.kind === 'DECLARE_ATTACK')) {
       return {
         legal: false,
         reason: 'Only one battle may occur at a time (resolve current battle first).',
@@ -114,7 +118,7 @@ export function getAttackLegality(
     return { legal: false, reason: 'You can only declare attacks with your own cards.' };
   }
   const attackerEffectiveHooks = getEffectiveHooksForInstance(foundAttacker.instance);
-  if (attackerEffectiveHooks.some((h) => h.cannotAttackNaturally)) {
+  if (!fromEffect && attackerEffectiveHooks.some((h) => h.cannotAttackNaturally)) {
     return {
       legal: false,
       reason: `${foundAttacker.instance.card.name} cannot attack naturally.`,
@@ -167,7 +171,7 @@ export function getAttackLegality(
       reason: `${foundAttacker.instance.card.name} has no ATK stat (-) and cannot initiate battle.`,
     };
   }
-  if (foundAttacker.instance.exhausted) {
+  if (!fromEffect && foundAttacker.instance.exhausted) {
     return { legal: false, reason: `${foundAttacker.instance.card.name} is exhausted.` };
   }
   if (foundAttacker.instance.customFlags?.lockedAttackThisTurn) {

@@ -2,7 +2,12 @@ import { ArrowUp, BatteryCharging, Flame, Sparkles, Swords, Zap } from 'lucide-r
 import { getCardArtUrl } from '../data/cardArt';
 import { getCardScript } from '../engine/effects';
 import { hasFactionAccess } from '../engine/factionAccess';
-import { cardHasFaction, getEffectiveSpdInState, getHandMpCardsCount } from '../engine/factions';
+import {
+  cardHasFaction,
+  getEffectiveSpdInState,
+  getHandMpCardsCount,
+  isCardUnique,
+} from '../engine/factions';
 import {
   canExhaustCrowdMemberNow,
   canReturnSidelinedNow,
@@ -34,6 +39,7 @@ interface BoardCardTileProps {
   selectedBoardInstId: string | null;
   isPlaceableTarget: boolean;
   isAttachMpTarget: boolean;
+  isNonSlot?: boolean;
   onSlotClick: (
     owner: PlayerId,
     row: BoardRow,
@@ -65,6 +71,7 @@ export function BoardCardTile({
   selectedBoardInstId,
   isPlaceableTarget,
   isAttachMpTarget,
+  isNonSlot,
   onSlotClick,
   onActivateBoardAbility,
   onToggleAttackMode,
@@ -130,6 +137,13 @@ export function BoardCardTile({
   const canAttackNow = attackReadiness.canAttackNow && !attackingInstId;
 
   const face = getDisplayFaceInfo(inst.card, inst);
+  const cardTypeLabel =
+    inst.card.faceState === 'CROWD_MEMBER'
+      ? 'Minion'
+      : inst.card.faceState === 'VOID'
+        ? 'Void'
+        : inst.card.type;
+  const cardIsUnique = !face.isTokenFace && isCardUnique(inst.card);
   const canCrowdExhaust = canExhaustCrowdMemberNow(match, controllerId, inst);
   const canReturnSidelined = canReturnSidelinedNow(match, controllerId, inst);
   const storeInfo = canTransferMachinePowerNow(match, controllerId, inst);
@@ -215,7 +229,7 @@ export function BoardCardTile({
       <button
         type="button"
         onClick={() => onSlotClick(playerId, row, slotIndex, inst)}
-        aria-label={`${player.name} ${rowLabel} Slot ${slotIndex + 1} — ${face.displayName}${
+        aria-label={`${player.name} ${rowLabel} ${isNonSlot ? 'Non-Slot' : `Slot ${slotIndex + 1}`} — ${face.displayName}${
           hasActivatableEffect ? ' (Effect Activatable)' : ''
         }${canCrowdExhaust ? ' (Crowd Member Ready)' : ''}${canAttackNow ? ' (Ready to Attack)' : ''}${
           slotLocked ? ' (Locked)' : ''
@@ -256,8 +270,9 @@ export function BoardCardTile({
           </div>
 
           <p className="truncate font-mono text-[10px] text-[#94A3B8]">
-            {face.tokenBadge ? face.tokenBadge : inst.card.id}
-            {!face.isTokenFace && inst.card.linkedCardId ? `↔${inst.card.linkedCardId}` : ''} ·{' '}
+            {face.tokenBadge ? `${face.tokenBadge} (${cardTypeLabel})` : cardTypeLabel}
+            {cardIsUnique && <span className="text-[#FDE68A]"> · Unique</span>}
+            {!face.isTokenFace && inst.card.linkedCardId ? ` · ↔${inst.card.linkedCardId}` : ''} ·{' '}
             {inactive ? 'Inactive' : inst.exhausted ? 'Exh' : 'Ready'}
             {inst.customFlags?.sidelinedOpponentCard ? ' · Sidelined' : ''}
             {inst.card.hasLiving && !face.isTokenFace ? ' · Living' : ''}
@@ -283,24 +298,31 @@ export function BoardCardTile({
           </p>
         </div>
 
-        <div className="flex items-center justify-between font-mono text-[11px] tabular-nums pt-0.5">
-          <span className="text-[#CBD5E1]">
-            {isAttachMpTarget ? (
-              <span className="font-sans font-semibold text-[#E9D5FF]">Attach MP</span>
-            ) : attackTargetCheck?.legal ? (
-              <span className="font-sans font-semibold text-[#FCA5A5]">Attack Target</span>
-            ) : effAtk !== null || effHp !== null ? (
-              `${effAtk ?? '—'}/${effHp ?? '—'}`
-            ) : face.tokenBadge ? (
-              face.tokenBadge
-            ) : (
-              inst.card.type
-            )}
-          </span>
-          <span className="text-[#D97706]">
-            S{getEffectiveSpdInState(match, inst.card, controllerId, inst)}
-            {inst.currentDur !== null ? `·D${inst.currentDur}` : ''}
-          </span>
+        <div className="space-y-1 pt-0.5">
+          <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+            <span className="text-[#CBD5E1]">
+              {effAtk !== null || effHp !== null
+                ? `${effAtk ?? '—'}/${effHp ?? '—'}`
+                : face.tokenBadge
+                  ? face.tokenBadge
+                  : cardTypeLabel}
+            </span>
+            <span className="text-[#D97706]">
+              S{getEffectiveSpdInState(match, inst.card, controllerId, inst)}
+              {inst.currentDur !== null ? `·D${inst.currentDur}` : ''}
+            </span>
+          </div>
+
+          {isAttachMpTarget && (
+            <div className="rounded border border-[#C084FC]/70 bg-[#9333EA]/30 px-1.5 py-0.5 text-center font-sans text-[10px] font-semibold text-[#F3E8FF]">
+              Attach MP
+            </div>
+          )}
+          {!isAttachMpTarget && attackTargetCheck?.legal && (
+            <div className="rounded border border-[#F87171]/70 bg-[#DC2626]/30 px-1.5 py-0.5 text-center font-sans text-[10px] font-semibold text-[#FECACA]">
+              Attack Target
+            </div>
+          )}
         </div>
       </button>
 

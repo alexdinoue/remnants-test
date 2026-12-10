@@ -2,8 +2,12 @@ import { gainArenaResource } from './arena';
 import {
   drawCardsForPlayer,
   findBoardInstance,
+  findControlledUniqueConflict,
+  findOrExpandOverflowSlot,
   isBoardCardInactive,
+  isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -17,9 +21,9 @@ import { runEffectOps } from './effectRunner';
 import { hasFactionAccess } from './factionAccess';
 import {
   cardHasFaction,
-  cardMatchesName,
+  doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
   getRowSlotCapacity,
-  instHasFaction,
   isCardUnique,
   isMinionCard,
   parseKingdomLevelCost,
@@ -35,6 +39,8 @@ import {
   enterStartPhase,
   resolveOrphansForPlayer,
   resolveZeroDurForPlayer,
+  runBoardPhaseAutoEffects,
+  runPhaseAutoEntries,
 } from './phases';
 import type {
   CardDefinition,
@@ -364,87 +370,50 @@ export function resolveSingleStackItem(
 
   if (item.kind === 'PLAY_CARD') {
     const actorState = state.players[item.actor];
+    const asPurity = Boolean(item.playModeFlags?.asPurityToken);
+    const rowCap = getRowSlotCapacity(state, actorState, item.targetRow);
+    const cardIgnoresLimit = Boolean(
+      !asPurity && doesCardIgnoreSlotLimit(item.card, item.targetRow)
+    );
 
-    // Keyword #66 (Unique): only one card with the exact same Unique name per player on field
-    if (isCardUnique(item.card) && !item.playModeFlags?.asPurityToken) {
-      const allControlled = [
-        ...state.players.P1.frontSlots,
-        ...state.players.P1.backSlots,
-        ...state.players.P2.frontSlots,
-        ...state.players.P2.backSlots,
-      ].filter((b) => b !== null && b.controller === item.actor);
-      const existingUnique = allControlled.find(
-        (b) =>
-          b !== null &&
-          isCardUnique(b.card) &&
-          (cardMatchesName(b.card, item.card.name) || cardMatchesName(item.card, b.card.name))
-      );
-      if (existingUnique) {
-        return {
-          ...state,
-          pendingPrompt: {
-            kind: 'CHOOSE_OPTION',
-            player: item.actor,
-            title: `Unique Card Conflict — ${item.card.name}`,
-            description: `You already control a Unique "${item.card.name}" on the field. Destroy the existing one to play the new copy, or destroy the newly played copy before its (Play) effects trigger.`,
-            options: [
-              {
-                label: `Destroy existing ${item.card.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & play new copy`,
-                ops: [
-                  {
-                    op: 'UNIQUE_DESTROY_EXISTING',
-                    existingInstanceId: existingUnique.instanceId,
-                    stackItem: item,
-                  },
-                ],
-              },
-              {
-                label: `Destroy newly played ${item.card.name} (keep existing)`,
-                ops: [{ op: 'UNIQUE_DESTROY_NEW', stackItem: item }],
-              },
-            ],
-            remainingOps: [],
-            context: {
-              actor: item.actor,
-              sourceCard: item.card,
-              sourceInstanceId: null,
-            },
-          },
-        };
+    let targetSlots =
+      item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
+    let resolvedSlotIndex = item.targetSlotIndex;
+    let slotFizzleReason: string | null = null;
+
+    if (cardIgnoresLimit) {
+      if (
+        resolvedSlotIndex >= rowCap &&
+        !isSlotLocked(state, item.actor, item.targetRow, resolvedSlotIndex) &&
+        (targetSlots[resolvedSlotIndex] ?? null) === null
+      ) {
+        while (targetSlots.length <= resolvedSlotIndex) {
+          targetSlots.push(null);
+        }
+      } else {
+        const overflow = findOrExpandOverflowSlot(state, item.actor, item.targetRow);
+        targetSlots = overflow.nextSlots;
+        resolvedSlotIndex = overflow.slotIndex;
+      }
+    } else {
+      while (targetSlots.length < rowCap) {
+        targetSlots.push(null);
+      }
+      const nonIgnoredOccupied = targetSlots.filter(
+        (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, item.targetRow)
+      ).length;
+      if (resolvedSlotIndex < 0 || resolvedSlotIndex >= rowCap) {
+        slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is out of bounds (cap ${rowCap})`;
+      } else if (isSlotLocked(state, item.actor, item.targetRow, resolvedSlotIndex)) {
+        slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is locked`;
+      } else if (targetSlots[resolvedSlotIndex] !== null) {
+        slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is no longer open`;
+      } else if (nonIgnoredOccupied >= rowCap) {
+        slotFizzleReason = `${item.targetRow} row slot cap (${rowCap}) reached`;
       }
     }
 
-    const targetSlots =
-      item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
-    const rowCap = getRowSlotCapacity(state, actorState, item.targetRow);
-    const previewInst = makeBoardInstance(
-      'preview',
-      item.card,
-      item.actor,
-      item.targetRow,
-      item.targetSlotIndex,
-      false
-    );
-    const cardIgnoresLimit = Boolean(
-      item.card.faceState === 'DRONE' ||
-        getCardHooks(item.card)?.ignoreSlotLimit?.(previewInst)
-    );
-    const nonIgnoredOccupied = targetSlots.filter(
-      (s) =>
-        s !== null &&
-        !getEffectiveHooksForInstance(s).some((h) => h.ignoreSlotLimit?.(s)) &&
-        s.card.faceState !== 'DRONE' &&
-        !(item.targetRow === 'back' && (s.card.faceState === 'CROWD_MEMBER' || instHasFaction(s, 'Arena')))
-    ).length;
-    const allowExpand =
-      (item.targetRow === 'back' && cardHasFaction(item.card, 'Arena')) ||
-      cardIgnoresLimit ||
-      nonIgnoredOccupied < rowCap;
-    while (allowExpand && targetSlots.length <= item.targetSlotIndex) {
-      targetSlots.push(null);
-    }
-
-    if (item.targetSlotIndex >= targetSlots.length || targetSlots[item.targetSlotIndex] !== null) {
+    if (slotFizzleReason) {
       let fizzled = state;
       if (item.fromHand) {
         fizzled = sendCardToDiscard(fizzled, item.actor, item.card);
@@ -468,11 +437,66 @@ export function resolveSingleStackItem(
         fizzled,
         item.actor,
         'ERROR',
-        `${item.card.name} fizzled on resolution: ${item.targetRow} slot ${item.targetSlotIndex + 1} is no longer open${item.fromHand ? ' → sent to Discard' : ''}.`
+        `${item.card.name} fizzled on resolution: ${slotFizzleReason}${item.fromHand ? ' → sent to Discard' : ''}.`
       );
     }
 
-    const asPurity = Boolean(item.playModeFlags?.asPurityToken);
+    // Keyword #66 (Unique): only check after confirming a legal open/unlocked target slot
+    if (isCardUnique(item.card) && !asPurity) {
+      const existingUnique = findControlledUniqueConflict(state, item.actor, item.card);
+      if (existingUnique) {
+        const resolvedItem =
+          resolvedSlotIndex === item.targetSlotIndex
+            ? item
+            : { ...item, targetSlotIndex: resolvedSlotIndex };
+        if (isSlotLocked(state, existingUnique.playerId, existingUnique.row, existingUnique.slotIndex)) {
+          const destroyedNew = runEffectOps(
+            state,
+            [{ op: 'UNIQUE_DESTROY_NEW', stackItem: resolvedItem }],
+            { actor: item.actor, sourceCard: item.card, sourceInstanceId: null },
+            cardCatalog
+          );
+          return pushEvent(
+            destroyedNew,
+            item.actor,
+            'RESOLVE',
+            `Unique rule: existing ${item.card.name} is in a locked slot — incoming copy destroyed automatically.`
+          );
+        }
+        return {
+          ...state,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: item.actor,
+            title: `Unique Card Conflict — ${item.card.name}`,
+            description: `You already control a Unique "${item.card.name}" on the field. Destroy the existing one to play the new copy, or destroy the newly played copy before its (Play) effects trigger.`,
+            options: [
+              {
+                label: `Destroy existing ${item.card.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & play new copy`,
+                ops: [
+                  {
+                    op: 'UNIQUE_DESTROY_EXISTING',
+                    existingInstanceId: existingUnique.instance.instanceId,
+                    stackItem: resolvedItem,
+                  },
+                ],
+              },
+              {
+                label: `Destroy newly played ${item.card.name} (keep existing)`,
+                ops: [{ op: 'UNIQUE_DESTROY_NEW', stackItem: resolvedItem }],
+              },
+            ],
+            remainingOps: [],
+            context: {
+              actor: item.actor,
+              sourceCard: item.card,
+              sourceInstanceId: null,
+            },
+          },
+        };
+      }
+    }
+
     const resolvedCard: CardDefinition = asPurity
       ? {
           ...item.card,
@@ -501,7 +525,7 @@ export function resolveSingleStackItem(
       resolvedCard,
       item.actor,
       item.targetRow,
-      item.targetSlotIndex,
+      resolvedSlotIndex,
       isMinionCard(resolvedCard) ? !(arenaL2Unexhausted || droneL3Unexhausted) : false,
       {
         attachedMp: item.attachedMpOnPlay ? [...item.attachedMpOnPlay] : [],
@@ -512,7 +536,7 @@ export function resolveSingleStackItem(
       }
     );
 
-    targetSlots[item.targetSlotIndex] = instance;
+    targetSlots[resolvedSlotIndex] = instance;
 
     // Kingdom: Pay temporarily reduces LV when playing, then LV reverts to printed cost after play
     const kingdomLv =
@@ -537,15 +561,17 @@ export function resolveSingleStackItem(
         },
       },
     };
+    next = normalizePlayerBoardSlots(next, item.actor);
+    const livePlaced = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
 
     const rowLabel = item.targetRow === 'front' ? 'Front' : 'Back';
     next = pushEvent(
       next,
       item.actor,
       'RESOLVE',
-      `Resolved ${resolvedCard.name} (SPD ${item.spd}) into ${actorState.name} ${rowLabel} Slot ${item.targetSlotIndex + 1}${
-        instance.attachedMp.length > 0 ? ` with ${instance.attachedMp.length} attached MP` : ''
-      }${instance.absorbedCards.length > 0 ? ` with ${instance.absorbedCards.length} absorbed` : ''}.`
+      `Resolved ${resolvedCard.name} (SPD ${item.spd}) into ${actorState.name} ${rowLabel} Slot ${livePlaced.slotIndex + 1}${
+        livePlaced.attachedMp.length > 0 ? ` with ${livePlaced.attachedMp.length} attached MP` : ''
+      }${livePlaced.absorbedCards.length > 0 ? ` with ${livePlaced.absorbedCards.length} absorbed` : ''}.`
     );
 
     if (getStoreCapacityForInstance(instance) > 0) {
@@ -684,6 +710,20 @@ export function resolveSingleStackItem(
     return resolveZeroDurForPlayer(state, item.targetPlayerId, cardCatalog, {
       promptOnMultipleChronites: !item.skipOrderPrompt,
     });
+  }
+
+  if (item.kind === 'CONTINUE_PHASE_AUTOS') {
+    if (item.collectFresh) {
+      return runBoardPhaseAutoEffects(state, item.actor, item.phase, cardCatalog);
+    }
+    return runPhaseAutoEntries(
+      state,
+      item.actor,
+      item.phase,
+      item.remainingBoardEntries,
+      item.remainingDiscardEntries,
+      cardCatalog
+    );
   }
 
   if (item.kind === 'CONTINUE_END_PHASE') {

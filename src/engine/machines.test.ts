@@ -260,10 +260,11 @@ test('Machines L0-L4 Faction Rules: S Generate, L2 D Recycle, L2 G Exhaust->P, L
   assert.equal(state.players.P1.resources.machineMaterial, 3);
   assert.equal(state.players.P1.resources.machinePower, 4);
 
-  // L3 D (Auto) helper: plays top of deck (MC001) as unexhausted Drone
+  // L3 D (Auto) helper: plays top of deck (MC001) as unexhausted Drone in non-slot zone
   state = runMachinesDrawPhaseAuto(state, 'P1');
-  const autoDrone = state.players.P1.frontSlots[0]!;
-  assert.ok(autoDrone);
+  const autoDrone = state.players.P1.frontSlots[5]!;
+  assert.ok(autoDrone, 'Auto Drone placed in Front non-slot zone');
+  assert.equal(state.players.P1.frontSlots[0], null, 'Auto Drone did not consume regular Front slot 0');
   assert.equal(autoDrone.card.faceState, 'DRONE');
   assert.equal(autoDrone.exhausted, false);
 
@@ -305,7 +306,7 @@ test('Machines L0-L4 Faction Rules: S Generate, L2 D Recycle, L2 G Exhaust->P, L
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${autoDrone.instanceId}`] },
     catalog
   );
-  assert.equal(state.players.P1.frontSlots[0]?.exhausted, true);
+  assert.equal(state.players.P1.frontSlots[5]?.exhausted, true);
   assert.equal(state.players.P1.resources.machinePower, 5);
 
   // L2 R (Use) Repeatable: play MC002 (0 DUR Back Spell) then Discharge 1 to destroy it!
@@ -733,12 +734,13 @@ test('Machines Cards: MC005 Lightning Rod damage reduction, MC006 Firewall hook,
     catalog
   );
   assert.equal(state.players.P2.hand[0].revealedInHand, true, 'Infiltrator revealed P2 hand card');
-  const infInP2Back = state.players.P2.backSlots[0]!;
-  assert.ok(infInP2Back);
+  const infInP2Back = state.players.P2.backSlots[5]!;
+  assert.ok(infInP2Back, 'Infiltrator placed in P2 Back non-slot zone');
+  assert.equal(state.players.P2.backSlots[0], null, 'Infiltrator did not consume P2 regular Back slot 0');
   assert.equal(infInP2Back.controller, 'P1');
   assert.equal(infInP2Back.customFlags.occupiesOpponentField, true);
   const p2LifeBeforeInf = state.players.P2.life;
-  state = destroyBoardCard(state, 'P2', 'back', 0, 'P2', 'Destroy Infiltrator');
+  state = destroyBoardCard(state, 'P2', 'back', infInP2Back.slotIndex, 'P2', 'Destroy Infiltrator');
   assert.equal(state.players.P2.life, p2LifeBeforeInf - 2, 'Infiltrator dealt 2 DMG to field owner');
 
   // MC013 Defender intercept
@@ -1009,8 +1011,9 @@ test('Machines Cards: Repair Spire (MC007), Scrubber (MC012), Vaporize (MC014), 
   assert.equal(state.players.P2.frontSlots[0], null);
   assert.equal(state.players.P2.removedFromGame.some((c) => c.id === 'KG030'), true, 'Vaporize removed target from game');
 
-  // Verify Machines L3 D (Auto) deployed top-deck Drone into frontSlots[1] on S -> D
-  assert.equal(state.players.P1.frontSlots[1]?.card.faceState, 'DRONE', 'L3 D (Auto) deployed top-deck Drone');
+  // Verify Machines L3 D (Auto) deployed top-deck Drone into Front non-slot zone on S -> D
+  assert.equal(state.players.P1.frontSlots[1], null, 'Drone did not consume regular Front slot 1');
+  assert.equal(state.players.P1.frontSlots[5]?.card.faceState, 'DRONE', 'L3 D (Auto) deployed top-deck Drone in non-slot zone');
 
   // MC016 Striker: Repeatable 2 (+3 ATK in Combat) + Overkill damage to opponent
   const strikerSlot = state.players.P1.frontSlots.findIndex((s) => s === null);

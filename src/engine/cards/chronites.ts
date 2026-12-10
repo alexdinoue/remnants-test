@@ -1,10 +1,12 @@
 import { createSeedDataset } from '../../data/tabs';
 import {
   findBoardInstance,
+  findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
   isSlotLocked,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -37,6 +39,7 @@ import { hasFactionAccess } from '../factionAccess';
 import {
   cardHasFaction,
   computeCardAverageCost,
+  doesInstanceIgnoreSlotLimit,
   getEffectiveSpdInState,
   getRowSlotCapacity,
   instHasFaction,
@@ -122,26 +125,37 @@ function moveCardToRow(
     );
   }
   const boardP = state.players[found.playerId];
-  const cap = getRowSlotCapacity(state, boardP, destRow);
-  const destSlots = destRow === 'front' ? [...boardP.frontSlots] : [...boardP.backSlots];
-  while (destSlots.length < cap) destSlots.push(null);
-  let openIdx = -1;
-  for (let i = 0; i < cap; i++) {
-    if (destSlots[i] === null && !isSlotLocked(state, found.playerId, destRow, i)) {
-      openIdx = i;
-      break;
-    }
-  }
-  if (openIdx === -1) {
-    return pushEvent(
-      state,
-      actor,
-      'EFFECT',
-      `${sourceName}: no open ${destRow === 'front' ? 'Future' : 'Past'} slot for ${found.instance.card.name}.`
-    );
-  }
+  const isNonSlot = doesInstanceIgnoreSlotLimit(found.instance, destRow);
   const srcSlots = found.row === 'front' ? [...boardP.frontSlots] : [...boardP.backSlots];
   srcSlots[found.slotIndex] = null;
+
+  let destSlots: Array<BoardCardInstance | null>;
+  let openIdx = -1;
+
+  if (isNonSlot) {
+    const ov = findOrExpandOverflowSlot(state, found.playerId, destRow);
+    destSlots = ov.nextSlots;
+    openIdx = ov.slotIndex;
+  } else {
+    const cap = getRowSlotCapacity(state, boardP, destRow);
+    destSlots = destRow === 'front' ? [...boardP.frontSlots] : [...boardP.backSlots];
+    while (destSlots.length < cap) destSlots.push(null);
+    for (let i = 0; i < cap; i++) {
+      if (destSlots[i] === null && !isSlotLocked(state, found.playerId, destRow, i)) {
+        openIdx = i;
+        break;
+      }
+    }
+    if (openIdx === -1) {
+      return pushEvent(
+        state,
+        actor,
+        'EFFECT',
+        `${sourceName}: no open ${destRow === 'front' ? 'Future' : 'Past'} slot for ${found.instance.card.name}.`
+      );
+    }
+  }
+
   const movedInst: BoardCardInstance = {
     ...found.instance,
     row: destRow,
@@ -160,13 +174,15 @@ function moveCardToRow(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, found.playerId);
+  const liveMoved = findBoardInstance(next, movedInst.instanceId)?.instance ?? movedInst;
   next = pushEvent(
     next,
     actor,
     'EFFECT',
-    `${sourceName}: moved ${movedInst.card.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${openIdx + 1} without ${destRow === 'front' ? 'Aging' : 'Reverting'}.`
+    `${sourceName}: moved ${liveMoved.card.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${liveMoved.slotIndex + 1} without ${destRow === 'front' ? 'Aging' : 'Reverting'}.`
   );
-  next = fireOnCardMovedHooks(next, movedInst);
+  next = fireOnCardMovedHooks(next, liveMoved);
   return next;
 }
 
@@ -3746,7 +3762,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     run: ({ state, op, context }) => {
       const row = (op.payload?.row as BoardRow) ?? 'front';
       const p = state.players[context.actor];
-      const next: MatchState = {
+      let next: MatchState = {
         ...state,
         players: {
           ...state.players,
@@ -3756,11 +3772,10 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
               row === 'front' ? (p.permanentFrontSlotDelta ?? 0) + 1 : p.permanentFrontSlotDelta,
             permanentBackSlotDelta:
               row === 'back' ? (p.permanentBackSlotDelta ?? 0) + 1 : p.permanentBackSlotDelta,
-            frontSlots: row === 'front' ? [...p.frontSlots, null] : p.frontSlots,
-            backSlots: row === 'back' ? [...p.backSlots, null] : p.backSlots,
           },
         },
       };
+      next = normalizePlayerBoardSlots(next, context.actor);
       return pushEvent(
         next,
         context.actor,
@@ -3784,7 +3799,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           inst ? { ...inst, slotIndex: idx } : null
         );
         const curRemoved = s.removedSlotCount?.[targetPid] ?? { front: 0, back: 0 };
-        const next: MatchState = {
+        let next: MatchState = {
           ...s,
           removedSlotCount: {
             ...s.removedSlotCount,
@@ -3809,6 +3824,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             },
           },
         };
+        next = normalizePlayerBoardSlots(next, targetPid);
         return pushEvent(
           next,
           context.actor,

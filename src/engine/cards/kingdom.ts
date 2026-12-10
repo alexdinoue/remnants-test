@@ -1,3 +1,9 @@
+import {
+  findOrExpandOverflowSlot,
+  isSlotLocked,
+  normalizePlayerBoardSlots,
+} from '../board';
+import { doesInstanceIgnoreSlotLimit, getRowSlotCapacity } from '../factions';
 import type { CardScriptDefinition } from '../types';
 
 /**
@@ -140,9 +146,35 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
       onLinkedTargetDestroyed: ({ state, self, owner, destroyedInst, row, slotIndex, api }) => {
         if (self.linkedTargetInstanceId !== destroyedInst.instanceId) return state;
         const pLatest = state.players[owner];
-        const replayedSlots =
+        const rowCap = getRowSlotCapacity(state, pLatest, row);
+        const ignoresLimit = doesInstanceIgnoreSlotLimit(destroyedInst, row);
+        let replayedSlots =
           row === 'front' ? [...pLatest.frontSlots] : [...pLatest.backSlots];
-        if (replayedSlots[slotIndex] !== null) return state;
+        let destSlotIdx = -1;
+
+        if (ignoresLimit) {
+          const ov = findOrExpandOverflowSlot(state, owner, row);
+          replayedSlots = ov.nextSlots;
+          destSlotIdx = ov.slotIndex;
+        } else if (
+          slotIndex >= 0 &&
+          slotIndex < rowCap &&
+          (replayedSlots[slotIndex] ?? null) === null &&
+          !isSlotLocked(state, owner, row, slotIndex)
+        ) {
+          destSlotIdx = slotIndex;
+        } else {
+          for (let i = 0; i < rowCap; i++) {
+            if ((replayedSlots[i] ?? null) === null && !isSlotLocked(state, owner, row, i)) {
+              destSlotIdx = i;
+              break;
+            }
+          }
+        }
+        if (destSlotIdx === -1) return state;
+        while (replayedSlots.length <= destSlotIdx) {
+          replayedSlots.push(null);
+        }
 
         const trueOwner = destroyedInst.card.originalOwner ?? destroyedInst.owner ?? owner;
         const trueOwnerP = state.players[trueOwner];
@@ -154,10 +186,10 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
           destroyedInst.card,
           owner,
           row,
-          slotIndex,
+          destSlotIdx,
           false
         );
-        replayedSlots[slotIndex] = replayedInst;
+        replayedSlots[destSlotIdx] = replayedInst;
         const nextTrueOwnerDiscard = trueOwnerP.discard.filter((_, i) => i !== discIdx);
         let next: typeof state = {
           ...state,
@@ -186,11 +218,13 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
                   },
                 },
         };
+        next = normalizePlayerBoardSlots(next, owner);
+        const liveReplayed = api.findBoardInstance(next, replayedInst.instanceId)?.instance ?? replayedInst;
         next = api.pushEvent(
           next,
           owner,
           'EFFECT',
-          `Repair (Auto): replayed ${destroyedInst.card.name} back into ${row} Slot ${slotIndex + 1} at full HP!`
+          `Repair (Auto): replayed ${destroyedInst.card.name} back into ${row} Slot ${liveReplayed.slotIndex + 1} at full HP!`
         );
         const repairFound = api.findBoardInstance(next, self.instanceId);
         if (repairFound) {

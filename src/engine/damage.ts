@@ -8,10 +8,12 @@ import {
 import {
   drawCardsForPlayer,
   findBoardInstance,
+  findOrExpandOverflowSlot,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   markPlayerDefeated,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -33,7 +35,14 @@ import {
 import { runEffectOps } from './effectRunner';
 import { collectTargetCandidates } from './effects';
 import { hasFactionAccess } from './factionAccess';
-import { instHasFaction, instIsMinion, instIsSpell, isMinionCard } from './factions';
+import {
+  doesCardIgnoreSlotLimit,
+  getRowSlotCapacity,
+  instHasFaction,
+  instIsMinion,
+  instIsSpell,
+  isMinionCard,
+} from './factions';
 import { rescueOrphanedHusksL3 } from './geneHunters';
 import type {
   BoardCardInstance,
@@ -576,8 +585,121 @@ export function applyDamageToBoardCard(
 }
 
 /**
- * Releases any cards banished underneath a board card (e.g. Enshroud) back to their
- * original slot (or orphans to discard if the slot is occupied).
+ * Unified Banish return helper (General Keywords #17):
+ * - If banished from Discard, returns to originalOwner's Discard.
+ * - If the card ignores row slot limits (Drones, Crowd Members, Arena Back, etc.),
+ *   places it into the row's non-slot overflow partition via `findOrExpandOverflowSlot`,
+ *   preserving Drone `ignoreFrontCap` and Machines L3 unexhausted status.
+ * - Otherwise, returns to `originalSlotIndex` if open & unlocked, else falls back to the
+ *   first open unlocked regular slot in `originalRow`; only orphans if no open unlocked slot
+ *   exists anywhere in `originalRow`.
+ */
+export function returnBanishedEntryToBoard(
+  state: MatchState,
+  entry: BoardCardInstance['banishedUnder'][number],
+  reason: string
+): { state: MatchState; returnedInstance: BoardCardInstance | null } {
+  if (entry.originalZone === 'discard') {
+    let next = sendCardToDiscard(state, entry.originalOwner, {
+      ...entry.card,
+      originalOwner: entry.card.originalOwner ?? entry.originalOwner,
+    });
+    next = pushEvent(
+      next,
+      entry.originalOwner,
+      'EFFECT',
+      `${entry.card.name} returned from banishment (${reason}) to ${next.players[entry.originalOwner].name}'s Discard.`
+    );
+    return { state: next, returnedInstance: null };
+  }
+
+  const ownerState = state.players[entry.originalOwner];
+  const rowCap = getRowSlotCapacity(state, ownerState, entry.originalRow);
+  const isDrone = entry.card.faceState === 'DRONE';
+  const customFlags: Record<string, boolean> = isDrone ? { ignoreFrontCap: true } : {};
+  const ignoresLimit = doesCardIgnoreSlotLimit(entry.card, entry.originalRow, customFlags);
+
+  let slots =
+    entry.originalRow === 'front' ? [...ownerState.frontSlots] : [...ownerState.backSlots];
+  let destSlotIdx = -1;
+
+  if (ignoresLimit) {
+    const ov = findOrExpandOverflowSlot(state, entry.originalOwner, entry.originalRow);
+    slots = ov.nextSlots;
+    destSlotIdx = ov.slotIndex;
+  } else if (
+    entry.originalSlotIndex >= 0 &&
+    entry.originalSlotIndex < rowCap &&
+    (slots[entry.originalSlotIndex] ?? null) === null &&
+    !isSlotLocked(state, entry.originalOwner, entry.originalRow, entry.originalSlotIndex)
+  ) {
+    destSlotIdx = entry.originalSlotIndex;
+  } else {
+    for (let i = 0; i < rowCap; i++) {
+      if (
+        (slots[i] ?? null) === null &&
+        !isSlotLocked(state, entry.originalOwner, entry.originalRow, i)
+      ) {
+        destSlotIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (destSlotIdx !== -1) {
+    while (slots.length <= destSlotIdx) {
+      slots.push(null);
+    }
+    const droneL3Unexhausted =
+      isDrone && hasFactionAccess(ownerState, 'Machines', 3, undefined, state);
+    const exhausted = isDrone ? !droneL3Unexhausted : isMinionCard(entry.card);
+    const returned = makeBoardInstance(
+      `inst-${state.nextInstanceSeq}`,
+      entry.card,
+      entry.originalOwner,
+      entry.originalRow,
+      destSlotIdx,
+      exhausted,
+      {
+        owner: entry.card.originalOwner ?? entry.originalOwner,
+        controller: entry.originalOwner,
+        customFlags,
+      }
+    );
+    slots[destSlotIdx] = returned;
+    let next: MatchState = {
+      ...state,
+      nextInstanceSeq: state.nextInstanceSeq + 1,
+      players: {
+        ...state.players,
+        [entry.originalOwner]: {
+          ...ownerState,
+          frontSlots: entry.originalRow === 'front' ? slots : ownerState.frontSlots,
+          backSlots: entry.originalRow === 'back' ? slots : ownerState.backSlots,
+        },
+      },
+    };
+    next = normalizePlayerBoardSlots(next, entry.originalOwner);
+    const liveReturned = findBoardInstance(next, returned.instanceId)?.instance ?? returned;
+    next = pushEvent(
+      next,
+      entry.originalOwner,
+      'EFFECT',
+      `${entry.card.name} returned from banishment (${reason}) into ${entry.originalRow} Slot ${liveReturned.slotIndex + 1}.`
+    );
+    return { state: next, returnedInstance: liveReturned };
+  }
+
+  const trueOwner = entry.card.originalOwner ?? entry.originalOwner;
+  const orphaned = orphanCardsForPlayer(state, trueOwner, [entry.card], {
+    reason: `${entry.card.name} could not return — no open unlocked slot in ${entry.originalRow}`,
+  });
+  return { state: orphaned, returnedInstance: null };
+}
+
+/**
+ * Releases any cards banished underneath a board card back to their original row/zone
+ * (or orphans them if no open unlocked slot exists in their original row).
  */
 export function releaseBanishedUnder(
   state: MatchState,
@@ -587,59 +709,7 @@ export function releaseBanishedUnder(
   if (!sourceInst.banishedUnder || sourceInst.banishedUnder.length === 0) return state;
   let next = state;
   for (const entry of sourceInst.banishedUnder) {
-    if (entry.originalZone === 'discard') {
-      next = sendCardToDiscard(next, entry.originalOwner, {
-        ...entry.card,
-        originalOwner: entry.originalOwner,
-      });
-      next = pushEvent(
-        next,
-        entry.originalOwner,
-        'EFFECT',
-        `${entry.card.name} returned from banishment (${reason}) to ${next.players[entry.originalOwner].name}'s Discard.`
-      );
-      continue;
-    }
-    const ownerState = next.players[entry.originalOwner];
-    const slots =
-      entry.originalRow === 'front' ? [...ownerState.frontSlots] : [...ownerState.backSlots];
-    if (
-      slots[entry.originalSlotIndex] === null &&
-      !isSlotLocked(next, entry.originalOwner, entry.originalRow, entry.originalSlotIndex)
-    ) {
-      const isMinion = isMinionCard(entry.card);
-      const returned = makeBoardInstance(
-        `inst-${next.nextInstanceSeq}`,
-        entry.card,
-        entry.originalOwner,
-        entry.originalRow,
-        entry.originalSlotIndex,
-        isMinion
-      );
-      slots[entry.originalSlotIndex] = returned;
-      next = {
-        ...next,
-        nextInstanceSeq: next.nextInstanceSeq + 1,
-        players: {
-          ...next.players,
-          [entry.originalOwner]: {
-            ...ownerState,
-            frontSlots: entry.originalRow === 'front' ? slots : ownerState.frontSlots,
-            backSlots: entry.originalRow === 'back' ? slots : ownerState.backSlots,
-          },
-        },
-      };
-      next = pushEvent(
-        next,
-        entry.originalOwner,
-        'EFFECT',
-        `${entry.card.name} returned from banishment (${reason}) into ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}.`
-      );
-    } else {
-      next = orphanCardsForPlayer(next, entry.originalOwner, [entry.card], {
-        reason: `${entry.card.name} could not return to occupied ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}`,
-      });
-    }
+    next = returnBanishedEntryToBoard(next, entry, reason).state;
   }
   return next;
 }
@@ -801,6 +871,7 @@ export function destroyBoardCard(
   };
 
   next = removeFromShelterLists(next, owner, latestInst.instanceId);
+  next = normalizePlayerBoardSlots(next, owner);
   if (latestInst.attachedMp.length > 0) {
     next = orphanCardsForPlayer(next, latestInst.controller, latestInst.attachedMp, {
       forceMp: true,
@@ -1074,6 +1145,7 @@ export function obliterateBoardCard(
   };
 
   next = removeFromShelterLists(next, owner, latestOblInst.instanceId);
+  next = normalizePlayerBoardSlots(next, owner);
   if (latestOblInst.attachedMp.length > 0) {
     next = orphanCardsForPlayer(next, latestOblInst.controller, latestOblInst.attachedMp, {
       forceMp: true,
@@ -1415,6 +1487,7 @@ export function convertBoardCardToMp(
   };
 
   next = removeFromShelterLists(next, fieldOwner, latestFound.instance.instanceId);
+  next = normalizePlayerBoardSlots(next, fieldOwner);
   if (latestFound.instance.attachedMp.length > 0) {
     next = orphanCardsForPlayer(next, owner, latestFound.instance.attachedMp, {
       forceMp: true,

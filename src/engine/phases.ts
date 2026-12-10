@@ -7,7 +7,6 @@ import {
   findBoardInstance,
   isBoardCardInactive,
   makeBoardInstance,
-  orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
   revertTemporaryModifiers,
@@ -26,21 +25,27 @@ import {
   destroyBoardCard,
   destroyBoardCardByInstanceId,
   getEngineOpsApi,
+  returnBanishedEntryToBoard,
 } from './damage';
 import { registerZeroDurEntryRunner, runEffectOps } from './effectRunner';
 import { expireGrantedFactionRulesOnStart, hasFactionAccess } from './factionAccess';
 import { getPlayerFactionEffects } from './factionEffects';
-import { cardHasFaction, getEndPhaseHandLimit, isMinionCard } from './factions';
+import {
+  cardHasFaction,
+  getEndPhaseHandLimit,
+} from './factions';
 import { runMachinesDrawPhaseAuto } from './machines';
 import { applyZalGsDeckSetup } from './zal';
 import type {
   BoardCardInstance,
   BoardRow,
   CardDefinition,
+  EffectOp,
   FactionRuleActionId,
   MatchState,
   PlayerId,
   PromptCandidate,
+  StackItem,
   TurnPhase,
 } from './types';
 
@@ -504,56 +509,138 @@ export function tickDurationForPlayer(
   return resolveZeroDurForPlayer(afterDecrement, targetPlayerId, cardCatalog);
 }
 
+export function runPhaseAutoEntries(
+  state: MatchState,
+  playerId: PlayerId,
+  phase: TurnPhase,
+  boardEntries: Array<{ instanceId: string; sourceCard: CardDefinition; ops: EffectOp[] }>,
+  discardEntries: Array<{ sourceCard: CardDefinition; ops: EffectOp[] }>,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  let next = state;
+
+  for (let i = 0; i < boardEntries.length; i++) {
+    if (next.stage === 'GAME_OVER') return next;
+    if (next.pendingPrompt) {
+      const contItem: StackItem = {
+        kind: 'CONTINUE_PHASE_AUTOS',
+        id: `phase-auto-cont-${next.nextEventSeq}`,
+        actor: playerId,
+        phase,
+        label: `${PHASE_LABELS[phase]} Auto Continuation`,
+        spd: 0,
+        remainingBoardEntries: boardEntries.slice(i),
+        remainingDiscardEntries: discardEntries,
+      };
+      return {
+        ...next,
+        nextEventSeq: next.nextEventSeq + 1,
+        resolutionQueue: [...next.resolutionQueue, contItem],
+      };
+    }
+    const entry = boardEntries[i];
+    const fresh = findBoardInstance(next, entry.instanceId);
+    if (!fresh || fresh.instance.controller !== playerId || isBoardCardInactive(fresh.instance)) {
+      continue;
+    }
+    next = runEffectOps(
+      next,
+      entry.ops,
+      { actor: playerId, sourceCard: entry.sourceCard, sourceInstanceId: entry.instanceId },
+      cardCatalog
+    );
+  }
+
+  for (let j = 0; j < discardEntries.length; j++) {
+    if (next.stage === 'GAME_OVER') return next;
+    if (next.pendingPrompt) {
+      const contItem: StackItem = {
+        kind: 'CONTINUE_PHASE_AUTOS',
+        id: `phase-auto-cont-${next.nextEventSeq}`,
+        actor: playerId,
+        phase,
+        label: `${PHASE_LABELS[phase]} Auto Continuation`,
+        spd: 0,
+        remainingBoardEntries: [],
+        remainingDiscardEntries: discardEntries.slice(j),
+      };
+      return {
+        ...next,
+        nextEventSeq: next.nextEventSeq + 1,
+        resolutionQueue: [...next.resolutionQueue, contItem],
+      };
+    }
+    const entry = discardEntries[j];
+    next = runEffectOps(
+      next,
+      entry.ops,
+      { actor: playerId, sourceCard: entry.sourceCard, sourceInstanceId: null },
+      cardCatalog
+    );
+  }
+
+  return next;
+}
+
 export function runBoardPhaseAutoEffects(
   state: MatchState,
   playerId: PlayerId,
   phase: TurnPhase,
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
-  let next = state;
-  const instances: BoardCardInstance[] = [];
+  if (state.stage === 'GAME_OVER') return state;
+
+  // If a prompt is already open before phase autos begin (e.g. Chronites 0-DUR flip or Turn-1 discard),
+  // defer snapshotting and executing all phase autos until after the prompt resolves.
+  if (state.pendingPrompt) {
+    const contItem: StackItem = {
+      kind: 'CONTINUE_PHASE_AUTOS',
+      id: `phase-auto-cont-${state.nextEventSeq}`,
+      actor: playerId,
+      phase,
+      label: `${PHASE_LABELS[phase]} Auto Continuation`,
+      spd: 0,
+      collectFresh: true,
+      remainingBoardEntries: [],
+      remainingDiscardEntries: [],
+    };
+    return {
+      ...state,
+      nextEventSeq: state.nextEventSeq + 1,
+      resolutionQueue: [...state.resolutionQueue, contItem],
+    };
+  }
+
+  const boardEntries: Array<{ instanceId: string; sourceCard: CardDefinition; ops: EffectOp[] }> = [];
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const p = next.players[pid];
+    const p = state.players[pid];
     for (const inst of [...p.frontSlots, ...p.backSlots]) {
       if (!inst) continue;
-      if (inst.controller === playerId) instances.push(inst);
-      for (const att of inst.attachedActiveCards ?? []) {
-        if (att.controller === playerId) instances.push(att);
+      const checkList = [inst, ...(inst.attachedActiveCards ?? [])];
+      for (const item of checkList) {
+        if (item.controller !== playerId || isBoardCardInactive(item)) continue;
+        const autoList = getEffectivePhaseAutoForInstance(item, phase);
+        for (const entry of autoList) {
+          boardEntries.push({
+            instanceId: item.instanceId,
+            sourceCard: entry.sourceCard,
+            ops: entry.ops,
+          });
+        }
       }
     }
   }
-  for (const inst of instances) {
-    if (next.stage === 'GAME_OVER' || next.pendingPrompt) break;
-    if (isBoardCardInactive(inst)) continue;
-    const autoList = getEffectivePhaseAutoForInstance(inst, phase);
-    for (const entry of autoList) {
-      if (next.stage === 'GAME_OVER' || next.pendingPrompt) break;
-      next = runEffectOps(
-        next,
-        entry.ops,
-        { actor: playerId, sourceCard: entry.sourceCard, sourceInstanceId: inst.instanceId },
-        cardCatalog
-      );
-    }
-  }
 
-  // Run discard-zone phaseAutoInDiscard effects for cards in playerId's discard
-  const discardSnapshot = [...next.players[playerId].discard];
-  for (const dCard of discardSnapshot) {
-    if (next.stage === 'GAME_OVER' || next.pendingPrompt) break;
+  const discardEntries: Array<{ sourceCard: CardDefinition; ops: EffectOp[] }> = [];
+  for (const dCard of state.players[playerId].discard) {
     if (dCard.isMpCard || dCard.faceState === 'VOID') continue;
     const autoOps = getCardScript(dCard)?.phaseAutoInDiscard?.[phase];
     if (autoOps && autoOps.length > 0) {
-      next = runEffectOps(
-        next,
-        autoOps,
-        { actor: playerId, sourceCard: dCard, sourceInstanceId: null },
-        cardCatalog
-      );
+      discardEntries.push({ sourceCard: dCard, ops: autoOps });
     }
   }
 
-  return next;
+  return runPhaseAutoEntries(state, playerId, phase, boardEntries, discardEntries, cardCatalog);
 }
 
 export function enterStartPhase(
@@ -1189,59 +1276,43 @@ export function advancePhase(
             banishedUnder: staying,
           }));
           for (const entry of returning) {
-            const ownerState = next.players[entry.originalOwner];
-            const rowSlots =
-              entry.originalRow === 'front'
-                ? [...ownerState.frontSlots]
-                : [...ownerState.backSlots];
-            if (rowSlots[entry.originalSlotIndex] === null) {
-              const isMinion = isMinionCard(entry.card);
-              const replayed = makeBoardInstance(
-                `inst-${next.nextInstanceSeq}`,
-                entry.card,
-                entry.originalOwner,
-                entry.originalRow,
-                entry.originalSlotIndex,
-                isMinion
-              );
-              rowSlots[entry.originalSlotIndex] = replayed;
-              next = {
-                ...next,
-                nextInstanceSeq: next.nextInstanceSeq + 1,
-                players: {
-                  ...next.players,
-                  [entry.originalOwner]: {
-                    ...ownerState,
-                    frontSlots:
-                      entry.originalRow === 'front' ? rowSlots : ownerState.frontSlots,
-                    backSlots: entry.originalRow === 'back' ? rowSlots : ownerState.backSlots,
-                  },
-                },
-              };
-              next = pushEvent(
-                next,
-                entry.originalOwner,
-                'EFFECT',
-                `Start of End phase: replayed banished ${entry.card.name} for free into ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}!`
-              );
+            const ret = returnBanishedEntryToBoard(next, entry, 'Start of End phase');
+            next = ret.state;
+            if (ret.returnedInstance) {
+              const replayed = ret.returnedInstance;
               next = checkAttachedMpEmptyHook(next, replayed.instanceId);
               const script = getCardScript(entry.card);
-              if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
-                next = runEffectOps(
-                  next,
-                  script.onPlay,
-                  {
+              if (script?.onPlay && script.onPlay.length > 0) {
+                if (next.pendingPrompt) {
+                  const queuedPlay: StackItem = {
+                    kind: 'ACTIVATE_CARD_EFFECT',
+                    id: `banish-play-q-${next.nextEventSeq}`,
                     actor: entry.originalOwner,
                     sourceCard: entry.card,
                     sourceInstanceId: replayed.instanceId,
-                  },
-                  cardCatalog
-                );
+                    abilityId: `onPlay-${entry.card.id}`,
+                    label: `${entry.card.name} (Play)`,
+                    spd: 0,
+                    ops: script.onPlay,
+                  };
+                  next = {
+                    ...next,
+                    nextEventSeq: next.nextEventSeq + 1,
+                    resolutionQueue: [...next.resolutionQueue, queuedPlay],
+                  };
+                } else {
+                  next = runEffectOps(
+                    next,
+                    script.onPlay,
+                    {
+                      actor: entry.originalOwner,
+                      sourceCard: entry.card,
+                      sourceInstanceId: replayed.instanceId,
+                    },
+                    cardCatalog
+                  );
+                }
               }
-            } else {
-              next = orphanCardsForPlayer(next, entry.originalOwner, [entry.card], {
-                reason: `Start of End phase: ${entry.card.name} could not return to occupied ${entry.originalRow} Slot ${entry.originalSlotIndex + 1}`,
-              });
             }
           }
         }

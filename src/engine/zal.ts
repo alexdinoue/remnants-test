@@ -2,6 +2,7 @@ import {
   findBoardInstance,
   isBoardCardInactive,
   isSlotLocked,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   pushEvent,
   removeFromShelterLists,
@@ -333,6 +334,7 @@ export function moveBoardCardToEmptySlot(
     },
   };
 
+  next = normalizePlayerBoardSlots(next, found.playerId);
   next = pushEvent(
     next,
     found.instance.controller,
@@ -439,6 +441,7 @@ export function removeBoardCardForNonDestroyLeave(
     },
   };
   next = removeFromShelterLists(next, boardOwner, inst.instanceId);
+  next = normalizePlayerBoardSlots(next, boardOwner);
 
   if (inst.attachedMp.length > 0) {
     next = orphanCardsForPlayer(next, inst.owner, inst.attachedMp, {

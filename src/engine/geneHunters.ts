@@ -3,6 +3,7 @@ import {
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -14,7 +15,7 @@ import {
 import { getCardHooks, getEffectiveHooksForInstance } from './cards';
 import { getEngineOpsApi, releaseBanishedUnder } from './damage';
 import { hasFactionAccess } from './factionAccess';
-import { getRowSlotCapacity } from './factions';
+import { doesInstanceIgnoreSlotLimit, getRowSlotCapacity } from './factions';
 import type {
   AbsorbedCardEntry,
   BoardCardInstance,
@@ -92,11 +93,11 @@ export function findOpenUnlockedSlot(
     const slots = row === 'front' ? p.frontSlots : p.backSlots;
     const cap = getRowSlotCapacity(state, p, row);
     const nonIgnoredCount = slots.filter(
-      (s) => s !== null && !getCardHooks(s.card)?.ignoreSlotLimit?.(s) && s.card.faceState !== 'DRONE'
+      (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
     ).length;
     if (nonIgnoredCount >= cap) continue;
-    for (let i = 0; i < Math.min(slots.length, cap); i++) {
-      if (slots[i] === null && !isSlotLocked(state, playerId, row, i)) {
+    for (let i = 0; i < cap; i++) {
+      if ((slots[i] ?? null) === null && !isSlotLocked(state, playerId, row, i)) {
         return { row, slotIndex: i };
       }
     }
@@ -115,11 +116,11 @@ export function collectOpenUnlockedSlots(
     const slots = row === 'front' ? p.frontSlots : p.backSlots;
     const cap = getRowSlotCapacity(state, p, row);
     const nonIgnoredCount = slots.filter(
-      (s) => s !== null && !getCardHooks(s.card)?.ignoreSlotLimit?.(s) && s.card.faceState !== 'DRONE'
+      (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
     ).length;
     if (nonIgnoredCount >= cap) continue;
-    for (let i = 0; i < Math.min(slots.length, cap); i++) {
-      if (slots[i] === null && !isSlotLocked(state, playerId, row, i)) {
+    for (let i = 0; i < cap; i++) {
+      if ((slots[i] ?? null) === null && !isSlotLocked(state, playerId, row, i)) {
         result.push({ row, slotIndex: i });
       }
     }
@@ -296,6 +297,9 @@ export function playCardAsHusk(
   const p = state.players[controller];
   const nextSlots =
     targetPos.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
+  while (nextSlots.length <= targetPos.slotIndex) {
+    nextSlots.push(null);
+  }
   nextSlots[targetPos.slotIndex] = inst;
 
   let next: MatchState = {
@@ -310,6 +314,7 @@ export function playCardAsHusk(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, controller);
 
   next = pushEvent(
     next,
@@ -416,6 +421,7 @@ export function absorbTargetOntoHost(
   };
 
   next = removeFromShelterLists(next, boardOwner, targetInst.instanceId);
+  next = normalizePlayerBoardSlots(next, boardOwner);
   if (targetInst.attachedMp.length > 0) {
     next = orphanCardsForPlayer(next, targetInst.owner, targetInst.attachedMp, {
       forceMp: true,

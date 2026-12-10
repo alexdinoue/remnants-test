@@ -1,11 +1,12 @@
-import { findOrExpandSlot } from '../arena';
 import {
   findBoardInstance,
+  findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -31,6 +32,9 @@ import { getEffectiveFactionTier, hasFactionAccess } from '../factionAccess';
 import {
   cardHasFaction,
   cardMatchesName,
+  doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
+  getRowSlotCapacity,
   instIsBuilding,
   instIsMinion,
   instIsSpell,
@@ -193,16 +197,20 @@ function findOpenReplaySlot(
   const p = state.players[playerId];
   const rows = getAllowedRows(card);
   for (const row of rows) {
+    if (doesCardIgnoreSlotLimit(card, row)) {
+      const ov = findOrExpandOverflowSlot(state, playerId, row);
+      return { row, slotIndex: ov.slotIndex };
+    }
     const slots = row === 'front' ? p.frontSlots : p.backSlots;
-    const isDrone = card.faceState === 'DRONE';
-    const limit = isDrone || (row === 'back' && cardHasFaction(card, 'Arena')) ? slots.length : Math.max(5, slots.length);
-    for (let i = 0; i < limit; i++) {
+    const cap = getRowSlotCapacity(state, p, row);
+    const nonIgnoredOccupied = slots.filter(
+      (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
+    ).length;
+    if (nonIgnoredOccupied >= cap) continue;
+    for (let i = 0; i < cap; i++) {
       if ((slots[i] ?? null) === null && !isSlotLocked(state, playerId, row, i)) {
         return { row, slotIndex: i };
       }
-    }
-    if (isDrone) {
-      return { row: 'front', slotIndex: p.frontSlots.length };
     }
   }
   return null;
@@ -558,6 +566,9 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         exhausted,
         chosen.card.faceState === 'DRONE' ? { customFlags: { ignoreFrontCap: true } } : undefined
       );
+      while (rowSlots.length <= slot.slotIndex) {
+        rowSlots.push(null);
+      }
       rowSlots[slot.slotIndex] = replayed;
       next = {
         ...next,
@@ -571,6 +582,7 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           },
         },
       };
+      next = normalizePlayerBoardSlots(next, context.actor);
       next = pushEvent(
         next,
         context.actor,
@@ -794,9 +806,10 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [found.playerId]: { ...curP, frontSlots: curFront, backSlots: curBack },
         },
       };
+      next = normalizePlayerBoardSlots(next, found.playerId);
 
       const oppP = next.players[opp];
-      const { nextSlots, slotIndex } = findOrExpandSlot(oppP.backSlots);
+      const { nextSlots, slotIndex } = findOrExpandOverflowSlot(next, opp, 'back');
       nextSlots[slotIndex] = {
         ...found.instance,
         controller: context.actor,
@@ -812,6 +825,7 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [opp]: { ...oppP, backSlots: nextSlots },
         },
       };
+      next = normalizePlayerBoardSlots(next, opp);
       return pushEvent(
         next,
         context.actor,

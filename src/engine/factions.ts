@@ -598,6 +598,93 @@ export function getRowSlotCapacity(
   return Math.max(1, DEFAULT_SLOTS_PER_ROW + permDelta - removed + hookDelta);
 }
 
+function buildSlotPreviewInstance(
+  card: CardDefinition,
+  row: BoardRow,
+  customFlags?: Record<string, boolean>
+): BoardCardInstance {
+  return {
+    instanceId: 'preview',
+    card,
+    owner: card.originalOwner ?? 'P1',
+    controller: card.originalOwner ?? 'P1',
+    row,
+    slotIndex: 0,
+    currentAtk: card.atk,
+    currentHp: card.hp,
+    maxHp: card.hp,
+    currentDur: card.dur,
+    exhausted: false,
+    flippedFromId: null,
+    tempAtkRestore: null,
+    tempAtkDeltaUntilEot: 0,
+    tempAtkDeltaUntilCombatEnd: 0,
+    shelteredIds: [],
+    attachedMp: [],
+    absorbedCards: [],
+    mergedCards: [],
+    attachedActiveCards: [],
+    linkedTargetInstanceId: null,
+    linkedTargetPlayerId: null,
+    lockedExhaustedIds: [],
+    lockedUntilStartOfPlayer: null,
+    markedByInstanceIds: [],
+    mimicOriginalCard: null,
+    banishedUnder: [],
+    autoRefilledEmptyMpThisTurn: false,
+    damagePreventOptUsedThisTurn: false,
+    preventDamageCharges: 0,
+    deathtouchUntilEot: false,
+    firestormSelfFinalHit: false,
+    firestormDestroysThisTurn: 0,
+    customCounters: {},
+    customFlags: customFlags ? { ...customFlags } : {},
+  };
+}
+
+/**
+ * Canonical predicate for whether a card definition ignores row slot limits (non-slot card):
+ * - Drones (Front)
+ * - Crowd Members or Arena cards in Back
+ * - Cards with customFlags.ignoreFrontCap (e.g. Clown tokens)
+ * - Cards whose hook defines ignoreSlotLimit === true (e.g. Infiltrator, Command Expansion, Generator Spell token)
+ */
+export function doesCardIgnoreSlotLimit(
+  card: CardDefinition,
+  row: BoardRow,
+  customFlags?: Record<string, boolean>
+): boolean {
+  if (card.faceState === 'DRONE') return true;
+  if (row === 'back' && (card.faceState === 'CROWD_MEMBER' || cardHasFaction(card, 'Arena'))) {
+    return true;
+  }
+  if (Boolean(customFlags?.ignoreFrontCap)) return true;
+  const hook = getCardHooks(card);
+  if (hook?.ignoreSlotLimit) {
+    const preview = buildSlotPreviewInstance(card, row, customFlags);
+    if (hook.ignoreSlotLimit(preview) === true) return true;
+  }
+  return false;
+}
+
+/**
+ * Canonical predicate for whether a live board instance ignores row slot limits (non-slot card).
+ */
+export function doesInstanceIgnoreSlotLimit(
+  inst: BoardCardInstance,
+  row: BoardRow = inst.row
+): boolean {
+  if (inst.card.faceState === 'DRONE') return true;
+  if (row === 'back' && (inst.card.faceState === 'CROWD_MEMBER' || instHasFaction(inst, 'Arena'))) {
+    return true;
+  }
+  if (Boolean(inst.customFlags?.ignoreFrontCap)) return true;
+  if (getEffectiveHooksForInstance(inst).some((h) => h.ignoreSlotLimit?.(inst) === true)) {
+    return true;
+  }
+  return false;
+}
+
 export function getBoardTopology(
   loyalty: LoyaltyAllocation,
   options?: { state?: MatchState; player?: PlayerState }
@@ -988,62 +1075,18 @@ export function validateCardPlay(
 
   const targetSlots = row === 'front' ? player.frontSlots : player.backSlots;
   const rowCap = getRowSlotCapacity(options?.state, player, row);
-  const allowArenaBackExpand = row === 'back' && cardHasFaction(card, 'Arena');
   const cardIgnoresLimit = Boolean(
-    options?.forHeadline ||
-      card.faceState === 'DRONE' ||
-      getCardHooks(card)?.ignoreSlotLimit?.({
-        instanceId: 'preview',
-        card,
-        owner: player.id,
-        controller: player.id,
-        row,
-        slotIndex,
-        currentAtk: card.atk,
-        currentHp: card.hp,
-        maxHp: card.hp,
-        currentDur: card.dur,
-        exhausted: false,
-        flippedFromId: null,
-        tempAtkRestore: null,
-        tempAtkDeltaUntilEot: 0,
-        tempAtkDeltaUntilCombatEnd: 0,
-        shelteredIds: [],
-        attachedMp: [],
-        absorbedCards: [],
-        mergedCards: [],
-        attachedActiveCards: [],
-        linkedTargetInstanceId: null,
-        linkedTargetPlayerId: null,
-        lockedExhaustedIds: [],
-        lockedUntilStartOfPlayer: null,
-        markedByInstanceIds: [],
-        mimicOriginalCard: null,
-        banishedUnder: [],
-        autoRefilledEmptyMpThisTurn: false,
-        damagePreventOptUsedThisTurn: false,
-        preventDamageCharges: 0,
-        deathtouchUntilEot: false,
-        firestormSelfFinalHit: false,
-        firestormDestroysThisTurn: 0,
-        customCounters: {},
-        customFlags: {},
-      })
+    !options?.asPurityToken && doesCardIgnoreSlotLimit(card, row)
   );
+  const allowOverflow = Boolean(options?.forHeadline || cardIgnoresLimit);
   const nonIgnoredOccupied = targetSlots.filter(
-    (s) =>
-      s !== null &&
-      !getEffectiveHooksForInstance(s).some((h) => h.ignoreSlotLimit?.(s)) &&
-      s.card.faceState !== 'DRONE' &&
-      !(row === 'back' && (s.card.faceState === 'CROWD_MEMBER' || instHasFaction(s, 'Arena')))
+    (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
   ).length;
-  const allowExpand =
-    allowArenaBackExpand || cardIgnoresLimit || nonIgnoredOccupied < rowCap;
 
-  if (slotIndex < 0 || (!allowExpand && slotIndex >= rowCap)) {
+  if (slotIndex < 0 || (!allowOverflow && slotIndex >= rowCap)) {
     return { legal: false, reason: `Slot ${slotIndex + 1} is out of bounds.` };
   }
-  if (!allowArenaBackExpand && !cardIgnoresLimit && nonIgnoredOccupied >= rowCap) {
+  if (!allowOverflow && nonIgnoredOccupied >= rowCap) {
     return {
       legal: false,
       reason: `${row === 'front' ? 'Front' : 'Back'} row slot cap (${rowCap}) reached.`,

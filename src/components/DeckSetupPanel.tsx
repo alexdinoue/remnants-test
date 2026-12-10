@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Bot, CheckCircle2, AlertCircle, Pencil, Shuffle, Users } from 'lucide-react';
+import { ArrowRight, Bot, CheckCircle2, AlertCircle, Eye, EyeOff, Pencil, Shuffle, Tv, Users } from 'lucide-react';
 import { validateDeck } from '../engine/decks';
 import {
   FACTION_COLORS,
@@ -17,8 +17,11 @@ interface DeckSetupPanelProps {
   onSelectP1DeckId: (deckId: string) => void;
   onSelectP2DeckId: (deckId: string) => void;
   cardCatalog: Map<string, CardDefinition>;
-  p2IsBot: boolean;
-  onChangeP2IsBot: (next: boolean) => void;
+  p1IsBot?: boolean;
+  p2IsBot?: boolean;
+  onChangeBotPlayers: (next: { p1IsBot: boolean; p2IsBot: boolean }) => void;
+  hideP2Hand?: boolean;
+  onChangeHideP2Hand?: (next: boolean) => void;
   onStartMatch: (p1Deck: DeckList, p2Deck: DeckList, firstPlayer: PlayerId, seed: number) => void;
   onEditInDeckBuilder: (playerId: PlayerId | null, deckId?: string) => void;
 }
@@ -48,8 +51,11 @@ export function DeckSetupPanel({
   onSelectP1DeckId,
   onSelectP2DeckId,
   cardCatalog,
-  p2IsBot,
-  onChangeP2IsBot,
+  p1IsBot = false,
+  p2IsBot = true,
+  onChangeBotPlayers,
+  hideP2Hand = true,
+  onChangeHideP2Hand,
   onStartMatch,
   onEditInDeckBuilder,
 }: DeckSetupPanelProps) {
@@ -90,6 +96,17 @@ export function DeckSetupPanel({
   const p2Validation = useMemo(() => validateDeck(p2Deck, cardCatalog), [p2Deck, cardCatalog]);
 
   const canStart = p1Validation.valid && p2Validation.valid;
+
+  const isSoloVsBot = !p1IsBot && p2IsBot;
+  const isHotseat = !p1IsBot && !p2IsBot;
+  const isSpectate = p1IsBot && p2IsBot;
+
+  const p1DeckLabel = p1IsBot
+    ? 'Player 1 Deck (Bot)'
+    : p2IsBot
+      ? 'Player 1 Deck (You)'
+      : 'Player 1 Deck (Human)';
+  const p2DeckLabel = p2IsBot ? 'Player 2 Deck (Bot)' : 'Player 2 Deck (Human)';
 
   const renderDeckCard = (
     playerId: PlayerId,
@@ -296,12 +313,17 @@ export function DeckSetupPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 text-xs">
+          <div
+            role="group"
+            aria-label="Match mode"
+            className="flex flex-wrap items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 text-xs"
+          >
             <button
               type="button"
-              onClick={() => onChangeP2IsBot(true)}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer whitespace-nowrap ${
-                p2IsBot
+              aria-pressed={isSoloVsBot}
+              onClick={() => onChangeBotPlayers({ p1IsBot: false, p2IsBot: true })}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                isSoloVsBot
                   ? 'bg-[#7C3AED] text-white'
                   : 'text-[#94A3B8] hover:text-[#F8FAFC]'
               }`}
@@ -311,9 +333,10 @@ export function DeckSetupPanel({
             </button>
             <button
               type="button"
-              onClick={() => onChangeP2IsBot(false)}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer whitespace-nowrap ${
-                !p2IsBot
+              aria-pressed={isHotseat}
+              onClick={() => onChangeBotPlayers({ p1IsBot: false, p2IsBot: false })}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                isHotseat
                   ? 'bg-[#D97706] text-[#0F172A]'
                   : 'text-[#94A3B8] hover:text-[#F8FAFC]'
               }`}
@@ -321,7 +344,46 @@ export function DeckSetupPanel({
               <Users className="h-3.5 w-3.5" aria-hidden="true" />
               <span>2P Hotseat</span>
             </button>
+            <button
+              type="button"
+              aria-pressed={isSpectate}
+              onClick={() => onChangeBotPlayers({ p1IsBot: true, p2IsBot: true })}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                isSpectate
+                  ? 'bg-[#0EA5E9] text-[#0F172A] font-semibold'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              <Tv className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Bot vs Bot (Spectate)</span>
+            </button>
           </div>
+
+          {isSoloVsBot && onChangeHideP2Hand && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={hideP2Hand}
+              onClick={() => onChangeHideP2Hand(!hideP2Hand)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                hideP2Hand
+                  ? 'border-[#38BDF8]/60 bg-[#0284C7]/15 text-[#BAE6FD]'
+                  : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              {hideP2Hand ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Hide P2 Hand: ON</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Hide P2 Hand: OFF</span>
+                </>
+              )}
+            </button>
+          )}
 
           <div className="flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1 text-xs">
             <button
@@ -371,10 +433,10 @@ export function DeckSetupPanel({
       </div>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        {renderDeckCard('P1', 'Player 1 Deck (You)', p1Deck, onSelectP1DeckId, setP1LeadingOverride, p1Validation)}
+        {renderDeckCard('P1', p1DeckLabel, p1Deck, onSelectP1DeckId, setP1LeadingOverride, p1Validation)}
         {renderDeckCard(
           'P2',
-          p2IsBot ? 'Player 2 Deck (Heuristic Bot)' : 'Player 2 Deck',
+          p2DeckLabel,
           p2Deck,
           onSelectP2DeckId,
           setP2LeadingOverride,

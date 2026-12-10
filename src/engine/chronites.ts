@@ -1,12 +1,15 @@
 import {
   applyLivingOnHandEntry,
   findBoardInstance,
+  findControlledUniqueConflict,
+  findOrExpandOverflowSlot,
   getCardOwner,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -21,6 +24,8 @@ import { runEffectOps } from './effectRunner';
 import { hasFactionAccess } from './factionAccess';
 import {
   cardHasFaction,
+  doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
   getEffectiveSpdInState,
   getRowSlotCapacity,
   isMinionCard,
@@ -71,6 +76,10 @@ function findOpenSlotInRow(
   const player = state.players[playerId];
   const rowCap = getRowSlotCapacity(state, player, row);
   const rawSlots = row === 'front' ? [...player.frontSlots] : [...player.backSlots];
+  const nonIgnoredOccupied = rawSlots.filter(
+    (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
+  ).length;
+  if (nonIgnoredOccupied >= rowCap) return null;
   while (rawSlots.length < rowCap) {
     rawSlots.push(null);
   }
@@ -229,6 +238,7 @@ export function heraldCard(
           };
         }
         next = removeFromShelterLists(next, boardOwner, inst.instanceId);
+        next = normalizePlayerBoardSlots(next, boardOwner);
         if (inst.attachedMp.length > 0) {
           next = orphanCardsForPlayer(next, inst.controller, inst.attachedMp, {
             forceMp: true,
@@ -368,24 +378,34 @@ export function heraldCard(
         destRow = findOpenSlotInRow(next, owner, 'front') ? 'front' : 'back';
       }
 
+      const cardIgnoresLimit = doesCardIgnoreSlotLimit(reverted, destRow, options?.customFlags);
       let openSlot: { slots: Array<BoardCardInstance | null>; slotIndex: number } | null = null;
-      if (
-        options?.targetSlotIndex !== undefined &&
-        options.targetSlotIndex >= 0 &&
-        options.targetSlotIndex < getRowSlotCapacity(next, fieldPlayer, destRow)
-      ) {
-        const rawSlots =
-          destRow === 'front' ? [...fieldPlayer.frontSlots] : [...fieldPlayer.backSlots];
-        while (rawSlots.length <= options.targetSlotIndex) rawSlots.push(null);
+      if (cardIgnoresLimit) {
+        const overflow = findOrExpandOverflowSlot(next, owner, destRow);
+        openSlot = { slots: overflow.nextSlots, slotIndex: overflow.slotIndex };
+      } else {
         if (
-          rawSlots[options.targetSlotIndex] === null &&
-          !isSlotLocked(next, owner, destRow, options.targetSlotIndex)
+          options?.targetSlotIndex !== undefined &&
+          options.targetSlotIndex >= 0 &&
+          options.targetSlotIndex < getRowSlotCapacity(next, fieldPlayer, destRow)
         ) {
-          openSlot = { slots: rawSlots, slotIndex: options.targetSlotIndex };
+          const rawSlots =
+            destRow === 'front' ? [...fieldPlayer.frontSlots] : [...fieldPlayer.backSlots];
+          const nonIgnoredOccupied = rawSlots.filter(
+            (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, destRow)
+          ).length;
+          while (rawSlots.length <= options.targetSlotIndex) rawSlots.push(null);
+          if (
+            nonIgnoredOccupied < getRowSlotCapacity(next, fieldPlayer, destRow) &&
+            rawSlots[options.targetSlotIndex] === null &&
+            !isSlotLocked(next, owner, destRow, options.targetSlotIndex)
+          ) {
+            openSlot = { slots: rawSlots, slotIndex: options.targetSlotIndex };
+          }
         }
-      }
-      if (!openSlot) {
-        openSlot = findOpenSlotInRow(next, owner, destRow);
+        if (!openSlot) {
+          openSlot = findOpenSlotInRow(next, owner, destRow);
+        }
       }
 
       // Full-row Herald handling (CNR01 L2: trigger (Play) effects, then destroy)
@@ -437,6 +457,68 @@ export function heraldCard(
             ? !arenaL2Unexhausted
             : false;
 
+      // Keyword #66 (Unique): check AFTER confirming an open slot exists
+      const existingUnique = findControlledUniqueConflict(next, owner, reverted);
+      if (existingUnique) {
+        if (isSlotLocked(next, existingUnique.playerId, existingUnique.row, existingUnique.slotIndex)) {
+          next = sendCardToDiscard(next, owner, {
+            ...reverted,
+            originalOwner: trueOwner,
+            destroyedBeforeDiscard: true,
+          });
+          return pushEvent(
+            next,
+            owner,
+            'RESOLVE',
+            `Unique rule: existing ${reverted.name} is in a locked slot — newly Heralded ${reverted.name} was destroyed before (Play) effects.`
+          );
+        }
+        const baseDirectOp = {
+          op: 'UNIQUE_RESOLVE_DIRECT' as const,
+          existingInstanceId: existingUnique.instance.instanceId,
+          placementKind: 'HERALD' as const,
+          owner,
+          trueOwner,
+          actor,
+          card: reverted,
+          destRow,
+          exhausted,
+          setAtk: options?.setAtk,
+          setHp: options?.setHp,
+          effectsDisabled: options?.effectsDisabled,
+          skipPlayEffects: options?.skipPlayEffects,
+          customFlags: options?.customFlags,
+          customCounters: options?.customCounters,
+          afterPlayOps: options?.afterPlayOps,
+          reason: options?.reason,
+        };
+        return {
+          ...next,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: owner,
+            title: `Unique Card Conflict — ${reverted.name}`,
+            description: `You already control a Unique "${reverted.name}" on the field. Destroy the existing one to Herald the new copy, or destroy the newly Heralded copy before its (Play) effects trigger.`,
+            options: [
+              {
+                label: `Destroy existing ${reverted.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & Herald new copy`,
+                ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+              },
+              {
+                label: `Destroy newly Heralded ${reverted.name} (keep existing)`,
+                ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
+              },
+            ],
+            remainingOps: [],
+            context: {
+              actor: owner,
+              sourceCard: reverted,
+              sourceInstanceId: null,
+            },
+          },
+        };
+      }
+
       const instance = makeBoardInstance(
         `inst-${next.nextInstanceSeq}`,
         reverted,
@@ -471,24 +553,26 @@ export function heraldCard(
           },
         },
       };
+      next = normalizePlayerBoardSlots(next, owner);
+      const livePlaced = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
 
       if (options?.reason) {
         next = pushEvent(
           next,
           owner,
           'EFFECT',
-          `Heralded ${reverted.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${openSlot.slotIndex + 1} (${options.reason}).`
+          `Heralded ${reverted.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${livePlaced.slotIndex + 1} (${options.reason}).`
         );
       } else {
         next = pushEvent(
           next,
           owner,
           'EFFECT',
-          `Heralded ${reverted.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${openSlot.slotIndex + 1}.`
+          `Heralded ${reverted.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${livePlaced.slotIndex + 1}.`
         );
       }
 
-      next = firePlayWatchers(next, owner, instance);
+      next = firePlayWatchers(next, owner, livePlaced);
       next = fireOnCardHeraldedHooks(next, actor, owner, reverted, 'FIELD');
 
       const script = getCardScript(reverted);
@@ -802,6 +886,7 @@ export function ageOrRevertBoardInstance(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, boardOwner);
 
   // Clarification #2: Attached cards to a Chronite get orphaned when they flip
   if (current.attachedMp.length > 0) {
@@ -831,14 +916,19 @@ export function ageOrRevertBoardInstance(
   next = releaseBanishedUnder(next, current, `${current.card.name} flipped`);
 
   const destPlayer = next.players[controller];
-  const openSlot = findOpenSlotInRow(next, controller, destRow);
-
   const preservedFlippedDef: CardDefinition = {
     ...flippedDef,
     isMpCard: false,
     faceState: 'NORMAL',
     originalOwner: trueOwner,
   };
+  const flipIgnoresLimit = doesCardIgnoreSlotLimit(preservedFlippedDef, destRow);
+  const openSlot = flipIgnoresLimit
+    ? (() => {
+        const ov = findOrExpandOverflowSlot(next, controller, destRow);
+        return { slots: ov.nextSlots, slotIndex: ov.slotIndex };
+      })()
+    : findOpenSlotInRow(next, controller, destRow);
 
   if (!openSlot) {
     if (hasFactionAccess(destPlayer, 'Chronites', 2)) {
@@ -900,6 +990,63 @@ export function ageOrRevertBoardInstance(
     cardHasFaction(preservedFlippedDef, 'Arena') && hasFactionAccess(destPlayer, 'Arena', 2);
   const entersExhausted = isMinionCard(preservedFlippedDef) ? !arenaL2Unexhausted : false;
 
+  // Keyword #66 (Unique): check AFTER confirming an open slot exists
+  const existingUnique = findControlledUniqueConflict(next, controller, preservedFlippedDef);
+  if (existingUnique) {
+    if (isSlotLocked(next, existingUnique.playerId, existingUnique.row, existingUnique.slotIndex)) {
+      next = sendCardToDiscard(next, controller, {
+        ...preservedFlippedDef,
+        originalOwner: trueOwner,
+        destroyedBeforeDiscard: true,
+      });
+      return pushEvent(
+        next,
+        controller,
+        'DUR',
+        `Unique rule: existing ${preservedFlippedDef.name} is in a locked slot — flipped ${preservedFlippedDef.name} was destroyed before (Play) effects.`
+      );
+    }
+    const baseDirectOp = {
+      op: 'UNIQUE_RESOLVE_DIRECT' as const,
+      existingInstanceId: existingUnique.instance.instanceId,
+      placementKind: 'CHRONITE_FLIP' as const,
+      owner: controller,
+      trueOwner,
+      actor: controller,
+      card: preservedFlippedDef,
+      destRow,
+      exhausted: entersExhausted,
+      flippedFromId: current.card.id,
+      flippedFromStats,
+      flipDirection: direction,
+    };
+    return {
+      ...next,
+      pendingPrompt: {
+        kind: 'CHOOSE_OPTION',
+        player: controller,
+        title: `Unique Card Conflict — ${preservedFlippedDef.name}`,
+        description: `You already control a Unique "${preservedFlippedDef.name}" on the field. Destroy the existing one to finish flipping into the new copy, or destroy the newly flipped copy before its (Play) effects trigger.`,
+        options: [
+          {
+            label: `Destroy existing ${preservedFlippedDef.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & flip into new copy`,
+            ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+          },
+          {
+            label: `Destroy newly flipped ${preservedFlippedDef.name} (keep existing)`,
+            ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
+          },
+        ],
+        remainingOps: [],
+        context: {
+          actor: controller,
+          sourceCard: preservedFlippedDef,
+          sourceInstanceId: null,
+        },
+      },
+    };
+  }
+
   const flippedInstance = makeInstance(
     `inst-${next.nextInstanceSeq}`,
     preservedFlippedDef,
@@ -930,16 +1077,18 @@ export function ageOrRevertBoardInstance(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, controller);
+  const liveFlipped = findBoardInstance(next, flippedInstance.instanceId)?.instance ?? flippedInstance;
 
   next = pushEvent(
     next,
     controller,
     'DUR',
-    `${current.card.name} ${actionVerb} into ${flippedDef.name} (${destRow === 'front' ? 'Future' : 'Past'} Slot ${openSlot.slotIndex + 1}).`
+    `${current.card.name} ${actionVerb} into ${flippedDef.name} (${destRow === 'front' ? 'Future' : 'Past'} Slot ${liveFlipped.slotIndex + 1}).`
   );
 
-  next = fireAgeRevertHooks(next, flippedInstance, direction);
-  next = firePlayWatchers(next, controller, flippedInstance);
+  next = fireAgeRevertHooks(next, liveFlipped, direction);
+  next = firePlayWatchers(next, controller, liveFlipped);
 
   const script = getCardScript(preservedFlippedDef);
   if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt && next.stage !== 'GAME_OVER') {
@@ -1067,4 +1216,214 @@ export function resolveChroniteZeroDurFlip(
     makeInstance,
     { reasonLabel: '0 DUR flip' }
   );
+}
+
+/**
+ * Completes placing a Heralded Unique card onto the field after Unique conflict resolution
+ * confirmed the existing Unique copy left the field.
+ */
+export function completeHeraldUniquePlacement(
+  state: MatchState,
+  params: {
+    owner: PlayerId;
+    trueOwner: PlayerId;
+    actor: PlayerId;
+    card: CardDefinition;
+    destRow: BoardRow;
+    exhausted: boolean;
+    setAtk?: number;
+    setHp?: number;
+    effectsDisabled?: boolean;
+    skipPlayEffects?: boolean;
+    customFlags?: Record<string, boolean>;
+    customCounters?: Record<string, number>;
+    afterPlayOps?: EffectOp[];
+    reason?: string;
+    cardCatalog?: Map<string, CardDefinition>;
+  }
+): MatchState {
+  const { owner, trueOwner, actor, card, destRow, exhausted } = params;
+  const cardIgnoresLimit = doesCardIgnoreSlotLimit(card, destRow, params.customFlags);
+  const openSlot = cardIgnoresLimit
+    ? (() => {
+        const ov = findOrExpandOverflowSlot(state, owner, destRow);
+        return { slots: ov.nextSlots, slotIndex: ov.slotIndex };
+      })()
+    : findOpenSlotInRow(state, owner, destRow);
+
+  if (!openSlot) {
+    const discarded = sendCardToDiscard(state, owner, {
+      ...card,
+      originalOwner: trueOwner,
+    });
+    return pushEvent(
+      discarded,
+      owner,
+      'ERROR',
+      `No open ${destRow === 'front' ? 'Future' : 'Past'} slot remained for Heralded ${card.name} → sent to Discard.`
+    );
+  }
+
+  const instance = makeBoardInstance(
+    `inst-${state.nextInstanceSeq}`,
+    card,
+    owner,
+    destRow,
+    openSlot.slotIndex,
+    exhausted,
+    {
+      owner: trueOwner,
+      controller: owner,
+      currentAtk: params.setAtk !== undefined ? params.setAtk : card.atk,
+      currentHp: params.setHp !== undefined ? params.setHp : card.hp,
+      maxHp: params.setHp !== undefined ? params.setHp : card.hp,
+      effectsDisabled: Boolean(params.effectsDisabled),
+      customFlags: params.customFlags ? { ...params.customFlags } : {},
+      customCounters: params.customCounters ? { ...params.customCounters } : {},
+    }
+  );
+  openSlot.slots[openSlot.slotIndex] = instance;
+
+  const fieldPlayer = state.players[owner];
+  let next: MatchState = {
+    ...state,
+    nextInstanceSeq: state.nextInstanceSeq + 1,
+    cardsPlayedThisTurn: (state.cardsPlayedThisTurn ?? 0) + 1,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...fieldPlayer,
+        frontSlots: destRow === 'front' ? openSlot.slots : fieldPlayer.frontSlots,
+        backSlots: destRow === 'back' ? openSlot.slots : fieldPlayer.backSlots,
+      },
+    },
+  };
+  next = normalizePlayerBoardSlots(next, owner);
+  const livePlaced = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
+
+  next = pushEvent(
+    next,
+    owner,
+    'EFFECT',
+    `Unique rule: replaced existing copy — Heralded ${card.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${livePlaced.slotIndex + 1}${params.reason ? ` (${params.reason})` : ''}.`
+  );
+
+  next = firePlayWatchers(next, owner, livePlaced);
+  next = fireOnCardHeraldedHooks(next, actor, owner, card, 'FIELD');
+
+  const script = getCardScript(card);
+  const playOps: EffectOp[] = [
+    ...(!params.skipPlayEffects && !params.effectsDisabled && script?.onPlay ? script.onPlay : []),
+    ...(params.afterPlayOps ?? []),
+  ];
+  if (playOps.length > 0 && !next.pendingPrompt && next.stage !== 'GAME_OVER') {
+    next = runEffectOps(
+      next,
+      playOps,
+      { actor: owner, sourceCard: card, sourceInstanceId: livePlaced.instanceId },
+      params.cardCatalog
+    );
+  }
+  return next;
+}
+
+/**
+ * Completes placing a Chronite Age/Revert Unique card onto the field after Unique conflict
+ * resolution confirmed the existing Unique copy left the field.
+ */
+export function completeChroniteFlipUniquePlacement(
+  state: MatchState,
+  params: {
+    owner: PlayerId;
+    trueOwner: PlayerId;
+    card: CardDefinition;
+    destRow: BoardRow;
+    exhausted: boolean;
+    flippedFromId?: string | null;
+    flippedFromStats?: BoardCardInstance['flippedFromStats'];
+    flipDirection?: 'AGE' | 'REVERT';
+    cardCatalog?: Map<string, CardDefinition>;
+  }
+): MatchState {
+  const { owner, trueOwner, card, destRow, exhausted } = params;
+  const flipIgnoresLimit = doesCardIgnoreSlotLimit(card, destRow);
+  const openSlot = flipIgnoresLimit
+    ? (() => {
+        const ov = findOrExpandOverflowSlot(state, owner, destRow);
+        return { slots: ov.nextSlots, slotIndex: ov.slotIndex };
+      })()
+    : findOpenSlotInRow(state, owner, destRow);
+
+  if (!openSlot) {
+    const discarded = sendCardToDiscard(state, owner, {
+      ...card,
+      originalOwner: trueOwner,
+      destroyedBeforeDiscard: true,
+    });
+    return pushEvent(
+      discarded,
+      owner,
+      'DUR',
+      `No open ${destRow === 'front' ? 'Future' : 'Past'} slot remained for flipped ${card.name} → destroyed.`
+    );
+  }
+
+  const flippedInstance = makeBoardInstance(
+    `inst-${state.nextInstanceSeq}`,
+    card,
+    owner,
+    destRow,
+    openSlot.slotIndex,
+    exhausted,
+    {
+      owner: trueOwner,
+      controller: owner,
+      flippedFromId: params.flippedFromId ?? null,
+      flippedFromStats: params.flippedFromStats ?? null,
+    }
+  );
+  openSlot.slots[openSlot.slotIndex] = flippedInstance;
+
+  const latestDest = state.players[owner];
+  let next: MatchState = {
+    ...state,
+    nextInstanceSeq: state.nextInstanceSeq + 1,
+    cardsPlayedThisTurn: (state.cardsPlayedThisTurn ?? 0) + 1,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...latestDest,
+        frontSlots: destRow === 'front' ? openSlot.slots : latestDest.frontSlots,
+        backSlots: destRow === 'back' ? openSlot.slots : latestDest.backSlots,
+      },
+    },
+  };
+  next = normalizePlayerBoardSlots(next, owner);
+  const liveFlipped = findBoardInstance(next, flippedInstance.instanceId)?.instance ?? flippedInstance;
+
+  const direction = params.flipDirection ?? (destRow === 'front' ? 'AGE' : 'REVERT');
+  next = pushEvent(
+    next,
+    owner,
+    'DUR',
+    `Unique rule: replaced existing copy — flipped into ${card.name} (${destRow === 'front' ? 'Future' : 'Past'} Slot ${liveFlipped.slotIndex + 1}).`
+  );
+  next = fireAgeRevertHooks(next, liveFlipped, direction);
+  next = firePlayWatchers(next, owner, liveFlipped);
+
+  const script = getCardScript(card);
+  if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt && next.stage !== 'GAME_OVER') {
+    next = runEffectOps(
+      next,
+      script.onPlay,
+      {
+        actor: owner,
+        sourceCard: card,
+        sourceInstanceId: liveFlipped.instanceId,
+      },
+      params.cardCatalog
+    );
+  }
+
+  return maybeOpenAgedPlayReplyOpportunity(next, owner, card, liveFlipped, direction);
 }

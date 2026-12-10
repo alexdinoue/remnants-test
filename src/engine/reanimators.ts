@@ -1,9 +1,11 @@
 import {
   drawCardsForPlayer,
   findBoardInstance,
+  findOrExpandOverflowSlot,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -26,6 +28,8 @@ import { hasFactionAccess } from './factionAccess';
 import {
   cardHasFaction,
   cardMatchesName,
+  doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
   getBoardTopology,
   getEffectiveLoyalty,
   getEffectivePlayCost,
@@ -314,6 +318,7 @@ export function buryBoardInstance(
       },
     };
     next = removeFromShelterLists(next, fieldOwner, instanceId);
+    next = normalizePlayerBoardSlots(next, fieldOwner);
     if (slotInst.attachedMp.length > 0) {
       next = orphanCardsForPlayer(next, slotInst.controller, slotInst.attachedMp, {
         forceMp: true,
@@ -625,25 +630,21 @@ export function findOpenSlotForCard(
 
     const slots = row === 'front' ? player.frontSlots : player.backSlots;
     const rowCap = getRowSlotCapacity(state, player, row);
-    const allowArenaBackExpand = row === 'back' && cardHasFaction(card, 'Arena');
-    const cardIgnoresLimit = Boolean(
-      card.faceState === 'DRONE' ||
-        getCardHooks(card)?.ignoreSlotLimit?.(
-          makeBoardInstance('preview', card, playerId, row, 0, false)
-        )
-    );
-    const nonIgnoredOccupied = slots.filter(
-      (s) => s !== null && !getCardHooks(s.card)?.ignoreSlotLimit?.(s) && s.card.faceState !== 'DRONE'
-    ).length;
+    const cardIgnoresLimit = doesCardIgnoreSlotLimit(card, row);
+    if (cardIgnoresLimit) {
+      const ov = findOrExpandOverflowSlot(state, playerId, row, { excludePendingStack: true });
+      return { row, slotIndex: ov.slotIndex };
+    }
 
-    if (!allowArenaBackExpand && !cardIgnoresLimit && nonIgnoredOccupied >= rowCap) {
+    const nonIgnoredOccupied = slots.filter(
+      (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
+    ).length;
+    if (nonIgnoredOccupied >= rowCap) {
       continue;
     }
 
-    const scanLen = Math.max(slots.length, rowCap);
-    for (let idx = 0; idx < scanLen; idx++) {
+    for (let idx = 0; idx < rowCap; idx++) {
       if ((slots[idx] ?? null) !== null) continue;
-      if (!allowArenaBackExpand && !cardIgnoresLimit && idx >= rowCap) continue;
       if (isSlotLocked(state, playerId, row, idx)) continue;
       const pending = state.replyChain.items.some(
         (it) =>
@@ -653,9 +654,6 @@ export function findOpenSlotForCard(
           it.targetSlotIndex === idx
       );
       if (!pending) return { row, slotIndex: idx };
-    }
-    if (allowArenaBackExpand || cardIgnoresLimit) {
-      return { row, slotIndex: slots.length };
     }
   }
 
@@ -965,11 +963,13 @@ function finalizeReanimatePlacement(
     },
   };
 
+  next = normalizePlayerBoardSlots(next, actingPlayer);
+  const liveReanimated = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
   next = pushEvent(
     next,
     actingPlayer,
     'RESOLVE',
-    `${actorState.name} Reanimated ${resolvedCard.name}${options.free ? ' for free' : ''}${options.costNote ?? ''} into ${freshSlot.row === 'front' ? 'Front' : 'Back'} Slot ${freshSlot.slotIndex + 1}.`
+    `${actorState.name} Reanimated ${resolvedCard.name}${options.free ? ' for free' : ''}${options.costNote ?? ''} into ${freshSlot.row === 'front' ? 'Front' : 'Back'} Slot ${liveReanimated.slotIndex + 1}.`
   );
 
   // Fire onOwnerPlayedCard and onOpponentPlayedCard hooks

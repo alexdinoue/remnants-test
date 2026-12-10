@@ -11,6 +11,7 @@ import {
   getHandMpCardsCount,
   getManaBatteryReserveHp,
   isCardRepliable,
+  isCardUnique,
   parseKingdomLevelCost,
 } from '../engine/factions';
 import {
@@ -424,7 +425,12 @@ export function HandZone({
                           </span>
                         </div>
                         <p className="truncate font-mono text-[10px] text-[#94A3B8]">
-                          {isVoid ? 'VOID' : card.id} · {card.region}
+                          {isVoid ? 'VOID' : card.type}
+                          {!isVoid && isCardUnique(card) && (
+                            <span className="text-[#FDE68A]"> · Unique</span>
+                          )}
+                          {' · '}
+                          {card.region}
                           {card.hasLiving ? ' · Living' : ''}
                           {repliable ? ' · (Re)' : ''}
                           {hasLiveHandFx ? (

@@ -637,11 +637,12 @@ test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL
   // Trigger D Auto by running advance from S -> D
   state = { ...state, phase: 'S', activePlayer: 'P1', priorityPlayer: 'P1' };
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog); // S -> D
-  const genSpell = state.players.P1.backSlots[2]!;
-  assert.ok(genSpell);
+  const genSpell = state.players.P1.backSlots[5]!;
+  assert.ok(genSpell, 'ZL018 Generator Spell token placed in Back non-slot zone');
+  assert.equal(state.players.P1.backSlots[2], null, 'ZL018 token did not consume regular Back slot');
   assert.equal(getEffectiveSpdInState(state, genSpell.card, 'P1', genSpell), 3);
   assert.equal(getRowSlotCapacity(state, state.players.P1, 'back'), 5);
-  state = destroyBoardCard(state, 'P1', 'back', 2, 'SYSTEM', 'revert gen token');
+  state = destroyBoardCard(state, 'P1', 'back', genSpell.slotIndex, 'SYSTEM', 'revert gen token');
   assert.equal(state.players.P1.discard[0].id, 'KG006');
 
   // ZL019 Zal Arena: blocks natural attacks & C (Exh) forces duel

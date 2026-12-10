@@ -8,6 +8,7 @@ import {
   getHandMpCardsCount,
   getManaBatteryReserveHp,
   isCardRepliable,
+  isCardUnique,
   parseKingdomLevelCost,
 } from '../engine/factions';
 import {
@@ -116,6 +117,13 @@ export function InlineCardDrawer({
     const reserveHp = getManaBatteryReserveHp(player);
     const hasDrainAbility = evaluatedAbilities.some((e) => e.ability.minAttachedMp !== undefined);
     const face = getDisplayFaceInfo(inst.card, inst);
+    const boardCardType =
+      inst.card.faceState === 'CROWD_MEMBER'
+        ? 'Minion'
+        : inst.card.faceState === 'VOID'
+          ? 'Void'
+          : inst.card.type;
+    const boardIsUnique = !face.isTokenFace && isCardUnique(inst.card);
     const canCrowdExhaust = canExhaustCrowdMemberNow(match, playerId, inst);
     const canReturnSidelined = canReturnSidelinedNow(match, playerId, inst);
     const storeInfo = canTransferMachinePowerNow(match, playerId, inst);
@@ -141,9 +149,19 @@ export function InlineCardDrawer({
           <div className="space-y-0.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <h3 className="text-sm font-semibold text-[#F8FAFC]">{face.displayName}</h3>
+              <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#E2E8F0]">
+                {boardCardType}
+              </span>
+              {boardIsUnique && (
+                <span className="rounded border border-[#F59E0B]/70 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
+                  Unique
+                </span>
+              )}
               <span className="font-mono text-[11px] text-[#94A3B8]">
                 {boardEntry.row === 'front' ? 'Front' : 'Back'} #{boardEntry.slotIndex + 1} ·{' '}
                 {face.tokenBadge ? `${face.tokenBadge}${face.underlyingName ? ` (${face.underlyingName})` : ''}` : inst.card.id}
+                {' · '}
+                {inst.card.faction} L{inst.card.loyaltyLevel ?? 0}
               </span>
               <span aria-hidden="true" className="text-[#475569]">·</span>
               <span className="font-mono text-[11px] tabular-nums text-[#CBD5E1]">
@@ -509,6 +527,15 @@ export function InlineCardDrawer({
         ? Math.max(0, getHandMpCardsCount(player) - mpReservedForPlayCost)
         : 0;
     const handFace = getDisplayFaceInfo(resolvedSelectedHandDef);
+    const handCardType = isMp
+      ? 'MP'
+      : resolvedSelectedHandDef.faceState === 'VOID'
+        ? 'Void'
+        : resolvedSelectedHandDef.type;
+    const handIsUnique =
+      !isMp &&
+      resolvedSelectedHandDef.faceState !== 'VOID' &&
+      isCardUnique(resolvedSelectedHandDef);
 
     const evaluatedHandAbilities = !isMp && resolvedSelectedHandDef.faceState !== 'VOID'
       ? getHandCardActivations(match, playerId, resolvedSelectedHandDef, cardCatalog)
@@ -528,6 +555,14 @@ export function InlineCardDrawer({
               <h3 className="text-sm font-semibold text-[#F8FAFC]">
                 {isMp ? `MP Card (${resolvedSelectedHandDef.name})` : resolvedSelectedHandDef.name}
               </h3>
+              <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#E2E8F0]">
+                {handCardType}
+              </span>
+              {handIsUnique && (
+                <span className="rounded border border-[#F59E0B]/70 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
+                  Unique
+                </span>
+              )}
               <span className="font-mono text-[11px] text-[#94A3B8]">
                 Hand · {resolvedSelectedHandDef.id} · {resolvedSelectedHandDef.faction} L
                 {resolvedSelectedHandDef.loyaltyLevel ?? 0}

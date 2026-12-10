@@ -98,8 +98,9 @@ test('Arena Crowd Members, Draw-phase Sideline/Headline, Speed-Floor-ignoring Ex
     catalog
   );
   assert.equal(state.pendingPrompt, null);
-  const crowd = state.players.P1.backSlots[0];
-  assert.ok(crowd && isCrowdMember(crowd), 'Sidelined card became a Crowd Member');
+  const crowd = state.players.P1.backSlots[5];
+  assert.ok(crowd && isCrowdMember(crowd), 'Sidelined card became a Crowd Member in non-slot zone');
+  assert.equal(state.players.P1.backSlots[0], null, 'Crowd Member did not consume regular Back slot 0');
   assert.equal(crowd.exhausted, false, 'Arena D (Use) Sideline enters unexhausted');
 
   // Exhaust Crowd Member for +1 Cheer (works even during open Reply Chain ignoring Speed Floor!)
@@ -110,7 +111,7 @@ test('Arena Crowd Members, Draw-phase Sideline/Headline, Speed-Floor-ignoring Ex
   );
   assert.equal(state.lastError, null);
   assert.equal(state.players.P1.resources.arenaCheers, 1);
-  assert.equal(state.players.P1.backSlots[0]?.exhausted, true);
+  assert.equal(state.players.P1.backSlots[5]?.exhausted, true);
 
   // Give +1 more Cheer (2C total) -> AR021 Event Organizer (2C or 2B) is legally playable from hand in Group!
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog); // D -> G
@@ -434,8 +435,9 @@ test('Regression: Arena [L1] GS (Use) draws 1 and sidelines 1 from hand before T
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [firstHandCandidateId] },
     catalog
   );
-  assert.equal(state.players.P1.backSlots[0]?.card.faceState, 'CROWD_MEMBER', 'Created Crowd Member in Back #1');
-  assert.equal(state.players.P1.backSlots[0]?.exhausted, false, 'Arena L2+ Crowd Member enters unexhausted');
+  assert.equal(state.players.P1.backSlots[0], null, 'Crowd Member did not consume regular Back slot 0');
+  assert.equal(state.players.P1.backSlots[5]?.card.faceState, 'CROWD_MEMBER', 'Created Crowd Member in Back non-slot zone');
+  assert.equal(state.players.P1.backSlots[5]?.exhausted, false, 'Arena L2+ Crowd Member enters unexhausted');
   assert.equal(state.stage, 'ACTIVE', 'Automatically advanced into Turn 1 ACTIVE after GS_USE');
 });
 

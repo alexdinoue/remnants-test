@@ -2,12 +2,14 @@ import {
   PHASE_LABELS,
   drawCardsForPlayer,
   findBoardInstance,
+  findOrExpandOverflowSlot,
   getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
+  normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
@@ -37,10 +39,13 @@ import {
 } from './damage';
 import { shuffleCards } from './decks';
 import { collectTargetCandidates, describeEffectOp } from './effects';
+import { hasFactionAccess } from './factionAccess';
 import {
   computePayDiscountForCard,
+  doesCardIgnoreSlotLimit,
   doesCardMatchPayFilter,
   getEffectiveSpdInState,
+  getRowSlotCapacity,
   isMinionCard,
   parseKingdomLevelCost,
 } from './factions';
@@ -179,16 +184,33 @@ export function completeMimicTransform(
 
   const owner = srcFound.playerId;
   const ownerState = state.players[owner];
-  const openFrontIdx = ownerState.frontSlots.findIndex(
-    (s, idx) => s === null && !isSlotLocked(state, owner, 'front', idx)
-  );
-  if (openFrontIdx === -1) {
-    return pushEvent(
-      state,
-      owner,
-      'ERROR',
-      `${srcFound.instance.card.name}: no open unlocked Front slot to move into.`
-    );
+  const frontCap = getRowSlotCapacity(state, ownerState, 'front');
+  const targetIgnoresLimit = doesCardIgnoreSlotLimit(tgtFound.instance.card, 'front');
+
+  let openFrontIdx = -1;
+  let nextFront = [...ownerState.frontSlots];
+  if (targetIgnoresLimit) {
+    const ov = findOrExpandOverflowSlot(state, owner, 'front');
+    nextFront = ov.nextSlots;
+    openFrontIdx = ov.slotIndex;
+  } else {
+    for (let i = 0; i < frontCap; i++) {
+      if ((ownerState.frontSlots[i] ?? null) === null && !isSlotLocked(state, owner, 'front', i)) {
+        openFrontIdx = i;
+        break;
+      }
+    }
+    if (openFrontIdx === -1) {
+      return pushEvent(
+        state,
+        owner,
+        'ERROR',
+        `${srcFound.instance.card.name}: no open unlocked Front slot to move into.`
+      );
+    }
+    while (nextFront.length <= openFrontIdx) {
+      nextFront.push(null);
+    }
   }
 
   const removeSet = new Set(mpHandIndices);
@@ -217,7 +239,6 @@ export function completeMimicTransform(
     mimicOriginalCard: originalCard,
   };
 
-  const nextFront = [...ownerState.frontSlots];
   const nextBack = [...ownerState.backSlots];
   if (srcFound.row === 'back') {
     nextBack[srcFound.slotIndex] = null;
@@ -238,11 +259,13 @@ export function completeMimicTransform(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, owner);
+  const liveTransformed = findBoardInstance(next, transformedInst.instanceId)?.instance ?? transformedInst;
   next = pushEvent(
     next,
     owner,
     'EFFECT',
-    `${originalCard.name} attached ${attachedFromHand.length} MP, moved to Front Slot ${openFrontIdx + 1}, and transformed into a copy of ${tgtFound.instance.card.name} (${targetEffectiveAtk ?? '—'}/${targetEffectiveHp ?? '—'})!`
+    `${originalCard.name} attached ${attachedFromHand.length} MP, moved to Front Slot ${liveTransformed.slotIndex + 1}, and transformed into a copy of ${tgtFound.instance.card.name} (${targetEffectiveAtk ?? '—'}/${targetEffectiveHp ?? '—'})!`
   );
   return next;
 }
@@ -529,21 +552,42 @@ export function replayBoardCardInstance(
   const p = next.players[boardOwner];
   const baseCard = latestFound.instance.mimicOriginalCard ?? latestFound.instance.card;
   const trueOwner = baseCard.originalOwner ?? latestFound.instance.owner ?? controller;
+  const customFlags: Record<string, boolean> =
+    baseCard.faceState === 'DRONE' || latestFound.instance.customFlags?.ignoreFrontCap
+      ? { ignoreFrontCap: true }
+      : {};
+  const ignoresLimit = doesCardIgnoreSlotLimit(baseCard, latestFound.row, customFlags);
+  const rowCap = getRowSlotCapacity(next, p, latestFound.row);
+  const droneL3Unexhausted =
+    baseCard.faceState === 'DRONE' &&
+    hasFactionAccess(next.players[controller], 'Machines', 3, undefined, next);
+
+  let slots = latestFound.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
+  let destSlotIdx = latestFound.slotIndex;
+  if (ignoresLimit && destSlotIdx < rowCap) {
+    slots[latestFound.slotIndex] = null;
+    const ov = findOrExpandOverflowSlot(next, boardOwner, latestFound.row, {
+      slotsOverride: slots,
+    });
+    slots = ov.nextSlots;
+    destSlotIdx = ov.slotIndex;
+  }
+
   const freshInst = makeBoardInstance(
     `inst-${next.nextInstanceSeq}`,
     baseCard,
     controller,
     latestFound.row,
-    latestFound.slotIndex,
-    isMinionCard(baseCard),
+    destSlotIdx,
+    isMinionCard(baseCard) && !droneL3Unexhausted,
     {
       owner: trueOwner,
+      customFlags,
       absorbedCards: [...(latestFound.instance.absorbedCards ?? [])],
       attachedActiveCards: [...(latestFound.instance.attachedActiveCards ?? [])],
     }
   );
-  const slots = latestFound.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
-  slots[latestFound.slotIndex] = freshInst;
+  slots[destSlotIdx] = freshInst;
   next = {
     ...next,
     nextInstanceSeq: next.nextInstanceSeq + 1,
@@ -556,6 +600,8 @@ export function replayBoardCardInstance(
       },
     },
   };
+  next = normalizePlayerBoardSlots(next, boardOwner);
+  const liveFresh = findBoardInstance(next, freshInst.instanceId)?.instance ?? freshInst;
   if (latestFound.instance.attachedMp.length > 0) {
     next = orphanCardsForPlayer(next, controller, latestFound.instance.attachedMp, {
       forceMp: true,
@@ -569,11 +615,11 @@ export function replayBoardCardInstance(
     next,
     actor,
     'EFFECT',
-    `${sourceCardName}: replayed ${baseCard.name} fresh in ${next.players[boardOwner].name}'s ${latestFound.row} Slot ${latestFound.slotIndex + 1}${
+    `${sourceCardName}: replayed ${baseCard.name} fresh in ${next.players[boardOwner].name}'s ${latestFound.row} Slot ${liveFresh.slotIndex + 1}${
       skipPlayTrigger ? ' (without (Play) effects)' : ''
     }.`
   );
-  next = checkAttachedMpEmptyHook(next, freshInst.instanceId);
+  next = checkAttachedMpEmptyHook(next, liveFresh.instanceId);
   if (!skipPlayTrigger) {
     const script = getCardScript(baseCard);
     if (script?.onPlay && script.onPlay.length > 0) {
@@ -583,7 +629,7 @@ export function replayBoardCardInstance(
         {
           actor: controller,
           sourceCard: baseCard,
-          sourceInstanceId: freshInst.instanceId,
+          sourceInstanceId: liveFresh.instanceId,
         },
         cardCatalog
       );
@@ -597,13 +643,14 @@ export function collectLegalAttackTargets(
   state: MatchState,
   attackerOwner: PlayerId,
   attackerInstanceId: string,
-  excludeInstanceId?: string
+  excludeInstanceId?: string,
+  options?: { fromEffect?: boolean }
 ): PromptCandidate[] {
   const defenderId = otherPlayer(attackerOwner);
   const defP = state.players[defenderId];
   const candidates: PromptCandidate[] = [];
 
-  if (getAttackLegality(state, attackerOwner, attackerInstanceId, defenderId, null).legal) {
+  if (getAttackLegality(state, attackerOwner, attackerInstanceId, defenderId, null, options).legal) {
     candidates.push({
       id: `player:${defenderId}`,
       label: `${defP.name} (${defP.life} HP)`,
@@ -619,8 +666,14 @@ export function collectLegalAttackTargets(
       slots.forEach((inst, idx) => {
         if (!inst || inst.instanceId === excludeInstanceId) return;
         if (
-          getAttackLegality(state, attackerOwner, attackerInstanceId, inst.controller, inst.instanceId)
-            .legal
+          getAttackLegality(
+            state,
+            attackerOwner,
+            attackerInstanceId,
+            inst.controller,
+            inst.instanceId,
+            options
+          ).legal
         ) {
           const effHp = getEffectiveBoardHp(inst);
           candidates.push({
