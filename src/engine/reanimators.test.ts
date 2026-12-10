@@ -202,18 +202,22 @@ test('Reanimators Living Bury draw (L0 OPT 1x vs L4 Repeatable 1 -> 2x) and RA00
     catalog
   );
   sL4 = passBoth(sL4);
+  const ra005Inst = sL4.players.P1.backSlots[0]!;
   const hpBefore = sL4.players.P1.life;
 
+  // Generic Bury NOT caused by RA005 itself must NOT trigger RA005's +1 HP (canon ruling #15)
   sL4 = buryCard(sL4, 'P1', livingCard, 'HAND', api);
   assert.equal(sL4.players.P1.hand.length, 1, 'L4 draws 1 on 1st Living Bury');
-  assert.equal(sL4.players.P1.life, hpBefore + 1, 'RA005 grants +1 HP on first Living Bury');
+  assert.equal(sL4.players.P1.life, hpBefore, 'RA005 does not heal when a different source buries a Living card');
 
-  sL4 = buryCard(sL4, 'P1', livingCard, 'HAND', api);
+  // Bury caused by RA005 itself grants +1 HP (OPT)
+  sL4 = buryCard(sL4, 'P1', livingCard, 'FIELD', api, ra005Inst.instanceId);
   assert.equal(sL4.players.P1.hand.length, 2, 'L4 Repeatable 1 allows 2nd Living Bury draw');
-  assert.equal(sL4.players.P1.life, hpBefore + 1, 'RA005 +1 HP is once per turn');
+  assert.equal(sL4.players.P1.life, hpBefore + 1, 'RA005 grants +1 HP on first Living Bury by RA005 itself');
 
-  sL4 = buryCard(sL4, 'P1', livingCard, 'HAND', api);
+  sL4 = buryCard(sL4, 'P1', livingCard, 'FIELD', api, ra005Inst.instanceId);
   assert.equal(sL4.players.P1.hand.length, 2, 'L4 caps at 2 Living Bury draws per turn');
+  assert.equal(sL4.players.P1.life, hpBefore + 1, 'RA005 +1 HP is once per turn');
 
   assert.equal(clearLivingStatus(livingCard).hasLiving, false);
 });

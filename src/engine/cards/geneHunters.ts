@@ -171,16 +171,18 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (card.faceState === 'VOID') {
         return api.pushEvent(state, actor, 'ERROR', 'Void Cards cannot be turned into Husks.');
       }
-      const nextHand = p.hand.filter((_, i) => i !== handIdx);
+      const huskCard = makeHuskCardDefinition(card, card.originalOwner ?? actor);
+      const nextHand = p.hand.map((c, i) => (i === handIdx ? huskCard : c));
       const next: MatchState = {
         ...state,
         players: { ...state.players, [actor]: { ...p, hand: nextHand } },
       };
-      const res = playCardAsHusk(next, actor, card, {
-        reason: 'Gene Hunters G/R (Use)',
-        api,
-      });
-      return res.state;
+      return api.pushEvent(
+        next,
+        actor,
+        'EFFECT',
+        `${p.name} flipped ${card.name} into a Husk in hand (0/1 DUR 1 HySpell, Cost 0).`
+      );
     },
   },
 
@@ -1778,7 +1780,8 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const cands: PromptCandidate[] = [];
       p.hand.forEach((c, index) => {
         if (c.isMpCard || c.faceState === 'VOID') return;
-        if (cardHasFaction(c, hostFaction)) return;
+        // Zal is not a faction (ZLR01/ZLR02), so Zal cards do not qualify as "a different faction"
+        if (c.faction === 'Zal' || cardHasFaction(c, hostFaction)) return;
         cands.push({
           id: `hand:${context.actor}:${index}`,
           label: c.name,
@@ -2817,13 +2820,8 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
     gene: {
       hooks: {
         onOwnerPlayedCard: ({ state, self, owner, playedInst, api }) => {
-          const notFromStartDeck =
-            playedInst.owner !== owner ||
-            playedInst.card.faceState === 'HUSK' ||
-            playedInst.card.faceState === 'DRONE' ||
-            playedInst.card.faceState === 'CROWD_MEMBER' ||
-            Boolean(playedInst.card.originalFace);
-          if (!notFromStartDeck) return state;
+          // Canon ruling: opponent-owned cards only
+          if (playedInst.owner === owner) return state;
           const next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
             ...inst,
             currentHp: (inst.currentHp ?? 0) + 2,
@@ -2833,7 +2831,7 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
             next,
             owner,
             'EFFECT',
-            `${self.card.name} (Gene Converter Gene): +2 HP from playing non-starting-deck card!`
+            `${self.card.name} (Gene Converter Gene): +2 HP from playing an opponent-owned card!`
           );
         },
       },
@@ -3236,8 +3234,12 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
     gene: {
       hooks: {
         onDestroyed: ({ state, self, owner, api }) => {
+          // Zal is not a faction (ZLR01/ZLR02), so Zal cards do not qualify as "a different faction"
           const diffEntry = self.absorbedCards.find(
-            (e) => !e.faceDownHusk && !cardHasFaction(e.card, self.card.faction)
+            (e) =>
+              !e.faceDownHusk &&
+              e.card.faction !== 'Zal' &&
+              !cardHasFaction(e.card, self.card.faction)
           );
           if (!diffEntry) return state;
           const origP = state.players[diffEntry.originalOwner];

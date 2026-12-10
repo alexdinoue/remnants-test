@@ -887,6 +887,9 @@ export function canTransferMachinePowerNow(
   if (state.mode === 'MATCH' && state.activePlayer !== playerId) {
     return { canStore: false, canWithdraw: false, stored, capacity };
   }
+  if (state.mode === 'MATCH' && !state.players[playerId].machineStoreWindowOpen) {
+    return { canStore: false, canWithdraw: false, stored, capacity };
+  }
   const pool = state.players[playerId].resources.machinePower;
   return {
     canStore: pool > 0 && stored < capacity,

@@ -309,7 +309,8 @@ export function getEffectiveBoardAtk(
   }
   if (baseAtk === null) return null;
 
-  let atk = baseAtk + inst.tempAtkDeltaUntilEot + inst.tempAtkDeltaUntilCombatEnd;
+  const battleAtkDelta = inst.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0;
+  let atk = baseAtk + inst.tempAtkDeltaUntilEot + inst.tempAtkDeltaUntilCombatEnd + battleAtkDelta;
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const p = state.players[pid];
     for (const boardSource of [...p.frontSlots, ...p.backSlots]) {
@@ -983,12 +984,14 @@ export function revertTemporaryModifiers(
         if (
           (phaseBoundary === 'R' || phaseBoundary === 'END_OF_TURN') &&
           (updated.tempAtkDeltaUntilCombatEnd !== 0 ||
+            (updated.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) !== 0 ||
             (updated.customCounters?.cheapShotSavedHp ?? 0) > 0)
         ) {
           changed = true;
           const savedHp = updated.customCounters?.cheapShotSavedHp ?? 0;
           const nextCounters = { ...updated.customCounters };
           delete nextCounters.cheapShotSavedHp;
+          delete nextCounters.tempAtkDeltaUntilBattleEnd;
           updated = {
             ...updated,
             tempAtkDeltaUntilCombatEnd: 0,

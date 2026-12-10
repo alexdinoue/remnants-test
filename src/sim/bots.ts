@@ -722,17 +722,24 @@ export const heuristicBot: SimBot = {
               score += needsCheer || needsBoo ? 26 : -10;
             } else if (action.ruleId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1') {
               const handMp = getHandMpCardsCount(p);
+              const safeBatteryMp = Math.max(0, getManaBatteryReserveHp(p) - 1);
+              const availMp = handMp + safeBatteryMp;
               const faceupCount = p.hand.filter((c) => !c.isMpCard).length;
               const minSafeDeck = hasFactionAccess(p, 'Sorcerers', 3, undefined, state) ? 3 : 2;
               if (p.deck.length <= minSafeDeck) {
                 score += -35;
-              } else if (handMp >= 4 || (handMp >= 3 && faceupCount <= 2)) {
+              } else if (availMp >= 4 || (availMp >= 3 && faceupCount <= 2)) {
                 score += 38;
-              } else if (handMp >= 3) {
+              } else if (availMp >= 3) {
                 score += 22;
               } else {
                 score += -5;
               }
+            } else if (action.ruleId === 'GENE_GR_HAND_TO_HUSK') {
+              const husksInHand = p.hand.filter((c) => c.faceState === 'HUSK').length;
+              const boardCount = [...p.frontSlots, ...p.backSlots].filter(Boolean).length;
+              const hasOpen = [...p.frontSlots, ...p.backSlots].some((s) => s === null);
+              score += husksInHand === 0 && hasOpen && boardCount < 3 && p.hand.length >= 2 ? 12 : -18;
             } else if (
               action.ruleId === 'CHRONITES_L4_GS_SET_ASIDE' ||
               action.ruleId === 'ARENA_L1_GS_SIDELINE'

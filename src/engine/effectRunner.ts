@@ -45,6 +45,7 @@ import { shuffleCards } from './decks';
 import { collectTargetCandidates, describeEffectOp } from './effects';
 import { hasFactionAccess } from './factionAccess';
 import {
+  canPayHeadlineCrowdMemberCost,
   cardHasFaction,
   computePayDiscountForCard,
   doesCardMatchPayFilter,
@@ -707,6 +708,7 @@ export function runEffectOps(
             minTargets: 0,
             maxTargets: 1,
             optionalChainGroup: 'firestorm-dmg',
+            excludePreviouslyTargeted: true,
           },
           {
             op: 'DEAL_DAMAGE',
@@ -715,6 +717,7 @@ export function runEffectOps(
             minTargets: 0,
             maxTargets: 1,
             optionalChainGroup: 'firestorm-dmg',
+            excludePreviouslyTargeted: true,
           },
           {
             op: 'DEAL_DAMAGE',
@@ -723,8 +726,15 @@ export function runEffectOps(
             minTargets: 0,
             maxTargets: 1,
             optionalChainGroup: 'firestorm-dmg',
+            excludePreviouslyTargeted: true,
           },
-          { op: 'DESTROY_TARGET', filter: 'OTHER_SPELL', minTargets: 0, maxTargets: 1 },
+          {
+            op: 'DESTROY_TARGET',
+            filter: 'OTHER_SPELL',
+            minTargets: 0,
+            maxTargets: 1,
+            excludePreviouslyTargeted: true,
+          },
         ];
         return runEffectOps(next, [...barrageOps, ...remainingOps], context, cardCatalog);
       }
@@ -2100,21 +2110,33 @@ export function runEffectOps(
       }
 
       case 'HEADLINE_TARGET': {
-        const candidates = collectTargetCandidates(next, op.filter, context, {
+        let candidates = collectTargetCandidates(next, op.filter, context, {
           bypassProtection: op.filter === 'OWN_BACK_CARD',
         });
+        if (!op.free) {
+          candidates = candidates.filter((c) => {
+            if (c.ref.kind !== 'BOARD_CARD') return true;
+            const found = findBoardInstance(next, c.ref.instanceId);
+            if (!found) return false;
+            return canPayHeadlineCrowdMemberCost(next, context.actor, found.instance).legal;
+          });
+        }
         const res = promptZoneSelection(
           next,
           op,
           remainingOps,
           context,
           candidates,
-          'no Back cards available to Headline.',
+          op.free
+            ? 'no Back cards available to Headline.'
+            : 'no affordable Back cards available to Headline.',
           {
             minTargets: op.minTargets ?? 1,
             maxTargets: 1,
             title: `${context.sourceCard.name} — Headline Target`,
-            description: `Choose a Back card to Headline to the Front.`,
+            description: op.free
+              ? 'Choose a Back card to Headline to the Front for free.'
+              : 'Choose a Back card to Headline to the Front (Crowd Members require paying their cost).',
           }
         );
         if (res.paused) return res.state;
@@ -2123,15 +2145,18 @@ export function runEffectOps(
       }
 
       case 'ENCORE_CHANT_SEQUENCE': {
-        const actorP = next.players[context.actor];
-        const frontCards = actorP.frontSlots.filter(Boolean);
-        const backCards = actorP.backSlots.filter(Boolean);
+        const anyFront = ['P1', 'P2'].some((pid) =>
+          next.players[pid as PlayerId].frontSlots.some(Boolean)
+        );
+        const anyBack = ['P1', 'P2'].some((pid) =>
+          next.players[pid as PlayerId].backSlots.some(Boolean)
+        );
         const opsSeq: EffectOp[] = [];
-        if (frontCards.length > 0) {
-          opsSeq.push({ op: 'SIDELINE_TARGET', filter: 'OWN_FRONT_CARD', minTargets: 0, maxTargets: 1 });
+        if (anyFront) {
+          opsSeq.push({ op: 'SIDELINE_TARGET', filter: 'ANY_FRONT_CARD', minTargets: 0, maxTargets: 1 });
         }
-        if (backCards.length > 0) {
-          opsSeq.push({ op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, minTargets: 0 });
+        if (anyBack) {
+          opsSeq.push({ op: 'HEADLINE_TARGET', filter: 'ANY_BACK_CARD', free: false, minTargets: 0 });
         }
         opsSeq.push({ op: 'ENCORE_CHANT_FINISH' });
         return runEffectOps(next, [...opsSeq, ...remainingOps], context, cardCatalog);
@@ -2708,6 +2733,18 @@ export function runEffectOps(
           isDamageEffect: op.op === 'DEAL_DAMAGE' || op.op === 'CHARGER_PLAY_ATTACK',
           bypassProtection: op.op === 'SHELTER_TARGETS' || op.op === 'LINK_PROTECT_TARGET',
         });
+
+        if (
+          'excludePreviouslyTargeted' in op &&
+          op.excludePreviouslyTargeted &&
+          context.excludedTargetInstanceIds &&
+          context.excludedTargetInstanceIds.length > 0
+        ) {
+          const excl = new Set(context.excludedTargetInstanceIds);
+          candidates = candidates.filter(
+            (c) => !(c.ref.kind === 'BOARD_CARD' && excl.has(c.ref.instanceId))
+          );
+        }
 
         if (op.op === 'CHARGER_PLAY_ATTACK') {
           candidates = candidates.filter((c) => {

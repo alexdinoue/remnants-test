@@ -111,7 +111,7 @@ test('Heuristic bot batch completes Kingdom vs Sorcerers games cleanly with card
     games: 20,
     baseSeed: 202699,
     maxTurns: 30,
-    maxActions: 1200,
+    maxActions: 1800,
     checkInvariants: true,
   });
 

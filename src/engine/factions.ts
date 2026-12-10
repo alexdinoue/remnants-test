@@ -928,6 +928,7 @@ export function validateCardPlay(
     state?: MatchState;
     useAlternateCost?: boolean;
     asPurityToken?: boolean;
+    forHeadline?: boolean;
   }
 ): CardLegalityResult {
   if (card.isMpCard) {
@@ -978,7 +979,7 @@ export function validateCardPlay(
     if (row !== 'front') {
       return { legal: false, reason: 'Purity tokens must be played into Front slots.' };
     }
-  } else if (!isRowAllowedForCard(card, row)) {
+  } else if (!options?.forHeadline && !isRowAllowedForCard(card, row)) {
     return {
       legal: false,
       reason: `${card.name || card.id} belongs in ${card.region}, not ${row === 'front' ? 'Front' : 'Back'}.`,
@@ -989,7 +990,8 @@ export function validateCardPlay(
   const rowCap = getRowSlotCapacity(options?.state, player, row);
   const allowArenaBackExpand = row === 'back' && cardHasFaction(card, 'Arena');
   const cardIgnoresLimit = Boolean(
-    card.faceState === 'DRONE' ||
+    options?.forHeadline ||
+      card.faceState === 'DRONE' ||
       getCardHooks(card)?.ignoreSlotLimit?.({
         instanceId: 'preview',
         card,
@@ -1047,7 +1049,7 @@ export function validateCardPlay(
       reason: `${row === 'front' ? 'Front' : 'Back'} row slot cap (${rowCap}) reached.`,
     };
   }
-  if (slotIndex < targetSlots.length && targetSlots[slotIndex] !== null) {
+  if (!options?.forHeadline && slotIndex < targetSlots.length && targetSlots[slotIndex] !== null) {
     return { legal: false, reason: `Slot ${slotIndex + 1} is already occupied.` };
   }
 
@@ -1066,7 +1068,7 @@ export function validateCardPlay(
   const topology = getBoardTopology(effectiveLoyalty);
   const arenaCap =
     topology.arenaFrontCap ?? (cardHasFaction(card, 'Arena') ? 1 : null);
-  if (row === 'front' && cardHasFaction(card, 'Arena') && arenaCap !== null) {
+  if (!options?.forHeadline && row === 'front' && cardHasFaction(card, 'Arena') && arenaCap !== null) {
     const activeArenaFrontCount = player.frontSlots.filter(
       (slot) =>
         slot !== null &&
@@ -1224,8 +1226,10 @@ export function validateCardPlay(
       }
     }
 
-    if (options?.fromHand) {
-      const otherHandCount = Math.max(0, player.hand.length - 1);
+    if (options?.fromHand || options?.forHeadline) {
+      const otherHandCount = options?.forHeadline
+        ? player.hand.length
+        : Math.max(0, player.hand.length - 1);
       const cnNeededFromHand = Math.max(
         0,
         effCost.chroniteCn -
@@ -1241,11 +1245,27 @@ export function validateCardPlay(
       if (totalHandRequired > otherHandCount) {
         return {
           legal: false,
-          reason: `Requires ${totalHandRequired} other card${totalHandRequired > 1 ? 's' : ''} in hand to pay costs (have ${otherHandCount}).`,
+          reason: `Requires ${totalHandRequired} ${options?.forHeadline ? '' : 'other '}card${totalHandRequired > 1 ? 's' : ''} in hand to pay costs (have ${otherHandCount}).`,
         };
       }
     }
   }
 
   return { legal: true, reason: null };
+}
+
+export function canPayHeadlineCrowdMemberCost(
+  state: MatchState,
+  actorId: PlayerId,
+  inst: BoardCardInstance
+): CardLegalityResult {
+  if (inst.card.faceState !== 'CROWD_MEMBER') {
+    return { legal: true, reason: null };
+  }
+  const revealedCard: CardDefinition = { ...inst.card, faceState: 'NORMAL' };
+  const actor = state.players[actorId];
+  return validateCardPlay(revealedCard, actor, 'front', 0, {
+    state,
+    forHeadline: true,
+  });
 }

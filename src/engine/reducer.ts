@@ -60,6 +60,7 @@ import {
 } from './effectRunner';
 import { hasFactionAccess } from './factionAccess';
 import {
+  canPayHeadlineCrowdMemberCost,
   cardHasFaction,
   computePayDiscountForCard,
   createEmptyLoyalty,
@@ -82,6 +83,7 @@ import {
 } from './geneHunters';
 import {
   allocatePowerToStores,
+  closeMachineStoreWindows,
   resolveTransferMachinePower,
   spendAvailableMachinePower,
   validateMachinesFactionRule,
@@ -310,6 +312,19 @@ export function dispatchMatchAction(
   action: MatchAction,
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
+  if (
+    action.type === 'ADVANCE_PHASE' ||
+    action.type === 'PLAY_CARD' ||
+    action.type === 'PLAY_FROM_HAND' ||
+    action.type === 'DECLARE_ATTACK' ||
+    action.type === 'ACTIVATE_BOARD_ABILITY' ||
+    action.type === 'ACTIVATE_HAND_ABILITY' ||
+    action.type === 'ACTIVATE_FACTION_RULE' ||
+    action.type === 'ACTIVATE_OBLIVION_ABILITY' ||
+    action.type === 'ACTIVATE_DISCARD_ABILITY'
+  ) {
+    state = closeMachineStoreWindows(state);
+  }
   switch (action.type) {
     case 'RESET':
       return createInitialMatchState(
@@ -2945,17 +2960,33 @@ export function dispatchMatchAction(
       if (intercepted) {
         return intercepted;
       }
-      const applied = applyTargetedEffectOp(cleared, prompt.activeOp, refs, prompt.context, cardCatalog);
+      const pickedBoardIds =
+        'excludePreviouslyTargeted' in prompt.activeOp && prompt.activeOp.excludePreviouslyTargeted
+          ? refs
+              .filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD')
+              .map((r) => r.instanceId)
+          : [];
+      const nextContext =
+        pickedBoardIds.length > 0
+          ? {
+              ...prompt.context,
+              excludedTargetInstanceIds: [
+                ...(prompt.context.excludedTargetInstanceIds ?? []),
+                ...pickedBoardIds,
+              ],
+            }
+          : prompt.context;
+      const applied = applyTargetedEffectOp(cleared, prompt.activeOp, refs, nextContext, cardCatalog);
       if (applied.pendingPrompt) {
         if (prompt.remainingOps.length > 0) {
           const continuationItem: StackItem = {
             kind: 'ACTIVATE_CARD_EFFECT',
             id: `cont-${applied.nextEventSeq}`,
-            actor: prompt.context.actor,
-            sourceCard: prompt.context.sourceCard,
-            sourceInstanceId: prompt.context.sourceInstanceId,
+            actor: nextContext.actor,
+            sourceCard: nextContext.sourceCard,
+            sourceInstanceId: nextContext.sourceInstanceId,
             abilityId: 'continuation',
-            label: `${prompt.context.sourceCard.name} (continued)`,
+            label: `${nextContext.sourceCard.name} (continued)`,
             spd: 0,
             ops: prompt.remainingOps,
           };
@@ -2966,7 +2997,7 @@ export function dispatchMatchAction(
         }
         return applied;
       }
-      const afterOps = runEffectOps(applied, prompt.remainingOps, prompt.context, cardCatalog);
+      const afterOps = runEffectOps(applied, prompt.remainingOps, nextContext, cardCatalog);
       const drained = afterOps.pendingPrompt ? afterOps : drainResolutionQueue(afterOps, cardCatalog);
       if (drained.stage === 'GS_USE' && !drained.pendingPrompt && !drained.replyChain.active) {
         const remainingGsUse = hasPendingChronitesGsUse(drained);
@@ -3276,12 +3307,12 @@ export function dispatchMatchAction(
               'Sorcerers 3 MP → Draw 1 is OPT (becomes Repeatable at Sorcerers L3).'
             );
           }
-          const mpCandidates = collectMpCostCandidates(actor, undefined, { includeReserve: false });
+          const mpCandidates = collectMpCostCandidates(actor, undefined, { includeReserve: true });
           if (mpCandidates.length < 3) {
             return failAction(
               state,
               action.player,
-              'Requires 3 Hand MP cards to discard and draw 1 card.'
+              'Requires 3 MP (Hand MP or Mana Battery HP) to draw 1 card.'
             );
           }
           let chosenMpIds: string[];
@@ -3291,7 +3322,7 @@ export function dispatchMatchAction(
               return failAction(
                 state,
                 action.player,
-                'Select exactly 3 valid Hand MP cards to discard and draw 1 card.'
+                'Select exactly 3 valid MP sources (Hand MP or Mana Battery HP) to draw 1 card.'
               );
             }
             chosenMpIds = action.mpCostSources;
@@ -3302,8 +3333,8 @@ export function dispatchMatchAction(
               pendingPrompt: {
                 kind: 'CHOOSE_COST_CARDS',
                 player: action.player,
-                title: 'Sorcerers G/R (Use) — Choose 3 Hand MP to Discard & Draw 1',
-                description: 'Choose which 3 Hand MP cards to discard to draw 1 card.',
+                title: 'Sorcerers G/R (Use) — Choose 3 MP to Draw 1',
+                description: 'Choose which 3 MP (Hand MP or Mana Battery HP) to spend to draw 1 card.',
                 minTargets: 3,
                 maxTargets: 3,
                 candidates: mpCandidates,
@@ -3412,8 +3443,15 @@ export function dispatchMatchAction(
           if (dUses >= 1) {
             return failAction(state, action.player, 'Arena D (Use) Sideline/Headline is Once Per Turn (OPT).');
           }
-          if (!actor.backSlots.some((s) => s !== null)) {
-            return failAction(state, action.player, 'No Back card available to Headline.');
+          const hasAffordableHeadline = actor.backSlots.some(
+            (s) => s !== null && canPayHeadlineCrowdMemberCost(state, action.player, s).legal
+          );
+          if (!hasAffordableHeadline) {
+            return failAction(
+              state,
+              action.player,
+              'No affordable Back card available to Headline (Headlined Crowd Members require paying their cost).'
+            );
           }
           workingState = {
             ...workingState,

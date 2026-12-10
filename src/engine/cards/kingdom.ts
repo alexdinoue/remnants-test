@@ -47,20 +47,37 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         let next = state;
         if (self.firestormDestroysThisTurn > 0) {
           const burnAmt = self.firestormDestroysThisTurn;
-          const targetPlayerId = self.firestormSelfFinalHit
-            ? context.actor
-            : api.otherPlayer(context.actor);
           next = api.updateBoardInstance(next, self.instanceId, (inst) => ({
             ...inst,
             firestormDestroysThisTurn: 0,
           }));
-          next = api.dealDamageToPlayer(
-            next,
-            targetPlayerId,
-            burnAmt,
-            'Firestorm (Final Barrage)',
-            context.actor
-          ).state;
+          if (self.firestormSelfFinalHit) {
+            next = api.dealDamageToPlayer(
+              next,
+              context.actor,
+              burnAmt,
+              'Firestorm (Final Barrage — Pay 2 Self-Target)',
+              context.actor
+            ).state;
+          } else {
+            next = api.runEffectOps(
+              next,
+              [
+                {
+                  op: 'DEAL_DAMAGE',
+                  amount: burnAmt,
+                  filter: 'ANY_TARGET',
+                  minTargets: 1,
+                  maxTargets: 1,
+                },
+              ],
+              {
+                actor: context.actor,
+                sourceCard: self.card,
+                sourceInstanceId: null,
+              }
+            );
+          }
         }
         if (self.firestormSelfFinalHit) {
           const stillFs = api.findBoardInstance(next, self.instanceId);

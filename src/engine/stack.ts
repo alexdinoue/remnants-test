@@ -25,7 +25,12 @@ import {
   parseKingdomLevelCost,
 } from './factions';
 import { resolveGeneHuntersFactionRule } from './geneHunters';
-import { grantMachinePower, resolveMachinesFactionRule } from './machines';
+import {
+  getStoreCapacityForInstance,
+  grantMachinePower,
+  openMachineStoreWindow,
+  resolveMachinesFactionRule,
+} from './machines';
 import {
   enterStartPhase,
   resolveOrphansForPlayer,
@@ -288,7 +293,7 @@ export function resolveSingleStackItem(
         };
         return runEffectOps(
           state,
-          [{ op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, unexhausted: true, minTargets: 1 }],
+          [{ op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: false, unexhausted: true, minTargets: 1 }],
           { actor: item.actor, sourceCard: arenaRuleCard, sourceInstanceId: null },
           cardCatalog
         );
@@ -542,6 +547,10 @@ export function resolveSingleStackItem(
         instance.attachedMp.length > 0 ? ` with ${instance.attachedMp.length} attached MP` : ''
       }${instance.absorbedCards.length > 0 ? ` with ${instance.absorbedCards.length} absorbed` : ''}.`
     );
+
+    if (getStoreCapacityForInstance(instance) > 0) {
+      next = openMachineStoreWindow(next, instance.controller);
+    }
 
     // Invoke active board hooks for onOwnerPlayedCard and onOpponentPlayedCard
     const api = getEngineOpsApi();

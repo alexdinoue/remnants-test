@@ -870,10 +870,11 @@ export function getLegalActions(
       }
     }
 
-    // Machines LR0: safely transfer unstored Power from Pool into controlled Store cards with capacity
+    // Machines LR0: transfer Power only when MCR01 Store enter/leave/Power-creation window is open
     if (
       (state.phase === 'G' || state.phase === 'R') &&
       actorState.resources.machinePower > 0 &&
+      Boolean(actorState.machineStoreWindowOpen) &&
       hasFactionAccess(actorState, 'Machines', 0)
     ) {
       for (const pid of ['P1', 'P2'] as PlayerId[]) {

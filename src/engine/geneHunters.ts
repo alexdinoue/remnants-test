@@ -658,15 +658,14 @@ export function validateGeneHuntersFactionRule(
         return {
           state,
           label: '',
-          error: 'Gene Hunters G/R (Use) Play Hand Card as Husk is OPT (Repeatable at L1+).',
+          error: 'Gene Hunters G/R (Use) Create 1 Husk is OPT (Repeatable at L1+).',
         };
       }
-      const hasValidHand = actor.hand.some((c) => !c.isMpCard && c.faceState !== 'VOID');
+      const hasValidHand = actor.hand.some(
+        (c) => !c.isMpCard && c.faceState !== 'VOID' && c.faceState !== 'HUSK'
+      );
       if (!hasValidHand) {
-        return { state, label: '', error: 'No eligible card in hand to play as a Husk.' };
-      }
-      if (!findOpenUnlockedSlot(state, action.player)) {
-        return { state, label: '', error: 'No open unlocked Front or Back slot for a Husk.' };
+        return { state, label: '', error: 'No eligible non-Husk card in hand to flip into a Husk.' };
       }
       return {
         state: {
@@ -679,7 +678,7 @@ export function validateGeneHuntersFactionRule(
             },
           },
         },
-        label: 'Gene Hunters G/R (Use): Play Hand Card as Husk',
+        label: 'Gene Hunters G/R (Use): Create 1 Husk in Hand',
         error: null,
       };
     }
@@ -770,7 +769,7 @@ export function resolveGeneHuntersFactionRule(
     case 'GENE_GR_HAND_TO_HUSK': {
       const candidates: PromptCandidate[] = [];
       actor.hand.forEach((c, index) => {
-        if (c.isMpCard || c.faceState === 'VOID') return;
+        if (c.isMpCard || c.faceState === 'VOID' || c.faceState === 'HUSK') return;
         candidates.push({
           id: `hand:${item.actor}:${index}`,
           label: c.name,
@@ -783,7 +782,7 @@ export function resolveGeneHuntersFactionRule(
           state,
           item.actor,
           'EFFECT',
-          'Gene Hunters G/R (Use): No eligible hand card to turn into a Husk.'
+          'Gene Hunters G/R (Use): No eligible hand card to flip into a Husk.'
         );
       }
       return {
@@ -791,8 +790,9 @@ export function resolveGeneHuntersFactionRule(
         pendingPrompt: {
           kind: 'CHOOSE_COST_CARDS',
           player: item.actor,
-          title: 'Gene Hunters G/R (Use) — Play Hand Card as Husk',
-          description: 'Select a card from your hand to play facedown as a 0/1 DUR 1 Husk.',
+          title: 'Gene Hunters G/R (Use) — Create 1 Husk in Hand',
+          description:
+            'Select a card in your hand to flip into a 0/1 DUR 1 Husk (remains in hand until played).',
           minTargets: 1,
           maxTargets: 1,
           candidates,

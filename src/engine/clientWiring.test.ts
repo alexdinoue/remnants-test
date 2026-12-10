@@ -101,10 +101,24 @@ test('Client UI contract: Machines Store power transfer + Purity Token & Alterna
         ...state.players.P1,
         resources: { ...state.players.P1.resources, machinePower: 2 },
         backSlots: [collector, null, null, null, null],
+        machineStoreWindowOpen: false,
       },
     },
   };
 
+  // MCR01 ruling: outside a Store enter/leave/Power-creation window, transfers are blocked in MATCH mode
+  const closedInfo = canTransferMachinePowerNow(state, 'P1', collector);
+  assert.equal(closedInfo.canStore, false);
+  assert.equal(closedInfo.canWithdraw, false);
+
+  // Inside a Store enter/leave/Power-creation window, transfers are enabled
+  state = {
+    ...state,
+    players: {
+      ...state.players,
+      P1: { ...state.players.P1, machineStoreWindowOpen: true },
+    },
+  };
   const info = canTransferMachinePowerNow(state, 'P1', collector);
   assert.equal(info.capacity, 3);
   assert.equal(info.canStore, true);
@@ -176,10 +190,18 @@ test('Client UI contract: Every FactionEffectsPanel button activates cleanly wit
       ruleId: 'ARENA_D_HEADLINE',
       setup: () => {
         const s = activeState({ ...createEmptyLoyalty(), Arena: 4 }, 'D');
+        // ARR02 ruling: Headlined Crowd Members must pay their play cost (AR001 costs 1B)
         const crowd = makeBoardInstance('c1', { ...cardById('AR001'), faceState: 'CROWD_MEMBER' }, 'P1', 'back', 0, false);
         return {
           ...s,
-          players: { ...s.players, P1: { ...s.players.P1, backSlots: [crowd, null, null, null, null] } },
+          players: {
+            ...s.players,
+            P1: {
+              ...s.players.P1,
+              resources: { ...s.players.P1.resources, arenaBoos: 2 },
+              backSlots: [crowd, null, null, null, null],
+            },
+          },
         };
       },
     },

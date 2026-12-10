@@ -1,6 +1,146 @@
-import { getEffectiveBoardAtk } from '../board';
+import { findBoardInstance, getEffectiveBoardAtk, isSlotLocked, updateBoardInstance } from '../board';
 import { runEffectOps } from '../effectRunner';
-import type { CardScriptDefinition } from '../types';
+import { canPayHeadlineCrowdMemberCost } from '../factions';
+import { payHeadlineCrowdMemberCost } from '../targetedEffects';
+import type {
+  AttackStackItem,
+  CardScriptDefinition,
+  CustomOpHandler,
+  PromptCandidate,
+} from '../types';
+
+export const ARENA_CUSTOM_OPS: Record<string, CustomOpHandler> = {
+  AR004_TAG_PARTNER_SWAP: {
+    run: ({ state, op, remainingOps, context, api }) => {
+      const actorP = state.players[context.actor];
+      const candidates: PromptCandidate[] = [];
+      actorP.backSlots.forEach((slot) => {
+        if (!slot) return;
+        if (isSlotLocked(state, context.actor, 'back', slot.slotIndex)) return;
+        if (!canPayHeadlineCrowdMemberCost(state, context.actor, slot).legal) return;
+        const isCrowd = slot.card.faceState === 'CROWD_MEMBER';
+        candidates.push({
+          id: `board:${slot.instanceId}`,
+          label: isCrowd ? `Crowd Member (${slot.card.name})` : slot.card.name,
+          sublabel: `Back #${slot.slotIndex + 1} · Headline as new attacker`,
+          ref: { kind: 'BOARD_CARD', instanceId: slot.instanceId },
+        });
+      });
+      if (candidates.length === 0) return state;
+      const res = api.promptZoneSelection(
+        state,
+        op,
+        remainingOps,
+        context,
+        candidates,
+        'no Back card available to Headline.',
+        {
+          minTargets: 0,
+          maxTargets: 1,
+          title: `${context.sourceCard.name} C (Auto → Use) — Tag In?`,
+          description:
+            'Optional: choose 1 Back card to Headline as the new attacker against the chosen target, then Sideline Tag Partner (or Skip to keep attacking with Tag Partner).',
+        }
+      );
+      return res.state;
+    },
+    applyTargets: ({ state, op, refs, context, api }) => {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return state;
+      const attackItem = op.payload?.attackItem as AttackStackItem | undefined;
+      if (!attackItem) return state;
+      const backFound = findBoardInstance(state, ref.instanceId);
+      if (!backFound || backFound.row !== 'back') return state;
+
+      let next = state;
+      if (
+        backFound.instance.card.faceState === 'CROWD_MEMBER' &&
+        backFound.instance.controller === context.actor
+      ) {
+        const paid = payHeadlineCrowdMemberCost(next, context.actor, backFound.instance, api);
+        if (!paid.paid) {
+          return api.pushEvent(
+            next,
+            context.actor,
+            'ERROR',
+            `Tag Partner could not Headline ${backFound.instance.card.name}: ${paid.reason ?? 'unable to pay cost'}.`
+          );
+        }
+        next = paid.state;
+      }
+
+      // Mark Tag Partner as swapped so AR004_RESUME_ATTACK does not re-run Tag Partner's attack
+      if (context.sourceInstanceId) {
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          customFlags: { ...inst.customFlags, tagPartnerSwappedThisAttack: true },
+        }));
+      }
+
+      // Headline chosen Back card to Front
+      next = api.headlineBoardCard(next, ref.instanceId, {
+        free: false,
+        unexhausted: true,
+        reason: `${context.sourceCard.name} Tag-In`,
+      });
+
+      // Sideline Tag Partner
+      if (context.sourceInstanceId && findBoardInstance(next, context.sourceInstanceId)?.row === 'front') {
+        next = api.sidelineBoardCard(next, context.sourceInstanceId, {
+          actor: context.actor,
+          reason: `${context.sourceCard.name} Tag-In`,
+        });
+      }
+
+      // Exhaust the newly Headlined attacker (taking over the attack) and enqueue the battle
+      const newAtkFound = findBoardInstance(next, ref.instanceId);
+      if (newAtkFound) {
+        next = updateBoardInstance(next, newAtkFound.instance.instanceId, (inst) => ({
+          ...inst,
+          exhausted: true,
+        }));
+        const swappedAttack: AttackStackItem = {
+          ...attackItem,
+          id: `tag-atk-${next.nextEventSeq}`,
+          attackerInstanceId: newAtkFound.instance.instanceId,
+          attackerName: newAtkFound.instance.card.name,
+          tagSwapResolved: true,
+        };
+        next = {
+          ...next,
+          resolutionQueue: [swappedAttack, ...next.resolutionQueue],
+        };
+      }
+      return next;
+    },
+  },
+
+  AR004_RESUME_ATTACK: {
+    run: ({ state, op, context }) => {
+      const attackItem = op.payload?.attackItem as AttackStackItem | undefined;
+      if (!attackItem) return state;
+      const selfFound = context.sourceInstanceId
+        ? findBoardInstance(state, context.sourceInstanceId)
+        : null;
+      if (selfFound?.instance.customFlags?.tagPartnerSwappedThisAttack) {
+        return updateBoardInstance(state, selfFound.instance.instanceId, (inst) => ({
+          ...inst,
+          customFlags: { ...inst.customFlags, tagPartnerSwappedThisAttack: false },
+        }));
+      }
+      // Player skipped Tag-In: queue the original attack with tagSwapResolved=true
+      const resumed: AttackStackItem = {
+        ...attackItem,
+        id: `resume-atk-${state.nextEventSeq}`,
+        tagSwapResolved: true,
+      };
+      return {
+        ...state,
+        resolutionQueue: [resumed, ...state.resolutionQueue],
+      };
+    },
+  },
+};
 
 /**
  * Self-contained Arena card definitions (all 29 non-textless Arena cards; AR030 Lost Crowd Member is textless).
@@ -14,7 +154,7 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // C (Auto): Headline 1 from your field and 1 from an opponent's field
     phaseAuto: {
       C: [
-        { op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, minTargets: 0 },
+        { op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: false, minTargets: 0 },
         { op: 'HEADLINE_TARGET', filter: 'OPPONENT_BACK_CARD', free: true, minTargets: 0 },
       ],
     },
@@ -107,24 +247,42 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
   AR004: {
     cardId: 'AR004',
     // Tag Partner:
-    // C (Auto): When this card attacks, may Headline 1 from your field as new attacker & Sideline self
-    abilities: [
-      {
-        abilityId: 'ar004-c-tag-in',
-        label: 'C (Use): Headline 1 from your Back & Sideline Tag Partner',
-        activationType: 'USE',
-        allowedPhases: ['C'],
-        opt: true,
-        preValidate: ({ state, playerId }) => {
-          const hasBack = state.players[playerId].backSlots.some((s) => s !== null);
-          return hasBack ? null : 'Tag Partner requires a card in your Back to Headline.';
-        },
-        ops: [
-          { op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, minTargets: 1 },
-          { op: 'SIDELINE_TARGET', filter: 'OWN_FRONT_CARD', minTargets: 0, maxTargets: 1 },
-        ],
+    // C (Auto): When this card attacks and a target is chosen, after the Reply opportunity
+    // you may [(Use): Headline 1 from your field and make it the new attacker of the chosen target, then Sideline this card]
+    hooks: {
+      onAfterAttackReply: ({ state, self, owner, attackItem, api }) => {
+        if (state.phase !== 'C') return { state, paused: false };
+        const actorP = state.players[owner];
+        const hasEligibleBack = actorP.backSlots.some(
+          (s) =>
+            s !== null &&
+            !isSlotLocked(state, owner, 'back', s.slotIndex) &&
+            canPayHeadlineCrowdMemberCost(state, owner, s).legal
+        );
+        if (!hasEligibleBack) return { state, paused: false };
+        const next = api.runEffectOps(
+          state,
+          [
+            {
+              op: 'FACTION_CUSTOM',
+              handlerId: 'AR004_TAG_PARTNER_SWAP',
+              payload: { attackItem },
+            },
+            {
+              op: 'FACTION_CUSTOM',
+              handlerId: 'AR004_RESUME_ATTACK',
+              payload: { attackItem },
+            },
+          ],
+          {
+            actor: owner,
+            sourceCard: self.card,
+            sourceInstanceId: self.instanceId,
+          }
+        );
+        return { state: next, paused: Boolean(next.pendingPrompt) };
       },
-    ],
+    },
   },
 
   AR005: {
@@ -132,7 +290,7 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // Fan Favorite:
     // (Play): Headline 1 for free
     // (Auto): When made to leave the field, you may pay 8 Cheers to replay this card for free. OPT
-    onPlay: [{ op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: true, minTargets: 0 }],
+    onPlay: [{ op: 'HEADLINE_TARGET', filter: 'ANY_BACK_CARD', free: true, minTargets: 0 }],
     hooks: {
       onBeforeDestroy: ({ state, self, owner, bypassSave, api }) => {
         if (bypassSave) return { state, preventDestroy: false };

@@ -8,7 +8,7 @@ import type {
   EffectOp,
   TurnPhase,
 } from '../types';
-import { ARENA_CARDS } from './arena';
+import { ARENA_CARDS, ARENA_CUSTOM_OPS } from './arena';
 import { CHRONITES_CARDS, CHRONITES_CUSTOM_OPS } from './chronites';
 import { GENE_HUNTERS_CARDS, GENE_HUNTERS_CUSTOM_OPS } from './geneHunters';
 import { KINGDOM_CARDS } from './kingdom';
@@ -36,6 +36,7 @@ export const CARD_EFFECT_REGISTRY: Record<string, CardScriptDefinition> = {
 };
 
 export const CUSTOM_OP_REGISTRY: Record<string, CustomOpHandler> = {
+  ...ARENA_CUSTOM_OPS,
   ...CHRONITES_CUSTOM_OPS,
   ...REANIMATORS_CUSTOM_OPS,
   ...MACHINES_CUSTOM_OPS,

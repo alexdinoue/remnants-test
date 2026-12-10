@@ -209,6 +209,7 @@ export interface BoardCardInstance {
     originalOwner: PlayerId;
     originalRow: BoardRow;
     originalSlotIndex: number;
+    originalZone?: 'field' | 'discard';
     returnAtNextEnd: boolean;
   }>;
   /** Per-turn flag for once-per-turn auto empty-MP refill (Starved Wraith) */
@@ -313,6 +314,8 @@ export interface PlayerState {
   extraCombatPhasesQueued: number;
   gsStartChoiceDone: boolean;
   mulliganDone: boolean;
+  /** Machines Store rule: true only during Store enter/leave/Power-creation transfer windows */
+  machineStoreWindowOpen?: boolean;
 }
 
 /* ============================================================================
@@ -368,6 +371,7 @@ export type EffectOp =
       minTargets?: number;
       maxTargets?: number;
       optionalChainGroup?: string;
+      excludePreviouslyTargeted?: boolean;
     }
   | { op: 'GAIN_SELF_HP'; amount: number }
   | {
@@ -400,6 +404,7 @@ export type EffectOp =
       minTargets?: number;
       maxTargets?: number;
       optionalChainGroup?: string;
+      excludePreviouslyTargeted?: boolean;
     }
   | { op: 'OBLITERATE_TARGET'; filter: TargetFilter; dealControllerHpDamage?: boolean }
   | { op: 'CANCEL_STACK_PLAY'; spellsOnly?: boolean }
@@ -1077,6 +1082,14 @@ export interface CardHooks {
     isAttacker: boolean;
     api: EngineOpsApi;
   }) => MatchState;
+  /** Fires right after an attack's Reply Opportunity closes and Step 3 checks pass, before Step 4/5 battle begins */
+  onAfterAttackReply?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    attackItem: AttackStackItem;
+    api: EngineOpsApi;
+  }) => { state: MatchState; paused: boolean };
   /** Fires when this attacker deals > 0 battle damage to a board card (e.g. Mana Leech) */
   onBattleDamageDealt?: (args: {
     state: MatchState;
@@ -1283,6 +1296,7 @@ export interface CardHooks {
     owner: PlayerId;
     destroyerInstanceId?: string;
     reason: string;
+    isDestroy?: boolean;
     api: EngineOpsApi;
   }) => MatchState;
   canPlayFromDiscard?: (args: {
@@ -1317,6 +1331,7 @@ export interface CardHooks {
     buriedCard: CardDefinition;
     fromZone: string;
     byPlayer: PlayerId;
+    sourceInstanceId?: string | null;
     api: EngineOpsApi;
   }) => MatchState;
   /** Fires when a card is Absorbed */
@@ -1472,6 +1487,7 @@ export interface EffectContext {
   actor: PlayerId;
   sourceCard: CardDefinition;
   sourceInstanceId: string | null;
+  excludedTargetInstanceIds?: string[];
 }
 
 export type TargetRef =
@@ -1525,6 +1541,7 @@ export interface AttackStackItem {
   spd: number;
   returnDestroyedToHand?: boolean;
   completedJoinBattleWatcherIds?: string[];
+  tagSwapResolved?: boolean;
 }
 
 export interface FactionRuleStackItem {

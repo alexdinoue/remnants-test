@@ -1,0 +1,609 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createSeedDataset } from '../data/tabs';
+import { getEffectiveBoardAtk, makeBoardInstance } from './board';
+import { destroyBoardCard, obliterateBoardCard } from './damage';
+import { getEffectiveFactionTier } from './factionAccess';
+import { createEmptyLoyalty } from './factions';
+import { createInitialMatchState, dispatchMatchAction } from './reducer';
+import type { CardDefinition, LoyaltyAllocation, MatchState, PlayerId } from './types';
+
+const dataset = createSeedDataset();
+const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
+
+function cardById(id: string, originalOwner?: PlayerId): CardDefinition {
+  const c = catalog.get(id);
+  assert.ok(c, `Expected card ${id} in seed catalog`);
+  return originalOwner ? { ...c, originalOwner } : { ...c };
+}
+
+function passBoth(state: MatchState): MatchState {
+  let s = state;
+  let guard = 0;
+  while (s.replyChain.active && !s.pendingPrompt && guard < 12) {
+    s = dispatchMatchAction(s, { type: 'PASS_PRIORITY', player: s.priorityPlayer }, catalog);
+    guard += 1;
+  }
+  return s;
+}
+
+function makeActiveState(
+  p1Loyalty: LoyaltyAllocation,
+  p2Loyalty: LoyaltyAllocation,
+  phase: 'S' | 'D' | 'G' | 'C' | 'R' | 'E' = 'G'
+): MatchState {
+  const base = createInitialMatchState(p1Loyalty, p2Loyalty, 'MATCH');
+  return {
+    ...base,
+    stage: 'ACTIVE',
+    phase,
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    turnNumber: 2,
+  };
+}
+
+test('Canon Ruling #1 & #2: KG017 Mercenary resets 0 HP -> 1 HP on save; KG001 Firestorm enforces distinct targets & prompts final hit (can re-target previous card)', () => {
+  // #1: KG017 Mercenary hitting 0 HP from lethal damage resets to 1 HP on -2 LV save
+  let s1 = makeActiveState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const merc = makeBoardInstance('merc-1', cardById('KG017', 'P1'), 'P1', 'front', 0, false, {
+    currentHp: 0,
+  });
+  s1 = {
+    ...s1,
+    players: {
+      ...s1.players,
+      P1: {
+        ...s1.players.P1,
+        resources: { ...s1.players.P1.resources, kingdomLv: 5 },
+        frontSlots: [merc, null, null, null, null],
+      },
+    },
+  };
+  s1 = destroyBoardCard(s1, 'P1', 'front', 0, 'P2', 'lethal damage');
+  assert.equal(s1.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Mercenary prompts -2 LV survival');
+  s1 = dispatchMatchAction(s1, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 }, catalog);
+  assert.equal(s1.players.P1.frontSlots[0]?.currentHp, 1, 'Mercenary surviving from 0 HP resets to 1 HP');
+  assert.equal(s1.players.P1.resources.kingdomLv, 3);
+
+  // #2: KG001 Firestorm enforces distinct targets across 3/2/1/Spell destroy, while final hit can re-target a previous card
+  let s2 = makeActiveState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'E'
+  );
+  const fs = makeBoardInstance('fs-1', cardById('KG001', 'P1'), 'P1', 'back', 0, false);
+  const bigCard = makeBoardInstance('big-1', cardById('KG011', 'P2'), 'P2', 'back', 0, false, {
+    currentHp: 6,
+    maxHp: 6,
+  });
+  const smallCard = makeBoardInstance('small-1', cardById('KG030', 'P2'), 'P2', 'front', 0, false);
+  s2 = {
+    ...s2,
+    players: {
+      ...s2.players,
+      P1: { ...s2.players.P1, backSlots: [fs, null, null, null, null] },
+      P2: {
+        ...s2.players.P2,
+        frontSlots: [smallCard, null, null, null, null],
+        backSlots: [bigCard, null, null, null, null],
+      },
+    },
+  };
+  s2 = dispatchMatchAction(
+    s2,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'fs-1', abilityId: 'kg001-e-barrage' },
+    catalog
+  );
+  s2 = passBoth(s2);
+  // Pick bigCard for 3 DMG (survives at 3 HP)
+  assert.equal(s2.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s2 = dispatchMatchAction(s2, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:big-1'] }, catalog);
+  assert.equal(s2.players.P2.backSlots[0]?.currentHp, 3);
+  // Next prompt (2 DMG) MUST exclude big-1!
+  assert.equal(s2.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.ok(
+    !s2.pendingPrompt.candidates.some((c) => c.id === 'board:big-1'),
+    'Firestorm 2 DMG step must exclude previously targeted big-1'
+  );
+  // Pick small-1 for 2 DMG (kills it -> 1 destroy)
+  s2 = dispatchMatchAction(s2, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:small-1'] }, catalog);
+  // Skip 1 DMG (if any) & Spell destroy -> final burn prompt MUST allow re-targeting big-1 OR player!
+  assert.equal(s2.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(s2.pendingPrompt.activeOp.op, 'DEAL_DAMAGE');
+  assert.equal(s2.pendingPrompt.activeOp.amount, 1);
+  assert.ok(
+    s2.pendingPrompt.candidates.some((c) => c.id === 'board:big-1'),
+    'Firestorm final burn MAY re-target a previously targeted card (big-1)'
+  );
+  assert.ok(
+    s2.pendingPrompt.candidates.some((c) => c.id === 'player:P2'),
+    'Firestorm final burn MAY target a player'
+  );
+  s2 = dispatchMatchAction(s2, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:big-1'] }, catalog);
+  assert.equal(s2.players.P2.backSlots[0]?.currentHp, 2, 'Final 1 DMG hit previously targeted big-1 (3 -> 2 HP)');
+});
+
+test('Canon Rulings #6, #7, #8, #9, #10, #22: Arena AR024 battle-only ATK, AR018 L1 enter->Play draw, Crowd Member destruction Boo/Cheer, AR005/AR006 any field, AR004 post-reply optional swap, and Headlined Crowd Member cost', () => {
+  // #6: AR024 Confident Combatant +2 ATK expires right after THAT battle (not Combat phase end)
+  let s6 = makeActiveState(
+    { ...createEmptyLoyalty(), Arena: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'C'
+  );
+  const conf = makeBoardInstance('ar24-1', cardById('AR024', 'P1'), 'P1', 'front', 0, false);
+  const tank = makeBoardInstance('tank-1', cardById('KG014', 'P2'), 'P2', 'front', 0, false, {
+    currentHp: 10,
+    maxHp: 10,
+  });
+  s6 = {
+    ...s6,
+    players: {
+      ...s6.players,
+      P1: { ...s6.players.P1, frontSlots: [conf, null, null, null, null] },
+      P2: { ...s6.players.P2, frontSlots: [tank, null, null, null, null] },
+    },
+  };
+  s6 = dispatchMatchAction(
+    s6,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'ar24-1', abilityId: 'ar024-c-taunt-attack' },
+    catalog
+  );
+  s6 = passBoth(s6);
+  assert.equal(s6.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  s6 = dispatchMatchAction(s6, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['board:tank-1'] }, catalog);
+  s6 = passBoth(s6);
+  // Confident (base 2 ATK + 2 battle ATK = 4 DMG) dealt 4 DMG (10 -> 6 HP) and now its +2 ATK is cleared!
+  assert.equal(s6.players.P2.frontSlots[0]?.currentHp, 6, 'AR024 dealt 4 DMG (2+2) during that battle');
+  assert.equal(
+    getEffectiveBoardAtk(s6, 'P1', s6.players.P1.frontSlots[0]!),
+    2,
+    'AR024 +2 ATK cleared immediately after that battle ended'
+  );
+
+  // #7: AR018 Tired Combatant at Arena L1 enters exhausted, THEN (Play): Exhaust triggers its draw
+  let s7 = makeActiveState(
+    { ...createEmptyLoyalty(), Arena: 1 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  s7 = {
+    ...s7,
+    players: {
+      ...s7.players,
+      P1: {
+        ...s7.players.P1,
+        resources: { ...s7.players.P1.resources, arenaCheers: 5, arenaBoos: 5 },
+        hand: [{ ...cardById('AR018', 'P1'), l0Override: true }],
+        deck: [cardById('AR030', 'P1'), cardById('AR030', 'P1')],
+      },
+    },
+  };
+  s7 = dispatchMatchAction(
+    s7,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0 },
+    catalog
+  );
+  s7 = passBoth(s7);
+  assert.equal(s7.players.P1.frontSlots[0]?.card.id, 'AR018');
+  assert.equal(s7.players.P1.hand.length, 1, 'AR018 at L1 still drew 1 from (Play): Exhaust this card');
+
+  // #8: Destroying a Crowd Member awards Boo/Cheer at L1; non-destroy Obliterate does NOT at L1
+  let s8 = makeActiveState(
+    { ...createEmptyLoyalty(), Arena: 1 },
+    { ...createEmptyLoyalty(), Arena: 1 },
+    'G'
+  );
+  const crowd1 = makeBoardInstance('cm-1', { ...cardById('AR030', 'P1'), faceState: 'CROWD_MEMBER' }, 'P1', 'back', 0, false);
+  const crowd2 = makeBoardInstance('cm-2', { ...cardById('AR030', 'P1'), faceState: 'CROWD_MEMBER' }, 'P1', 'back', 1, false);
+  s8 = {
+    ...s8,
+    players: {
+      ...s8.players,
+      P1: { ...s8.players.P1, backSlots: [crowd1, crowd2, null, null, null] },
+    },
+  };
+  s8 = destroyBoardCard(s8, 'P1', 'back', 0, 'P2', 'destroyed crowd member');
+  assert.equal(s8.players.P1.resources.arenaBoos, 1, 'Destroying own Crowd Member grants +1 Boo at Arena L1');
+  assert.equal(s8.players.P2.resources.arenaCheers, 1, 'Destroying enemy Crowd Member grants +1 Cheer at Arena L1');
+  s8 = obliterateBoardCard(s8, 'P1', 'back', 1, 'P2', 'obliterated crowd member');
+  assert.equal(s8.players.P1.resources.arenaBoos, 1, 'Non-destruction removal does NOT award Boo at Arena L1');
+  assert.equal(s8.players.P2.resources.arenaCheers, 1, 'Non-destruction removal does NOT award Cheer at Arena L1');
+
+  // #9: AR005 Fan Favorite can Headline an OPPONENT'S Back card
+  let s9 = makeActiveState(
+    { ...createEmptyLoyalty(), Arena: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const oppBack = makeBoardInstance('opp-b1', cardById('KG007', 'P2'), 'P2', 'back', 0, false);
+  s9 = {
+    ...s9,
+    players: {
+      ...s9.players,
+      P1: { ...s9.players.P1, hand: [cardById('AR005', 'P1')], resources: { ...s9.players.P1.resources, arenaCheers: 10 } },
+      P2: { ...s9.players.P2, backSlots: [oppBack, null, null, null, null] },
+    },
+  };
+  s9 = dispatchMatchAction(s9, { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0 }, catalog);
+  s9 = passBoth(s9);
+  assert.equal(s9.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.ok(s9.pendingPrompt.candidates.some((c) => c.id === 'board:opp-b1'), 'AR005 can target opponent Back card');
+  s9 = dispatchMatchAction(s9, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:opp-b1'] }, catalog);
+  assert.equal(s9.players.P2.frontSlots[0]?.instanceId, 'opp-b1', 'Opponent Back card Headlined to Opponent Front');
+
+  // #10: AR004 Tag Partner triggers automatically after Reply Opportunity with optional Tag-In (and works on Skip too)
+  let s10 = makeActiveState(
+    { ...createEmptyLoyalty(), Arena: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'C'
+  );
+  const tagPartner = makeBoardInstance('ar04-1', cardById('AR004', 'P1'), 'P1', 'front', 0, false);
+  const heavyBack = makeBoardInstance('heavy-1', cardById('KG021', 'P1'), 'P1', 'back', 0, false, {
+    currentAtk: 3,
+  }); // 3 ATK Knight
+  s10 = {
+    ...s10,
+    players: {
+      ...s10.players,
+      P1: {
+        ...s10.players.P1,
+        frontSlots: [tagPartner, null, null, null, null],
+        backSlots: [heavyBack, null, null, null, null],
+      },
+    },
+  };
+  s10 = dispatchMatchAction(
+    s10,
+    { type: 'DECLARE_ATTACK', player: 'P1', attackerInstanceId: 'ar04-1', targetPlayer: 'P2', targetInstanceId: null },
+    catalog
+  );
+  s10 = passBoth(s10);
+  assert.equal(s10.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'AR004 prompts optional Tag-In right after Reply Opportunity');
+  assert.equal(s10.pendingPrompt.minTargets, 0, 'Tag-In is optional (minTargets = 0)');
+  s10 = dispatchMatchAction(s10, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:heavy-1'] }, catalog);
+  assert.equal(s10.players.P2.life, 7, 'Headlined Knight (3 ATK) became the new attacker and dealt 3 DMG to P2');
+  assert.equal(s10.players.P1.backSlots.some((s) => s?.instanceId === 'ar04-1'), true, 'Tag Partner was Sidelined');
+
+  // #22: ARENA_D_HEADLINE enforces Crowd Member play cost (rejects unaffordable, deducts cost when affordable)
+  let s22 = makeActiveState(
+    { ...createEmptyLoyalty(), Arena: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'D'
+  );
+  const expensiveCrowd = makeBoardInstance(
+    'cm-exp',
+    { ...cardById('AR001', 'P1'), faceState: 'CROWD_MEMBER' }, // AR001 costs 2C or 2B
+    'P1',
+    'back',
+    0,
+    false
+  );
+  s22 = {
+    ...s22,
+    players: {
+      ...s22.players,
+      P1: { ...s22.players.P1, backSlots: [expensiveCrowd, null, null, null, null] },
+    },
+  };
+  const rejected = dispatchMatchAction(
+    s22,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'ARENA_D_HEADLINE' },
+    catalog
+  );
+  assert.ok(rejected.lastError, 'ARENA_D_HEADLINE rejected when player cannot pay Crowd Member play cost');
+
+  // With 2 Boos, Headlining AR001 (cost 1B) succeeds and deducts 1 Boo!
+  let s22Paid: MatchState = {
+    ...s22,
+    players: {
+      ...s22.players,
+      P1: { ...s22.players.P1, resources: { ...s22.players.P1.resources, arenaBoos: 2 } },
+    },
+  };
+  s22Paid = dispatchMatchAction(
+    s22Paid,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'ARENA_D_HEADLINE' },
+    catalog
+  );
+  assert.equal(s22Paid.lastError, null);
+  s22Paid = passBoth(s22Paid);
+  if (s22Paid.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    s22Paid = dispatchMatchAction(
+      s22Paid,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:cm-exp'] },
+      catalog
+    );
+  }
+  assert.equal(s22Paid.players.P1.frontSlots[0]?.card.id, 'AR001', 'Crowd Member Headlined to Front');
+  assert.equal(s22Paid.players.P1.resources.arenaBoos, 1, 'Deducted 1 Boo play cost for Headlined Crowd Member');
+});
+
+test('Canon Rulings #11, #12, #13, #16: Machines Store transfer window, CN008 0-DUR overflow + wait for E/D, CN038 HP-only Discard Herald, and RA029 GenKeywords #17 non-destroy leave', () => {
+  // #11: TRANSFER_MACHINE_POWER blocked outside Store enter/leave/Power-creation window in MATCH mode
+  let s11 = makeActiveState(
+    { ...createEmptyLoyalty(), Machines: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const batt = makeBoardInstance('mc-b', cardById('MC004', 'P1'), 'P1', 'front', 0, false, {
+    customCounters: { storedPower: 3 },
+  });
+  s11 = {
+    ...s11,
+    players: {
+      ...s11.players,
+      P1: {
+        ...s11.players.P1,
+        frontSlots: [batt, null, null, null, null],
+        machineStoreWindowOpen: false,
+      },
+    },
+  };
+  const blockedTx = dispatchMatchAction(
+    s11,
+    { type: 'TRANSFER_MACHINE_POWER', player: 'P1', fromInstanceId: 'mc-b', toInstanceId: 'POOL', amount: 1 },
+    catalog
+  );
+  assert.ok(blockedTx.lastError, 'Store power transfer rejected outside enter/leave/Power-creation window');
+
+  // #12: CN008 Sentinel takes damage down to 0 DUR, overflows remaining damage to HP, and waits for E/D to Revert
+  let s12 = makeActiveState(
+    { ...createEmptyLoyalty(), Chronites: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'C'
+  );
+  const sentinel = makeBoardInstance('cn08-1', cardById('CN008', 'P1'), 'P1', 'front', 0, false, {
+    currentDur: 2,
+    currentHp: 3,
+    maxHp: 3,
+  });
+  const knight = makeBoardInstance('kg21-1', cardById('KG021', 'P2'), 'P2', 'front', 0, false, {
+    currentAtk: 3,
+  }); // 3 ATK
+  s12 = {
+    ...s12,
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    players: {
+      ...s12.players,
+      P1: { ...s12.players.P1, frontSlots: [sentinel, null, null, null, null] },
+      P2: { ...s12.players.P2, frontSlots: [knight, null, null, null, null] },
+    },
+  };
+  s12 = dispatchMatchAction(
+    s12,
+    { type: 'DECLARE_ATTACK', player: 'P2', attackerInstanceId: 'kg21-1', targetPlayer: 'P1', targetInstanceId: 'cn08-1' },
+    catalog
+  );
+  s12 = passBoth(s12);
+  const sentAfter = s12.players.P1.frontSlots[0]!;
+  assert.equal(sentAfter.card.id, 'CN008', 'Sentinel stays as CN008 until E/D 0-DUR phase step');
+  assert.equal(sentAfter.currentDur, 0, 'Sentinel took 2 damage to DUR (2 -> 0)');
+  assert.equal(sentAfter.currentHp, 2, 'Remaining 1 damage after reaching 0 DUR overflowed to HP (3 -> 2)');
+
+  // #13: CN038 Chronite Commander only offers Discard cards with HP
+  let s13 = makeActiveState(
+    { ...createEmptyLoyalty(), Chronites: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'R'
+  );
+  const cmdr = makeBoardInstance('cn38-1', cardById('CN038', 'P1'), 'P1', 'front', 0, false);
+  s13 = {
+    ...s13,
+    players: {
+      ...s13.players,
+      P1: {
+        ...s13.players.P1,
+        frontSlots: [cmdr, null, null, null, null],
+        discard: [cardById('KG006', 'P1')], // Fireball has hp === null
+      },
+    },
+  };
+  const blockedCmdr = dispatchMatchAction(
+    s13,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'cn38-1', abilityId: 'cn038-r-use' },
+    catalog
+  );
+  assert.ok(blockedCmdr.lastError, 'CN038 rejects activation when Discard only has HP-less spells');
+
+  // #16: RA029 Final Resting Place returns banished card to original location on non-destroy leave (Obliterate),
+  // and returns to owner's hand on destroy!
+  let s16 = makeActiveState(
+    { ...createEmptyLoyalty(), Reanimators: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const frpField = makeBoardInstance('ra29-f', cardById('RA029', 'P1'), 'P1', 'back', 0, false, {
+    banishedUnder: [
+      {
+        card: cardById('KG021', 'P2'),
+        originalOwner: 'P2',
+        originalRow: 'front',
+        originalSlotIndex: 1,
+        originalZone: 'field',
+        returnAtNextEnd: false,
+      },
+    ],
+  });
+  const frpDisc = makeBoardInstance('ra29-d', cardById('RA029', 'P1'), 'P1', 'back', 1, false, {
+    banishedUnder: [
+      {
+        card: cardById('KG030', 'P2'),
+        originalOwner: 'P2',
+        originalRow: 'back',
+        originalSlotIndex: 0,
+        originalZone: 'discard',
+        returnAtNextEnd: false,
+      },
+    ],
+  });
+  s16 = {
+    ...s16,
+    players: {
+      ...s16.players,
+      P1: { ...s16.players.P1, backSlots: [frpField, frpDisc, null, null, null] },
+    },
+  };
+  // Obliterate frpField -> KG021 returns to P2 Front Slot 1 (original location per GenKeywords #17)
+  s16 = obliterateBoardCard(s16, 'P1', 'back', 0, 'P2', 'obliterate test');
+  assert.equal(s16.players.P2.frontSlots[1]?.card.id, 'KG021', 'Obliterating RA029 returns banished field card to original slot');
+  assert.equal(s16.players.P2.hand.length, 0);
+
+  // Obliterate frpDisc -> KG030 returns to P2 Discard (original location per GenKeywords #17)
+  s16 = obliterateBoardCard(s16, 'P1', 'back', 1, 'P2', 'obliterate discard banish test');
+  assert.equal(s16.players.P2.discard[0]?.id, 'KG030', 'Obliterating RA029 returns banished discard card to original Discard');
+  assert.equal(s16.players.P2.hand.length, 0);
+});
+
+test('Canon Rulings #17, #19, #20, #21: ZL003 Purity keeps declared Loyalty, GH013 opponent-owned only, GHR01 Husk in hand with full board, and GH017/GH025 exclude Zal', () => {
+  // #17: ZL003 Purity adds L0 to undeclared factions while keeping declared Loyalty intact
+  let s17 = makeActiveState(
+    { ...createEmptyLoyalty(), Kingdom: 3 },
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    'G'
+  );
+  s17 = {
+    ...s17,
+    players: {
+      ...s17.players,
+      P1: { ...s17.players.P1, usesZal: true, allFactionsL0: true },
+    },
+  };
+  assert.equal(getEffectiveFactionTier(s17.players.P1, 'Kingdom', s17), 3, 'Declared Kingdom L3 preserved with Purity');
+  assert.equal(getEffectiveFactionTier(s17.players.P1, 'Arena', s17), 0, 'Undeclared Arena gains L0 from Purity');
+
+  // #19: GH013 Gene Converter Gene triggers ONLY on opponent-owned cards (not own Husks)
+  let s19 = makeActiveState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const host = makeBoardInstance('gh-host', cardById('GH029', 'P1'), 'P1', 'front', 0, false, {
+    absorbedCards: [
+      {
+        card: cardById('GH013', 'P1'),
+        faceDownHusk: false,
+        originalOwner: 'P1',
+        attachedAtSeq: 1,
+      },
+    ],
+  });
+  const ownHusk: CardDefinition = { ...cardById('GH028', 'P1'), faceState: 'HUSK', cost: '0', region: 'Any' };
+  const stolenCard: CardDefinition = { ...cardById('KG030', 'P2'), originalOwner: 'P2', cost: '0' };
+  s19 = {
+    ...s19,
+    players: {
+      ...s19.players,
+      P1: {
+        ...s19.players.P1,
+        frontSlots: [host, null, null, null, null],
+        hand: [ownHusk, stolenCard],
+      },
+    },
+  };
+  const hpStart = s19.players.P1.frontSlots[0]!.currentHp!;
+  // Play own Husk -> should NOT trigger GH013 Gene +2 HP
+  s19 = dispatchMatchAction(s19, { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1 }, catalog);
+  s19 = passBoth(s19);
+  assert.equal(s19.players.P1.frontSlots[0]!.currentHp, hpStart, 'Own Husk does NOT trigger GH013 Gene +2 HP');
+  // Play opponent-owned card -> DOES trigger GH013 Gene +2 HP
+  s19 = dispatchMatchAction(s19, { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 2 }, catalog);
+  s19 = passBoth(s19);
+  assert.equal(s19.players.P1.frontSlots[0]!.currentHp, hpStart + 2, 'Opponent-owned card triggers GH013 Gene +2 HP');
+
+  // #20: GENE_GR_HAND_TO_HUSK works even when the entire board is full (creates Husk in hand!)
+  let s20 = makeActiveState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 1 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const fullFront = Array.from({ length: 5 }, (_, i) =>
+    makeBoardInstance(`f-${i}`, cardById('GH029', 'P1'), 'P1', 'front', i, false)
+  );
+  const fullBack = Array.from({ length: 5 }, (_, i) =>
+    makeBoardInstance(`b-${i}`, cardById('GH029', 'P1'), 'P1', 'back', i, false)
+  );
+  s20 = {
+    ...s20,
+    players: {
+      ...s20.players,
+      P1: {
+        ...s20.players.P1,
+        frontSlots: fullFront,
+        backSlots: fullBack,
+        hand: [cardById('GH028', 'P1')],
+      },
+    },
+  };
+  s20 = dispatchMatchAction(
+    s20,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'GENE_GR_HAND_TO_HUSK' },
+    catalog
+  );
+  assert.equal(s20.lastError, null, 'Create 1 Husk in hand works even when board is completely full');
+  s20 = passBoth(s20);
+  assert.equal(s20.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  s20 = dispatchMatchAction(
+    s20,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [s20.pendingPrompt.candidates[0].id] },
+    catalog
+  );
+  assert.equal(s20.players.P1.hand[0]?.faceState, 'HUSK', 'Card was flipped into a Husk in hand');
+
+  // #21: GH017 Gene Vault & GH025 Crazed Repurposer exclude Zal cards (Zal is not a faction)
+  let s21 = makeActiveState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const vault = makeBoardInstance('gh17-1', cardById('GH017', 'P1'), 'P1', 'back', 0, false);
+  const repurp = makeBoardInstance('gh25-1', cardById('GH025', 'P1'), 'P1', 'front', 0, false, {
+    absorbedCards: [
+      {
+        card: cardById('ZL004', 'P1'),
+        faceDownHusk: false,
+        originalOwner: 'P1',
+        attachedAtSeq: 2,
+      },
+    ],
+  });
+  s21 = {
+    ...s21,
+    players: {
+      ...s21.players,
+      P1: {
+        ...s21.players.P1,
+        usesZal: true,
+        frontSlots: [repurp, null, null, null, null],
+        backSlots: [vault, null, null, null, null],
+        hand: [cardById('ZL004', 'P1'), cardById('KG030', 'P1')],
+      },
+    },
+  };
+  s21 = dispatchMatchAction(
+    s21,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'gh17-1', abilityId: 'gh017-gr-use' },
+    catalog
+  );
+  s21 = passBoth(s21);
+  // Only KG030 is a valid different-faction candidate (ZL004 excluded!)
+  assert.equal(s21.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(s21.pendingPrompt.candidates.length, 1, 'GH017 excluded Zal and offered only Kingdom card');
+  assert.equal(s21.pendingPrompt.candidates[0].id, 'hand:P1:1');
+  s21 = dispatchMatchAction(
+    s21,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:1'] },
+    catalog
+  );
+  assert.equal(s21.players.P1.backSlots[0]?.absorbedCards[0]?.card.id, 'KG030', 'GH017 absorbed Kingdom card');
+
+  // Destroying GH025 with only a Zal card absorbed must NOT return the Zal card to hand
+  const handCountBefore = s21.players.P1.hand.length;
+  s21 = destroyBoardCard(s21, 'P1', 'front', 0, 'P2', 'destroy repurposer');
+  assert.equal(s21.players.P1.hand.length, handCountBefore, 'GH025 Gene excluded Zal card as non-faction');
+});

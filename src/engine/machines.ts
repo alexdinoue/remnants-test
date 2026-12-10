@@ -89,16 +89,46 @@ export function getRemainingStoreCapacity(inst: BoardCardInstance): number {
   return Math.max(0, cap - stored);
 }
 
+export function openMachineStoreWindow(state: MatchState, playerId: PlayerId): MatchState {
+  const p = state.players[playerId];
+  if (p.machineStoreWindowOpen) return state;
+  return {
+    ...state,
+    players: {
+      ...state.players,
+      [playerId]: { ...p, machineStoreWindowOpen: true },
+    },
+  };
+}
+
+export function closeMachineStoreWindows(state: MatchState): MatchState {
+  if (!state.players.P1.machineStoreWindowOpen && !state.players.P2.machineStoreWindowOpen) {
+    return state;
+  }
+  return {
+    ...state,
+    players: {
+      P1: state.players.P1.machineStoreWindowOpen
+        ? { ...state.players.P1, machineStoreWindowOpen: false }
+        : state.players.P1,
+      P2: state.players.P2.machineStoreWindowOpen
+        ? { ...state.players.P2, machineStoreWindowOpen: false }
+        : state.players.P2,
+    },
+  };
+}
+
 export function allocatePowerToStores(
   state: MatchState,
   playerId: PlayerId,
   preferredInstanceId?: string
 ): MatchState {
-  const p = state.players[playerId];
+  let next = openMachineStoreWindow(state, playerId);
+  const p = next.players[playerId];
   let pool = Math.max(0, p.resources.machinePower);
-  if (pool <= 0) return state;
+  if (pool <= 0) return next;
 
-  const controlled = collectControlledInstances(state, playerId);
+  const controlled = collectControlledInstances(next, playerId);
   const ordered: BoardCardInstance[] = [];
   if (preferredInstanceId) {
     const pref = controlled.find((c) => c.instanceId === preferredInstanceId);
@@ -108,7 +138,6 @@ export function allocatePowerToStores(
     if (inst.instanceId !== preferredInstanceId) ordered.push(inst);
   }
 
-  let next = state;
   let movedTotal = 0;
   for (const inst of ordered) {
     if (pool <= 0) break;
@@ -124,7 +153,7 @@ export function allocatePowerToStores(
     }));
   }
 
-  if (movedTotal === 0) return state;
+  if (movedTotal === 0) return next;
 
   const latestP = next.players[playerId];
   next = {
@@ -177,6 +206,8 @@ export function grantMachinePower(
   }
   if (options?.autoStore !== false) {
     next = allocatePowerToStores(next, playerId, options?.preferredStoreId);
+  } else {
+    next = openMachineStoreWindow(next, playerId);
   }
   return next;
 }
@@ -187,10 +218,11 @@ export function rescueStorePowerOnLeave(
   owner: PlayerId,
   reason: string
 ): MatchState {
+  let next = openMachineStoreWindow(state, owner);
   const stored = Math.max(0, self.customCounters?.storedPower ?? 0);
-  if (stored <= 0) return state;
+  if (stored <= 0) return next;
 
-  let next = updateBoardInstance(state, self.instanceId, (inst) => ({
+  next = updateBoardInstance(next, self.instanceId, (inst) => ({
     ...inst,
     customCounters: { ...inst.customCounters, storedPower: 0 },
   }));
@@ -787,6 +819,11 @@ export function resolveTransferMachinePower(
   const actor = state.players[action.player];
   if (!hasFactionAccess(actor, 'Machines', 0)) {
     const msg = 'Requires Machines access (LR0+) to move Power.';
+    return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
+  }
+  if (state.mode === 'MATCH' && !actor.machineStoreWindowOpen) {
+    const msg =
+      'Power transfers are only legal immediately when a Store card enters/leaves the field or Power is created.';
     return pushEvent({ ...state, lastError: msg }, action.player, 'ERROR', msg);
   }
   const amount = Math.floor(action.amount);

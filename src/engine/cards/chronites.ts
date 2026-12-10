@@ -2819,19 +2819,23 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   CN038_R_HERALD_DISCARD_TO_FIELD: {
     run: ({ state, remainingOps, context, api }) => {
       const p = state.players[context.actor];
-      const cands: PromptCandidate[] = p.discard.map((c, index) => ({
-        id: `disc:${context.actor}:${index}`,
-        label: c.isMpCard ? `MP (${c.name})` : c.name,
-        sublabel: `${c.type} · Herald free as 1/1`,
-        ref: { kind: 'DISCARD_INDEX', owner: context.actor, index },
-      }));
+      const cands: PromptCandidate[] = [];
+      p.discard.forEach((c, index) => {
+        if (c.hp === null) return;
+        cands.push({
+          id: `disc:${context.actor}:${index}`,
+          label: c.isMpCard ? `MP (${c.name})` : c.name,
+          sublabel: `${c.type} (${c.hp} HP) · Herald free as 1/1`,
+          ref: { kind: 'DISCARD_INDEX', owner: context.actor, index },
+        });
+      });
       return api.promptZoneSelection(
         state,
-        { op: 'FACTION_CUSTOM', handlerId: 'CN038_R_HERALD_DISCARD_TO_FIELD', label: 'Herald Discard to Field (1/1)' },
+        { op: 'FACTION_CUSTOM', handlerId: 'CN038_R_HERALD_DISCARD_TO_FIELD', label: 'Herald Discard (with HP) to Field (1/1)' },
         remainingOps,
         context,
         cands,
-        'Discard is empty.'
+        'No card with HP in Discard.'
       ).state;
     },
     applyTargets: ({ state, refs, context, cardCatalog }) => {
@@ -4289,10 +4293,7 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         if (state.phase !== 'C') return { state, handled: false, destroyed: false, dealt: 0 };
         const curDur = self.currentDur ?? 0;
         if (curDur < 1) return { state, handled: false, destroyed: false, dealt: 0 };
-        const absorbable = Math.max(0, curDur - 1);
-        if (absorbable === 0) {
-          return { state, handled: false, destroyed: false, dealt: 0 };
-        }
+        const absorbable = curDur;
         const absorbed = Math.min(amount, absorbable);
         const remaining = amount - absorbed;
         let next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
@@ -5364,7 +5365,9 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         allowedPhases: ['R'],
         opt: true,
         preValidate: ({ state, playerId }) =>
-          state.players[playerId].discard.length > 0 ? null : 'Discard is empty.',
+          state.players[playerId].discard.some((c) => c.hp !== null)
+            ? null
+            : 'No card with HP in Discard.',
         ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN038_R_HERALD_DISCARD_TO_FIELD', label: 'Herald discard as 1/1' }],
       },
     ],

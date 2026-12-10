@@ -146,7 +146,7 @@ export function awardArenaCrowdOnDestruction(
   const ownerQualifies =
     hasFactionAccess(ownerPlayer, 'Arena', 2, undefined, next) ||
     (isDestroy && hasFactionAccess(ownerPlayer, 'Arena', 0, undefined, next) && isMinion);
-  if (ownerQualifies && (!destroyedInst || !isCrowdMember(destroyedInst))) {
+  if (ownerQualifies) {
     next = gainArenaResourceImpl(
       next,
       effectiveOwner,
@@ -162,7 +162,7 @@ export function awardArenaCrowdOnDestruction(
     const killerQualifies =
       hasFactionAccess(killer, 'Arena', 2, undefined, next) ||
       (isDestroy && hasFactionAccess(killer, 'Arena', 0, undefined, next) && isMinion);
-    if (killerQualifies && (!destroyedInst || !isCrowdMember(destroyedInst))) {
+    if (killerQualifies) {
       next = gainArenaResourceImpl(
         next,
         destroyer,
@@ -587,10 +587,26 @@ export function releaseBanishedUnder(
   if (!sourceInst.banishedUnder || sourceInst.banishedUnder.length === 0) return state;
   let next = state;
   for (const entry of sourceInst.banishedUnder) {
+    if (entry.originalZone === 'discard') {
+      next = sendCardToDiscard(next, entry.originalOwner, {
+        ...entry.card,
+        originalOwner: entry.originalOwner,
+      });
+      next = pushEvent(
+        next,
+        entry.originalOwner,
+        'EFFECT',
+        `${entry.card.name} returned from banishment (${reason}) to ${next.players[entry.originalOwner].name}'s Discard.`
+      );
+      continue;
+    }
     const ownerState = next.players[entry.originalOwner];
     const slots =
       entry.originalRow === 'front' ? [...ownerState.frontSlots] : [...ownerState.backSlots];
-    if (slots[entry.originalSlotIndex] === null) {
+    if (
+      slots[entry.originalSlotIndex] === null &&
+      !isSlotLocked(next, entry.originalOwner, entry.originalRow, entry.originalSlotIndex)
+    ) {
       const isMinion = isMinionCard(entry.card);
       const returned = makeBoardInstance(
         `inst-${next.nextInstanceSeq}`,
@@ -744,6 +760,7 @@ export function destroyBoardCard(
         owner: latestSelf.controller,
         destroyerInstanceId: options?.destroyerInstanceId,
         reason,
+        isDestroy: true,
         api,
       });
     }

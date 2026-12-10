@@ -1,10 +1,12 @@
 import { isBoardCardInactive } from './board';
+import { getReserveMpForPlayer } from './costs';
 import {
   getEffectiveFactionTier,
   getEffectiveLoyaltyAllocation,
   hasFactionAccess,
 } from './factionAccess';
 import {
+  canPayHeadlineCrowdMemberCost,
   getBoardTopology,
   getEndPhaseHandLimit,
   getHandMpCardsCount,
@@ -397,7 +399,8 @@ export function getPlayerFactionEffects(
     const draw3MpUnlocked = hasFactionAccess(player, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1', state);
     const draw3MpRepeatable = srLv >= 3;
     const draw3MpSpent = !draw3MpRepeatable && draw3MpUsed;
-    const availHandPoolMp = handMpCount + player.resources.sorcererMp;
+    const availHandPoolMp =
+      handMpCount + player.resources.sorcererMp + getReserveMpForPlayer(player);
     const canDrawFrom3Mp =
       player.deck.length > 0 ||
       (!hasFactionAccess(player, 'Sorcerers', 3, undefined, state) && player.discard.length > 0);
@@ -408,8 +411,8 @@ export function getPlayerFactionEffects(
       faction: 'Sorcerers',
       minLoyalty: 1,
       timing: draw3MpRepeatable ? 'L3 G/R (Use)' : 'L1 G/R (Use)',
-      title: '3 Hand MP → Draw 1',
-      description: 'Discard 3 Hand MP cards to draw 1 card.',
+      title: '3 MP → Draw 1',
+      description: 'Discard 3 Hand MP (or spend Mana Battery HP) to draw 1 card.',
       category: 'ACTIVATABLE',
       status: !draw3MpUnlocked ? 'LOCKED' : draw3MpSpent ? 'USED' : draw3MpReady ? 'READY' : 'INACTIVE',
       statusLabel: !draw3MpUnlocked
@@ -698,7 +701,12 @@ export function getPlayerFactionEffects(
     });
 
     const canHeadlineD =
-      arHasGrantedHeadline && isDrawWindow && dUses < 1 && player.backSlots.some((s) => s !== null);
+      arHasGrantedHeadline &&
+      isDrawWindow &&
+      dUses < 1 &&
+      player.backSlots.some(
+        (s) => s !== null && canPayHeadlineCrowdMemberCost(state, player.id, s).legal
+      );
     entries.push({
       id: 'ar-d-headline',
       faction: 'Arena',
@@ -943,16 +951,18 @@ export function getPlayerFactionEffects(
     const ghL1Repeatable = hasFactionAccess(player, 'Gene Hunters', 1, undefined, state);
     const huskUsedCount = player.optUsed['GENE_GR_HAND_TO_HUSK'] ?? 0;
     const huskUsed = !ghL1Repeatable && huskUsedCount >= 1;
-    const hasHuskHand = player.hand.some((c) => !c.isMpCard && c.faceState !== 'VOID');
+    const hasHuskHand = player.hand.some(
+      (c) => !c.isMpCard && c.faceState !== 'VOID' && c.faceState !== 'HUSK'
+    );
     const hasOpenSlot = [...player.frontSlots, ...player.backSlots].some((s) => s === null);
-    const huskReady = ghHasGrantedHusk && isGrWindow && !huskUsed && hasHuskHand && hasOpenSlot;
+    const huskReady = ghHasGrantedHusk && isGrWindow && !huskUsed && hasHuskHand;
     entries.push({
       id: 'gh-gr-husk',
       faction: 'Gene Hunters',
       minLoyalty: 0,
       timing: 'G/R (Use)',
-      title: 'Play Hand Card as Husk',
-      description: 'During Group or Regroup, play a card from hand face-down as a 0/1 Husk. [L1] Repeatable.',
+      title: 'Create 1 Husk in Hand',
+      description: 'During Group or Regroup, flip a card in your hand into a 0/1 Husk (remains in hand until played). [L1] Repeatable.',
       category: 'ACTIVATABLE',
       status: !ghHasGrantedHusk ? 'LOCKED' : huskUsed ? 'USED' : huskReady ? 'READY' : 'INACTIVE',
       statusLabel: !ghHasGrantedHusk
@@ -961,9 +971,9 @@ export function getPlayerFactionEffects(
           ? 'Used'
           : huskReady
             ? 'Ready'
-            : inactiveTimingReason(!hasHuskHand ? 'Need hand card' : !hasOpenSlot ? 'Board full' : 'G/R only'),
+            : inactiveTimingReason(!hasHuskHand ? 'Need hand card' : 'G/R only'),
       actionRuleId: ghHasGrantedHusk ? 'GENE_GR_HAND_TO_HUSK' : undefined,
-      actionLabel: 'Play Husk',
+      actionLabel: 'Create Husk',
     });
 
     const boardCount = [...player.frontSlots, ...player.backSlots].filter((s) => s !== null).length;

@@ -84,7 +84,8 @@ export function buryCard(
   actingPlayer: PlayerId,
   card: CardDefinition,
   fromZone: 'DECK' | 'HAND' | 'FIELD' | 'OTHER',
-  api?: EngineOpsApi
+  api?: EngineOpsApi,
+  sourceInstanceId?: string | null
 ): MatchState {
   if (state.stage === 'GAME_OVER') return state;
   const actP = state.players[actingPlayer];
@@ -126,6 +127,7 @@ export function buryCard(
             buriedCard: card,
             fromZone,
             byPlayer: actingPlayer,
+            sourceInstanceId,
             api,
           });
         }
@@ -151,6 +153,7 @@ export function buryCard(
         buriedCard: card,
         fromZone,
         byPlayer: actingPlayer,
+        sourceInstanceId,
         api,
       });
     }
@@ -186,7 +189,8 @@ export function buryFromHand(
   state: MatchState,
   actingPlayer: PlayerId,
   handIndices: number[],
-  api?: EngineOpsApi
+  api?: EngineOpsApi,
+  sourceInstanceId?: string | null
 ): MatchState {
   const p = state.players[actingPlayer];
   const validIndices = Array.from(new Set(handIndices))
@@ -213,7 +217,7 @@ export function buryFromHand(
 
   for (const bc of buriedCards) {
     if (next.stage === 'GAME_OVER') break;
-    next = buryCard(next, actingPlayer, bc, 'HAND', api);
+    next = buryCard(next, actingPlayer, bc, 'HAND', api, sourceInstanceId);
   }
   return next;
 }
@@ -223,7 +227,8 @@ export function buryDeckTop(
   actingPlayer: PlayerId,
   count: number,
   api?: EngineOpsApi,
-  targetDeckPlayer: PlayerId = actingPlayer
+  targetDeckPlayer: PlayerId = actingPlayer,
+  sourceInstanceId?: string | null
 ): MatchState {
   if (count <= 0 || state.stage === 'GAME_OVER') return state;
   const p = state.players[targetDeckPlayer];
@@ -244,7 +249,7 @@ export function buryDeckTop(
 
   for (const c of milled) {
     if (next.stage === 'GAME_OVER') break;
-    next = buryCard(next, actingPlayer, c, 'DECK', api);
+    next = buryCard(next, actingPlayer, c, 'DECK', api, sourceInstanceId);
   }
   return next;
 }
@@ -253,7 +258,8 @@ export function buryBoardInstance(
   state: MatchState,
   actingPlayer: PlayerId,
   instanceId: string,
-  api?: EngineOpsApi
+  api?: EngineOpsApi,
+  sourceInstanceId?: string | null
 ): { state: MatchState; buried: boolean } {
   const found = findBoardInstance(state, instanceId);
   if (!found) return { state, buried: false };
@@ -358,7 +364,8 @@ export function buryBoardInstance(
     actingPlayer,
     { ...cardToBury, originalOwner: latestFound.instance.owner ?? cardToBury.originalOwner ?? fieldOwner },
     'FIELD',
-    api
+    api,
+    sourceInstanceId
   );
   return { state: next, buried: true };
 }

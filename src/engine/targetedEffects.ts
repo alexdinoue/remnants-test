@@ -30,10 +30,13 @@ import { getCardHooks, getCardScript, getCustomOpHandler, getEffectiveHooksForIn
 import { getAttackLegality } from './combat';
 import {
   applyChosenDrainSources,
+  applyNonHandMpSpend,
   buildHandCostCandidates,
   collectDrainSourceCandidates,
+  collectMpCostCandidates,
   drainAttachedMp,
   getReserveMpForPlayer,
+  parseMpCostSourceIds,
 } from './costs';
 import {
   applyDamageToBoardCard,
@@ -51,8 +54,10 @@ import { shuffleCards } from './decks';
 import { collectTargetCandidates, describeEffectOp } from './effects';
 import { hasFactionAccess } from './factionAccess';
 import {
+  canPayHeadlineCrowdMemberCost,
   computePayDiscountForCard,
   doesCardMatchPayFilter,
+  getEffectivePlayCost,
   getEffectiveSpd,
   getRowSlotCapacity,
   isCardUnique,
@@ -61,6 +66,8 @@ import {
   parseKingdomLevelCost,
 } from './factions';
 import { rescueOrphanedHusksL3 } from './geneHunters';
+import { spendAvailableMachinePower } from './machines';
+import { buryCard } from './reanimators';
 import type {
   BoardRow,
   CardDefinition,
@@ -1518,6 +1525,25 @@ export function applyTargetedEffectOp(
     case 'HEADLINE_TARGET': {
       for (const ref of refs) {
         if (ref.kind !== 'BOARD_CARD') continue;
+        const preFound = findBoardInstance(next, ref.instanceId);
+        if (!preFound) continue;
+        if (
+          !op.free &&
+          preFound.instance.card.faceState === 'CROWD_MEMBER' &&
+          preFound.instance.controller === context.actor
+        ) {
+          const paid = payHeadlineCrowdMemberCost(next, context.actor, preFound.instance, api);
+          if (!paid.paid) {
+            next = pushEvent(
+              next,
+              context.actor,
+              'ERROR',
+              `Cannot Headline ${preFound.instance.card.name}: ${paid.reason ?? 'unable to pay play cost.'}`
+            );
+            continue;
+          }
+          next = paid.state;
+        }
         next = headlineBoardCard(
           next,
           ref.instanceId,
@@ -1882,7 +1908,10 @@ export function applyTargetedEffectOp(
         if (!tgt) return next;
         next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
           ...inst,
-          tempAtkDeltaUntilCombatEnd: inst.tempAtkDeltaUntilCombatEnd + 2,
+          customCounters: {
+            ...inst.customCounters,
+            tempAtkDeltaUntilBattleEnd: (inst.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) + 2,
+          },
         }));
         return enqueueAttackOnChain(
           next,
@@ -1932,5 +1961,197 @@ export function applyTargetedEffectOp(
       cleanup();
     }
   }
+}
+
+/**
+ * ARR02: "Headlined Crowd Members are treated as played (you must pay their cost)."
+ * Validates and deducts the revealed Crowd Member's play costs before flipping it to Front.
+ */
+export function payHeadlineCrowdMemberCost(
+  state: MatchState,
+  actorId: PlayerId,
+  inst: import('./types').BoardCardInstance,
+  api: import('./types').EngineOpsApi
+): { state: MatchState; paid: boolean; reason: string | null } {
+  if (inst.card.faceState !== 'CROWD_MEMBER') {
+    return { state, paid: true, reason: null };
+  }
+  const check = canPayHeadlineCrowdMemberCost(state, actorId, inst);
+  if (!check.legal) {
+    return { state, paid: false, reason: check.reason };
+  }
+  const revealedCard: CardDefinition = { ...inst.card, faceState: 'NORMAL' };
+  const actor = state.players[actorId];
+  const effCost = getEffectivePlayCost(state, actor, revealedCard);
+  let next = state;
+
+  // Arena Cheers / Boos
+  let reqC = effCost.arenaCheers;
+  let reqB = effCost.arenaBoos;
+  if (effCost.arenaEitherCheerOrBoo > 0) {
+    if (
+      actor.resources.arenaCheers >= effCost.arenaEitherCheerOrBoo &&
+      actor.resources.arenaCheers >= actor.resources.arenaBoos
+    ) {
+      reqC += effCost.arenaEitherCheerOrBoo;
+    } else {
+      reqB += effCost.arenaEitherCheerOrBoo;
+    }
+  }
+  if (reqC > 0 || reqB > 0 || effCost.machineMaterial > 0) {
+    const pNow = next.players[actorId];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [actorId]: {
+          ...pNow,
+          resources: {
+            ...pNow.resources,
+            arenaCheers: Math.max(0, pNow.resources.arenaCheers - reqC),
+            arenaBoos: Math.max(0, pNow.resources.arenaBoos - reqB),
+            machineMaterial: Math.max(0, pNow.resources.machineMaterial - effCost.machineMaterial),
+          },
+        },
+      },
+    };
+  }
+
+  // Machine Power
+  if (effCost.machinePower > 0) {
+    next = spendAvailableMachinePower(next, actorId, effCost.machinePower).state;
+  }
+
+  // Sorcerer MP
+  if (effCost.sorcererMp > 0) {
+    const mpCands = collectMpCostCandidates(next.players[actorId]);
+    const chosenIds = mpCands.slice(0, effCost.sorcererMp).map((c) => c.id);
+    const parsed = parseMpCostSourceIds(chosenIds, mpCands);
+    const pNow = next.players[actorId];
+    const handRm = new Set(parsed.handIndices);
+    const spentHand = parsed.handIndices.map((i) => pNow.hand[i]);
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [actorId]: { ...pNow, hand: pNow.hand.filter((_, i) => !handRm.has(i)) },
+      },
+    };
+    for (const mc of spentHand) {
+      next = sendCardToDiscard(next, actorId, mc, { forceMp: true, fromHand: true });
+    }
+    next = applyNonHandMpSpend(next, actorId, parsed.poolCount, parsed.reserveSpend, api).state;
+  }
+
+  // Chronite CN (pool -> set-aside -> hand discard)
+  if (effCost.chroniteCn > 0) {
+    let remCn = effCost.chroniteCn;
+    const pNow = next.players[actorId];
+    const fromPool = Math.min(remCn, pNow.resources.chroniteCn);
+    remCn -= fromPool;
+    const setAside = [...(pNow.chroniteSetAsideCards ?? [])];
+    const fromSetAside = Math.min(remCn, setAside.length);
+    const usedSetAside = setAside.splice(0, fromSetAside);
+    remCn -= fromSetAside;
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [actorId]: {
+          ...pNow,
+          resources: { ...pNow.resources, chroniteCn: pNow.resources.chroniteCn - fromPool },
+          chroniteSetAsideCards: setAside,
+        },
+      },
+    };
+    for (const sc of usedSetAside) {
+      next = sendCardToDiscard(next, actorId, sc);
+    }
+    for (let i = 0; i < remCn && next.players[actorId].hand.length > 0; i++) {
+      const curP = next.players[actorId];
+      const disc = curP.hand[0];
+      next = {
+        ...next,
+        players: { ...next.players, [actorId]: { ...curP, hand: curP.hand.slice(1) } },
+      };
+      next = sendCardToDiscard(next, actorId, disc, { fromHand: true });
+    }
+  }
+
+  // Obliterate hand cost
+  for (let i = 0; i < effCost.sorcererObliterate && next.players[actorId].hand.length > 0; i++) {
+    const curP = next.players[actorId];
+    const obl = curP.hand[0];
+    const trueOwner = obl.originalOwner ?? actorId;
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [actorId]: { ...curP, hand: curP.hand.slice(1) },
+      },
+    };
+    const destP = next.players[trueOwner];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [trueOwner]: {
+          ...destP,
+          oblivion: [
+            revertCardToOriginalFace({ ...obl, originalOwner: trueOwner }),
+            ...destP.oblivion,
+          ],
+        },
+      },
+    };
+  }
+
+  // Reanimator Bury hand cost
+  for (let i = 0; i < effCost.reanimatorBury && next.players[actorId].hand.length > 0; i++) {
+    const curP = next.players[actorId];
+    const buried = curP.hand[0];
+    next = {
+      ...next,
+      players: { ...next.players, [actorId]: { ...curP, hand: curP.hand.slice(1) } },
+    };
+    next = buryCard(next, actorId, buried, 'HAND', api);
+  }
+
+  // Zal Tax + Extra Discard
+  const discCount = (effCost.zalTax ?? 0) + effCost.extraDiscard;
+  for (let i = 0; i < discCount && next.players[actorId].hand.length > 0; i++) {
+    const curP = next.players[actorId];
+    const disc = curP.hand[0];
+    next = {
+      ...next,
+      players: { ...next.players, [actorId]: { ...curP, hand: curP.hand.slice(1) } },
+    };
+    next = sendCardToDiscard(next, actorId, disc, { fromHand: true });
+  }
+
+  // Track Kingdom LV played & consume active pay/cost reduction
+  const finalP = next.players[actorId];
+  const baseLv = parseKingdomLevelCost(revealedCard.cost);
+  next = {
+    ...next,
+    players: {
+      ...next.players,
+      [actorId]: {
+        ...finalP,
+        playedMaxKingdomLvThisTurn:
+          baseLv !== null
+            ? Math.max(finalP.playedMaxKingdomLvThisTurn, baseLv)
+            : finalP.playedMaxKingdomLvThisTurn,
+        activePayDiscount:
+          finalP.activePayDiscount &&
+          doesCardMatchPayFilter(revealedCard, finalP.activePayDiscount.filter)
+            ? null
+            : finalP.activePayDiscount,
+        pendingCostReduction: null,
+      },
+    },
+  };
+
+  return { state: next, paid: true, reason: null };
 }
 

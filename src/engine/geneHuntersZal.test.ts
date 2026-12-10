@@ -138,7 +138,7 @@ test('Gene Hunters A# Absorb cost, Husk tokens, Discard persistence, Deck revert
   const fodder = state.players.P1.frontSlots[0]!;
   assert.ok(fodder);
 
-  // Use GENE_GR_HAND_TO_HUSK to play GH028 as a 0/1 DUR 1 HySpell Husk
+  // Use GENE_GR_HAND_TO_HUSK to flip GH028 into a 0/1 DUR 1 HySpell Husk IN HAND (GHR01 canon ruling)
   state = dispatchMatchAction(
     state,
     { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'GENE_GR_HAND_TO_HUSK' },
@@ -153,6 +153,17 @@ test('Gene Hunters A# Absorb cost, Husk tokens, Discard persistence, Deck revert
     catalog
   );
   assert.equal(state.pendingPrompt, null);
+  assert.equal(state.players.P1.frontSlots[1], null, 'Create 1 Husk stays in hand until played as a fresh action');
+  assert.equal(state.players.P1.hand[1]?.faceState, 'HUSK', 'GH028 flipped into a Husk in hand');
+
+  // Now play the Husk from hand as a fresh action into Front Slot 1
+  state = dispatchMatchAction(
+    state,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 1, row: 'front', slotIndex: 1 },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
   const huskInst = state.players.P1.frontSlots[1]!;
   assert.ok(huskInst);
   assert.equal(huskInst.card.faceState, 'HUSK');

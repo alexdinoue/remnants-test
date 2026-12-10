@@ -2525,7 +2525,7 @@ test('SR003 Mana Battery (Auto): Match Mode MP payment (auto & interactive), Dra
   );
   assert.equal(s.players.P1.frontSlots[3]?.card.id, 'SR005', '1MP card still played cleanly');
 
-  // 6) SORCERERS_GR_DISCARD_3MP_DRAW_1 must NOT accept Mana Battery HP (requires 3 Hand MP)
+  // 6) SORCERERS_GR_DISCARD_3MP_DRAW_1 ACCEPTS Mana Battery HP (canon ruling #4)
   const freshBattery = makeBoardInstance('p1-mb-2', cardById('SR003'), 'P1', 'front', 0, false);
   let sDraw: MatchState = {
     ...base,
@@ -2541,7 +2541,7 @@ test('SR003 Mana Battery (Auto): Match Mode MP payment (auto & interactive), Dra
         hand: [
           { ...cardById('SR030'), isMpCard: true },
           { ...cardById('SR030'), isMpCard: true },
-        ], // Only 2 Hand MP + 4 HP Mana Battery
+        ], // 2 Hand MP + 4 HP Mana Battery
         frontSlots: [freshBattery, null, null, null, null],
       },
     },
@@ -2551,8 +2551,20 @@ test('SR003 Mana Battery (Auto): Match Mode MP payment (auto & interactive), Dra
     { type: 'ACTIVATE_FACTION_RULE', player: 'P1', ruleId: 'SORCERERS_GR_DISCARD_3MP_DRAW_1' },
     catalog
   );
-  assert.equal(sDraw.players.P1.hand.length, 2, 'G/R 3-Hand-MP -> Draw 1 rejected when only 2 Hand MP + Mana Battery');
-  assert.equal(sDraw.players.P1.frontSlots[0]?.currentHp, 4, 'Mana Battery HP untouched by G/R Hand MP discard rule');
+  assert.equal(sDraw.pendingPrompt?.kind, 'CHOOSE_COST_CARDS', 'Prompts to choose 3 MP from Hand MP + Mana Battery HP');
+  const chosen3 = [
+    sDraw.pendingPrompt!.candidates[0].id, // Hand MP #1
+    sDraw.pendingPrompt!.candidates[1].id, // Hand MP #2
+    sDraw.pendingPrompt!.candidates[2].id, // Mana Battery HP #1
+  ];
+  sDraw = dispatchMatchAction(
+    sDraw,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: chosen3 },
+    catalog
+  );
+  sDraw = passBoth(sDraw);
+  assert.equal(sDraw.players.P1.frontSlots[0]?.currentHp, 3, 'Mana Battery lowered 4 -> 3 HP to pay 3rd MP for 3 MP -> Draw 1');
+  assert.equal(sDraw.players.P1.hand.length, 1, 'Drew 1 card after paying 2 Hand MP + 1 Mana Battery HP');
 });
 
 test('Optional target skipping: KG001 Firestorm stops at 1 or 2 targets & skips optional Spell destroy; KG022 Mage, SR020 Inhibitor, and SR011 Whirling Golem allow skipping', () => {
@@ -2630,7 +2642,15 @@ test('Optional target skipping: KG001 Firestorm stops at 1 or 2 targets & skips 
     catalog
   );
 
-  assert.equal(sFs.pendingPrompt, null, 'Firestorm resolved completely after skips');
+  // Step 4: Final 1 DMG per destroyed card prompts ANY_TARGET (card or player; canon ruling #2)
+  assert.equal(sFs.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Firestorm final burn prompts any target (card or player)');
+  assert.equal(sFs.pendingPrompt.activeOp.op, 'DEAL_DAMAGE');
+  sFs = dispatchMatchAction(
+    sFs,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['player:P2'] },
+    catalog
+  );
+  assert.equal(sFs.pendingPrompt, null, 'Firestorm resolved completely after final burn');
   assert.equal(sFs.players.P1.frontSlots[0]?.currentHp, 2, 'Own Peasant (1/2) untouched');
   assert.equal(sFs.players.P1.backSlots[1]?.card.id, 'KG007', 'Own Wealth preserved when skipping spell destroy');
   assert.equal(sFs.players.P2.life, 9, 'Firestorm final burn dealt exactly 1 DMG for 1 destroyed card');

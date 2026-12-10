@@ -9,6 +9,7 @@ import {
   makeBoardInstance,
   pushEvent,
   revertCardToOriginalFace,
+  updateBoardInstance,
 } from './board';
 import { getEffectiveHooksForInstance } from './cards';
 import {
@@ -632,6 +633,18 @@ export function resolveFinalizeBattleItem(
     }
   }
 
+  // Clear battle-scoped ATK modifiers (e.g. Confident Combatant +2 ATK for that battle only)
+  for (const bid of [item.attackerInstanceId, item.targetInstanceId]) {
+    const f = findBoardInstance(next, bid);
+    if (f && (f.instance.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) !== 0) {
+      next = updateBoardInstance(next, bid, (inst) => {
+        const nextCounters = { ...inst.customCounters };
+        delete nextCounters.tempAtkDeltaUntilBattleEnd;
+        return { ...inst, customCounters: nextCounters };
+      });
+    }
+  }
+
   return next;
 }
 
@@ -662,6 +675,26 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
   const attackerHooksList = getEffectiveHooksForInstance(attackerInst);
 
   let next = state;
+
+  // Optional post-Reply, pre-Battle attacker hook (e.g. Tag Partner C Auto -> Use swap)
+  if (!item.tagSwapResolved) {
+    for (const h of attackerHooksList) {
+      if (h.onAfterAttackReply) {
+        const latestAtk = findBoardInstance(next, item.attackerInstanceId)?.instance ?? attackerInst;
+        const res = h.onAfterAttackReply({
+          state: next,
+          self: latestAtk,
+          owner: item.actor,
+          attackItem: item,
+          api,
+        });
+        next = res.state;
+        if (res.paused) {
+          return next;
+        }
+      }
+    }
+  }
 
   // Direct Player Battle
   if (item.targetInstanceId === null) {
@@ -773,12 +806,27 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
         }
       }
     }
+    const atkAfterDirect = findBoardInstance(next, item.attackerInstanceId);
+    if (atkAfterDirect && (atkAfterDirect.instance.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) !== 0) {
+      next = updateBoardInstance(next, item.attackerInstanceId, (inst) => {
+        const nextCounters = { ...inst.customCounters };
+        delete nextCounters.tempAtkDeltaUntilBattleEnd;
+        return { ...inst, customCounters: nextCounters };
+      });
+    }
     return next;
   }
 
   // Card-vs-Card Battle — Step 3 target check
   const foundTarget = findBoardInstance(next, item.targetInstanceId);
   if (!foundTarget) {
+    if ((attackerInst.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) !== 0) {
+      next = updateBoardInstance(next, item.attackerInstanceId, (inst) => {
+        const nextCounters = { ...inst.customCounters };
+        delete nextCounters.tempAtkDeltaUntilBattleEnd;
+        return { ...inst, customCounters: nextCounters };
+      });
+    }
     return pushEvent(
       next,
       item.actor,

@@ -172,7 +172,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     applyTargets: ({ state, refs, context, api }) => {
       const ref = refs[0];
       if (!ref || ref.kind !== 'BOARD_CARD') return state;
-      return buryBoardInstance(state, context.actor, ref.instanceId, api).state;
+      return buryBoardInstance(state, context.actor, ref.instanceId, api, context.sourceInstanceId).state;
     },
   },
 
@@ -739,11 +739,11 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const target = (op.payload?.target as 'actor' | 'opponent' | 'both' | undefined) ?? 'actor';
       let next = state;
       if (target === 'actor' || target === 'both') {
-        next = buryDeckTop(next, context.actor, count, api, context.actor);
+        next = buryDeckTop(next, context.actor, count, api, context.actor, context.sourceInstanceId);
       }
       if (target === 'opponent' || target === 'both') {
         const opp = otherPlayer(context.actor);
-        next = buryDeckTop(next, context.actor, count, api, opp);
+        next = buryDeckTop(next, context.actor, count, api, opp, context.sourceInstanceId);
       }
       return next;
     },
@@ -841,7 +841,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     applyTargets: ({ state, refs, context, api }) => {
       const ref = refs[0];
       if (!ref || ref.kind !== 'BOARD_CARD') return state;
-      return buryBoardInstance(state, context.actor, ref.instanceId, api).state;
+      return buryBoardInstance(state, context.actor, ref.instanceId, api, context.sourceInstanceId).state;
     },
   },
 
@@ -1356,7 +1356,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     applyTargets: ({ state, refs, context, api }) => {
       const ref = refs[0];
       if (!ref || ref.kind !== 'BOARD_CARD') return state;
-      return buryBoardInstance(state, context.actor, ref.instanceId, api).state;
+      return buryBoardInstance(state, context.actor, ref.instanceId, api, context.sourceInstanceId).state;
     },
   },
 
@@ -2009,6 +2009,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
               originalOwner: trueOwner,
               originalRow: found.row,
               originalSlotIndex: found.slotIndex,
+              originalZone: 'field',
               returnAtNextEnd: false,
             },
           ],
@@ -2046,6 +2047,7 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
               originalOwner: trueOwner,
               originalRow: 'back',
               originalSlotIndex: 0,
+              originalZone: 'discard',
               returnAtNextEnd: false,
             },
           ],
@@ -2285,8 +2287,9 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
       },
     ],
     hooks: {
-      onCardBuried: ({ state, self, owner, buriedCard, byPlayer, api }) => {
+      onCardBuried: ({ state, self, owner, buriedCard, byPlayer, sourceInstanceId, api }) => {
         if (self.instanceId.startsWith('buried-self:')) return state;
+        if (sourceInstanceId !== self.instanceId) return state;
         if (byPlayer !== owner || !buriedCard.hasLiving) return state;
         const optKey = `RA005_HEAL_${self.instanceId}`;
         const p = state.players[owner];
@@ -3142,11 +3145,10 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
     // (Auto): Return the banished card to its owner’s hand if this card is destroyed
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'RA_FINAL_RESTING_PLAY' }],
     hooks: {
-      onBeforeLeaveField: ({ state, self, reason, api }) => {
-        const r = reason.toLowerCase();
-        const isNonDestroyLeave =
-          r.includes('obliterat') || r.includes('buried') || r.includes('turned into mp');
-        if (isNonDestroyLeave || self.banishedUnder.length === 0) return state;
+      onBeforeLeaveField: ({ state, self, isDestroy, api }) => {
+        // RA029 explicit rule: return to owner's hand ONLY if destroyed;
+        // non-destroy leaves follow Banish (GenKeywords #17) via releaseBanishedUnder.
+        if (!isDestroy || self.banishedUnder.length === 0) return state;
 
         let next = state;
         const entries = [...self.banishedUnder];
