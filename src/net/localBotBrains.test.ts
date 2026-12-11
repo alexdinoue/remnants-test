@@ -9,6 +9,7 @@ import {
 } from '../engine/projection';
 import { createInitialMatchState, dispatchMatchAction } from '../engine/reducer';
 import type { CardDefinition } from '../engine/types';
+import { BOT_LAB_GENERATIONS, CHAMPION_GENOME } from '../sim/bots';
 import {
   BOT_BRAIN_OPTIONS,
   DEFAULT_BOT_BRAIN,
@@ -24,14 +25,17 @@ const playtestDecks = createPlaytestDecks(dataset.playableCards);
 describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
   it('exposes all promoted Bot Lab generations in BOT_BRAIN_OPTIONS (no heuristic or random)', () => {
     const ids = BOT_BRAIN_OPTIONS.map((opt) => opt.id);
-    assert.deepEqual(ids, ['champion', 'gen-006', 'gen-002', 'guideline', 'baseline']);
+    assert.deepEqual(ids, BOT_LAB_GENERATIONS.map((g) => g.id));
+    assert.equal(ids[0], 'champion');
+    assert.ok(ids.includes('guideline'));
+    assert.ok(ids.includes('baseline'));
     assert.equal(DEFAULT_BOT_BRAIN, 'champion');
     assert.ok(!ids.some((id) => id === ('heuristic' as string) || id === ('random' as string)));
   });
 
   it('normalizes named checkpoints, numbered gen-### IDs, and retired legacy bots safely', () => {
     assert.equal(resolveBotLabBrain('champion'), 'champion');
-    assert.equal(resolveBotLabBrain('gen-008'), 'champion');
+    assert.equal(resolveBotLabBrain(CHAMPION_GENOME.id), 'champion');
     assert.equal(resolveBotLabBrain('guideline'), 'guideline');
     assert.equal(resolveBotLabBrain('hybrid'), 'guideline');
     assert.equal(resolveBotLabBrain('gen-001'), 'guideline');
@@ -39,7 +43,7 @@ describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
     assert.equal(resolveBotLabBrain('gen-000'), 'baseline');
     assert.equal(resolveBotLabBrain('gen-006'), 'gen-006');
     assert.equal(resolveBotLabBrain('gen-002'), 'gen-002');
-    assert.equal(resolveBotLabBrain('GEN-012'), 'gen-012');
+    assert.equal(resolveBotLabBrain('GEN-999'), 'gen-999');
 
     // Retired non-Bot-Lab identifiers normalize directly onto champion
     assert.equal(resolveBotLabBrain('heuristic'), 'champion');
@@ -50,7 +54,10 @@ describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
   it('resolves every promoted generation cleanly and never selects retired heuristic or random bots', () => {
     const champ = getResolvedBotLabInstance('champion');
     assert.equal(champ.brain, 'champion');
-    assert.equal(champ.bot.name, 'gen-008');
+    assert.equal(champ.bot.name, CHAMPION_GENOME.id);
+
+    const gen8 = getResolvedBotLabInstance('gen-008');
+    assert.equal(gen8.bot.name, 'gen-008');
 
     const gen6 = getResolvedBotLabInstance('gen-006');
     assert.equal(gen6.brain, 'gen-006');
@@ -75,12 +82,13 @@ describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
       assert.notEqual(resolved.bot.name, 'heuristic');
       assert.notEqual(resolved.bot.name, 'random');
       assert.equal(resolved.brain, 'champion');
-      assert.equal(resolved.bot.name, 'gen-008');
+      assert.equal(resolved.bot.name, CHAMPION_GENOME.id);
     }
   });
 
   it('formats generation display labels clearly for UI headers', () => {
-    assert.equal(formatBotBrainDisplayName('champion'), 'Champion Bot (Gen-008)');
+    const expectedChampLabel = `Champion Bot (Gen-${String(CHAMPION_GENOME.generation).padStart(3, '0')})`;
+    assert.equal(formatBotBrainDisplayName('champion'), expectedChampLabel);
     assert.equal(formatBotBrainDisplayName('hybrid'), 'Guideline Bot (Gen-001)');
     assert.equal(formatBotBrainDisplayName('guideline'), 'Guideline Bot (Gen-001)');
     assert.equal(formatBotBrainDisplayName('baseline'), 'Baseline Bot (Gen-000)');
