@@ -208,31 +208,28 @@ export async function renderCardToPngBlob(
 
   if (artImg) {
     ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.translate(250 + transform.panX, 350 + transform.panY);
-    const baseZoom = transform.trimBakedMargin ? 1.075 : 1;
-    ctx.scale(transform.zoom * baseZoom, transform.zoom * baseZoom);
+    ctx.scale(transform.zoom, transform.zoom);
 
     if (transform.trimBakedMargin) {
-      drawRoundedRectPath(ctx, -222, -320, 444, 640, 20);
+      drawRoundedRectPath(ctx, -231, -337, 462, 674, 20);
       ctx.clip();
-    }
-
-    const imgAspect = artImg.naturalWidth / Math.max(1, artImg.naturalHeight);
-    const cardAspect = 500 / 700;
-    let drawW = 500;
-    let drawH = 700;
-    if (imgAspect > cardAspect) {
-      drawH = 700;
-      drawW = 700 * imgAspect;
+      ctx.drawImage(artImg, -250 * 1.102, -350 * 1.074, 500 * 1.102, 700 * 1.074);
     } else {
-      drawW = 500;
-      drawH = 500 / Math.max(0.01, imgAspect);
-    }
-    ctx.drawImage(artImg, -drawW / 2, -drawH / 2, drawW, drawH);
-
-    if (transform.maskLegacyBakedStats) {
-      ctx.fillStyle = geom.factionFill;
-      ctx.fillRect(-210, -126, 46, 142);
+      const imgAspect = artImg.naturalWidth / Math.max(1, artImg.naturalHeight);
+      const cardAspect = 500 / 700;
+      let drawW = 500;
+      let drawH = 700;
+      if (imgAspect > cardAspect) {
+        drawH = 700;
+        drawW = 700 * imgAspect;
+      } else {
+        drawW = 500;
+        drawH = 500 / Math.max(0.01, imgAspect);
+      }
+      ctx.drawImage(artImg, -drawW / 2, -drawH / 2, drawW, drawH);
     }
     ctx.restore();
   }

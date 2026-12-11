@@ -1,4 +1,10 @@
-import { useId, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import type { CardDefinition } from '../engine/types';
 import {
   computeClassicCardGeometry,
@@ -46,10 +52,6 @@ export function RemnantsCard({
   onArtPanDelta,
   className = '',
 }: RemnantsCardProps) {
-  const rawUid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const innerClipId = `rc-inner-${rawUid}`;
-  const trimClipId = `rc-trim-${rawUid}`;
-
   const { theme: storeTheme, artOverrides: storeOverrides } = useCardVisualConfig();
   const theme = themeOverride ?? storeTheme;
   const overrides = artOverridesMap ?? storeOverrides;
@@ -62,25 +64,43 @@ export function RemnantsCard({
     ? tokenizeCardEffectParagraphs(card.effects, card.layout, isKeywordsReferenceCard(card))
     : [];
 
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const targetFontSize = geom.textBox?.fontSize ?? 16;
+  const [fittedFontSize, setFittedFontSize] = useState<number>(targetFontSize);
+  const textBoxDivRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setFittedFontSize(targetFontSize);
+  }, [targetFontSize, card.id, card.effects, card.layout]);
+
+  // Real-DOM safety guard: if actual rendered text exceeds box height (e.g. before webfont finishes loading),
+  // step down 0.5px so no paragraph ever clips at the bottom.
+  useLayoutEffect(() => {
+    const el = textBoxDivRef.current;
+    if (!el || !geom.textBox) return;
+    if (el.scrollHeight > el.clientHeight + 2 && fittedFontSize > 10) {
+      setFittedFontSize((prev) => Math.max(10, Number((prev - 0.5).toFixed(2))));
+    }
+  }, [fittedFontSize, geom.textBox, card.effects, card.layout]);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
     active: false,
     lastX: 0,
     lastY: 0,
   });
 
-  const handlePointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!interactiveArtPan || !onArtPanDelta) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragStateRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
   };
 
-  const handlePointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!interactiveArtPan || !onArtPanDelta || !dragStateRef.current.active) return;
-    const svgEl = svgRef.current;
-    if (!svgEl) return;
-    const rect = svgEl.getBoundingClientRect();
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const dxPx = e.clientX - dragStateRef.current.lastX;
@@ -93,7 +113,7 @@ export function RemnantsCard({
     onArtPanDelta(dxPx * scaleX, dyPx * scaleY);
   };
 
-  const handlePointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragStateRef.current.active) return;
     dragStateRef.current.active = false;
     try {
@@ -107,9 +127,6 @@ export function RemnantsCard({
   const effHp = liveStats && 'hp' in liveStats ? (liveStats.hp ?? null) : card.hp;
   const effSpd = liveStats && 'spd' in liveStats ? (liveStats.spd ?? null) : card.spd;
   const effDur = liveStats && 'dur' in liveStats ? (liveStats.dur ?? null) : card.dur;
-
-  const baseZoom = transform.trimBakedMargin ? 1.075 : 1;
-  const totalScale = Number((transform.zoom * baseZoom).toFixed(4));
 
   const renderStatSlot = (
     label: string,
@@ -168,303 +185,316 @@ export function RemnantsCard({
     );
   };
 
+  // Percentage geometry for GPU-antialiased HTML/CSS cardstock & inner art layer
+  const outerRxPct = `${((geom.outerRadius / 500) * 100).toFixed(3)}% / ${(
+    (geom.outerRadius / 700) *
+    100
+  ).toFixed(3)}%`;
+  const innerLeftPct = `${((geom.innerX / 500) * 100).toFixed(3)}%`;
+  const innerTopPct = `${((geom.innerY / 700) * 100).toFixed(3)}%`;
+  const innerWidthPct = `${((geom.innerW / 500) * 100).toFixed(3)}%`;
+  const innerHeightPct = `${((geom.innerH / 700) * 100).toFixed(3)}%`;
+  const innerRxPct = `${((geom.innerRadius / geom.innerW) * 100).toFixed(3)}% / ${(
+    (geom.innerRadius / geom.innerH) *
+    100
+  ).toFixed(3)}%`;
+
+  // Canonical 825x1125 (1650x2250 / 2) PNGs have a 37.5px (4.545% W, 3.333% H) white print bleed around a 750x1050 (5:7) card face.
+  // Scaling by 500/geom.innerW * 1.10 horizontally and 700/geom.innerH * 1.0714 vertically maps the 5:7 inner artwork cleanly with zero SVG clipPath aliasing.
+  const artBaseW = transform.trimBakedMargin ? (500 / geom.innerW) * 1.102 : 500 / geom.innerW;
+  const artBaseH = transform.trimBakedMargin ? (700 / geom.innerH) * 1.074 : 700 / geom.innerH;
+  const panXPct = (transform.panX / geom.innerW) * 100;
+  const panYPct = (transform.panY / geom.innerH) * 100;
+  const needsInsetClip =
+    transform.trimBakedMargin &&
+    (transform.zoom < 0.99 || Math.abs(transform.panX) > 3 || Math.abs(transform.panY) > 3);
+
   return (
-    <svg
-      ref={svgRef}
-      viewBox="0 0 500 700"
+    <div
+      ref={containerRef}
       role="img"
       aria-label={`${card.name} (${card.id})`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className={`w-full h-auto block select-none ${
+      style={{
+        borderRadius: outerRxPct,
+        boxShadow: `inset 0 0 0 2px ${geom.frameStroke}`,
+        fontFamily: CONDENSED_FONT,
+      }}
+      className={`relative w-full aspect-[5/7] overflow-hidden bg-white select-none [transform:translateZ(0)] ${
         interactiveArtPan ? 'cursor-grab active:cursor-grabbing touch-none' : ''
       } ${className}`}
-      style={{ fontFamily: CONDENSED_FONT }}
     >
-      <defs>
-        <clipPath id={innerClipId}>
-          <rect
-            x={geom.innerX}
-            y={geom.innerY}
-            width={geom.innerW}
-            height={geom.innerH}
-            rx={geom.innerRadius}
-          />
-        </clipPath>
-        <clipPath id={trimClipId}>
-          <rect x={-222} y={-320} width={444} height={640} rx={20} />
-        </clipPath>
-      </defs>
-
-      {/* 1. Outer rounded card cardstock & subtle faction edge stroke */}
-      <rect
-        x={1.5}
-        y={1.5}
-        width={497}
-        height={697}
-        rx={geom.outerRadius}
-        fill="#FFFFFF"
-        stroke={geom.frameStroke}
-        strokeWidth={3}
-      />
-
-      {/* 2. Inner colored card canvas + clipped background artwork */}
-      <g clipPath={`url(#${innerClipId})`}>
-        <rect
-          x={geom.innerX}
-          y={geom.innerY}
-          width={geom.innerW}
-          height={geom.innerH}
-          fill={geom.factionFill}
-        />
-
+      {/* LAYER 1: GPU-Antialiased Inner Colored Card Canvas & Native Mipmapped <img> */}
+      <div
+        aria-hidden="true"
+        style={{
+          left: innerLeftPct,
+          top: innerTopPct,
+          width: innerWidthPct,
+          height: innerHeightPct,
+          borderRadius: innerRxPct,
+          backgroundColor: geom.factionFill,
+        }}
+        className="pointer-events-none absolute overflow-hidden [transform:translateZ(0)]"
+      >
         {artUrl && (
-          <g
-            transform={`translate(${250 + transform.panX} ${350 + transform.panY}) scale(${totalScale})`}
+          <img
+            src={artUrl}
+            alt=""
+            decoding="async"
+            draggable={false}
+            style={{
+              position: 'absolute',
+              left: '50%',
+              top: '50%',
+              width: `${(artBaseW * 100).toFixed(3)}%`,
+              height: `${(artBaseH * 100).toFixed(3)}%`,
+              maxWidth: 'none',
+              transform: `translate(calc(-50% + ${panXPct.toFixed(2)}%), calc(-50% + ${panYPct.toFixed(2)}%)) scale(${transform.zoom})`,
+              transformOrigin: 'center center',
+              clipPath: needsInsetClip ? 'inset(3.55% 4.75% round 3.8%)' : undefined,
+            }}
+            className="block object-cover select-none"
+          />
+        )}
+      </div>
+
+      {/* LAYER 2: Razor-Sharp Vector Crest, Stroked Titles/Stats, & Bordered White Text Boxes */}
+      <svg
+        viewBox="0 0 500 700"
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 h-full w-full block"
+        style={{ fontFamily: CONDENSED_FONT }}
+      >
+        {/* Top-left Loyalty Crest SVG */}
+        {geom.showCrest && crestUrl && (
+          <image
+            href={crestUrl}
+            x={geom.crestX}
+            y={geom.crestY}
+            width={geom.crestSize}
+            height={geom.crestSize}
+            preserveAspectRatio="xMidYMid meet"
+          />
+        )}
+
+        {/* Stroked 1- or 2-line Condensed Card Header */}
+        {geom.headerLines.map((line, idx) => (
+          <text
+            key={idx}
+            x={geom.headerX}
+            y={geom.headerFirstLineY + idx * geom.headerLineStep}
+            textAnchor="middle"
+            fontSize={geom.headerFontSize}
+            fontWeight={800}
+            fill="#FFFFFF"
+            stroke="#000000"
+            strokeWidth={theme.titleStrokeWidth}
+            strokeLinejoin="round"
+            style={{ paintOrder: 'stroke fill' }}
           >
-            <g clipPath={transform.trimBakedMargin ? `url(#${trimClipId})` : undefined}>
-              <image
-                href={artUrl}
-                x={-250}
-                y={-350}
-                width={500}
-                height={700}
-                preserveAspectRatio="xMidYMid slice"
-              />
-              {transform.maskLegacyBakedStats && (
-                <rect x={-210} y={-126} width={46} height={142} fill={geom.factionFill} />
-              )}
-            </g>
+            {line}
+          </text>
+        ))}
+
+        {/* Token Subtitle below central emblem (Drone / Husk / Crowd Member) */}
+        {geom.tokenSubTitle && (
+          <text
+            x={geom.tokenSubTitle.x}
+            y={geom.tokenSubTitle.y}
+            textAnchor="middle"
+            fontSize={geom.tokenSubTitle.fontSize}
+            fontWeight={800}
+            fill="#FFFFFF"
+            stroke="#000000"
+            strokeWidth={theme.titleStrokeWidth}
+            strokeLinejoin="round"
+            style={{ paintOrder: 'stroke fill' }}
+          >
+            {geom.tokenSubTitle.text}
+          </text>
+        )}
+
+        {/* Left & Right Stat Rails */}
+        {geom.showStats && (
+          <g>
+            {renderStatSlot(
+              'ATK',
+              effAtk,
+              geom.leftRailX,
+              geom.topStatLabelY,
+              geom.topStatValueY,
+              liveStats?.atkColor ?? '#FFFFFF'
+            )}
+            {renderStatSlot(
+              'HP',
+              effHp,
+              geom.leftRailX,
+              geom.bottomStatLabelY,
+              geom.bottomStatValueY,
+              liveStats?.hpColor ?? '#FFFFFF'
+            )}
+            {renderStatSlot(
+              'SPD',
+              effSpd,
+              geom.rightRailX,
+              geom.topStatLabelY,
+              geom.topStatValueY,
+              liveStats?.spdColor ?? '#FFFFFF'
+            )}
+            {renderStatSlot(
+              'DUR',
+              effDur,
+              geom.rightRailX,
+              geom.bottomStatLabelY,
+              geom.bottomStatValueY,
+              liveStats?.durColor ?? '#FFFFFF'
+            )}
           </g>
         )}
-      </g>
 
-      {/* 3. Top-left Loyalty Crest SVG */}
-      {geom.showCrest && crestUrl && (
-        <image
-          href={crestUrl}
-          x={geom.crestX}
-          y={geom.crestY}
-          width={geom.crestSize}
-          height={geom.crestSize}
-          preserveAspectRatio="xMidYMid meet"
-        />
-      )}
-
-      {/* 4. Stroked 1- or 2-line Condensed Card Header */}
-      {geom.headerLines.map((line, idx) => (
-        <text
-          key={idx}
-          x={geom.headerX}
-          y={geom.headerFirstLineY + idx * geom.headerLineStep}
-          textAnchor="middle"
-          fontSize={geom.headerFontSize}
-          fontWeight={800}
-          fill="#FFFFFF"
-          stroke="#000000"
-          strokeWidth={theme.titleStrokeWidth}
-          strokeLinejoin="round"
-          style={{ paintOrder: 'stroke fill', fontStretch: 'condensed' }}
-        >
-          {line}
-        </text>
-      ))}
-
-      {/* Token Subtitle below central emblem (Drone / Husk / Crowd Member) */}
-      {geom.tokenSubTitle && (
-        <text
-          x={geom.tokenSubTitle.x}
-          y={geom.tokenSubTitle.y}
-          textAnchor="middle"
-          fontSize={geom.tokenSubTitle.fontSize}
-          fontWeight={800}
-          fill="#FFFFFF"
-          stroke="#000000"
-          strokeWidth={theme.titleStrokeWidth}
-          strokeLinejoin="round"
-          style={{ paintOrder: 'stroke fill', fontStretch: 'condensed' }}
-        >
-          {geom.tokenSubTitle.text}
-        </text>
-      )}
-
-      {/* 5. Left & Right Stat Rails */}
-      {geom.showStats && (
-        <g>
-          {renderStatSlot(
-            'ATK',
-            effAtk,
-            geom.leftRailX,
-            geom.topStatLabelY,
-            geom.topStatValueY,
-            liveStats?.atkColor ?? '#FFFFFF'
-          )}
-          {renderStatSlot(
-            'HP',
-            effHp,
-            geom.leftRailX,
-            geom.bottomStatLabelY,
-            geom.bottomStatValueY,
-            liveStats?.hpColor ?? '#FFFFFF'
-          )}
-          {renderStatSlot(
-            'SPD',
-            effSpd,
-            geom.rightRailX,
-            geom.topStatLabelY,
-            geom.topStatValueY,
-            liveStats?.spdColor ?? '#FFFFFF'
-          )}
-          {renderStatSlot(
-            'DUR',
-            effDur,
-            geom.rightRailX,
-            geom.bottomStatLabelY,
-            geom.bottomStatValueY,
-            liveStats?.durColor ?? '#FFFFFF'
-          )}
-        </g>
-      )}
-
-      {/* 6. White Black-Bordered Effects / Rules Box */}
-      {geom.textBox && (
-        <g>
-          <rect
-            x={geom.textBox.x}
-            y={geom.textBox.y}
-            width={geom.textBox.w}
-            height={geom.textBox.h}
-            rx={theme.boxCornerRadius}
-            fill={`rgba(255, 255, 255, ${theme.boxOpacity})`}
-            stroke="#000000"
-            strokeWidth={theme.boxBorderWidth}
-          />
-          <foreignObject
-            x={geom.textBox.x}
-            y={geom.textBox.y}
-            width={geom.textBox.w}
-            height={geom.footerBox?.mergedIntoTextBox ? geom.textBox.h - 42 : geom.textBox.h}
-          >
-            <div
-              style={{
-                width: '100%',
-                height: '100%',
-                boxSizing: 'border-box',
-                padding:
-                  card.layout === 'Rules'
-                    ? '12px 15px'
-                    : geom.footerBox?.mergedIntoTextBox
-                      ? '8px 14px 2px 14px'
-                      : '10px 15px',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: card.layout === 'Rules' ? 'flex-start' : 'center',
-                gap: card.layout === 'Rules' ? '5px' : '6px',
-                overflow: 'hidden',
-                color: '#000000',
-                fontFamily: CONDENSED_FONT,
-                fontStretch: 'condensed',
-                fontSize: `${geom.textBox.fontSize}px`,
-                lineHeight: geom.textBox.lineHeight,
-                fontWeight: 500,
-                textAlign: geom.footerBox?.mergedIntoTextBox ? 'center' : 'left',
-              }}
-            >
-              {paragraphs.map((spans, pIdx) => (
-                <p
-                  key={pIdx}
-                  style={{
-                    margin: 0,
-                    padding: 0,
-                    wordBreak: 'break-word',
-                  }}
-                >
-                  {spans.map((span, sIdx) => {
-                    if (
-                      theme.inlineLoyaltyIconsOnRules &&
-                      card.layout === 'Rules' &&
-                      span.loyaltyTag !== undefined &&
-                      card.faction !== 'Zal'
-                    ) {
-                      const iconSrc = getCardLoyaltyCrestUrl(card.faction, span.loyaltyTag);
-                      if (iconSrc) {
-                        return (
-                          <img
-                            key={sIdx}
-                            src={iconSrc}
-                            alt={`L${span.loyaltyTag}`}
-                            style={{
-                              display: 'inline-block',
-                              width: '1.24em',
-                              height: '1.24em',
-                              verticalAlign: '-0.24em',
-                              marginRight: '3px',
-                            }}
-                          />
-                        );
-                      }
-                    }
-
-                    return (
-                      <span
-                        key={sIdx}
-                        style={{
-                          fontWeight: span.bold ? 750 : 500,
-                          marginRight: span.isKeywordHeader ? '16px' : undefined,
-                        }}
-                      >
-                        {span.text}
-                      </span>
-                    );
-                  })}
-                </p>
-              ))}
-            </div>
-          </foreignObject>
-        </g>
-      )}
-
-      {/* 7. White Black-Bordered Footer Region: Type & Cost Bar */}
-      {geom.footerBox && (
-        <g>
-          {!geom.footerBox.mergedIntoTextBox && (
+        {/* White Black-Bordered Effects / Rules Box */}
+        {geom.textBox && (
+          <g>
             <rect
-              x={geom.footerBox.x}
-              y={geom.footerBox.y}
-              width={geom.footerBox.w}
-              height={geom.footerBox.h}
+              x={geom.textBox.x}
+              y={geom.textBox.y}
+              width={geom.textBox.w}
+              height={geom.textBox.h}
               rx={theme.boxCornerRadius}
               fill={`rgba(255, 255, 255, ${theme.boxOpacity})`}
               stroke="#000000"
               strokeWidth={theme.boxBorderWidth}
             />
-          )}
-          <text
-            x={geom.footerBox.x + 18}
-            y={geom.footerBox.y + geom.footerBox.h / 2 + 1}
-            dominantBaseline="central"
-            textAnchor="start"
-            fontSize={21}
-            fontWeight={800}
-            fill="#000000"
-          >
-            {geom.footerBox.leftLabel}
-          </text>
-          <text
-            x={geom.footerBox.x + geom.footerBox.w - 18}
-            y={geom.footerBox.y + geom.footerBox.h / 2 + 1}
-            dominantBaseline="central"
-            textAnchor="end"
-            fontSize={21}
-            fontWeight={800}
-            fill={liveStats?.costColor ?? '#000000'}
-          >
-            {liveStats?.costLabel ?? geom.footerBox.rightLabel}
-          </text>
-        </g>
-      )}
-    </svg>
+            <foreignObject
+              x={geom.textBox.x}
+              y={geom.textBox.y}
+              width={geom.textBox.w}
+              height={geom.footerBox?.mergedIntoTextBox ? geom.textBox.h - 42 : geom.textBox.h}
+            >
+              <div
+                ref={textBoxDivRef}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  boxSizing: 'border-box',
+                  padding:
+                    card.layout === 'Rules'
+                      ? '11px 14px'
+                      : geom.footerBox?.mergedIntoTextBox
+                        ? '8px 14px 2px 14px'
+                        : '9px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent:
+                    card.layout === 'Rules' ? 'space-between' : 'center',
+                  gap: card.layout === 'Rules' ? '4px' : '5px',
+                  overflow: 'hidden',
+                  color: '#000000',
+                  fontFamily: CONDENSED_FONT,
+                  fontSize: `${fittedFontSize}px`,
+                  lineHeight: geom.textBox.lineHeight,
+                  fontWeight: 400,
+                  textAlign: geom.footerBox?.mergedIntoTextBox ? 'center' : 'left',
+                }}
+              >
+                {paragraphs.map((spans, pIdx) => (
+                  <p
+                    key={pIdx}
+                    style={{
+                      margin: 0,
+                      padding: 0,
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {spans.map((span, sIdx) => {
+                      if (
+                        theme.inlineLoyaltyIconsOnRules &&
+                        card.layout === 'Rules' &&
+                        span.loyaltyTag !== undefined &&
+                        card.faction !== 'Zal'
+                      ) {
+                        const iconSrc = getCardLoyaltyCrestUrl(card.faction, span.loyaltyTag);
+                        if (iconSrc) {
+                          return (
+                            <img
+                              key={sIdx}
+                              src={iconSrc}
+                              alt={`L${span.loyaltyTag}`}
+                              style={{
+                                display: 'inline-block',
+                                width: '1.22em',
+                                height: '1.22em',
+                                verticalAlign: '-0.22em',
+                                marginRight: '3px',
+                              }}
+                            />
+                          );
+                        }
+                      }
+
+                      return (
+                        <span
+                          key={sIdx}
+                          style={{
+                            fontWeight: span.bold ? 700 : 400,
+                            marginRight: span.isKeywordHeader ? '14px' : undefined,
+                          }}
+                        >
+                          {span.text}
+                        </span>
+                      );
+                    })}
+                  </p>
+                ))}
+              </div>
+            </foreignObject>
+          </g>
+        )}
+
+        {/* White Black-Bordered Footer Region: Type & Cost Bar */}
+        {geom.footerBox && (
+          <g>
+            {!geom.footerBox.mergedIntoTextBox && (
+              <rect
+                x={geom.footerBox.x}
+                y={geom.footerBox.y}
+                width={geom.footerBox.w}
+                height={geom.footerBox.h}
+                rx={theme.boxCornerRadius}
+                fill={`rgba(255, 255, 255, ${theme.boxOpacity})`}
+                stroke="#000000"
+                strokeWidth={theme.boxBorderWidth}
+              />
+            )}
+            <text
+              x={geom.footerBox.x + 18}
+              y={geom.footerBox.y + geom.footerBox.h / 2 + 1}
+              dominantBaseline="central"
+              textAnchor="start"
+              fontSize={21}
+              fontWeight={800}
+              fill="#000000"
+            >
+              {geom.footerBox.leftLabel}
+            </text>
+            <text
+              x={geom.footerBox.x + geom.footerBox.w - 18}
+              y={geom.footerBox.y + geom.footerBox.h / 2 + 1}
+              dominantBaseline="central"
+              textAnchor="end"
+              fontSize={21}
+              fontWeight={800}
+              fill={liveStats?.costColor ?? '#000000'}
+            >
+              {liveStats?.costLabel ?? geom.footerBox.rightLabel}
+            </text>
+          </g>
+        )}
+      </svg>
+    </div>
   );
 }

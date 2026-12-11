@@ -85,10 +85,9 @@ export const DEFAULT_CLASSIC_THEME: CardDesignTheme = {
   showMatchHoverCard: true,
 };
 
-/** Built-in canonical per-card art fixes (e.g. SR001.png has ATK 1 / HP 3 baked into its raw PNG) */
+/** Built-in canonical per-card art defaults */
 export const BUILTIN_CARD_ART_DEFAULTS: Record<string, Partial<CardArtTransform>> = {
   SR001: {
-    maskLegacyBakedStats: true,
     boardFocalY: 34,
   },
 };
@@ -357,6 +356,90 @@ export function tokenizeCardEffectParagraphs(
   });
 }
 
+function estimateWrappedHeight(
+  paragraphs: EffectTextSpan[][],
+  maxLineW: number,
+  fontSize: number,
+  lineHeight: number,
+  paraGap: number,
+  useInlineIcons: boolean
+): number {
+  let totalLines = 0;
+
+  for (const spans of paragraphs) {
+    let lineW = 0;
+    let linesInPara = 1;
+
+    for (const span of spans) {
+      if (useInlineIcons && span.loyaltyTag !== undefined) {
+        const iconW = fontSize * 1.32;
+        if (lineW > 0 && lineW + iconW > maxLineW) {
+          linesInPara++;
+          lineW = iconW;
+        } else {
+          lineW += iconW;
+        }
+        continue;
+      }
+
+      if (span.isKeywordHeader) {
+        const headerW = span.text.length * fontSize * 0.49 + 16;
+        lineW += headerW;
+        continue;
+      }
+
+      const charFactor = span.bold ? 0.485 : 0.445;
+      const words = span.text.split(/(\s+)/).filter((w) => w.length > 0);
+      for (const word of words) {
+        const isSpace = /^\s+$/.test(word);
+        if (isSpace && lineW === 0) continue;
+        const wordW = isSpace ? fontSize * 0.23 : word.length * fontSize * charFactor;
+        if (!isSpace && lineW > 0 && lineW + wordW > maxLineW) {
+          linesInPara++;
+          lineW = wordW;
+        } else {
+          lineW += wordW;
+        }
+      }
+    }
+
+    totalLines += linesInPara;
+  }
+
+  return totalLines * (fontSize * lineHeight) + Math.max(0, paragraphs.length - 1) * paraGap;
+}
+
+export function solveOptimalBoxFontSize(
+  paragraphs: EffectTextSpan[][],
+  innerW: number,
+  innerH: number,
+  options: {
+    minFont: number;
+    maxFont: number;
+    lineHeight: number;
+    paraGapRatio: number;
+    useInlineIcons: boolean;
+  }
+): number {
+  if (paragraphs.length === 0) return options.maxFont;
+  const targetH = innerH * 0.94;
+  for (let size = options.maxFont; size >= options.minFont; size -= 0.25) {
+    const paraGap = size * options.paraGapRatio;
+    const needed = estimateWrappedHeight(
+      paragraphs,
+      innerW,
+      size,
+      options.lineHeight,
+      paraGap,
+      options.useInlineIcons
+    );
+    if (needed <= targetH) {
+      return Number(size.toFixed(2));
+    }
+  }
+  return options.minFont;
+}
+
 export interface ComputedCardGeometry {
   width: 500;
   height: 700;
@@ -500,39 +583,42 @@ export function computeClassicCardGeometry(
 
   let textBox: ComputedCardGeometry['textBox'] = null;
   const fxText = (card.effects ?? '').trim();
-  const lineCount = fxText ? fxText.split(/\r?\n/).filter((l) => l.trim().length > 0).length : 0;
-  const effectiveLen = fxText.length + Math.max(0, lineCount - 1) * 32;
 
   if (isRules) {
-    const baseRulesFont =
-      effectiveLen <= 560
-        ? 16.4
-        : effectiveLen <= 760
-          ? 14.8
-          : effectiveLen <= 960
-            ? 13.4
-            : effectiveLen <= 1180
-              ? 12.2
-              : effectiveLen <= 1380
-                ? 11.4
-                : 10.7;
+    const rulesBoxX = trim + 16;
+    const rulesBoxW = 500 - (trim + 16) * 2;
+    const rulesBoxY = trim + 90;
+    const rulesBoxH = 700 - trim * 2 - 102;
+    const paragraphs = tokenizeCardEffectParagraphs(
+      fxText,
+      card.layout,
+      isKeywordsReferenceCard(card)
+    );
+    const useInlineIcons = theme.inlineLoyaltyIconsOnRules && !isZal;
+    const solvedBaseFont = solveOptimalBoxFontSize(paragraphs, rulesBoxW - 28, rulesBoxH - 22, {
+      minFont: 12.5,
+      maxFont: 24.5,
+      lineHeight: 1.2,
+      paraGapRatio: 0.38,
+      useInlineIcons,
+    });
     const fontSize = Math.max(
-      9.2,
-      Number((baseRulesFont * theme.effectsFontScale + artTransform.textSizeDelta).toFixed(2))
+      10.5,
+      Number((solvedBaseFont * theme.effectsFontScale + artTransform.textSizeDelta).toFixed(2))
     );
     textBox = {
-      x: boxX,
-      y: trim + 94,
-      w: boxW,
-      h: 700 - trim * 2 - 108,
+      x: rulesBoxX,
+      y: rulesBoxY,
+      w: rulesBoxW,
+      h: rulesBoxH,
       fontSize,
-      lineHeight: 1.22,
+      lineHeight: 1.2,
     };
   } else if (isBackText && fxText.length > 0) {
     // Unified bottom box containing effect line on top + "Back: Minion  Cost: 0" at bottom (matches Crowd Member.png)
     const fontSize = Math.max(
       11,
-      Number((16.5 * theme.effectsFontScale + artTransform.textSizeDelta).toFixed(2))
+      Number((17.5 * theme.effectsFontScale + artTransform.textSizeDelta).toFixed(2))
     );
     textBox = {
       x: boxX,
@@ -543,29 +629,26 @@ export function computeClassicCardGeometry(
       lineHeight: 1.22,
     };
   } else if (isText && fxText.length > 0) {
-    const baseTextFont =
-      effectiveLen <= 110
-        ? 18.5
-        : effectiveLen <= 175
-          ? 17.0
-          : effectiveLen <= 250
-            ? 15.5
-            : effectiveLen <= 335
-              ? 14.1
-              : effectiveLen <= 425
-                ? 12.8
-                : 11.7;
+    const paragraphs = tokenizeCardEffectParagraphs(fxText, card.layout, false);
+    const playBoxH = 188;
+    const solvedBaseFont = solveOptimalBoxFontSize(paragraphs, boxW - 28, playBoxH - 18, {
+      minFont: 11.8,
+      maxFont: 20.5,
+      lineHeight: 1.19,
+      paraGapRatio: 0.36,
+      useInlineIcons: false,
+    });
     const fontSize = Math.max(
-      9.8,
-      Number((baseTextFont * theme.effectsFontScale + artTransform.textSizeDelta).toFixed(2))
+      10,
+      Number((solvedBaseFont * theme.effectsFontScale + artTransform.textSizeDelta).toFixed(2))
     );
     textBox = {
       x: boxX,
       y: 404,
       w: boxW,
-      h: 188,
+      h: playBoxH,
       fontSize,
-      lineHeight: 1.2,
+      lineHeight: 1.19,
     };
   }
 

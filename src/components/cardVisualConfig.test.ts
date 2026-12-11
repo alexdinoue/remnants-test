@@ -35,17 +35,42 @@ describe('cardVisualConfig & Classic Layout Engine', () => {
     assert.deepEqual(wrapClassicCardTitle('Experiment: Mirror'), ['Experiment:', 'Mirror']);
   });
 
-  it('automatically enables baked-stat cleanup mask on SR001 (Assistant) and disables margin trim on Zal', () => {
+  it('enables margin trim on standard faction PNGs and disables margin trim on full-bleed Zal', () => {
     const sr001 = resolveCardArtTransform({ id: 'SR001', faction: 'Sorcerers', layout: 'Text' });
-    assert.equal(sr001.transform.maskLegacyBakedStats, true);
+    assert.equal(sr001.transform.maskLegacyBakedStats, false);
     assert.equal(sr001.transform.trimBakedMargin, true);
-
-    const sr002 = resolveCardArtTransform({ id: 'SR002', faction: 'Sorcerers', layout: 'Text' });
-    assert.equal(sr002.transform.maskLegacyBakedStats, false);
-    assert.equal(sr002.transform.trimBakedMargin, true);
 
     const zl001 = resolveCardArtTransform({ id: 'ZL001', faction: 'Zal', layout: 'Text' });
     assert.equal(zl001.transform.trimBakedMargin, false);
+  });
+
+  it('scales Rules and Keywords font sizes up generously to fill the reference box', () => {
+    const sampleKeywordsCard: CardDefinition = {
+      num: '002',
+      id: 'SRR02',
+      linkedCardId: null,
+      layout: 'Rules',
+      name: 'Sorcerers Keywords',
+      faction: 'Sorcerers',
+      region: 'None',
+      type: 'Rules',
+      loyaltyLevel: 0,
+      cost: '',
+      atk: null,
+      hp: null,
+      spd: null,
+      dur: null,
+      effects:
+        'MP\tMagic Points (the main resource for Sorcerers); on the back of every Sorcerers card; any card from any Faction can be turned into MP by flipping it facedown\nDrain\tDestroy attached cards to do something\nOBX\tObliterate X number of cards to pay a cost',
+      source: 'seed',
+    };
+    const { transform } = resolveCardArtTransform(sampleKeywordsCard);
+    const geom = computeClassicCardGeometry(sampleKeywordsCard, DEFAULT_CLASSIC_THEME, transform);
+    assert.ok(geom.textBox);
+    assert.ok(
+      geom.textBox.fontSize >= 20,
+      `Expected spacious Keywords card font >= 20px, got ${geom.textBox.fontSize}px`
+    );
   });
 
   it('tokenizes Classic bold prefixes, [L1]-[L4] tags, Repliable, and tab-indented Keyword headers', () => {
