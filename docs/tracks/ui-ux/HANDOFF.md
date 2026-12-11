@@ -4,7 +4,7 @@
 
 ## Scope & File Ownership
 - **Write scope (exclusive):**
-  - `src/components/**` (`PlayerMatchView.tsx`, `PlayLobby.tsx`, `BoardCardTile.tsx`, `HandZone.tsx`, `InlineCardDrawer.tsx`, `FactionEffectsPanel.tsx`, `RulesHarnessView.tsx`, `DeckSetupPanel.tsx`, `DeckBuilderView.tsx`, `CodexRulesView.tsx`, `CatalogCardTile.tsx`, `TopBar.tsx`, `deckShare.ts`, `statDiff.ts`, etc.)
+  - `src/components/**` (`PlayerMatchView.tsx`, `PlayLobby.tsx`, `BoardCardTile.tsx`, `HandZone.tsx`, `InlineCardDrawer.tsx`, `FactionEffectsPanel.tsx`, `RulesHarnessView.tsx`, `DeckSetupPanel.tsx`, `DeckBuilderView.tsx`, `CodexRulesView.tsx`, `CatalogCardTile.tsx`, `RemnantsCard.tsx`, `CardStudioView.tsx`, `MatchCardHoverPreview.tsx`, `cardVisualConfig.ts`, `cardPngExporter.ts`, `devAccess.ts`, `TopBar.tsx`, `deckShare.ts`, `statDiff.ts`, etc.)
   - `src/App.tsx`, `src/index.css`, `index.html`
   - `public/**` (card art, sleeves, faction icons, audio cues)
   - `docs/tracks/ui-ux/HANDOFF.md`
@@ -20,6 +20,12 @@
 4. **Public-Knowledge Cardbacks & Tokens:** Respect `src/engine/projection.ts` (`isHiddenCard`) — flipped cardbacks, MP cards, and hand/board tokens display their public original face; only normal unrevealed opponent hand cards and redacted deck cards show `/cards/SLEEVE.svg`.
 
 ## Current Baseline
+- **Live Classic Card Renderer (`RemnantsCard.tsx`), Local/Admin `CardStudioView.tsx` & In-Match Hover Card Previews:**
+  - `RemnantsCard.tsx` + `cardVisualConfig.ts` + `cardPngExporter.ts` composite all 293 canonical rows live over the raw background illustrations in `/public/cards` and Loyalty crests in `/public/faction-icons`, faithfully reproducing all 6 Affinity Publisher 2 Classic layouts (`Text`, `Textless`, `Rules` with inline `[L1]`–`[L4]` Loyalty crest icons & tab-indented `Keywords`, `Back`, `Back Stats` *Drone*/*Husk*, and `Back Text` *Crowd Member*), 2-line condensed titles, `#000000`-bordered white boxes, full-bleed `Zal` cards, and automatic `SR001.png` baked-stat masking.
+  - `CatalogCardTile.tsx` renders `<RemnantsCard />` across `Deck Builder` and `Codex & Rules` (including all 16 Faction Rules/Keywords cards and Token Backs).
+  - `devAccess.ts` + `TopBar.tsx` + `App.tsx` separate public player navigation (`Play` · `Deck Builder` · `Codex & Rules`) from local/admin dev tools (`Card Studio` · `Lab / Harness`), which are automatically available on `localhost`/Vite dev or via `?admin=1` (with a 1-click `Public View` header toggle to preview the clean public UI).
+  - `CardStudioView.tsx` provides live drag-to-pan/zoom per-card artwork framing, custom PNG/SVG image upload or stock-art swap, global Classic skin tuning across a 6-layout stress-test sheet, scratch card prototyping, and dependency-free `1×`/`1.5×`/`2×` (300-DPI) PNG + JSON config export.
+  - `BoardCardTile.tsx` and `HandZone.tsx` apply per-card `boardFocalY` artwork crops and show a delayed, pointer-events-none floating `<RemnantsCard />` hover preview (`MatchCardHoverPreview.tsx`) with live green/amber/rose stat modifiers (strictly preserving zero art preview in `InlineCardDrawer.tsx`).
 - **Baked Canon Runtime & Retired CSV Data Importer (`App.tsx`, `TopBar.tsx`, `CodexRulesView.tsx`):**
   - `App.tsx` reads `createSeedDataset()` directly (purging legacy `remnants_workbench_dataset_v2` `localStorage` overrides so browsers never drift from canonical card data or the Online 1v1 Worker).
   - Global `Export Repo JSON` CTA removed from `TopBar.tsx`; navigation ordered `Play` · `Deck Builder` · `Codex & Rules` · `Lab / Harness`.

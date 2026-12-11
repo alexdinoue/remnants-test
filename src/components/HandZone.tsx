@@ -26,6 +26,12 @@ import type {
   MatchState,
   PlayerId,
 } from '../engine/types';
+import { resolveCardArtTransform, useCardVisualConfig } from './cardVisualConfig';
+import {
+  MatchCardHoverPortal,
+  buildDisplayCardForMatchFace,
+  useMatchCardHover,
+} from './MatchCardHoverPreview';
 
 interface HandZoneProps {
   match: MatchState;
@@ -59,8 +65,11 @@ export function HandZone({
   onConvertHandToMp,
 }: HandZoneProps) {
   const player = match.players[playerId];
+  const { artOverrides } = useCardVisualConfig();
   const [mulliganSelected, setMulliganSelected] = useState<number[]>([]);
   const [discardSelected, setDiscardSelected] = useState<number[]>([]);
+  const [hoveredHandIdx, setHoveredHandIdx] = useState<number | null>(null);
+  const handHover = useMatchCardHover(true);
 
   const isMulliganTurn =
     match.stage === 'MULLIGAN' && match.priorityPlayer === playerId && !player.mulliganDone;
@@ -583,23 +592,58 @@ export function HandZone({
               containerClass = 'border-[#334155] bg-[#0F172A] hover:border-[#475569]';
             }
 
-            const cardArtUrl = getCardArtUrl(card);
+            const { artUrl: cardArtUrl, transform: handArtTransform } = resolveCardArtTransform(
+              card,
+              artOverrides
+            );
+            const hoverFace = buildDisplayCardForMatchFace(card);
 
             return (
               <div
                 key={`${card.id}-${idx}-${isMp ? 'mp' : 'face'}`}
                 data-activatable={hasLiveHandFx ? 'true' : 'false'}
                 data-playable={playableNow ? 'true' : 'false'}
+                onMouseEnter={(e) => {
+                  setHoveredHandIdx(idx);
+                  handHover.onMouseEnter(e);
+                }}
+                onMouseLeave={() => {
+                  setHoveredHandIdx((cur) => (cur === idx ? null : cur));
+                  handHover.onMouseLeave();
+                }}
+                onPointerDown={handHover.onPointerDown}
                 style={{ borderTopWidth: '2px', borderTopColor: accent }}
                 className={`relative overflow-hidden min-w-0 rounded-md border transition-all flex flex-col justify-between ${containerClass}`}
               >
+                {hoveredHandIdx === idx && (
+                  <MatchCardHoverPortal
+                    anchor={handHover.anchor}
+                    card={hoverFace}
+                    liveStats={
+                      !isMp && !isVoid
+                        ? {
+                            spd: effectiveSpd,
+                            costLabel: hasPayDiscount
+                              ? `Cost: LV${effKingdomLv}`
+                              : undefined,
+                            costColor: hasPayDiscount ? '#16A34A' : undefined,
+                          }
+                        : undefined
+                    }
+                    caption={isMp ? `Facedown MP (${card.name})` : null}
+                  />
+                )}
                 {cardArtUrl && (
                   <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
                     <img
                       src={cardArtUrl}
                       alt=""
                       loading="lazy"
-                      className="h-full w-full object-cover object-center opacity-25"
+                      style={{
+                        objectPosition: `50% ${handArtTransform.boardFocalY}%`,
+                        transform: `scale(${Math.max(1.06, handArtTransform.zoom)})`,
+                      }}
+                      className="h-full w-full object-cover opacity-25"
                     />
                     <div className="absolute inset-0 bg-gradient-to-b from-[#0F172A]/82 via-[#0F172A]/72 to-[#0F172A]/92" />
                   </div>

@@ -7,8 +7,14 @@ import {
   loadCustomDecks,
   saveCustomDecks,
 } from './storage/deckStorage';
+import { CardStudioView } from './components/CardStudioView';
 import { CodexRulesView, type CodexSection } from './components/CodexRulesView';
 import { DeckBuilderView } from './components/DeckBuilderView';
+import {
+  loadPreviewPublicUiFlag,
+  resolveBrowserDevAccess,
+  savePreviewPublicUiFlag,
+} from './components/devAccess';
 import { parseIncomingSharedDeckFromLocation } from './components/deckShare';
 import { PlayLobby } from './components/PlayLobby';
 import { RulesHarnessView } from './components/RulesHarnessView';
@@ -51,6 +57,10 @@ export default function App() {
     }
   }, []);
 
+  const [devAccess] = useState(() => resolveBrowserDevAccess());
+  const [previewPublicUi, setPreviewPublicUi] = useState<boolean>(() => loadPreviewPublicUiFlag());
+  const devToolsVisible = devAccess.canAccessDevTools && !previewPublicUi;
+
   const [incomingSharedDeck] = useState<DeckList | null>(() => {
     if (typeof window === 'undefined') return null;
     return parseIncomingSharedDeckFromLocation(window.location.search, cardCatalog);
@@ -85,6 +95,12 @@ export default function App() {
       : null
   );
 
+  // Guard dev-only views when public UI mode is active
+  const effectiveView: WorkspaceView =
+    !devToolsVisible && (activeView === 'studio' || activeView === 'harness')
+      ? 'play'
+      : activeView;
+
   useEffect(() => {
     saveCustomDecks(customDecks);
   }, [customDecks]);
@@ -94,6 +110,17 @@ export default function App() {
     const timer = window.setTimeout(() => setNotice(null), 4500);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  const handleTogglePreviewPublicUi = () => {
+    setPreviewPublicUi((prev) => {
+      const next = !prev;
+      savePreviewPublicUiFlag(next);
+      if (next && (activeView === 'studio' || activeView === 'harness')) {
+        setActiveView('play');
+      }
+      return next;
+    });
+  };
 
   const handleSaveCustomDeck = (deck: DeckList) => {
     setCustomDecks((prev) => {
@@ -177,15 +204,16 @@ export default function App() {
   }, []);
 
   const handleAssignDeckToMatch = (player: PlayerId, deck: DeckList) => {
+    const targetView = !devToolsVisible && returnMatchView === 'harness' ? 'play' : returnMatchView;
     if (player === 'P1') {
       setSelectedP1DeckId(deck.id);
     } else {
       setSelectedP2DeckId(deck.id);
     }
-    setActiveView(returnMatchView);
+    setActiveView(targetView);
     setNotice(
       `Selected "${deck.name}" for ${
-        returnMatchView === 'play'
+        targetView === 'play'
           ? player === 'P1'
             ? 'Your Deck'
             : 'Opponent / P2 Deck'
@@ -199,7 +227,10 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#0F172A] text-[#F8FAFC] flex flex-col">
       <TopBar
-        activeView={activeView}
+        activeView={effectiveView}
+        canAccessDevTools={devAccess.canAccessDevTools}
+        previewPublicUi={previewPublicUi}
+        onTogglePreviewPublicUi={handleTogglePreviewPublicUi}
         onSelectView={(view) => {
           if (view === 'deckbuilder') {
             setDeckBuilderAssignHint(null);
@@ -225,7 +256,7 @@ export default function App() {
       )}
 
       <main className="flex-1">
-        {activeView === 'play' && (
+        {effectiveView === 'play' && (
           <PlayLobby
             dataset={dataset}
             playtestDecks={playtestDecks}
@@ -241,7 +272,7 @@ export default function App() {
           />
         )}
 
-        {activeView === 'codex' && (
+        {effectiveView === 'codex' && (
           <CodexRulesView
             dataset={dataset}
             initialSection={codexTarget.section}
@@ -250,7 +281,7 @@ export default function App() {
           />
         )}
 
-        {activeView === 'deckbuilder' && (
+        {effectiveView === 'deckbuilder' && (
           <DeckBuilderView
             key={`${deckBuilderSharedDraft?.id ?? deckBuilderInitialDeckId ?? 'default'}-${deckBuilderAssignHint ?? 'none'}`}
             dataset={dataset}
@@ -266,7 +297,9 @@ export default function App() {
           />
         )}
 
-        {activeView === 'harness' && (
+        {devToolsVisible && effectiveView === 'studio' && <CardStudioView dataset={dataset} />}
+
+        {devToolsVisible && effectiveView === 'harness' && (
           <RulesHarnessView
             dataset={dataset}
             playtestDecks={playtestDecks}

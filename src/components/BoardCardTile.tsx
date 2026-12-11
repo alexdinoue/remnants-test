@@ -1,5 +1,4 @@
 import { ArrowUp, BatteryCharging, Flame, Sparkles, Swords, Zap } from 'lucide-react';
-import { getCardArtUrl } from '../data/cardArt';
 import { getCardScript } from '../engine/effects';
 import { hasFactionAccess } from '../engine/factionAccess';
 import {
@@ -23,7 +22,26 @@ import {
   isSlotLocked,
 } from '../engine/reducer';
 import type { BoardCardInstance, BoardRow, MatchState, PlayerId } from '../engine/types';
+import { resolveCardArtTransform, useCardVisualConfig } from './cardVisualConfig';
+import {
+  MatchCardHoverPortal,
+  buildDisplayCardForMatchFace,
+  useMatchCardHover,
+} from './MatchCardHoverPreview';
 import { computeBoardCardStatDiff, type HpVisualTone, type StatDeltaTone } from './statDiff';
+
+function statSvgHex(tone: StatDeltaTone): string {
+  if (tone === 'buff') return '#4ADE80';
+  if (tone === 'debuff') return '#FB7185';
+  return '#FFFFFF';
+}
+
+function hpSvgHex(tone: HpVisualTone): string {
+  if (tone === 'buff') return '#4ADE80';
+  if (tone === 'damaged-buffed') return '#FBBF24';
+  if (tone === 'debuff') return '#FB7185';
+  return '#FFFFFF';
+}
 
 function statValueColorClass(tone: StatDeltaTone): string {
   if (tone === 'buff') return 'text-[#4ADE80] font-semibold';
@@ -101,6 +119,8 @@ export function BoardCardTile({
 }: BoardCardTileProps) {
   const player = match.players[playerId];
   const slotLocked = isSlotLocked(match, playerId, row, slotIndex);
+  const { artOverrides } = useCardVisualConfig();
+  const hover = useMatchCardHover(Boolean(inst));
 
   if (!inst) {
     return (
@@ -223,7 +243,11 @@ export function BoardCardTile({
       'border-[#F59E0B]/85 bg-[#261B0A]/55 hover:border-[#FBBF24] shadow-[0_0_12px_rgba(245,158,11,0.28)]';
   }
 
-  const artUrl = getCardArtUrl(inst.card);
+  const { artUrl, transform: artTransform } = resolveCardArtTransform(inst.card, artOverrides);
+  const hoverDisplayCard = buildDisplayCardForMatchFace(inst.card);
+  const hoverCaption = face.underlyingName
+    ? `Underlying: ${face.underlyingName}`
+    : statDiff.tooltipSummary || null;
   const tileTitleLines: string[] = [
     `${face.displayName}${face.underlyingName ? ` (${face.underlyingName})` : ''}`,
   ];
@@ -245,15 +269,37 @@ export function BoardCardTile({
     <div
       data-activatable={hasActivatableEffect ? 'true' : 'false'}
       data-can-attack={canAttackNow ? 'true' : 'false'}
+      onMouseEnter={hover.onMouseEnter}
+      onMouseLeave={hover.onMouseLeave}
+      onPointerDown={hover.onPointerDown}
       className={`relative overflow-hidden min-h-[88px] rounded-md border transition-all flex flex-col justify-between ${frameClass}`}
     >
+      <MatchCardHoverPortal
+        anchor={hover.anchor}
+        card={hoverDisplayCard}
+        liveStats={{
+          atk: effAtk,
+          hp: effHp,
+          spd: statDiff.spd.current,
+          dur: statDiff.dur.current,
+          atkColor: statSvgHex(statDiff.atk.tone),
+          hpColor: hpSvgHex(statDiff.hp.visualTone),
+          spdColor: statSvgHex(statDiff.spd.tone),
+          durColor: statSvgHex(statDiff.dur.tone),
+        }}
+        caption={hoverCaption}
+      />
       {artUrl && (
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
           <img
             src={artUrl}
             alt=""
             loading="lazy"
-            className={`h-full w-full object-cover object-center transition-all ${
+            style={{
+              objectPosition: `50% ${artTransform.boardFocalY}%`,
+              transform: `scale(${Math.max(1.06, artTransform.zoom)})`,
+            }}
+            className={`h-full w-full object-cover transition-all ${
               inactive
                 ? 'opacity-15 grayscale'
                 : inst.exhausted

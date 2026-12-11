@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
-import { getCardArtUrl } from '../data/cardArt';
 import { FACTION_COLORS, isCardRepliable, isCardUnique } from '../engine/factions';
 import type { CardDefinition } from '../engine/types';
+import { RemnantsCard } from './RemnantsCard';
 
 interface DeckQuantityControls {
   count: number;
@@ -30,7 +30,6 @@ export function CatalogCardTile({
   badgeCount,
 }: CatalogCardTileProps) {
   const [flipped, setFlipped] = useState<boolean>(defaultFlipped);
-  const [imgFailed, setImgFailed] = useState<boolean>(false);
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -38,21 +37,18 @@ export function CatalogCardTile({
   }, [defaultFlipped, card.id]);
 
   const activeFace = flipped && linkedFace ? linkedFace : card;
-  const artUrl = getCardArtUrl(activeFace);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [activeFace.id]);
 
   const factionColor = FACTION_COLORS[activeFace.faction] ?? '#64748B';
   const unique = isCardUnique(activeFace);
   const repliable = isCardRepliable(activeFace);
   const lrText =
-    activeFace.layout === 'Rules' || activeFace.layout === 'Back'
-      ? activeFace.layout
-      : activeFace.faction === 'Zal'
-        ? 'Zal'
-        : `L${activeFace.loyaltyLevel ?? 0}`;
+    activeFace.layout === 'Rules'
+      ? 'Rules'
+      : activeFace.layout.startsWith('Back')
+        ? 'Token / Back'
+        : activeFace.faction === 'Zal'
+          ? 'Zal'
+          : `L${activeFace.loyaltyLevel ?? 0}`;
 
   const renderQtyBar = () => {
     if (!deckControls) return null;
@@ -127,7 +123,7 @@ export function CatalogCardTile({
       >
         <div
           onClick={(e) => e.stopPropagation()}
-          className="relative max-w-md w-full rounded-xl border border-[#475569] bg-[#0F172A] p-4 shadow-2xl space-y-3 cursor-default"
+          className="relative max-w-[430px] w-full rounded-xl border border-[#475569] bg-[#0F172A] p-4 shadow-2xl space-y-3 cursor-default"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -173,29 +169,9 @@ export function CatalogCardTile({
             </div>
           </div>
 
-          {artUrl && !imgFailed ? (
-            <img
-              src={artUrl}
-              alt={activeFace.name}
-              onError={() => setImgFailed(true)}
-              className="w-full max-h-[68vh] rounded-lg object-contain bg-[#1E293B]"
-            />
-          ) : (
-            <div className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-2.5 text-xs">
-              <div className="flex flex-wrap gap-2 font-mono text-[#CBD5E1]">
-                <span>ATK {activeFace.atk ?? '—'}</span>
-                <span>·</span>
-                <span>HP {activeFace.hp ?? '—'}</span>
-                <span>·</span>
-                <span>SPD {activeFace.spd ?? 0}</span>
-                <span>·</span>
-                <span>DUR {activeFace.dur ?? '—'}</span>
-              </div>
-              <p className="whitespace-pre-wrap leading-relaxed text-[#E2E8F0]">
-                {activeFace.effects || 'Textless card'}
-              </p>
-            </div>
-          )}
+          <div className="mx-auto w-full max-w-[360px]">
+            <RemnantsCard card={activeFace} className="drop-shadow-xl" />
+          </div>
 
           {deckControls && <div className="pt-1">{renderQtyBar()}</div>}
         </div>
@@ -285,7 +261,7 @@ export function CatalogCardTile({
     );
   }
 
-  // Visual Card Grid Tile
+  // Visual Card Grid Tile — renders live Classic <RemnantsCard /> across all 6 layouts
   return (
     <>
       <div
@@ -318,66 +294,19 @@ export function CatalogCardTile({
             </button>
           )}
 
-          {artUrl && !imgFailed ? (
-            <button
-              type="button"
-              onClick={() => setLightboxOpen(true)}
-              title={`Click to zoom ${activeFace.name} (${activeFace.id})`}
-              className="group relative block w-full overflow-hidden rounded-md border border-[#334155] bg-[#0F172A] cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#D97706]"
-            >
-              <img
-                src={artUrl}
-                alt={activeFace.name}
-                loading="lazy"
-                onError={() => setImgFailed(true)}
-                className="w-full aspect-[5/7] object-contain transition-transform duration-150 group-hover:scale-[1.015]"
-              />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setLightboxOpen(true)}
-              style={{ borderTopWidth: '3px', borderTopColor: factionColor }}
-              className="w-full aspect-[5/7] rounded-md border border-[#475569] bg-[#0F172A] p-3 text-left flex flex-col justify-between gap-2 cursor-zoom-in hover:border-[#D97706]"
-            >
-              <div className="space-y-1">
-                <div className="flex items-start justify-between gap-1.5">
-                  <span className="text-xs font-bold text-[#F8FAFC] leading-tight">
-                    {activeFace.name}
-                  </span>
-                  {activeFace.cost && (
-                    <span className="rounded bg-[#D97706]/20 border border-[#D97706]/50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#FDE68A] shrink-0">
-                      {activeFace.cost}
-                    </span>
-                  )}
-                </div>
-                <p className="font-mono text-[10px] text-[#94A3B8]">
-                  <span style={{ color: factionColor }}>{activeFace.faction}</span> · {lrText} ·{' '}
-                  {activeFace.region && activeFace.region !== 'None'
-                    ? `${activeFace.region} `
-                    : ''}
-                  {activeFace.type}
-                  {unique ? ' · Unique' : ''}
-                </p>
-              </div>
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(true)}
+            title={`Click to zoom ${activeFace.name} (${activeFace.id})`}
+            className="group relative block w-full overflow-hidden rounded-md bg-transparent cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#D97706]"
+          >
+            <RemnantsCard
+              card={activeFace}
+              className="transition-transform duration-150 group-hover:scale-[1.012]"
+            />
+          </button>
 
-              <p className="text-[11px] leading-snug text-[#CBD5E1] line-clamp-6 whitespace-pre-line">
-                {activeFace.effects || 'Textless card'}
-              </p>
-
-              <div className="flex flex-wrap items-center justify-between gap-1 border-t border-[#334155] pt-1.5 font-mono text-[10px] tabular-nums text-[#E2E8F0]">
-                <span>
-                  ATK {activeFace.atk ?? '—'} / HP {activeFace.hp ?? '—'}
-                </span>
-                <span>
-                  S{activeFace.spd ?? 0}
-                  {activeFace.dur !== null ? ` · D${activeFace.dur}` : ''}
-                </span>
-              </div>
-            </button>
-          )}
-
-          {/* Always-visible metadata caption underneath card art */}
+          {/* Always-visible metadata caption underneath card */}
           <div className="flex items-center justify-between gap-1.5 px-0.5 text-[11px]">
             <span className="truncate font-medium text-[#E2E8F0]" title={activeFace.name}>
               {activeFace.name}

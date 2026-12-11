@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { CardDefinition } from '../engine/types';
+import {
+  DEFAULT_CLASSIC_THEME,
+  STYLE_STANDARDS_FACTION_HEX,
+  computeClassicCardGeometry,
+  getCardLoyaltyCrestUrl,
+  parseCardVisualConfigJson,
+  resolveCardArtTransform,
+  tokenizeCardEffectParagraphs,
+  wrapClassicCardTitle,
+} from './cardVisualConfig';
+import { evaluateDevAccess } from './devAccess';
+
+describe('cardVisualConfig & Classic Layout Engine', () => {
+  it('maps Loyalty levels L0-L4 onto canonical faction icon SVGs (_1.._5) and omits Zal', () => {
+    assert.equal(getCardLoyaltyCrestUrl('Sorcerers', 0), '/faction-icons/Sorcerers_1.svg');
+    assert.equal(getCardLoyaltyCrestUrl('Sorcerers', 1), '/faction-icons/Sorcerers_2.svg');
+    assert.equal(getCardLoyaltyCrestUrl('Sorcerers', 2), '/faction-icons/Sorcerers_3.svg');
+    assert.equal(getCardLoyaltyCrestUrl('Sorcerers', 3), '/faction-icons/Sorcerers_4.svg');
+    assert.equal(getCardLoyaltyCrestUrl('Sorcerers', 4), '/faction-icons/Sorcerers_5.svg');
+    assert.equal(
+      getCardLoyaltyCrestUrl('Gene Hunters', 2),
+      '/faction-icons/Gene%20Hunters_3.svg'
+    );
+    assert.equal(getCardLoyaltyCrestUrl('Zal', 0), null);
+    assert.equal(getCardLoyaltyCrestUrl('Zal', null), null);
+  });
+
+  it('wraps long multi-word card titles onto 2 balanced lines matching Affinity Classic cards', () => {
+    assert.deepEqual(wrapClassicCardTitle('Assistant'), ['Assistant']);
+    assert.deepEqual(wrapClassicCardTitle('Dimension Eraser'), ['Dimension', 'Eraser']);
+    assert.deepEqual(wrapClassicCardTitle('Lost Crowd Member'), ['Lost Crowd', 'Member']);
+    assert.deepEqual(wrapClassicCardTitle('Experiment: Mirror'), ['Experiment:', 'Mirror']);
+  });
+
+  it('automatically enables baked-stat cleanup mask on SR001 (Assistant) and disables margin trim on Zal', () => {
+    const sr001 = resolveCardArtTransform({ id: 'SR001', faction: 'Sorcerers', layout: 'Text' });
+    assert.equal(sr001.transform.maskLegacyBakedStats, true);
+    assert.equal(sr001.transform.trimBakedMargin, true);
+
+    const sr002 = resolveCardArtTransform({ id: 'SR002', faction: 'Sorcerers', layout: 'Text' });
+    assert.equal(sr002.transform.maskLegacyBakedStats, false);
+    assert.equal(sr002.transform.trimBakedMargin, true);
+
+    const zl001 = resolveCardArtTransform({ id: 'ZL001', faction: 'Zal', layout: 'Text' });
+    assert.equal(zl001.transform.trimBakedMargin, false);
+  });
+
+  it('tokenizes Classic bold prefixes, [L1]-[L4] tags, Repliable, and tab-indented Keyword headers', () => {
+    const playable = tokenizeCardEffectParagraphs(
+      'S (Hand): Obliterate this card to draw 1. Repliable\nG/R (Exh): Drain up to 3',
+      'Text',
+      false
+    );
+    assert.equal(playable.length, 2);
+    assert.deepEqual(playable[0][0], { text: 'S (Hand): ', bold: true });
+    assert.equal(
+      playable[0].some((s) => s.text === 'Repliable' && s.bold),
+      true
+    );
+    assert.deepEqual(playable[1][0], { text: 'G/R (Exh): ', bold: true });
+
+    const rules = tokenizeCardEffectParagraphs(
+      '[L2] GS (Auto): Choose 1 card to keep',
+      'Rules',
+      false
+    );
+    assert.deepEqual(rules[0][0], { text: '[L2] ', bold: true, loyaltyTag: 2 });
+    assert.deepEqual(rules[0][1], { text: 'GS (Auto): ', bold: true });
+
+    const keywordsTab = tokenizeCardEffectParagraphs(
+      'MP\tMagic Points (the main resource for Sorcerers)',
+      'Rules',
+      true
+    );
+    assert.deepEqual(keywordsTab[0][0], { text: 'MP', bold: true, isKeywordHeader: true });
+  });
+
+  it('computes authentic geometry for Textless, Rules, and Back Text (Crowd Member) layouts', () => {
+    const baseCard: CardDefinition = {
+      num: '001',
+      id: 'KG030',
+      linkedCardId: null,
+      layout: 'Textless',
+      name: 'Peasant',
+      faction: 'Kingdom',
+      region: 'Front',
+      type: 'Minion',
+      loyaltyLevel: 0,
+      cost: 'LV1',
+      atk: 1,
+      hp: 2,
+      spd: null,
+      dur: null,
+      effects: '',
+      source: 'seed',
+    };
+
+    const { transform } = resolveCardArtTransform(baseCard);
+    const textlessGeom = computeClassicCardGeometry(baseCard, DEFAULT_CLASSIC_THEME, transform);
+    assert.equal(textlessGeom.textBox, null);
+    assert.equal(textlessGeom.showStats, true);
+    assert.equal(textlessGeom.footerBox?.leftLabel, 'Front: Minion');
+    assert.equal(textlessGeom.footerBox?.rightLabel, 'Cost: LV1');
+
+    const rulesGeom = computeClassicCardGeometry(
+      {
+        ...baseCard,
+        id: 'SRR01',
+        faction: 'Sorcerers',
+        layout: 'Rules',
+        name: 'Sorcerers Rules',
+        effects: '[L1] Rule',
+      },
+      DEFAULT_CLASSIC_THEME,
+      transform
+    );
+    assert.deepEqual(rulesGeom.headerLines, ['Sorcerers']);
+    assert.notEqual(rulesGeom.textBox, null);
+    assert.equal(rulesGeom.footerBox, null);
+    assert.equal(rulesGeom.showStats, false);
+
+    const crowdGeom = computeClassicCardGeometry(
+      {
+        ...baseCard,
+        id: 'ARB01',
+        faction: 'Arena',
+        layout: 'Back Text',
+        name: 'Crowd Member',
+        region: 'Back',
+        type: 'Minion',
+        cost: '0',
+        atk: null,
+        hp: null,
+        effects: '(Exh): Create 1 Cheer or 1 Boo. Repliable',
+      },
+      DEFAULT_CLASSIC_THEME,
+      transform
+    );
+    assert.deepEqual(crowdGeom.headerLines, ['Arena']);
+    assert.equal(crowdGeom.tokenSubTitle?.text, 'Crowd Member');
+    assert.equal(crowdGeom.footerBox?.mergedIntoTextBox, true);
+  });
+
+  it('normalizes imported CardVisualConfigBundle JSON safely', () => {
+    const parsed = parseCardVisualConfigJson(
+      JSON.stringify({
+        version: 1,
+        theme: {
+          factionColors: { Sorcerers: '#aa1122', Kingdom: 'not-a-hex' },
+          cornerRadius: 999,
+        },
+        artOverrides: {
+          SR002: { zoom: 1.25, panY: -20 },
+        },
+      })
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.theme.factionColors.Sorcerers, '#AA1122');
+    assert.equal(parsed.theme.factionColors.Kingdom, STYLE_STANDARDS_FACTION_HEX.Kingdom);
+    assert.equal(parsed.theme.cornerRadius, 36);
+    assert.equal(parsed.artOverrides.SR002?.zoom, 1.25);
+  });
+});
+
+describe('devAccess local & admin gating', () => {
+  it('hides dev tools on public production hosts unless ?admin=1 is unlocked', () => {
+    const prodVisitor = evaluateDevAccess('remnants.alexinoue.com', '', false, null);
+    assert.equal(prodVisitor.canAccessDevTools, false);
+
+    const prodAdminUnlock = evaluateDevAccess('remnants.alexinoue.com', '?admin=1', false, null);
+    assert.equal(prodAdminUnlock.canAccessDevTools, true);
+    assert.equal(prodAdminUnlock.nextStoredAdminFlag, '1');
+
+    const prodPersisted = evaluateDevAccess('remnants.alexinoue.com', '', false, '1');
+    assert.equal(prodPersisted.canAccessDevTools, true);
+
+    const prodRevoked = evaluateDevAccess('remnants.alexinoue.com', '?admin=0', false, '1');
+    assert.equal(prodRevoked.canAccessDevTools, false);
+    assert.equal(prodRevoked.nextStoredAdminFlag, null);
+  });
+
+  it('automatically enables dev tools on localhost and Vite dev mode', () => {
+    assert.equal(evaluateDevAccess('localhost', '', false, null).canAccessDevTools, true);
+    assert.equal(evaluateDevAccess('127.0.0.1', '', false, null).canAccessDevTools, true);
+    assert.equal(evaluateDevAccess('remnants.workers.dev', '', true, null).canAccessDevTools, true);
+  });
+});
