@@ -16,7 +16,7 @@
 - Draft balance changes on a `track/balance-*` branch (or in `docs/balance/`), verify impact via headless sims, and merge to `main` only at an explicit user-approved **Balance Patch Sync** checkpoint.
 
 ## Current Baseline (Synced to `main`)
-- **Canonical card pool & playtest deck roster:** 270 playable cards + 16 Rules cards baked in `src/data/raw/seedTabs.json`; **14 canonical 40-card playtest decks** (`data/playtest-decks.csv` → `src/data/raw/playtestDecks.json`), all 100% scripted and validated:
+- **Canonical card pool & playtest deck roster:** 270 playable cards + 16 Rules cards baked in `src/data/raw/seedTabs.json`; **15 canonical 40-card playtest decks** (`data/playtest-decks.csv` → `src/data/raw/playtestDecks.json`), all 100% scripted and validated:
   1. `playtest-even-kingdom` — Even Kingdom (`Kingdom L4`)
   2. `playtest-gene-converter-heaven` — Gene Converter Heaven (`Gene Hunters L4 + Zal`)
   3. `playtest-agro-arena-kingdom` — Agro Arena Kingdom (`Arena L3 / Kingdom L1`)
@@ -31,6 +31,7 @@
   12. `playtest-andreas-even-kingdom` — Andrea's Even Kingdom (`Kingdom L4`)
   13. `playtest-full-chronites` — Full Chronites (`Chronites L4`; external deck-builder Future reverse-face IDs normalize automatically to physical Past faces via `normalizePhysicalDeckCardIds`)
   14. `playtest-full-zal` — Full Zal (`Pure 0-Loyalty + Zal`, 40 `ZL###` cards)
+  15. `playtest-full-gene-hunters` — Full Gene Hunters (`Gene Hunters L4`)
 - **Retired legacy decks:** Legacy random AI Studio starter decks (`starter-*` / `createStarterDecks`) are retired from balance, sim, Bot Lab, and player UI workflows—all benchmarking and meta analysis focus exclusively on the canonical CSV playtest decks.
 - **Known Balance Watchlist (from designer notes & early bot matrices):**
   - **`SR015` Lockdown:** Marked by the designer for a future rework (weak card + moving away from exact slot-number `#1 vs #3` targeting).
@@ -38,7 +39,7 @@
   - **`ZLR01` (Zal + L4 = 6-card start):** Flagged to double-check with designer after live playtesting with `Reanimator Magic Tricks`.
 
 ## Priority Next Milestones
-1. **14-Deck Baseline Telemetry Snapshot (`docs/balance/meta-baseline.md`):** Run a full 14-deck matrix using Track 1's strongest Bot Lab brain (`champion`), capturing per-deck WR, first-player advantage, average game length, and top over/under-performing & stranded cards (now including `#13 Full Chronites` and `#14 Full Zal`).
+1. **15-Deck Baseline Telemetry Snapshot (`docs/balance/meta-baseline.md`):** Run a full 15-deck matrix using Track 1's strongest Bot Lab brain (`champion`), capturing per-deck WR, first-player advantage, average game length, and top over/under-performing & stranded cards (now including `#13 Full Chronites`, `#14 Full Zal`, and `#15 Full Gene Hunters`).
 2. **Human vs. Bot Comparison:** Incorporate real playtest impressions from the user's friend-vs-friend matches so balance proposals reflect real human gameplay, not just bot search horizon artifacts.
 3. **Structured Patch Proposals:** Organize proposed tweaks into clean, reviewable patch tables (`Card ID`, `Current`, `Proposed`, `Goal`, `Needs Engine Change?`).
 4. **Expand Playtest Deck Roster:** Import additional tri-faction and hybrid decks into `data/playtest-decks.csv` as the user designs them.

@@ -81,12 +81,12 @@ test('Multi-tab import and Repo JSON serialization round-trip cleanly', () => {
   assert.equal(restored.playableCards.length, updated.playableCards.length);
 });
 
-test('Playtest decks bake all 14 canonical 40-card CSV decks (including Full Chronites & Pure 0-Loyalty Full Zal) at 100% script coverage', () => {
+test('Playtest decks bake all 15 canonical 40-card CSV decks (including Full Chronites, Pure 0-Loyalty Full Zal & Full Gene Hunters) at 100% script coverage', () => {
   const dataset = createSeedDataset();
   const catalog = new Map(dataset.playableCards.map((c) => [c.id, c]));
   const playtests = createPlaytestDecks(dataset.playableCards);
 
-  assert.equal(playtests.length, 14);
+  assert.equal(playtests.length, 15);
 
   // Verify Chronites Future-face deck-builder URL normalization (CN024 -> CN023, CN030 -> CN029)
   assert.deepEqual(normalizePhysicalDeckCardIds(['CN024', 'CN030', 'CN001'], catalog), [
@@ -113,6 +113,13 @@ test('Playtest decks bake all 14 canonical 40-card CSV decks (including Full Chr
     'Full Zal should have 0 non-Zal Loyalty points'
   );
   assert.ok(fullZal.cardIds.every((id) => id.startsWith('ZL')));
+
+  const fullGeneHunters = playtests.find((d) => d.id === 'playtest-full-gene-hunters');
+  assert.ok(fullGeneHunters, 'Expected playtest-full-gene-hunters');
+  assert.equal(fullGeneHunters.cardIds.length, 40);
+  assert.equal(fullGeneHunters.loyalty['Gene Hunters'], 4);
+  assert.equal(fullGeneHunters.usesZal, false);
+  assert.ok(fullGeneHunters.cardIds.every((id) => id.startsWith('GH')));
 
   for (const deck of playtests) {
     assert.equal(deck.cardIds.length, 40, `Expected 40 cards in ${deck.name}`);

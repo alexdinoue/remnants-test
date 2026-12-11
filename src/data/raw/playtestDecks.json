@@ -96,5 +96,12 @@
     "name": "Full Zal",
     "notes": "Zal cards",
     "howToPlay": ""
+  },
+  {
+    "index": 15,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH001:2,GH007:4,GH009:2,GH012:4,GH015:2,GH014:2,GH018:4,GH019:4,GH022:4,GH024:2,GH028:2,GH023:2,GH020:2,GH002:2,GH029:2",
+    "name": "Full Gene Hunters",
+    "notes": "No Zal",
+    "howToPlay": ""
   }
 ]
