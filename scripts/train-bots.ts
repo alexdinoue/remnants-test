@@ -4,11 +4,13 @@ import { createPlaytestDecks, getDeckScriptCoverage } from '../src/data/playtest
 import { createSeedDataset } from '../src/data/tabs';
 import { nextRandomFloat } from '../src/engine/decks';
 import type { CardDefinition, DeckList } from '../src/engine/types';
+import { classifyDeckProfile, type DeckArchetype } from '../src/sim/ai/archetype';
 import {
   BASELINE_GENOME,
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
+  resolveEffectiveGenome,
   type BotGenome,
   type BotGenomeWeights,
 } from '../src/sim/ai/genome';
@@ -273,6 +275,50 @@ function summarizeWeightDeltas(parent: BotGenome, child: BotGenome, topN = 8): W
     });
   }
 
+  // Include archetypeWeights & deckWeights specialist deltas
+  if (child.archetypeWeights) {
+    for (const arch of Object.keys(child.archetypeWeights) as DeckArchetype[]) {
+      const childOv = child.archetypeWeights[arch];
+      if (!childOv) continue;
+      const parentEff = resolveEffectiveGenome(parent, arch).weights;
+      for (const key of Object.keys(childOv) as Array<keyof BotGenomeWeights>) {
+        const after = childOv[key];
+        if (typeof after !== 'number') continue;
+        const before = parentEff[key];
+        const diff = round3(after - before);
+        if (Math.abs(diff) > 1e-6) {
+          deltas.push({
+            key: `arch[${arch}].${key}`,
+            before: round3(before),
+            after: round3(after),
+            delta: diff,
+          });
+        }
+      }
+    }
+  }
+  if (child.deckWeights) {
+    for (const deckKey of Object.keys(child.deckWeights)) {
+      const childOv = child.deckWeights[deckKey];
+      if (!childOv) continue;
+      const parentEff = resolveEffectiveGenome(parent, undefined, deckKey).weights;
+      for (const key of Object.keys(childOv) as Array<keyof BotGenomeWeights>) {
+        const after = childOv[key];
+        if (typeof after !== 'number') continue;
+        const before = parentEff[key];
+        const diff = round3(after - before);
+        if (Math.abs(diff) > 1e-6) {
+          deltas.push({
+            key: `deck[${deckKey}].${key}`,
+            before: round3(before),
+            after: round3(after),
+            delta: diff,
+          });
+        }
+      }
+    }
+  }
+
   deltas.sort((a, b) => {
     const relA = Math.abs(a.delta) / Math.max(0.5, Math.abs(a.before));
     const relB = Math.abs(b.delta) / Math.max(0.5, Math.abs(b.before));
@@ -281,6 +327,14 @@ function summarizeWeightDeltas(parent: BotGenome, child: BotGenome, topN = 8): W
   return deltas.slice(0, topN);
 }
 
+/**
+ * Runs a zero-bias duplicate-deal head-to-head gauntlet across `decks`:
+ * Each pair of games `(g, g+1)` uses the EXACT same deal seed, seat assignment, and cross-deck
+ * matchup `(deck vs rivalDeck)` while swapping `botA` and `botB` between `P1` and `P2`!
+ * - Guarantees exact 50.0% symmetry when `botA === botB` (zero deck-strength or first-player bias).
+ * - Exercises real cross-faction / cross-archetype postures (`FAST_VS_SLOW`, `SLOW_VS_FAST`,
+ *   mill vs drawable opponents, Pure Zal vs declared-faction opponents) instead of artificial mirrors!
+ */
 function runHeadToHead(
   botA: SimBot,
   botB: SimBot,
@@ -288,9 +342,13 @@ function runHeadToHead(
   gamesPerDeck: number,
   baseSeed: number,
   catalog: Map<string, CardDefinition>,
-  maxTurns = 40
+  maxTurns = 40,
+  rivalPool?: DeckList[]
 ): HeadToHeadResult {
   const startMs = performance.now();
+  const effectiveGamesPerDeck = Math.max(2, gamesPerDeck + (gamesPerDeck % 2));
+  const pool = rivalPool && rivalPool.length > 0 ? rivalPool : decks;
+
   let winsA = 0;
   let winsB = 0;
   let unresolved = 0;
@@ -311,6 +369,7 @@ function runHeadToHead(
 
   for (let dIdx = 0; dIdx < decks.length; dIdx++) {
     const deck = decks[dIdx];
+    const poolBaseIdx = Math.max(0, pool.findIndex((d) => d.id === deck.id));
     let dWinsA = 0;
     let dWinsB = 0;
     let dUnres = 0;
@@ -318,14 +377,29 @@ function runHeadToHead(
     let dMetricsA = createEmptyDeadEndMetrics();
     let dMetricsB = createEmptyDeadEndMetrics();
 
-    for (let g = 0; g < gamesPerDeck; g++) {
-      const matchSeed = (baseSeed + dIdx * 1009 + g * 7919) | 0;
-      const firstPlayer = g % 2 === 0 ? 'P1' : 'P2';
+    for (let g = 0; g < effectiveGamesPerDeck; g++) {
+      const dealIdx = Math.floor(g / 2);
+      const isSwappedLeg = g % 2 === 1;
+      const matchSeed = (baseSeed + dIdx * 1009 + dealIdx * 7919) | 0;
+      const firstPlayer = dealIdx % 2 === 0 ? 'P1' : 'P2';
+
+      let rivalDeck = deck;
+      if (pool.length > 1) {
+        let rIdx = (poolBaseIdx + 5 + dealIdx * 3) % pool.length;
+        if (pool[rIdx].id === deck.id) {
+          rIdx = (rIdx + 1) % pool.length;
+        }
+        rivalDeck = pool[rIdx];
+      }
+
+      const p1Bot = isSwappedLeg ? botB : botA;
+      const p2Bot = isSwappedLeg ? botA : botB;
+
       const tracked = runMatchWithTelemetry({
         p1Deck: deck,
-        p2Deck: deck,
-        p1Bot: botA,
-        p2Bot: botB,
+        p2Deck: rivalDeck,
+        p1Bot,
+        p2Bot,
         cardCatalog: catalog,
         firstPlayer,
         seed: matchSeed,
@@ -347,15 +421,21 @@ function runHeadToHead(
       ) {
         if (failureSamples.length < 5) {
           failureSamples.push(
-            `${deck.id} seed=${matchSeed} (${rep.termination}): ${rep.errorDetail ?? 'unknown'}`
+            `${deck.id} vs ${rivalDeck.id} seed=${matchSeed} (${rep.termination}): ${rep.errorDetail ?? 'unknown'}`
           );
         }
       }
 
-      if (rep.winner === 'P1') {
+      const aIsP1 = !isSwappedLeg;
+      const winnerIsA =
+        (rep.winner === 'P1' && aIsP1) || (rep.winner === 'P2' && !aIsP1);
+      const winnerIsB =
+        (rep.winner === 'P1' && !aIsP1) || (rep.winner === 'P2' && aIsP1);
+
+      if (winnerIsA) {
         winsA += 1;
         dWinsA += 1;
-      } else if (rep.winner === 'P2') {
+      } else if (winnerIsB) {
         winsB += 1;
         dWinsB += 1;
       } else {
@@ -363,10 +443,12 @@ function runHeadToHead(
         dUnres += 1;
       }
 
-      dMetricsA = mergeDeadEndMetrics(dMetricsA, tracked.metrics.P1);
-      dMetricsB = mergeDeadEndMetrics(dMetricsB, tracked.metrics.P2);
-      metricsA = mergeDeadEndMetrics(metricsA, tracked.metrics.P1);
-      metricsB = mergeDeadEndMetrics(metricsB, tracked.metrics.P2);
+      const mForA = aIsP1 ? tracked.metrics.P1 : tracked.metrics.P2;
+      const mForB = aIsP1 ? tracked.metrics.P2 : tracked.metrics.P1;
+      dMetricsA = mergeDeadEndMetrics(dMetricsA, mForA);
+      dMetricsB = mergeDeadEndMetrics(dMetricsB, mForB);
+      metricsA = mergeDeadEndMetrics(metricsA, mForA);
+      metricsB = mergeDeadEndMetrics(metricsB, mForB);
     }
 
     const dDecided = dWinsA + dWinsB;
@@ -377,7 +459,7 @@ function runHeadToHead(
       winsB: dWinsB,
       unresolved: dUnres,
       winRateA: dDecided > 0 ? round3(dWinsA / dDecided) : 0.5,
-      avgTurns: round2(dTurns / Math.max(1, gamesPerDeck)),
+      avgTurns: round2(dTurns / Math.max(1, effectiveGamesPerDeck)),
       metricsA: dMetricsA,
       metricsB: dMetricsB,
       penaltyA: round2(computeDeadEndPenalty(dMetricsA)),
@@ -592,20 +674,36 @@ function main(): void {
   const outDir = path.resolve(process.cwd(), typeof args.out === 'string' ? args.out : 'data/ai');
   const resume = Boolean(args.resume);
   const rebenchmark = Boolean(args.rebenchmark);
+  const targetArchetypeArg =
+    typeof args.archetype === 'string' ? (args.archetype.trim().toUpperCase() as DeckArchetype) : undefined;
+  const targetSpecialistDeckArg =
+    typeof args.specialist === 'string' ? args.specialist.trim() : undefined;
 
   const dataset = createSeedDataset();
   const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
   const playtestDecks = createPlaytestDecks(dataset.playableCards);
   const allDecks: DeckList[] = [...playtestDecks];
+  const scriptedPlaytestDecks = playtestDecks.filter(
+    (d) => getDeckScriptCoverage(d, catalog).fullyScripted
+  );
 
   const decksArg = typeof args.decks === 'string' ? args.decks.trim() : 'core';
   let decks: DeckList[];
-  if (decksArg.toLowerCase() === 'core') {
+  if (targetSpecialistDeckArg) {
+    decks = allDecks.filter((d) => d.id === targetSpecialistDeckArg);
+  } else if (targetArchetypeArg) {
+    decks = scriptedPlaytestDecks.filter((d) => {
+      const cards = d.cardIds
+        .map((id) => catalog.get(id))
+        .filter((c): c is CardDefinition => Boolean(c));
+      return classifyDeckProfile(cards, d.loyalty).archetype === targetArchetypeArg;
+    });
+  } else if (decksArg.toLowerCase() === 'core') {
     decks = CORE_DECK_IDS.map((id) => allDecks.find((d) => d.id === id)).filter((d): d is DeckList =>
       Boolean(d)
     );
   } else if (decksArg.toLowerCase() === 'all') {
-    decks = playtestDecks.filter((d) => getDeckScriptCoverage(d, catalog).fullyScripted);
+    decks = scriptedPlaytestDecks;
   } else {
     decks = decksArg
       .split(',')
@@ -786,6 +884,8 @@ function main(): void {
         id: mutantId,
         mutationRate: prof.rate,
         mutationScale: prof.scale,
+        ...(targetArchetypeArg ? { targetArchetype: targetArchetypeArg } : {}),
+        ...(targetSpecialistDeckArg ? { targetDeckId: targetSpecialistDeckArg } : {}),
       });
       mutants.push({ genome, rate: prof.rate, scale: prof.scale });
     }
@@ -800,7 +900,16 @@ function main(): void {
     for (let m = 0; m < mutants.length; m++) {
       const { genome, rate, scale } = mutants[m];
       const mBot = createHybridBot({ name: genome.id, genome });
-      const res = runHeadToHead(mBot, champBot, decks, games, screenSeed, catalog, maxTurns);
+      const res = runHeadToHead(
+        mBot,
+        champBot,
+        decks,
+        games,
+        screenSeed,
+        catalog,
+        maxTurns,
+        scriptedPlaytestDecks
+      );
 
       const penDeltaPer10 = round2(((res.penaltyA - res.penaltyB) / Math.max(1, res.totalGames)) * 10);
       const fitness =
@@ -890,7 +999,16 @@ function main(): void {
       const attemptSeed = (valBaseSeed + aIdx * 1_000_003) | 0;
 
       // Step A: Validation vs Current Champion
-      const vsChamp = runHeadToHead(candBot, champBot, decks, valGames, attemptSeed, catalog, maxTurns);
+      const vsChamp = runHeadToHead(
+        candBot,
+        champBot,
+        decks,
+        valGames,
+        attemptSeed,
+        catalog,
+        maxTurns,
+        scriptedPlaytestDecks
+      );
       console.log(
         `  [Val #${aIdx + 1} vs ${parentGenome.id}] ${candGenome.id}: ` +
           `${vsChamp.winsA}-${vsChamp.winsB} (${(vsChamp.winRateA * 100).toFixed(1)}% WR, ` +
@@ -960,7 +1078,8 @@ function main(): void {
         valGames,
         (attemptSeed + 250_007) | 0,
         catalog,
-        maxTurns
+        maxTurns,
+        scriptedPlaytestDecks
       );
       console.log(
         `  [Val #${aIdx + 1} vs heuristic] ${candGenome.id}: ` +
@@ -1024,7 +1143,8 @@ function main(): void {
           hofGames,
           (attemptSeed + 500_009 + h * 97_003) | 0,
           catalog,
-          maxTurns
+          maxTurns,
+          scriptedPlaytestDecks
         );
         console.log(
           `  [Val #${aIdx + 1} vs ${oppId}] ${candGenome.id}: ` +

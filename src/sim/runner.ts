@@ -158,7 +158,7 @@ export function runSingleMatch(options: SingleMatchOptions): SingleMatchReport {
     firstPlayer = 'P1',
     seed = 20261209,
     maxTurns = 40,
-    maxActions = 1500,
+    maxActions = 2600,
     checkInvariants = true,
     fastSim = true,
   } = options;
@@ -392,7 +392,7 @@ export function runBatchSimulation(options: BatchSimulationOptions): BatchSimula
     baseSeed = 20261209,
     alternateFirstPlayer = true,
     maxTurns = 40,
-    maxActions = 1500,
+    maxActions = 2600,
     checkInvariants = true,
   } = options;
 

@@ -567,7 +567,7 @@ export function runMatchWithTelemetry(options: SingleMatchOptions): TrackedMatch
     firstPlayer = 'P1',
     seed = 20261209,
     maxTurns = 40,
-    maxActions = 1500,
+    maxActions = 2600,
     checkInvariants = true,
     fastSim = true,
   } = options;

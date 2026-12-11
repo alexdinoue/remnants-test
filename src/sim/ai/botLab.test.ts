@@ -42,6 +42,7 @@ import {
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
+  resolveEffectiveGenome,
   type BotGenomeWeights,
 } from './genome';
 import { createHybridBot } from './hybridBot';
@@ -1062,10 +1063,10 @@ test('Step 2 Multi-Attacker Gang-Up: Drones team up in Combat to destroy 3-HP 0-
   }
 });
 
-test('Step 1 Exact Deck-Out Horizon: avoids Machines L4 +4 reshuffle death trap and Sorcerers L3 last-card draw', () => {
-  // 1. Machines L4 at End phase with deck=1, discard=5:
-  // Next D phase, Machines L3 D (Auto) turns the 1 deck card into a Drone -> deck=0 -> reshuffles discard
-  // and draws 1 + 4 = 5 cards! Turning 1 Discard card into a Drone now (discard 5 -> 4) is fatal next turn!
+test('Step 1 Exact Deck-Out Horizon: avoids Machines L4 +4 reshuffle death trap and Kingdom/Sorcerers last-card draw', () => {
+  // 1. Machines L4 at End phase with deck=1, discard=6:
+  // Next D phase, Machines L3 D (Auto) turns the 1 deck card into a Drone -> deck=0 -> Machines L3 draws 2 cards
+  // + Machines L4 reshuffle draws +4 bonus cards = 6 cards required! Draining discard 6 -> 5 is fatal next turn!
   const mcBase = createInitialMatchState(
     { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
     { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
@@ -1085,7 +1086,7 @@ test('Step 1 Exact Deck-Out Horizon: avoids Machines L4 +4 reshuffle death trap 
         ...mcBase.players.P1,
         life: 8,
         deck: [mcCard()],
-        discard: [mcCard(), mcCard(), mcCard(), mcCard(), mcCard()], // 5 cards = exact survival floor!
+        discard: [mcCard(), mcCard(), mcCard(), mcCard(), mcCard(), mcCard()], // 6 cards = exact survival floor!
         oblivion: [mcCard(), mcCard(), mcCard(), mcCard(), mcCard(), mcCard()],
       },
       P2: {
@@ -1103,7 +1104,7 @@ test('Step 1 Exact Deck-Out Horizon: avoids Machines L4 +4 reshuffle death trap 
       ...mcEndState.players,
       P1: {
         ...mcEndState.players.P1,
-        discard: mcEndState.players.P1.discard.slice(1), // 4 cards -> fatal on Machines L4 +4 reshuffle!
+        discard: mcEndState.players.P1.discard.slice(1), // 5 cards -> fatal on Machines L3(2) + L4(+4) = 6 draw!
       },
     },
   };
@@ -1121,51 +1122,163 @@ test('Step 1 Exact Deck-Out Horizon: avoids Machines L4 +4 reshuffle death trap 
   assert.equal(
     mcChoice.type,
     'ADVANCE_PHASE',
-    `Expected Machines L4 bot to preserve 5-card Discard survival floor instead of draining into deck-out, got ${mcChoice.type}`
+    `Expected Machines L4 bot to preserve 6-card Discard survival floor instead of draining into deck-out, got ${mcChoice.type}`
   );
 
-  // 2. Sorcerers L3+ in Group phase with deck=1 (no reshuffle allowed!): must NOT spend 3 MP to draw last card!
+  // 2. Faction Draw-phase modifier horizon accuracy:
+  // - Sorcerers L4 reduces mandatory Draw-phase draw from 1 -> 0 (safe at deck=0, discard=5 unless voluntary draw).
+  // - Arena L4 increases mandatory Draw-phase draw from 1 -> 2 (fatal next D phase at deck=1, discard=0!).
   const srBase = createInitialMatchState(
     { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
-    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 4, 'Gene Hunters': 0, Chronites: 0 },
     'MATCH'
   );
   const srMp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
-  const srGroupState: MatchState = {
+  const drawModState: MatchState = {
     ...srBase,
     stage: 'ACTIVE',
     activePlayer: 'P1',
     priorityPlayer: 'P1',
-    phase: 'G',
+    phase: 'E',
     turnNumber: 15,
     fastSim: true,
     players: {
       P1: {
         ...srBase.players.P1,
         life: 8,
-        deck: [getCardOrThrow('SR001')], // Only 1 card left!
+        deck: [],
         hand: [srMp(), srMp(), srMp(), srMp()],
         discard: [srMp(), srMp(), srMp(), srMp(), srMp()],
       },
       P2: {
         ...srBase.players.P2,
         life: 10,
+        deck: [getCardOrThrow('AR001')],
+        hand: [getCardOrThrow('AR001'), getCardOrThrow('AR001'), getCardOrThrow('AR001'), getCardOrThrow('AR001'), getCardOrThrow('AR001')],
+        discard: [],
+      },
+    },
+  };
+  const srSurv = computeDeckSurvivalStatus(drawModState, 'P1');
+  assert.equal(srSurv.mandatoryDrawCount, 0, 'Sorcerers L4 should have 0 mandatory Draw-phase draws');
+  assert.equal(srSurv.willDeckOutNextDraw, false, 'Sorcerers L4 with 0 mandatory draws survives next D phase at deck=0');
+
+  const arSurv = computeDeckSurvivalStatus(drawModState, 'P2');
+  assert.equal(arSurv.mandatoryDrawCount, 2, 'Arena L4 should have 2 mandatory Draw-phase draws');
+  assert.equal(arSurv.willDeckOutNextDraw, true, 'Arena L4 with deck=1, discard=0 will deck out on 2-card D phase');
+});
+
+test('Coach Pass 3: Sap Mana caps Drain attach to preserve Sorcerers L3+ 3-MP floor, Ultimate Lifeform plays Front, and specialist weights resolve cleanly', () => {
+  // 1. Sorcerers L4 playing Sap Mana (SR024, Drain 2, 0 MP cost) with 5 Hand MP and 0 other faceup cards
+  // MUST cap attached MP at <= 2 (instead of over-attaching 5 MP) so >= 3 Hand MP remain for Sorcerers L2/L3 permanent draw!
+  // Meanwhile, non-Drain Spell Overload (SR025) does not trap unnecessary attached MP.
+  const srBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+  const sapMana = getCardOrThrow('SR024');
+  const srState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR001')),
+        hand: [sapMana, mp(), mp(), mp(), mp(), mp()],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+        hand: [mp(), mp(), mp()],
+      },
+    },
+  };
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const { actions: srActs } = getLegalActions(srState, catalog);
+  const srPlayOrPass = srActs.filter((a) => a.type === 'PLAY_FROM_HAND' || a.type === 'ADVANCE_PHASE');
+  const srPlay = bot.chooseAction(srState, srPlayOrPass, 'P1', makeTestRng(707), catalog);
+  assert.equal(srPlay.type, 'PLAY_FROM_HAND');
+  if (srPlay.type === 'PLAY_FROM_HAND') {
+    const attached = srPlay.attachMpHandIndices?.length ?? 0;
+    assert.ok(
+      attached >= 1 && attached <= 2,
+      `Expected Sap Mana (Drain 2) to attach 1..2 MP (out of 5 available) and preserve 3-MP Sorcerers draw floor, got ${attached}`
+    );
+  }
+
+  // 2. Full Gene Hunters Ultimate Lifeform (GH007, region Any, 0/1 printed) MUST play into Front row so it can attack!
+  const ghBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 4, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const fodder1 = makeBoardInstance('gh-f1', getCardOrThrow('GH029'), 'P1', 'front', 0, false);
+  const fodder2 = makeBoardInstance('gh-f2', getCardOrThrow('GH029'), 'P1', 'front', 1, false);
+  const ghState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('GH007')],
+        frontSlots: [fodder1, fodder2, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
         deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
       },
     },
   };
-  const { actions: srActions } = getLegalActions(srGroupState, catalog);
+  const { actions: ghActs } = getLegalActions(ghState, catalog);
+  const ghFirst = bot.chooseAction(ghState, ghActs, 'P1', makeTestRng(808), catalog);
   assert.ok(
-    srActions.some(
-      (a) => a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1'
-    )
+    ghFirst.type === 'ACTIVATE_FACTION_RULE' || ghFirst.type === 'PLAY_FROM_HAND',
+    `Expected Full Gene Hunters 2-ply sequencer to spawn free Husk fodder first or play Ultimate Lifeform, got ${ghFirst.type}`
   );
-  const srChoice = bot.chooseAction(srGroupState, srActions, 'P1', makeTestRng(606), catalog);
-  assert.notEqual(
-    srChoice.type === 'ACTIVATE_FACTION_RULE' ? srChoice.ruleId : '',
-    'SORCERERS_GR_DISCARD_3MP_DRAW_1',
-    'Expected Sorcerers L4 bot not to draw its last card into next-turn deck-out'
-  );
+  const ghPlayOrPass = ghActs.filter((a) => a.type === 'PLAY_FROM_HAND' || a.type === 'ADVANCE_PHASE');
+  const ghPlay = bot.chooseAction(ghState, ghPlayOrPass, 'P1', makeTestRng(808), catalog);
+  assert.equal(ghPlay.type, 'PLAY_FROM_HAND');
+  if (ghPlay.type === 'PLAY_FROM_HAND') {
+    assert.equal(ghPlay.row, 'front', 'Expected Ultimate Lifeform to play into Front row');
+  }
+
+  // 3. Archetype & Deck-specific specialist overrides merge cleanly via resolveEffectiveGenome & mutateGenome
+  const archMut = mutateGenome(CHAMPION_GENOME, makeTestRng(909), {
+    generation: 12,
+    id: 'gen-012-arch',
+    mutationRate: 1.0,
+    mutationScale: 0.3,
+    targetArchetype: 'BLITZ_AGRO',
+  });
+  assert.deepEqual(archMut.weights, CHAMPION_GENOME.weights, 'Base weights must stay frozen during targetArchetype mutation');
+  assert.ok(archMut.archetypeWeights?.BLITZ_AGRO, 'Expected BLITZ_AGRO specialist overrides');
+  const resolvedBlitz = resolveEffectiveGenome(archMut, 'BLITZ_AGRO');
+  const resolvedScaler = resolveEffectiveGenome(archMut, 'SCALER');
+  assert.deepEqual(resolvedScaler.weights, CHAMPION_GENOME.weights);
+  assert.notDeepEqual(resolvedBlitz.weights, CHAMPION_GENOME.weights);
+
+  const deckMut = mutateGenome(archMut, makeTestRng(910), {
+    generation: 13,
+    id: 'gen-013-deck',
+    mutationRate: 1.0,
+    mutationScale: 0.3,
+    targetDeckId: 'playtest-full-gene-hunters',
+  });
+  const resolvedByName = resolveEffectiveGenome(deckMut, 'SCALER', 'Full Gene Hunters');
+  assert.notDeepEqual(resolvedByName.weights, CHAMPION_GENOME.weights);
 });
 
 test('Step 2 Runtime 40-Card Win-Con Introspection: identifies win plans & protects unique win-cons over fodder', () => {
@@ -1187,6 +1300,9 @@ test('Step 2 Runtime 40-Card Win-Con Introspection: identifies win plans & prote
 
   const kgChronPlan = analyze('playtest-kingdom-chronites');
   assert.equal(kgChronPlan.primaryWinPlan, 'DIRECT_BURN');
+
+  const fullGhPlan = analyze('playtest-full-gene-hunters');
+  assert.ok(fullGhPlan.winConCardIds.size >= 2, 'Expected Full Gene Hunters 40-card deck to identify key absorb scalers/finishers');
 
   const fullReanDeck = getPlaytestDeckOrThrow('playtest-full-reanimators');
   const fullReanCards = fullReanDeck.cardIds.map((id) => getCardOrThrow(id));

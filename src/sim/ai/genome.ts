@@ -4,6 +4,7 @@ import gen006GenomeRaw from '../../../data/ai/gen-006.json';
 import gen008GenomeRaw from '../../../data/ai/gen-008.json';
 import gen011GenomeRaw from '../../../data/ai/gen-011.json';
 import type { CardDefinition } from '../../engine/types';
+import type { DeckArchetype } from './archetype';
 
 export interface CardPrior {
   /** Extra board presence value for protecting/prioritizing key engine cards */
@@ -112,6 +113,16 @@ export interface BotGenome {
    * Looked up dynamically via `lookupCardPrior` so evaluator/bot code stays card-ID-free.
    */
   cardPriors: Record<string, CardPrior>;
+  /**
+   * Optional per-archetype weight overrides (`BLITZ_AGRO`, `AGRO_MIDRANGE`, `PING`, `SCALER`, `GIMMICK`).
+   * Applied automatically at runtime for ANY 40-card deck (including brand-new custom brews!)
+   * based on `classifyDeckProfile`, eliminating single-vector aggro-vs-scaler compromises.
+   */
+  archetypeWeights?: Partial<Record<DeckArchetype, Partial<BotGenomeWeights>>>;
+  /**
+   * Optional per-deck specialist weight overrides keyed by deck ID or normalized deck name.
+   */
+  deckWeights?: Record<string, Partial<BotGenomeWeights>>;
 }
 
 export const WEIGHT_BOUNDS: Record<keyof BotGenomeWeights, [number, number]> = {
@@ -461,12 +472,79 @@ function round3(val: number): number {
   return Math.round(val * 1000) / 1000;
 }
 
+const effectiveGenomeCache = new WeakMap<BotGenome, Map<string, BotGenome>>();
+
+/**
+ * Resolves the effective `BotGenome` for a player's classified `DeckArchetype` (and optional `deckId`),
+ * overlaying `genome.archetypeWeights[archetype]` and `genome.deckWeights[deckId]` with zero per-call
+ * heap churn via WeakMap caching.
+ */
+export function resolveEffectiveGenome(
+  genome: BotGenome,
+  archetype?: DeckArchetype,
+  deckId?: string
+): BotGenome {
+  const hasArch = Boolean(archetype && genome.archetypeWeights?.[archetype]);
+  const normDeck = deckId ? normalizeCardPriorKey(deckId) : '';
+  const slugDeck = normDeck
+    ? 'playtest-' + normDeck.replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    : '';
+  const deckOverride =
+    deckId && genome.deckWeights
+      ? genome.deckWeights[deckId] ?? genome.deckWeights[normDeck] ?? genome.deckWeights[slugDeck]
+      : undefined;
+  const hasDeck = Boolean(deckOverride);
+  if (!hasArch && !hasDeck) {
+    return genome;
+  }
+
+  const cacheKey = `${archetype ?? ''}|${normDeck}`;
+  let perGenome = effectiveGenomeCache.get(genome);
+  if (!perGenome) {
+    perGenome = new Map<string, BotGenome>();
+    effectiveGenomeCache.set(genome, perGenome);
+  } else {
+    const hit = perGenome.get(cacheKey);
+    if (hit) return hit;
+  }
+
+  const mergedWeights: BotGenomeWeights = { ...genome.weights };
+  const applyOverrides = (ov?: Partial<BotGenomeWeights>) => {
+    if (!ov) return;
+    for (const key of Object.keys(ov) as Array<keyof BotGenomeWeights>) {
+      const val = ov[key];
+      const bounds = WEIGHT_BOUNDS[key];
+      if (typeof val === 'number' && Number.isFinite(val) && bounds) {
+        mergedWeights[key] = clamp(val, bounds[0], bounds[1]);
+      }
+    }
+  };
+
+  if (archetype) {
+    applyOverrides(genome.archetypeWeights?.[archetype]);
+  }
+  if (deckOverride) {
+    applyOverrides(deckOverride);
+  }
+
+  const resolved: BotGenome = {
+    ...genome,
+    weights: mergedWeights,
+  };
+  perGenome.set(cacheKey, resolved);
+  return resolved;
+}
+
 export interface MutateGenomeOptions {
   generation: number;
   id: string;
   mutationRate?: number;
   mutationScale?: number;
   notes?: string;
+  /** When set, mutates ONLY `archetypeWeights[targetArchetype]` while freezing base weights & other archetypes */
+  targetArchetype?: DeckArchetype;
+  /** When set, mutates ONLY `deckWeights[targetDeckId]` while freezing base weights */
+  targetDeckId?: string;
 }
 
 /**
@@ -482,9 +560,81 @@ export function mutateGenome(
   const id = options?.id ?? `gen-${String(generation).padStart(3, '0')}`;
   const mutationRate = clamp(options?.mutationRate ?? 0.25, 0.0, 1.0);
   const mutationScale = clamp(options?.mutationScale ?? 0.15, 0.01, 0.8);
+  const weightKeys = Object.keys(WEIGHT_BOUNDS) as Array<keyof BotGenomeWeights>;
+
+  // Specialist mode 1: targeted archetype weight override evolution
+  if (options?.targetArchetype) {
+    const arch = options.targetArchetype;
+    const baseEffective = resolveEffectiveGenome(parent, arch).weights;
+    const prevArchOverrides: Partial<BotGenomeWeights> = {
+      ...(parent.archetypeWeights?.[arch] ?? {}),
+    };
+    for (let i = 0; i < weightKeys.length; i++) {
+      const key = weightKeys[i];
+      const [minVal, maxVal] = WEIGHT_BOUNDS[key];
+      const cur = clamp(baseEffective[key], minVal, maxVal);
+      if (rng() < mutationRate) {
+        const noise = rng() + rng() - 1;
+        const span = maxVal - minVal;
+        const delta =
+          Math.abs(cur) >= 0.5
+            ? cur * noise * mutationScale
+            : span * 0.15 * noise * mutationScale;
+        prevArchOverrides[key] = round3(clamp(cur + delta, minVal, maxVal));
+      }
+    }
+    return {
+      ...parent,
+      id,
+      generation,
+      parentId: parent.id,
+      notes:
+        options.notes ??
+        `Archetype [${arch}] specialist mutated from ${parent.id} (rate=${mutationRate}, scale=${mutationScale})`,
+      archetypeWeights: {
+        ...(parent.archetypeWeights ?? {}),
+        [arch]: prevArchOverrides,
+      },
+    };
+  }
+
+  // Specialist mode 2: targeted single-deck weight override evolution
+  if (options?.targetDeckId) {
+    const deckId = options.targetDeckId;
+    const baseEffective = resolveEffectiveGenome(parent, undefined, deckId).weights;
+    const prevDeckOverrides: Partial<BotGenomeWeights> = {
+      ...(parent.deckWeights?.[deckId] ?? {}),
+    };
+    for (let i = 0; i < weightKeys.length; i++) {
+      const key = weightKeys[i];
+      const [minVal, maxVal] = WEIGHT_BOUNDS[key];
+      const cur = clamp(baseEffective[key], minVal, maxVal);
+      if (rng() < mutationRate) {
+        const noise = rng() + rng() - 1;
+        const span = maxVal - minVal;
+        const delta =
+          Math.abs(cur) >= 0.5
+            ? cur * noise * mutationScale
+            : span * 0.15 * noise * mutationScale;
+        prevDeckOverrides[key] = round3(clamp(cur + delta, minVal, maxVal));
+      }
+    }
+    return {
+      ...parent,
+      id,
+      generation,
+      parentId: parent.id,
+      notes:
+        options.notes ??
+        `Deck [${deckId}] specialist mutated from ${parent.id} (rate=${mutationRate}, scale=${mutationScale})`,
+      deckWeights: {
+        ...(parent.deckWeights ?? {}),
+        [deckId]: prevDeckOverrides,
+      },
+    };
+  }
 
   const nextWeights: BotGenomeWeights = { ...parent.weights };
-  const weightKeys = Object.keys(WEIGHT_BOUNDS) as Array<keyof BotGenomeWeights>;
 
   for (let i = 0; i < weightKeys.length; i++) {
     const key = weightKeys[i];
@@ -554,5 +704,7 @@ export function mutateGenome(
     weights: nextWeights,
     search: nextSearch,
     cardPriors: nextPriors,
+    ...(parent.archetypeWeights ? { archetypeWeights: structuredClone(parent.archetypeWeights) } : {}),
+    ...(parent.deckWeights ? { deckWeights: structuredClone(parent.deckWeights) } : {}),
   };
 }

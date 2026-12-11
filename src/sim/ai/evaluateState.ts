@@ -24,7 +24,12 @@ import type {
 } from '../../engine/types';
 import type { DeckWinPlan, MatchupContext } from './archetype';
 import { evaluatePlayerFactionEconomies, isCantPlayFromHandCard } from './factions';
-import { GUIDELINE_GENOME, lookupCardPrior, type BotGenome } from './genome';
+import {
+  GUIDELINE_GENOME,
+  lookupCardPrior,
+  resolveEffectiveGenome,
+  type BotGenome,
+} from './genome';
 
 /**
  * Parses a card's multi-resource cost (LV / M / P / MP / C / B / CN / Bury / A / T)
@@ -408,17 +413,19 @@ export interface DeckSurvivalStatus {
   ownedDiscardCount: number;
   totalDrawablePool: number;
   totalMatchCards: number;
+  mandatoryDrawCount: number;
   willDeckOutNextDraw: boolean;
   turnsUntilDeckOut: number;
 }
 
 /**
- * Exact Deck-Out horizon calculator matching `drawCardsForPlayer` (src/engine/board.ts)
- * and `runMachinesDrawPhaseAuto` (src/engine/machines.ts):
+ * Exact Deck-Out horizon calculator matching `drawCardsForPlayer` (src/engine/board.ts),
+ * `advancePhase` (src/engine/phases.ts lines 1160-1165), and `runMachinesDrawPhaseAuto`:
+ * - Mandatory Draw-phase draw count = max(0, 1 + MachinesL3 + ArenaL3 + ChronitesL2 - SorcerersL3).
  * - Sorcerers L3 forbids Discard reshuffling (`ownedDiscardCount = 0`).
  * - GA #17 excludes foreign-owned Discard cards from reshuffling into `playerId`'s deck.
- * - Machines L3 `D (Auto)` converts 1 card from `deck` into a Drone BEFORE the Draw-phase draw.
- * - Machines L4 first reshuffle each turn forces `+4` bonus draws (`1 + 4 = 5` owned Discard cards required!).
+ * - Machines L3 `D (Auto)` converts 1 card from `deck` into a Drone BEFORE Draw-phase draws.
+ * - Machines L4 first reshuffle each turn forces `+4` bonus draws!
  */
 export function computeDeckSurvivalStatus(
   state: MatchState,
@@ -450,45 +457,77 @@ export function computeDeckSurvivalStatus(
 
   const hasMachinesL3 = hasFactionAccess(p, 'Machines', 3, undefined, state);
   const hasMachinesL4 = hasFactionAccess(p, 'Machines', 4, undefined, state);
+  const hasArenaL3 = hasFactionAccess(p, 'Arena', 3, undefined, state);
+  const hasChronitesL2 = hasFactionAccess(p, 'Chronites', 2, undefined, state);
+
+  const mandatoryDrawCount = Math.max(
+    0,
+    1 +
+      (hasMachinesL3 ? 1 : 0) +
+      (hasArenaL3 ? 1 : 0) +
+      (hasChronitesL2 ? 1 : 0) -
+      (sorcerersNoReshuffle ? 1 : 0)
+  );
   const totalDrawablePool = deckLen + reshuffleableDiscard;
 
-  const deckAfterDAuto = hasMachinesL3 && deckLen >= 1 ? deckLen - 1 : deckLen;
-  const minDiscardForReshuffle = sorcerersNoReshuffle ? Infinity : hasMachinesL4 ? 5 : 1;
-  const willDeckOutNextDraw =
-    deckAfterDAuto === 0 && reshuffleableDiscard < minDiscardForReshuffle;
+  // Simulate turn-by-turn mandatory D-phase drain (exact match to phases.ts + board.ts!)
+  const simulateOneMandatoryDrawPhase = (
+    curDeck: number,
+    curDisc: number
+  ): { survived: boolean; nextDeck: number; nextDisc: number } => {
+    let d = curDeck;
+    let disc = curDisc;
+    if (hasMachinesL3 && d >= 1) {
+      d -= 1; // Machines L3 D (Auto) deploys top card as Drone onto board
+    }
+    if (mandatoryDrawCount === 0) {
+      return { survived: true, nextDeck: d, nextDisc: disc };
+    }
+    let drawsLeft = mandatoryDrawCount;
+    let usedMachL4Reshuffle = false;
+    while (drawsLeft > 0) {
+      if (d === 0) {
+        if (sorcerersNoReshuffle || disc === 0) {
+          return { survived: false, nextDeck: 0, nextDisc: disc };
+        }
+        d = disc;
+        disc = 0;
+        if (hasMachinesL4 && !usedMachL4Reshuffle) {
+          usedMachL4Reshuffle = true;
+          drawsLeft += 4;
+        }
+      }
+      if (d === 0) {
+        return { survived: false, nextDeck: 0, nextDisc: disc };
+      }
+      d -= 1;
+      drawsLeft -= 1;
+    }
+    return { survived: true, nextDeck: d, nextDisc: disc };
+  };
+
+  const nextStep = simulateOneMandatoryDrawPhase(deckLen, reshuffleableDiscard);
+  const willDeckOutNextDraw = !nextStep.survived;
 
   let turnsUntilDeckOut: number;
   if (willDeckOutNextDraw) {
     turnsUntilDeckOut = 0;
+  } else if (mandatoryDrawCount === 0) {
+    // Sorcerers L3 without extra Draw-phase faction modifiers draws 0 automatically;
+    // still flag low deckLen (0..2) gently so voluntary draws don't run out of fuel blindly.
+    turnsUntilDeckOut = deckLen === 0 ? 2 : deckLen <= 2 ? 3 : 20;
   } else {
-    const perTurnDrain = hasMachinesL3 ? 2 : 1;
-    if (sorcerersNoReshuffle) {
-      turnsUntilDeckOut = Math.max(1, Math.ceil(deckAfterDAuto / perTurnDrain));
-    } else if (hasMachinesL4) {
-      // Simulate turn-by-turn mandatory D-phase drain (D Auto + 1 draw, plus +4 on reshuffle)
-      let simDeck = deckLen;
-      let simDisc = reshuffleableDiscard;
-      let turns = 0;
-      while (turns < 30) {
-        if (hasMachinesL3 && simDeck >= 1) {
-          simDeck -= 1; // becomes Drone on field (not discard!)
-        }
-        if (simDeck >= 1) {
-          simDeck -= 1;
-          turns += 1;
-        } else if (simDisc >= 5) {
-          // Reshuffle simDisc into deck and draw 1 + 4 = 5 cards
-          simDeck = simDisc - 5;
-          simDisc = 0;
-          turns += 1;
-        } else {
-          break;
-        }
-      }
-      turnsUntilDeckOut = turns;
-    } else {
-      turnsUntilDeckOut = Math.max(1, Math.floor(totalDrawablePool / perTurnDrain));
+    let simD = nextStep.nextDeck;
+    let simDisc = nextStep.nextDisc;
+    let turns = 1;
+    while (turns < 30) {
+      const step = simulateOneMandatoryDrawPhase(simD, simDisc);
+      if (!step.survived) break;
+      simD = step.nextDeck;
+      simDisc = step.nextDisc;
+      turns += 1;
     }
+    turnsUntilDeckOut = turns;
   }
 
   return {
@@ -496,6 +535,7 @@ export function computeDeckSurvivalStatus(
     ownedDiscardCount: reshuffleableDiscard,
     totalDrawablePool,
     totalMatchCards,
+    mandatoryDrawCount,
     willDeckOutNextDraw,
     turnsUntilDeckOut,
   };
@@ -538,7 +578,7 @@ function evaluateHandAndDeck(
 export function evaluateState(
   state: MatchState,
   actor: PlayerId,
-  genome: BotGenome = GUIDELINE_GENOME,
+  rawGenome: BotGenome = GUIDELINE_GENOME,
   matchup?: MatchupContext
 ): number {
   const opp = otherPlayer(actor);
@@ -552,6 +592,7 @@ export function evaluateState(
 
   const p = state.players[actor];
   const oppP = state.players[opp];
+  const genome = resolveEffectiveGenome(rawGenome, matchup?.selfProfile.archetype, p.deckName);
 
   if (oppP.life <= 0 && p.life > 0) return 10000 - state.turnNumber * 5;
   if (p.life <= 0 && oppP.life > 0) return -10000 + state.turnNumber * 5;
@@ -720,13 +761,16 @@ export function evaluateState(
     const millMult = matchup?.selfWinPlan?.primaryWinPlan === 'MILL_LOCKOUT' ? 1.25 : 1.0;
     if (oppDeckSurvival.willDeckOutNextDraw) {
       score += (oppHasKingdomSkip ? 55 : 125) * millMult;
+    } else if (oppDeckSurvival.deckLen === 0 && oppDeckSurvival.ownedDiscardCount === 0) {
+      // Opponent (e.g. Sorcerers L3) is completely out of cards to draw!
+      score += 55 * millMult;
     } else if (oppDeckSurvival.turnsUntilDeckOut === 1) {
       score += 42 * millMult;
     } else if (oppDeckSurvival.turnsUntilDeckOut === 2) {
       score += 16 * millMult;
     } else if (matchup?.selfWinPlan?.primaryWinPlan === 'MILL_LOCKOUT') {
       // Reward steady mill/hand-lock progress for GIMMICK mill decks so they close games cleanly
-      score += Math.max(0, 25 - oppDeckSurvival.totalDrawablePool) * 0.65;
+      score += Math.max(0, 28 - oppDeckSurvival.totalDrawablePool) * 0.75;
     }
   }
 

@@ -203,8 +203,10 @@ export function evaluateSorcerersEconomy(
   const w = genome.weights;
   let score = 0;
   const handMp = getHandMpCardsCount(p);
+  const discardMp = p.discard.filter((c) => c.isMpCard).length;
   const faceupCount = p.hand.length - handMp;
   const board = controlled ?? collectControlledBoardCards(state, playerId);
+  const hasSorcL1 = hasFactionAccess(p, 'Sorcerers', 1, undefined, state);
   const hasSorcNeed =
     p.hand.some((c) => !c.isMpCard && cardHasFaction(c, 'Sorcerers')) ||
     board.some((b) => instHasFaction(b, 'Sorcerers'));
@@ -223,26 +225,46 @@ export function evaluateSorcerersEconomy(
     score += 21.15 + (handMp - 7) * 0.25;
   }
 
+  // Sorcerers L1 D (Auto) returns ALL MP cards in Discard to Hand every Draw phase:
+  // value Discard MP as next-turn recoverable MP (slightly below live Hand MP so MP isn't wasted,
+  // without penalizing actually casting Sorcerers spells!).
+  if (hasSorcL1 && discardMp > 0) {
+    score += Math.min(discardMp, 6) * 2.45 + Math.max(0, discardMp - 6) * 0.4;
+  }
+
   // Encourage keeping at least 1-2 playable non-MP cards in hand (rewards 3MP->Draw when empty)
   if (faceupCount === 0 && handMp >= 2) {
     score -= 3.8;
   }
 
   // Designer guideline: T1-T4 Sorcerers greed for draw & card flow while growing MP.
-  // Scoring total hand count (non-MP + MP) rewards drawing without penalizing Hand->MP conversion!
+  // Count live board deployments + recoverable Discard MP alongside Hand so playing cards on T1-T4 isn't penalized!
   if (w.sorcerersEarlyDrawGreed > 0 && state.turnNumber <= 4) {
-    const handFlow = Math.min(p.hand.length, 7);
-    score += handFlow * (w.sorcerersEarlyDrawGreed * 0.4);
-    if (handMp >= 3 && p.deck.length >= 6) {
+    const activeFlow = Math.min(p.hand.length + (hasSorcL1 ? discardMp : 0) + board.length, 8);
+    score += activeFlow * (w.sorcerersEarlyDrawGreed * 0.4);
+    if (handMp + (hasSorcL1 ? discardMp : 0) >= 3 && p.deck.length >= 6) {
       score += w.sorcerersEarlyDrawGreed * 0.35;
     }
   }
 
   // Reserve MP from Mana Battery HP >= 2
   const reserveHp = getManaBatteryReserveHp(p);
+  const safeBatteryMp = reserveHp > 0 ? Math.max(0, reserveHp - 1) : 0;
   if (reserveHp > 0) {
-    const safeBatteryMp = Math.max(0, reserveHp - 1);
     score += safeBatteryMp * 1.15 + 2.0;
+  }
+
+  // Sorcerers L3+ skips the normal Draw-phase 1-card draw (phases.ts: Sorcerers L3 -1 draw),
+  // relying on `3 MP -> Draw 1` + `Sorcerers L1 D (Auto)` Discard-MP recovery as its permanent draw engine!
+  // Never strand ourselves at 0 playable non-MP hand cards AND < 3 recoverable MP (Hand MP + Discard MP + safe Battery)!
+  if (hasFactionAccess(p, 'Sorcerers', 3, undefined, state)) {
+    const recoverableMp = handMp + discardMp + safeBatteryMp;
+    const hasActiveOverloadOrDraw = board.some(
+      (b) => !isBoardCardInactive(b) && b.card.effects.toLowerCase().includes('draw ')
+    );
+    if (faceupCount === 0 && !hasActiveOverloadOrDraw && recoverableMp < 3 && p.deck.length > 0) {
+      score -= (3 - recoverableMp) * 7.5;
+    }
   }
 
   // Attached MP on active Drain / MP-scaling board units + recursion loop check
@@ -253,13 +275,17 @@ export function evaluateSorcerersEconomy(
     const attCount = inst.attachedMp.length;
     if (attCount > 0) {
       const eff = inst.card.effects.toLowerCase();
-      const usesMp =
-        eff.includes('drain') ||
-        eff.includes('attached mp') ||
-        eff.includes('mp attached') ||
-        eff.includes('each mp');
-      if (usesMp) {
+      const scalesWithMp =
+        eff.includes('attached mp') || eff.includes('mp attached') || eff.includes('each mp');
+      const drainMatches = Array.from(eff.matchAll(/drain\s+(?:up\s+to\s+)?(\d+)/gi)).map((m) =>
+        parseInt(m[1], 10)
+      );
+      if (scalesWithMp) {
         score += Math.min(attCount, 6) * 3.8 + Math.max(0, attCount - 6) * 0.8;
+      } else if (drainMatches.length > 0) {
+        const maxDrain = Math.max(...drainMatches);
+        const usefulCap = eff.includes('(use)') ? Math.min(maxDrain + 1, 5) : maxDrain;
+        score += Math.min(attCount, usefulCap) * 3.8 + Math.max(0, attCount - usefulCap) * 1.1;
       } else {
         score += Math.min(attCount, 3) * 0.7;
       }

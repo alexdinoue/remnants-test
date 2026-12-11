@@ -1,11 +1,15 @@
 import { isCrowdMember } from '../../engine/arena';
 import { getCardScript } from '../../engine/cards';
+import { hasFactionAccess } from '../../engine/factionAccess';
 import {
   cardHasFaction,
   getEffectivePlayCost,
+  getEndPhaseHandLimit,
   getHandMpCardsCount,
   getManaBatteryReserveHp,
+  isBuildingCard,
   isMinionCard,
+  isSpellCard,
   parseCardCost,
   parseKingdomLevelCost,
 } from '../../engine/factions';
@@ -47,7 +51,12 @@ import {
   evaluateState,
 } from './evaluateState';
 import { isCantPlayFromHandCard } from './factions';
-import { GUIDELINE_GENOME, lookupCardPrior, type BotGenome } from './genome';
+import {
+  GUIDELINE_GENOME,
+  lookupCardPrior,
+  resolveEffectiveGenome,
+  type BotGenome,
+} from './genome';
 import { computeBoardFingerprint, createUnstuckGuard } from './unstuck';
 
 export interface HybridBotOptions {
@@ -106,6 +115,36 @@ function isHarmfulOp(op: EffectOp): boolean {
       );
     }
   }
+}
+
+/**
+ * Computes the optimal attached MP count for a Sorcerers card:
+ * - Drain X cards want up to max(X) attached MP (e.g. Sap Mana = 2, Mana Destruction = 4), not blind 6 MP.
+ * - MP-scaling cards ("each MP" / "attached MP") scale up to 5 MP.
+ * - Sorcerers Minions & Buildings require >= 1 attached MP to stay Active; non-Drain Spells (like Overload)
+ *   are already Active at 0 attached MP and should not trap spare Hand MP.
+ */
+function getDesiredSorcererAttachCount(card: CardDefinition): number {
+  const eff = (card.effects ?? '').toLowerCase();
+  const drainNums = Array.from(eff.matchAll(/drain\s+(?:up\s+to\s+)?(\d+)/gi)).map((m) =>
+    parseInt(m[1], 10)
+  );
+  if (eff.includes('attached mp') || eff.includes('mp attached') || eff.includes('each mp')) {
+    return Math.max(5, ...drainNums);
+  }
+  if (drainNums.length > 0) {
+    return Math.max(...drainNums);
+  }
+  if (
+    cardHasFaction(card, 'Sorcerers') &&
+    (isMinionCard(card) || isBuildingCard(card)) &&
+    !eff.includes('paying an mp cost') &&
+    !eff.includes('without mp') &&
+    !eff.includes('active without')
+  ) {
+    return 1;
+  }
+  return 0;
 }
 
 function quickBoardThreat(
@@ -608,7 +647,7 @@ function preScoreAction(
       const atk = card.atk ?? 0;
       const hp = card.hp ?? 0;
       let score = 26 + atk * 4 + hp * 2.5 + costNum * 2.2;
-      if (action.row === 'front') score += 6;
+      if (action.row === 'front' && card.region !== 'Any') score += 6;
 
       const eff = card.effects.toLowerCase();
       if (card.effects && card.effects.trim().length > 0) {
@@ -641,14 +680,35 @@ function preScoreAction(
         }
       }
 
-      // Generic Any-row placement discipline (fragile utility engines in Back; Husks/tanks in Front)
-      if (card.region === 'Any' && w.geneBackEnginePlacementBonus > 0) {
-        if (card.faceState === 'HUSK') {
-          score += action.row === 'front' ? 8 : -4;
-        } else if (atk <= 1 && (eff.includes('draw ') || eff.includes('convert') || eff.includes('search'))) {
+      // Universal Any-row placement discipline:
+      // - Scaling/battle attackers (Ultimate Lifeform, Assimilating Amoeba, ATK scalers), Husks, & >=2 ATK fighters -> FRONT!
+      // - 0-ATK Buildings (Zal Home, Roaming Researcher), 0-ATK Spells (Seal, Stall, Acquire, Replicating Slimalgae),
+      //   & 0-ATK utility Minions (Zal Mystic, Gene Converter) -> BACK so Front stays open for real attackers!
+      if (card.region === 'Any') {
+        const isScalingOrBattleAttacker =
+          eff.includes('absorb all cards') ||
+          eff.includes('if this card battles') ||
+          /gain\s+\d+\s+atk/i.test(eff);
+        if (isScalingOrBattleAttacker) {
+          score += action.row === 'front' ? 26 : -30;
+        } else if (card.faceState === 'HUSK') {
+          score += action.row === 'front' ? 10 : -4;
+        } else if (atk >= 2) {
+          score += action.row === 'front' ? 10 : -6;
+        } else if (
+          atk === 0 &&
+          hp < 5 &&
+          (isBuildingCard(card) || isSpellCard(card) || isMinionCard(card))
+        ) {
+          score += action.row === 'back' ? 14 : -14;
+        } else if (
+          w.geneBackEnginePlacementBonus > 0 &&
+          atk <= 1 &&
+          (eff.includes('draw ') || eff.includes('convert') || eff.includes('search'))
+        ) {
           score += action.row === 'back' ? 12 : -10;
-        } else if (atk >= 3 || hp >= 4) {
-          score += action.row === 'front' ? 8 : -4;
+        } else if (action.row === 'front') {
+          score += 5;
         }
       }
 
@@ -663,25 +723,34 @@ function preScoreAction(
         score += 24 + (state.turnNumber <= 3 ? w.kingdomEarlyLevelBonus * 2.5 : 0);
       }
 
-      // Sorcerers MP-attach alignment (non-Drain Sorcerers minions/buildings still need 1 MP to stay Active!)
-      if (action.attachMpHandIndices && action.attachMpHandIndices.length > 0) {
-        const len = action.attachMpHandIndices.length;
-        const usesMp =
-          eff.includes('drain') ||
-          eff.includes('attached mp') ||
-          eff.includes('mp attached') ||
-          eff.includes('attached card');
-        const needsOneToStayActive =
-          card.faction === 'Sorcerers' &&
-          (isMinionCard(card) || card.type.toLowerCase().includes('building')) &&
-          !eff.includes('paying an mp cost');
-        if (usesMp) {
-          score += Math.min(len, 6) * 5;
-        } else if (needsOneToStayActive) {
-          score += len === 1 ? 6 : 6 - (len - 1) * 4;
+      // Sorcerers MP-attach alignment:
+      // Sorcerers Minions/Buildings need >= 1 attached MP to stay Active, Drain X cards cap at X MP
+      // without starving Sorcerers L3+'s 3-MP permanent draw floor, and non-Drain Spells don't waste MP.
+      const desiredAttach = getDesiredSorcererAttachCount(card);
+      const attachedLen = action.attachMpHandIndices?.length ?? 0;
+      if (desiredAttach > 0) {
+        if (attachedLen === 0) {
+          score -= 10; // Entering Inactive (0 MP) bricks Overload / Drain spells & minions!
+        } else if (attachedLen <= desiredAttach) {
+          score += 10 + attachedLen * 4.5;
         } else {
-          score -= len * 4;
+          score += 10 + desiredAttach * 4.5 - (attachedLen - desiredAttach) * 6;
         }
+        if (attachedLen > 0 && hasFactionAccess(p, 'Sorcerers', 3, undefined, state)) {
+          const mpCost = parseCardCost(card, declaredCount).sorcererMp;
+          const handMpNow = getHandMpCardsCount(p);
+          const discMpNow = p.discard.filter((c) => c.isMpCard).length;
+          const safeBatNow = Math.max(0, getManaBatteryReserveHp(p) - 1);
+          const remFaceup = p.hand.filter((c, idx) => idx !== action.handIndex && !c.isMpCard).length;
+          const remRecoverableMp = handMpNow + discMpNow + safeBatNow - attachedLen;
+          // Note: paid `mpCost` goes to Discard as MP (recoverable next D phase), while `attachedLen` stays trapped on board!
+          void mpCost;
+          if (remFaceup === 0 && remRecoverableMp < 3 && p.deck.length > 0 && !eff.includes('draw ')) {
+            score -= 22;
+          }
+        }
+      } else if (attachedLen > 0) {
+        score -= attachedLen * 5;
       }
 
       // Avoid skipping own Combat in Group phase when we have ready attackers
@@ -745,32 +814,52 @@ function preScoreAction(
       const found = findBoardInstance(state, action.targetInstanceId);
       if (!found || found.instance.attachedMp.length > 0) return -15;
       const c = found.instance.card;
-      const eff = c.effects.toLowerCase();
-      const usesMp =
-        eff.includes('drain') ||
-        eff.includes('attached mp') ||
-        eff.includes('mp attached') ||
-        eff.includes('attached card');
-      if (usesMp) return 28 + Math.min(action.handIndices.length, 6) * 3;
-      const needsOne =
-        c.faction === 'Sorcerers' &&
-        (isMinionCard(c) || c.type.toLowerCase().includes('building')) &&
-        !eff.includes('paying an mp cost');
-      if (needsOne && action.handIndices.length === 1) return 22;
-      return -5;
+      const desired = getDesiredSorcererAttachCount(c);
+      const len = action.handIndices.length;
+      if (desired <= 0) return -8;
+      if (hasFactionAccess(p, 'Sorcerers', 3, undefined, state)) {
+        const handMpNow = getHandMpCardsCount(p);
+        const discMpNow = p.discard.filter((card) => card.isMpCard).length;
+        const safeBatNow = Math.max(0, getManaBatteryReserveHp(p) - 1);
+        const faceupNow = p.hand.filter((card) => !card.isMpCard).length;
+        if (
+          faceupNow === 0 &&
+          handMpNow + discMpNow + safeBatNow - len < 3 &&
+          p.deck.length > 0 &&
+          !c.effects.toLowerCase().includes('draw ')
+        ) {
+          return -20;
+        }
+      }
+      if (len <= desired) return 24 + len * 4;
+      return 24 + desired * 4 - (len - desired) * 6;
     }
 
     case 'CONVERT_BOARD_CARD_TO_MP': {
       const found = findBoardInstance(state, action.instanceId);
       if (!found) return -20;
       const inst = found.instance;
+      // Unbrick Sorcerers L3+ when draw-locked (< 3 recoverable MP & 0 non-MP hand cards) or recycling an Inactive 0-MP spell!
+      const isSorcL3 = hasFactionAccess(p, 'Sorcerers', 3, undefined, state);
+      const handMp = getHandMpCardsCount(p);
+      const discMp = p.discard.filter((c) => c.isMpCard).length;
+      const safeBat = Math.max(0, getManaBatteryReserveHp(p) - 1);
+      const faceupNow = p.hand.filter((c) => !c.isMpCard).length;
+      if (isBoardCardInactive(inst)) {
+        return isSorcL3 && handMp + discMp + safeBat < 3 ? 32 : 20;
+      }
+      if (isSorcL3 && faceupNow === 0 && handMp + discMp + safeBat < 3 && p.deck.length > 0) {
+        const priorCheck = lookupCardPrior(genome, inst.card);
+        if (!priorCheck || (priorCheck.boardEngineBonus ?? 0) < 5.0) {
+          return 28;
+        }
+      }
       const prior = lookupCardPrior(genome, inst.card);
       if (prior && (prior.boardEngineBonus ?? 0) >= 3.0) return -30;
       if (inst.currentDur !== null && inst.currentDur <= 1) return 20;
       // Designer guideline: convert a spent/damaged low-value blocker into MP before it dies
       // if it grows MP toward 3-MP draw or next-turn plays
       if (w.sorcerersSpentBlockerMpBonus > 0) {
-        const handMp = getHandMpCardsCount(p);
         const isDamagedOrSpent =
           (inst.currentHp !== null && inst.currentHp <= 1) ||
           (inst.exhausted && (inst.currentAtk ?? 0) <= 2);
@@ -818,7 +907,11 @@ function preScoreAction(
         }
         case 'MACHINES_E_DISCARD_DRONE': {
           const survival = computeDeckSurvivalStatus(state, actor);
-          if (survival.totalMatchCards >= 6 && survival.deckLen <= 1 && survival.ownedDiscardCount <= 5) {
+          if (
+            survival.totalMatchCards >= 6 &&
+            (survival.willDeckOutNextDraw ||
+              (survival.deckLen <= 1 && survival.ownedDiscardCount <= 6))
+          ) {
             return -65;
           }
           return w.machinesMaterialHoardPenalty > 0 ? 40 : 28;
@@ -860,13 +953,24 @@ function preScoreAction(
         case 'ARENA_D_HEADLINE':
           return 24;
         case 'SORCERERS_GR_DISCARD_3MP_DRAW_1': {
+          if (p.deck.length === 0 && (hasFactionAccess(p, 'Sorcerers', 3, undefined, state) || p.discard.length === 0)) {
+            return -200;
+          }
           const survival = computeDeckSurvivalStatus(state, actor);
-          if (survival.totalMatchCards >= 6 && survival.turnsUntilDeckOut <= 1) {
+          if (
+            survival.totalMatchCards >= 6 &&
+            survival.mandatoryDrawCount > 0 &&
+            survival.turnsUntilDeckOut <= 1
+          ) {
             return -55;
           }
           const availMp = getHandMpCardsCount(p) + Math.max(0, getManaBatteryReserveHp(p) - 1);
           const earlyBoost = state.turnNumber <= 4 ? w.sorcerersEarlyDrawGreed * 3.0 : 0;
-          return p.deck.length <= 3 ? -30 : availMp >= 4 ? 34 + earlyBoost : 14 + earlyBoost;
+          return p.deck.length <= 1 && survival.mandatoryDrawCount > 0
+            ? -30
+            : availMp >= 4
+              ? 34 + earlyBoost
+              : 18 + earlyBoost;
         }
         case 'GENE_GR_HAND_TO_HUSK': {
           const declared = getDeclaredFactionCount(p);
@@ -913,6 +1017,20 @@ function preScoreAction(
         );
         if (otherOwn.length === 0) return -45;
         if (hasLivingOrCheap) return 38;
+      }
+      // Pure Zal anti-churn: don't spam optional deck-tutor / draw abilities when already >= 2 cards over End-phase hand limit!
+      if (
+        found &&
+        (eff.includes('search your deck') || eff.includes('draw a card')) &&
+        !eff.includes('deal ') &&
+        !eff.includes('destroy') &&
+        !eff.includes('obliterate')
+      ) {
+        const nonMpHand = p.hand.filter((c) => !c.isMpCard).length;
+        const handLimit = getEndPhaseHandLimit(p, state);
+        if (nonMpHand >= handLimit + 2) {
+          return -22;
+        }
       }
       // Guard against pointless Sorcerer recursion loop when deck is healthy
       if (found && w.sorcerersCycleLoopPenalty > 0) {
@@ -1442,18 +1560,12 @@ function evaluateCombatGangUpContinuation(
  * and universal state-hash anti-loop guard.
  */
 export function createHybridBot(options: HybridBotOptions = {}): SimBot {
-  const genome = options.genome ?? GUIDELINE_GENOME;
+  const baseGenome = options.genome ?? GUIDELINE_GENOME;
   const name = options.name ?? 'hybrid';
-  const beamWidth = options.beamWidth ?? genome.search.beamWidth;
-  const promptBeamWidth = options.promptBeamWidth ?? genome.search.promptBeamWidth;
-  const turnSeqBeam = options.turnSeqBeam ?? genome.search.turnSeqBeam ?? 3;
-  const ply2Beam = options.ply2Beam ?? genome.search.ply2Beam ?? 2;
-  const rolloutBaseOpts = {
-    maxPromptSteps: options.maxPromptSteps ?? genome.search.maxPromptSteps,
-    maxStackSteps: options.maxStackSteps ?? genome.search.maxStackSteps,
-    macroPromptBeam: options.macroPromptBeam ?? genome.search.macroPromptBeam,
-    genome,
-  };
+  const beamWidth = options.beamWidth ?? baseGenome.search.beamWidth;
+  const promptBeamWidth = options.promptBeamWidth ?? baseGenome.search.promptBeamWidth;
+  const baseTurnSeqBeam = options.turnSeqBeam ?? baseGenome.search.turnSeqBeam ?? 3;
+  const basePly2Beam = options.ply2Beam ?? baseGenome.search.ply2Beam ?? 2;
 
   const unstuck = createUnstuckGuard(64);
 
@@ -1467,6 +1579,17 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
       }
 
       const matchup = computeMatchupContext(state, actor);
+      const genome = resolveEffectiveGenome(
+        baseGenome,
+        matchup.selfProfile.archetype,
+        state.players[actor].deckName
+      );
+      const rolloutBaseOpts = {
+        maxPromptSteps: options.maxPromptSteps ?? genome.search.maxPromptSteps,
+        maxStackSteps: options.maxStackSteps ?? genome.search.maxStackSteps,
+        macroPromptBeam: options.macroPromptBeam ?? genome.search.macroPromptBeam,
+        genome,
+      };
 
       // 1. Matchup-aware Mulligan
       if (state.stage === 'MULLIGAN') {
@@ -1657,6 +1780,17 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
       }
 
       // 5. Selective 2-Ply Beam Turn Sequencer across D / G / C / R main-turn actions
+      // Dynamically tighten 2-ply width on huge expanded boards (e.g. >= 10 active board cards / >= 16 legal options
+      // under Zal Home) so 6-slot Pure Zal games stay fast (~3x speedup) while retaining 2-ply setup lookahead!
+      const totalBoardCards =
+        state.players.P1.frontSlots.filter(Boolean).length +
+        state.players.P1.backSlots.filter(Boolean).length +
+        state.players.P2.frontSlots.filter(Boolean).length +
+        state.players.P2.backSlots.filter(Boolean).length;
+      const isCrowdedTurn = totalBoardCards >= 10 || candidatePool.length >= 16;
+      const turnSeqBeam = isCrowdedTurn ? Math.min(baseTurnSeqBeam, 2) : baseTurnSeqBeam;
+      const ply2Beam = isCrowdedTurn ? Math.min(basePly2Beam, 1) : basePly2Beam;
+
       const canRun2Ply =
         !foundImmediateWin &&
         turnSeqBeam > 0 &&
