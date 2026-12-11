@@ -3,15 +3,20 @@ import {
   ArrowLeft,
   Bot,
   Eye,
+  EyeOff,
   Flag,
   PanelRightClose,
   PanelRightOpen,
+  Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   Shield,
   Sparkles,
+  StepForward,
   Swords,
   Trophy,
+  Tv,
   Undo2,
   Wifi,
   WifiOff,
@@ -62,7 +67,11 @@ import type {
   PlayerId,
   TurnPhase,
 } from '../engine/types';
-import type { MatchController } from '../net/matchController';
+import {
+  BOT_BRAIN_OPTIONS,
+  formatBotBrainDisplayName,
+  type MatchController,
+} from '../net/matchController';
 import { BoardCardTile } from './BoardCardTile';
 import { EffectPromptPanel } from './EffectPromptPanel';
 import { FactionEffectsPanel } from './FactionEffectsPanel';
@@ -103,6 +112,12 @@ function matchesLogFilter(ev: EngineEvent, filter: LogFilter): boolean {
 
 const NOOP = () => {};
 
+const AI_VS_AI_SPEED_PRESETS: ReadonlyArray<{ ms: number; label: string }> = [
+  { ms: 120, label: '120ms' },
+  { ms: 380, label: '380ms' },
+  { ms: 750, label: '750ms' },
+];
+
 interface PlayerMatchViewProps {
   controller: MatchController;
   cardCatalog: Map<string, CardDefinition>;
@@ -136,6 +151,15 @@ export function PlayerMatchView({
     holdPriority,
     onSetHoldPriority,
     rematchVotes,
+    isBotVsBot = false,
+    botBrains,
+    botPaused = false,
+    onToggleBotPause,
+    onStepBot,
+    botStepDelayMs = 380,
+    onSetBotStepDelayMs,
+    revealAllHands = false,
+    onToggleRevealAllHands,
     dispatch,
     canUndo,
     onUndo,
@@ -143,6 +167,8 @@ export function PlayerMatchView({
     onRematch,
     onExitMatch,
   } = controller;
+
+  const isObserver = spectator || Boolean(isBotVsBot);
 
   const oppSeat = otherPlayer(viewerSeat);
   const viewerPlayer = state.players[viewerSeat];
@@ -163,6 +189,10 @@ export function PlayerMatchView({
     card: CardDefinition;
     zoneLabel: string;
     ownerName: string;
+  } | null>(null);
+  const [inspectedHandSlot, setInspectedHandSlot] = useState<{
+    player: PlayerId;
+    index: number;
   } | null>(null);
   const [attackingInstId, setAttackingInstId] = useState<string | null>(null);
   const [confirmingConcede, setConfirmingConcede] = useState(false);
@@ -193,6 +223,7 @@ export function PlayerMatchView({
     [state, attackingInstId]
   );
   const effectiveAttackingInstId =
+    !isObserver &&
     validAttackingEntry &&
     validAttackingEntry.playerId === viewerSeat &&
     state.stage === 'ACTIVE' &&
@@ -244,12 +275,43 @@ export function PlayerMatchView({
     setAttachMpOnPlayCount(0);
     setSelectedBoardInstId(null);
     setInspectedZoneCard(null);
+    setInspectedHandSlot(null);
     setAttackingInstId(null);
   };
 
   const openInspector = () => {
     setDrawerOpen(true);
     setDrawerTab('inspector');
+  };
+
+  const handleInspectObserverHandCard = (pid: PlayerId, idx: number | null) => {
+    if (idx === null) {
+      setInspectedHandSlot(null);
+      setInspectedZoneCard(null);
+      return;
+    }
+    const card = state.players[pid].hand[idx];
+    if (!card || isHiddenCard(card)) return;
+    setSelectedBoardInstId(null);
+    setSelectedHandIndex(null);
+    setAttackingInstId(null);
+    setPlayFutureSide(false);
+    setInspectedHandSlot({ player: pid, index: idx });
+    setInspectedZoneCard({
+      card,
+      zoneLabel: 'Hand',
+      ownerName: getDisplayName(pid),
+    });
+    openInspector();
+  };
+
+  const getObserverStripSelectedIndex = (pid: PlayerId): number | null => {
+    if (!inspectedHandSlot || inspectedHandSlot.player !== pid || !inspectedZoneCard) {
+      return null;
+    }
+    const cur = state.players[pid].hand[inspectedHandSlot.index];
+    if (!cur || cur.id !== inspectedZoneCard.card.id) return null;
+    return inspectedHandSlot.index;
   };
 
   const openZoneDrawer = (pid: PlayerId, focus: ZoneFocus) => {
@@ -266,11 +328,12 @@ export function PlayerMatchView({
     slotIndex: number,
     existing: BoardCardInstance | null
   ) => {
-    if (spectator) {
+    if (isObserver) {
       if (existing) {
         setSelectedBoardInstId(existing.instanceId);
         setSelectedHandIndex(null);
         setInspectedZoneCard(null);
+        setInspectedHandSlot(null);
         setPlayFutureSide(false);
         openInspector();
       } else {
@@ -395,6 +458,7 @@ export function PlayerMatchView({
       setSelectedBoardInstId(existing.instanceId);
       setSelectedHandIndex(null);
       setInspectedZoneCard(null);
+      setInspectedHandSlot(null);
       setPlayFutureSide(false);
       openInspector();
     } else {
@@ -520,28 +584,47 @@ export function PlayerMatchView({
 
   // Turn / Priority visual state flags
   const isViewerPrompt =
-    !spectator &&
+    !isObserver &&
     state.pendingPrompt !== null &&
     state.pendingPrompt.player === viewerSeat;
   const isViewerReplyWindow =
-    !spectator &&
+    !isObserver &&
     (state.stage === 'ACTIVE' || state.stage === 'GS_USE') &&
     state.replyChain.active &&
     state.priorityPlayer === viewerSeat &&
     !isViewerPrompt;
   const isViewerMulligan =
-    !spectator &&
+    !isObserver &&
     state.stage === 'MULLIGAN' &&
     state.priorityPlayer === viewerSeat;
   const isViewerGsUse =
-    !spectator &&
+    !isObserver &&
     state.stage === 'GS_USE' &&
     state.priorityPlayer === viewerSeat &&
     !state.replyChain.active;
   const isViewerTurn =
-    !spectator &&
+    !isObserver &&
     state.stage === 'ACTIVE' &&
     state.activePlayer === viewerSeat;
+
+  const renderBotSeatBadge = (seat: PlayerId) => {
+    const brain = botBrains?.[seat];
+    if (!brain && !(mode === 'solo-bot' && (seat === oppSeat || isBotVsBot))) {
+      return null;
+    }
+    const opt = brain ? BOT_BRAIN_OPTIONS.find((o) => o.id === brain) : undefined;
+    const shortTag = opt?.shortLabel ? `Bot · ${opt.shortLabel}` : 'Bot';
+    const fullTitle = brain ? formatBotBrainDisplayName(brain) : 'Bot Lab Opponent';
+    return (
+      <span
+        title={fullTitle}
+        className="inline-flex items-center gap-1 rounded border border-[#A78BFA]/50 bg-[#7C3AED]/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#DDD6FE]"
+      >
+        <Bot className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>{shortTag}</span>
+      </span>
+    );
+  };
 
   // Helper: render compact faction loyalty & resource chips for either seat
   const renderStatusResourceChips = (pid: PlayerId) => {
@@ -632,7 +715,7 @@ export function PlayerMatchView({
           </span>
         )}
 
-        {pid === viewerSeat && (
+        {pid === viewerSeat && !isObserver && (
           <span className="font-mono text-[10px] text-[#94A3B8]">
             Limit {getEndPhaseHandLimit(p, state)}
           </span>
@@ -663,7 +746,7 @@ export function PlayerMatchView({
 
   // Helper: render a single board half (opponent mirrored outside-in, viewer outside-in)
   const renderBoardSide = (pid: PlayerId, isOpponentSide: boolean) => {
-    const allowInteract = !isOpponentSide && !spectator;
+    const allowInteract = !isOpponentSide && !isObserver;
     const p = state.players[pid];
     const effectiveLoyalty = getEffectiveLoyaltyAllocation(p);
     const topology = getBoardTopology(effectiveLoyalty, { state, player: p });
@@ -918,7 +1001,7 @@ export function PlayerMatchView({
         {[...state.replyChain.items].reverse().map((item, revIdx) => {
           const stackNum = state.replyChain.items.length - revIdx;
           const actorLabel =
-            !spectator && item.actor === viewerSeat ? 'You' : getDisplayName(item.actor);
+            !isObserver && item.actor === viewerSeat ? 'You' : getDisplayName(item.actor);
           return (
             <li
               key={item.id}
@@ -983,10 +1066,7 @@ export function PlayerMatchView({
                 </span>
 
                 {mode === 'solo-bot' ? (
-                  <span className="inline-flex items-center gap-1 rounded border border-[#A78BFA]/50 bg-[#7C3AED]/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#DDD6FE]">
-                    <Bot className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>Bot</span>
-                  </span>
+                  renderBotSeatBadge(oppSeat)
                 ) : (
                   <span
                     className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
@@ -1095,11 +1175,11 @@ export function PlayerMatchView({
               match={state}
               playerId={oppSeat}
               cardCatalog={cardCatalog}
-              selectedHandIndex={null}
+              selectedHandIndex={getObserverStripSelectedIndex(oppSeat)}
               playFutureSide={false}
-              hidden
+              hidden={!revealAllHands}
               compactStrip
-              onSelectHandCard={NOOP}
+              onSelectHandCard={handleInspectObserverHandCard}
               onToggleFutureSide={NOOP}
               onSubmitMulligan={NOOP}
               onResolveHandLimitDiscard={NOOP}
@@ -1123,7 +1203,7 @@ export function PlayerMatchView({
               <section
                 role="status"
                 className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border-2 px-3.5 py-2.5 shadow-[0_8px_24px_rgba(15,23,42,0.85)] ${
-                  spectator
+                  isObserver
                     ? 'border-[#38BDF8] bg-[#0C4A6E]/90'
                     : state.winner === viewerSeat
                       ? 'border-[#16A34A] bg-[#052E16]/90'
@@ -1133,7 +1213,7 @@ export function PlayerMatchView({
                 <div className="flex items-center gap-2.5">
                   <Trophy
                     className={`h-5 w-5 shrink-0 ${
-                      spectator
+                      isObserver
                         ? 'text-[#7DD3FC]'
                         : state.winner === viewerSeat
                           ? 'text-[#86EFAC]'
@@ -1143,7 +1223,7 @@ export function PlayerMatchView({
                   />
                   <div>
                     <h2 className="text-sm font-bold text-[#F8FAFC]">
-                      {spectator
+                      {isObserver
                         ? state.winner
                           ? `${getDisplayName(state.winner)} Wins the Match`
                           : 'Match Ended'
@@ -1164,7 +1244,44 @@ export function PlayerMatchView({
                       Room {roomCode}
                     </span>
                   )}
-                  {!spectator && onRematch && (() => {
+                  {isBotVsBot && onToggleRevealAllHands && (
+                    <button
+                      type="button"
+                      onClick={onToggleRevealAllHands}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                        revealAllHands
+                          ? 'border-[#38BDF8]/70 bg-[#0284C7]/25 text-[#BAE6FD] hover:bg-[#0284C7]/35'
+                          : 'border-[#475569] bg-[#0F172A] text-[#CBD5E1] hover:border-[#94A3B8]'
+                      }`}
+                    >
+                      {revealAllHands ? (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Hide Hands</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Reveal Hands</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {isBotVsBot && onUndo && (
+                    <button
+                      type="button"
+                      disabled={!canUndo}
+                      onClick={() => {
+                        clearSelections();
+                        onUndo();
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#475569] bg-[#0F172A] px-2.5 py-1.5 text-xs font-medium text-[#E2E8F0] hover:border-[#94A3B8] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Undo</span>
+                    </button>
+                  )}
+                  {(!spectator || isBotVsBot) && onRematch && (() => {
                     if (mode === 'online-1v1') {
                       const myVote = rematchVotes?.[viewerSeat] ?? false;
                       const oppVote = rematchVotes?.[oppSeat] ?? false;
@@ -1242,7 +1359,7 @@ export function PlayerMatchView({
                     ? 'border-[#A78BFA] bg-[#1E1B4B]/95 ring-1 ring-[#A78BFA]/50'
                     : isViewerTurn || isViewerMulligan || isViewerGsUse
                       ? 'border-[#D97706] bg-[#1E293B]/95 ring-1 ring-[#D97706]/35'
-                      : spectator
+                      : isObserver
                         ? 'border-[#38BDF8]/60 bg-[#1E293B]/95'
                         : 'border-[#334155] bg-[#1E293B]/95'
                 }`}
@@ -1285,14 +1402,19 @@ export function PlayerMatchView({
                       </span>
                     )}
 
-                    {spectator && (
+                    {isBotVsBot ? (
+                      <span className="inline-flex items-center gap-1 rounded border border-[#38BDF8]/60 bg-[#0C4A6E]/50 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]">
+                        <Tv className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>AI vs AI</span>
+                      </span>
+                    ) : spectator ? (
                       <span className="inline-flex items-center gap-1 rounded border border-[#38BDF8]/60 bg-[#0C4A6E]/50 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]">
                         <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
                         <span>Spectator</span>
                       </span>
-                    )}
+                    ) : null}
 
-                    {spectator ? (
+                    {isObserver ? (
                       <span className="inline-flex items-center gap-1.5 rounded border border-[#475569] bg-[#0F172A] px-2 py-0.5 text-[11px] font-semibold text-[#E2E8F0]">
                         {state.stage === 'MULLIGAN'
                           ? `${getDisplayName(state.priorityPlayer)} Mulligan`
@@ -1457,7 +1579,7 @@ export function PlayerMatchView({
                     )}
 
                     {/* Reply Stop Toggle: Hold Priority (Online 1v1) or Full Control (Solo vs Bot) */}
-                    {!spectator && mode === 'online-1v1' && onSetHoldPriority ? (
+                    {!isObserver && mode === 'online-1v1' && onSetHoldPriority ? (
                       <button
                         type="button"
                         role="switch"
@@ -1473,7 +1595,7 @@ export function PlayerMatchView({
                         {holdPriority ? 'Hold Priority' : 'Auto-Pass Empty'}
                       </button>
                     ) : (
-                      !spectator &&
+                      !isObserver &&
                       onToggleFullControl && (
                         <button
                           type="button"
@@ -1492,8 +1614,8 @@ export function PlayerMatchView({
                       )
                     )}
 
-                    {/* Undo (only in modes that support undo, e.g. solo-bot) */}
-                    {!spectator && (mode === 'solo-bot' || canUndo) && onUndo && (
+                    {/* Undo (only in human modes that support undo, e.g. solo-bot) */}
+                    {!isObserver && (mode === 'solo-bot' || canUndo) && onUndo && (
                       <button
                         type="button"
                         disabled={!canUndo}
@@ -1510,7 +1632,7 @@ export function PlayerMatchView({
                     )}
 
                     {/* Concede with 1-click inline confirmation */}
-                    {!spectator && onConcede && (
+                    {!isObserver && onConcede && (
                       confirmingConcede ? (
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -1576,6 +1698,139 @@ export function PlayerMatchView({
                     </button>
                   </div>
                 </div>
+
+                {/* Compact AI vs AI Playback Strip */}
+                {isBotVsBot && (
+                  <div
+                    aria-label="AI vs AI Playback Controls"
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#334155]/80 pt-1.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onToggleBotPause && (
+                        <button
+                          type="button"
+                          onClick={onToggleBotPause}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                            botPaused
+                              ? 'border-[#D97706] bg-[#D97706]/20 text-[#FDE68A] hover:bg-[#D97706]/30'
+                              : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC]'
+                          }`}
+                        >
+                          {botPaused ? (
+                            <>
+                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                              <span>Resume</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="h-3 w-3" aria-hidden="true" />
+                              <span>Pause</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      {onStepBot && (
+                        <button
+                          type="button"
+                          disabled={!botPaused}
+                          onClick={onStepBot}
+                          title={
+                            botPaused
+                              ? 'Execute 1 bot action and remain paused'
+                              : 'Pause playback to step 1 action at a time'
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/60 bg-[#0284C7]/15 px-2.5 py-1 text-xs font-medium text-[#BAE6FD] hover:bg-[#0284C7]/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap transition-colors"
+                        >
+                          <StepForward className="h-3 w-3" aria-hidden="true" />
+                          <span>Step 1 Action</span>
+                        </button>
+                      )}
+
+                      {onSetBotStepDelayMs && (
+                        <div
+                          role="group"
+                          aria-label="AI vs AI playback speed"
+                          className="inline-flex items-center gap-0.5 rounded-md border border-[#334155] bg-[#0F172A] p-0.5"
+                        >
+                          {AI_VS_AI_SPEED_PRESETS.map((preset) => (
+                            <button
+                              key={preset.ms}
+                              type="button"
+                              aria-pressed={botStepDelayMs === preset.ms}
+                              onClick={() => onSetBotStepDelayMs(preset.ms)}
+                              className={`rounded px-2 py-0.5 font-mono text-[11px] cursor-pointer whitespace-nowrap transition-colors ${
+                                botStepDelayMs === preset.ms
+                                  ? 'bg-[#334155] font-semibold text-[#F8FAFC]'
+                                  : 'text-[#94A3B8] hover:text-[#CBD5E1]'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onToggleRevealAllHands && (
+                        <button
+                          type="button"
+                          aria-pressed={Boolean(revealAllHands)}
+                          onClick={onToggleRevealAllHands}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                            revealAllHands
+                              ? 'border-[#38BDF8]/60 bg-[#0284C7]/15 text-[#BAE6FD] hover:bg-[#0284C7]/25'
+                              : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:border-[#64748B] hover:text-[#F8FAFC]'
+                          }`}
+                        >
+                          {revealAllHands ? (
+                            <>
+                              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Hide Hands</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Reveal Hands</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      {onUndo && (
+                        <button
+                          type="button"
+                          disabled={!canUndo}
+                          onClick={() => {
+                            clearSelections();
+                            onUndo();
+                          }}
+                          title="Pause and step back 1 action"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                        >
+                          <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Undo</span>
+                        </button>
+                      )}
+
+                      {onRematch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearSelections();
+                            onRematch();
+                          }}
+                          title="Start a fresh AI vs AI rematch with a new shuffle seed"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#D97706]/60 bg-[#D97706]/15 px-2.5 py-1 text-xs font-semibold text-[#FDE68A] hover:bg-[#D97706]/25 cursor-pointer whitespace-nowrap"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Rematch</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Compact LIFO Reply Stack whenever Reply Chain is active */}
                 {state.replyChain.active && (
@@ -1665,7 +1920,7 @@ export function PlayerMatchView({
            * 3. BOTTOM: YOUR ZONE
            * ============================================================ */}
           <section
-            aria-label="Your Zone"
+            aria-label={isObserver ? `${getDisplayName(viewerSeat)} Zone` : 'Your Zone'}
             style={{
               borderBottomWidth: '3px',
               borderBottomColor: viewerLeading ? FACTION_COLORS[viewerLeading] : '#D97706',
@@ -1686,6 +1941,7 @@ export function PlayerMatchView({
                   <span className="text-sm font-semibold text-[#F8FAFC] truncate">
                     {getDisplayName(viewerSeat)}
                   </span>
+                  {isBotVsBot && renderBotSeatBadge(viewerSeat)}
                   <span
                     className={`rounded-md border px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
                       viewerPlayer.life <= 5
@@ -1739,7 +1995,7 @@ export function PlayerMatchView({
             </div>
 
             {/* Compact Collapsible Faction Effects Panel (defaultExpanded={false}) */}
-            {!spectator && (
+            {!isObserver && (
               <FactionEffectsPanel
                 match={state}
                 playerId={viewerSeat}
@@ -1749,7 +2005,7 @@ export function PlayerMatchView({
             )}
 
             {/* Activatable Oblivion (Obl) Abilities Strip */}
-            {!spectator && viewerOblEntries.length > 0 && (
+            {!isObserver && viewerOblEntries.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 border-t border-[#334155] pt-1.5 text-xs">
                 <span className="font-mono text-[10px] text-[#94A3B8]">
                   Oblivion ({viewerPlayer.oblivion.length}):
@@ -1784,7 +2040,7 @@ export function PlayerMatchView({
             )}
 
             {/* Activatable Discard (Dis) Abilities Strip */}
-            {!spectator && viewerDisEntries.length > 0 && (
+            {!isObserver && viewerDisEntries.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 border-t border-[#334155] pt-1.5 text-xs">
                 <span className="font-mono text-[10px] text-[#94A3B8]">
                   Discard ({viewerPlayer.discard.length}):
@@ -1818,17 +2074,17 @@ export function PlayerMatchView({
               </div>
             )}
 
-            {/* Your Interactive Hand Zone (or hidden compact strip in Spectator mode) */}
-            {spectator ? (
+            {/* Your Interactive Hand Zone (or compact observer strip in Spectator / AI vs AI mode) */}
+            {isObserver ? (
               <HandZone
                 match={state}
                 playerId={viewerSeat}
                 cardCatalog={cardCatalog}
-                selectedHandIndex={null}
+                selectedHandIndex={getObserverStripSelectedIndex(viewerSeat)}
                 playFutureSide={false}
-                hidden
+                hidden={!revealAllHands}
                 compactStrip
-                onSelectHandCard={NOOP}
+                onSelectHandCard={handleInspectObserverHandCard}
                 onToggleFutureSide={NOOP}
                 onSubmitMulligan={NOOP}
                 onResolveHandLimitDiscard={NOOP}
@@ -1849,6 +2105,7 @@ export function PlayerMatchView({
                   setAttachMpOnPlayCount(0);
                   setSelectedBoardInstId(null);
                   setInspectedZoneCard(null);
+                  setInspectedHandSlot(null);
                   setAttackingInstId(null);
                   setSelectedHandIndex(idx);
                   if (idx !== null) {
@@ -1945,7 +2202,7 @@ export function PlayerMatchView({
                       attachMpOnPlayCount={0}
                       cardCatalog={cardCatalog}
                       attackingInstId={effectiveAttackingInstId}
-                      readOnly={spectator || validSelectedBoardEntry.playerId !== viewerSeat}
+                      readOnly={isObserver || validSelectedBoardEntry.playerId !== viewerSeat}
                       onCloseBoard={() => {
                         setSelectedBoardInstId(null);
                         setAttackingInstId(null);
@@ -2032,7 +2289,10 @@ export function PlayerMatchView({
                         </div>
                         <button
                           type="button"
-                          onClick={() => setInspectedZoneCard(null)}
+                          onClick={() => {
+                            setInspectedZoneCard(null);
+                            setInspectedHandSlot(null);
+                          }}
                           className="rounded border border-[#334155] px-1.5 py-0.5 text-[10px] text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
                         >
                           Close
@@ -2163,7 +2423,7 @@ export function PlayerMatchView({
                         const actorDisplay =
                           ev.actor === 'SYSTEM'
                             ? 'SYS'
-                            : spectator
+                            : isObserver
                               ? ev.actor
                               : ev.actor === viewerSeat
                                 ? 'YOU'
@@ -2186,7 +2446,7 @@ export function PlayerMatchView({
                                       : 'text-[#6EE7B7]'
                                   }
                                 >
-                                  {!spectator && turnOwner === viewerSeat
+                                  {!isObserver && turnOwner === viewerSeat
                                     ? 'You'
                                     : getDisplayName(turnOwner)}
                                 </span>
@@ -2249,7 +2509,7 @@ export function PlayerMatchView({
                           : 'text-[#94A3B8] hover:text-[#CBD5E1]'
                       }`}
                     >
-                      {spectator ? getDisplayName(viewerSeat) : 'Your Zones'}
+                      {isObserver ? getDisplayName(viewerSeat) : 'Your Zones'}
                     </button>
                     <button
                       type="button"
@@ -2278,6 +2538,7 @@ export function PlayerMatchView({
                       if (isHiddenCard(card)) return;
                       setSelectedBoardInstId(null);
                       setSelectedHandIndex(null);
+                      setInspectedHandSlot(null);
                       setInspectedZoneCard({ card, zoneLabel, ownerName: zpName });
                       setDrawerTab('inspector');
                     };

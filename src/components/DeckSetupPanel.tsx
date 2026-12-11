@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Bot, CheckCircle2, AlertCircle, Eye, EyeOff, Pencil, Shuffle, Tv, Users } from 'lucide-react';
+import { ArrowRight, Bot, CheckCircle2, AlertCircle, Cpu, Eye, EyeOff, Pencil, Shuffle, Tv, Users } from 'lucide-react';
 import { validateDeck } from '../engine/decks';
 import {
   FACTION_COLORS,
@@ -8,6 +8,12 @@ import {
   validateLoyalty,
 } from '../engine/factions';
 import type { CardDefinition, DeckList, PlayerId } from '../engine/types';
+import {
+  BOT_BRAIN_OPTIONS,
+  DEFAULT_BOT_BRAIN,
+  resolveBotLabBrain,
+  type BotLabBrain,
+} from '../net/matchController';
 
 interface DeckSetupPanelProps {
   starterDecks: DeckList[];
@@ -19,6 +25,10 @@ interface DeckSetupPanelProps {
   cardCatalog: Map<string, CardDefinition>;
   p1IsBot?: boolean;
   p2IsBot?: boolean;
+  p1BotBrain?: BotLabBrain;
+  p2BotBrain?: BotLabBrain;
+  onChangeP1BotBrain?: (next: BotLabBrain) => void;
+  onChangeP2BotBrain?: (next: BotLabBrain) => void;
   onChangeBotPlayers: (next: { p1IsBot: boolean; p2IsBot: boolean }) => void;
   hideP2Hand?: boolean;
   onChangeHideP2Hand?: (next: boolean) => void;
@@ -53,6 +63,10 @@ export function DeckSetupPanel({
   cardCatalog,
   p1IsBot = false,
   p2IsBot = true,
+  p1BotBrain = DEFAULT_BOT_BRAIN,
+  p2BotBrain = DEFAULT_BOT_BRAIN,
+  onChangeP1BotBrain,
+  onChangeP2BotBrain,
   onChangeBotPlayers,
   hideP2Hand = true,
   onChangeHideP2Hand,
@@ -131,6 +145,11 @@ export function DeckSetupPanel({
       .sort((a, b) => a.id.localeCompare(b.id));
 
     const isInspecting = inspectPlayer === playerId;
+    const isSeatBot = playerId === 'P1' ? p1IsBot : p2IsBot;
+    const seatBotBrain = playerId === 'P1' ? p1BotBrain : p2BotBrain;
+    const onChangeSeatBrain = playerId === 'P1' ? onChangeP1BotBrain : onChangeP2BotBrain;
+    const selectedBrainOpt =
+      BOT_BRAIN_OPTIONS.find((opt) => opt.id === seatBotBrain) ?? BOT_BRAIN_OPTIONS[0];
 
     return (
       <div className="rounded-lg border border-[#334155] bg-[#1E293B] p-5 space-y-4">
@@ -209,6 +228,41 @@ export function DeckSetupPanel({
             </optgroup>
           </select>
         </div>
+
+        {/* Bot Lab Generation Picker (shown when this seat is AI-controlled) */}
+        {isSeatBot && onChangeSeatBrain && (
+          <div className="rounded-md border border-[#A78BFA]/40 bg-[#0F172A] p-3 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={`harness-bot-gen-${playerId}`}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#DDD6FE]"
+              >
+                <Cpu className="h-3.5 w-3.5 text-[#A78BFA]" aria-hidden="true" />
+                <span>{playerId} Bot Generation</span>
+              </label>
+              <span className="font-mono text-[10px] text-[#A78BFA]">
+                {selectedBrainOpt?.shortLabel ?? 'Bot Lab'}
+              </span>
+            </div>
+            <select
+              id={`harness-bot-gen-${playerId}`}
+              value={selectedBrainOpt?.id ?? seatBotBrain}
+              onChange={(e) => onChangeSeatBrain(resolveBotLabBrain(e.target.value))}
+              className="w-full rounded-md border border-[#334155] bg-[#1E293B] px-3 py-1.5 text-xs text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
+            >
+              {BOT_BRAIN_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            {selectedBrainOpt?.tagline && (
+              <p className="text-[11px] leading-snug text-[#94A3B8]">
+                {selectedBrainOpt.tagline}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Declared Loyalty, Leading Tie-Break & Zal Summary */}
         <div className="rounded-md border border-[#334155] bg-[#0F172A] p-3 space-y-2 text-xs">

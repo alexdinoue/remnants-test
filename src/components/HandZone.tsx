@@ -235,8 +235,8 @@ export function HandZone({
                   key={`strip-rev-${idx}-${card.id}`}
                   type="button"
                   onClick={() => onSelectHandCard(playerId, isSelected ? null : idx)}
-                  title={`Revealed: ${card.name} (${card.cost || '0'})${card.effects ? `\n${card.effects}` : ''}`}
-                  aria-label={`Inspect ${player.name} revealed card ${card.name}`}
+                  title={`${card.revealedInHand ? 'Revealed: ' : ''}${card.name} · ${card.type}${isCardUnique(card) ? ' (Unique)' : ''} · ${card.faction} L${card.loyaltyLevel ?? 0} (Cost ${card.cost || '0'})${card.effects ? `\n${card.effects}` : ''}`}
+                  aria-label={`Inspect ${player.name} hand card ${card.name}`}
                   className={`inline-flex items-center gap-1.5 h-10 max-w-[176px] rounded border px-1.5 py-1 text-left transition-colors cursor-pointer ${
                     isSelected
                       ? 'border-[#38BDF8] bg-[#0C4A6E]/80 ring-1 ring-[#38BDF8]/70'
@@ -254,8 +254,9 @@ export function HandZone({
                     <span className="block truncate text-[10px] font-semibold text-[#F8FAFC]">
                       {card.name}
                     </span>
-                    <span className="block font-mono text-[9px] text-[#7DD3FC]">
-                      {card.revealedInHand ? 'Revealed' : card.faction} · {card.cost || '0'}
+                    <span className="block truncate font-mono text-[9px] text-[#7DD3FC]">
+                      {card.revealedInHand ? 'Revealed · ' : ''}
+                      {card.type} · {card.cost || '0'}
                     </span>
                   </div>
                 </button>

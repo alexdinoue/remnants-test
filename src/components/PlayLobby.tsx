@@ -15,8 +15,8 @@ import {
   Plus,
   RefreshCw,
   Shuffle,
-  Sparkles,
   Swords,
+  Tv,
   UserCheck,
   Users,
   Wifi,
@@ -30,7 +30,12 @@ import {
   validateLoyalty,
 } from '../engine/factions';
 import type { CardDefinition, DeckList, PlayerId } from '../engine/types';
-import type { SoloBotBrain } from '../net/matchController';
+import {
+  BOT_BRAIN_OPTIONS,
+  DEFAULT_BOT_BRAIN,
+  resolveBotLabBrain,
+  type BotLabBrain,
+} from '../net/matchController';
 import type { FirstPlayerPreference } from '../net/protocol';
 import { useLocalBotController } from '../net/useLocalBotController';
 import {
@@ -52,7 +57,10 @@ interface ActiveSoloSession {
   botDeck: DeckList;
   viewerSeat: PlayerId;
   firstPlayer: PlayerId;
-  botBrain: SoloBotBrain;
+  botBrain: BotLabBrain;
+  botVsBot: boolean;
+  p1BotBrain: BotLabBrain;
+  p2BotBrain: BotLabBrain;
   seed: number;
 }
 
@@ -87,27 +95,8 @@ const FALLBACK_DECK: DeckList = {
   cardIds: [],
 };
 
-const BOT_BRAIN_OPTIONS: Array<{
-  id: SoloBotBrain;
-  label: string;
-  tagline: string;
-}> = [
-  {
-    id: 'heuristic',
-    label: 'Heuristic',
-    tagline: 'Fast, crisp tactical opponent for everyday matches.',
-  },
-  {
-    id: 'hybrid',
-    label: 'Hybrid',
-    tagline: 'Stronger strategic lookahead & faction synergy play.',
-  },
-  {
-    id: 'random',
-    label: 'Random',
-    tagline: 'Unpredictable legal moves for casual testing.',
-  },
-];
+const DEFAULT_AI_VS_AI_P2_BRAIN: BotLabBrain =
+  BOT_BRAIN_OPTIONS.find((opt) => opt.id === 'guideline')?.id ?? DEFAULT_BOT_BRAIN;
 
 function buildShareUrl(roomCode: string, spectate: boolean): string {
   if (typeof window === 'undefined') {
@@ -139,6 +128,9 @@ function ActiveSoloMatch({
     viewerSeat: session.viewerSeat,
     firstPlayer: session.firstPlayer,
     botBrain: session.botBrain,
+    botVsBot: session.botVsBot,
+    p1BotBrain: session.p1BotBrain,
+    p2BotBrain: session.p2BotBrain,
     cardCatalog,
     initialSeed: session.seed,
     fullControl,
@@ -150,7 +142,10 @@ function ActiveSoloMatch({
       controller={controller}
       cardCatalog={cardCatalog}
       fullControl={fullControl}
-      onToggleFullControl={() => setFullControl((prev) => !prev)}
+      onToggleFullControl={
+        session.botVsBot ? undefined : () => setFullControl((prev) => !prev)
+      }
+      spectator={session.botVsBot}
     />
   );
 }
@@ -171,7 +166,10 @@ export function PlayLobby({
   const [lobbyMode, setLobbyMode] = useState<LobbyMode>(() =>
     initialRoomCode ? 'online' : 'solo'
   );
-  const [botBrain, setBotBrain] = useState<SoloBotBrain>('heuristic');
+  const [botVsBot, setBotVsBot] = useState<boolean>(false);
+  const [botBrain, setBotBrain] = useState<BotLabBrain>(DEFAULT_BOT_BRAIN);
+  const [p1BotBrain, setP1BotBrain] = useState<BotLabBrain>(DEFAULT_BOT_BRAIN);
+  const [p2BotBrain, setP2BotBrain] = useState<BotLabBrain>(DEFAULT_AI_VS_AI_P2_BRAIN);
   const [firstPlayerChoice, setFirstPlayerChoice] = useState<FirstPlayerChoice>('random');
   const [activeSession, setActiveSession] = useState<ActiveSoloSession | null>(null);
 
@@ -276,12 +274,18 @@ export function PlayLobby({
 
   const canStart = playerValidation.valid && botValidation.valid;
 
-  const handleRandomizeBotDeck = () => {
+  const handleRandomizeDeck = (target: 'P1' | 'P2') => {
     if (allDecks.length === 0) return;
-    const pool = allDecks.filter((d) => d.id !== botDeck.id);
+    const currentId = target === 'P1' ? playerDeck.id : botDeck.id;
+    const pool = allDecks.filter((d) => d.id !== currentId);
     const list = pool.length > 0 ? pool : allDecks;
     const pick = list[Math.floor(Math.random() * list.length)];
-    if (pick) onSelectP2DeckId(pick.id);
+    if (!pick) return;
+    if (target === 'P1') {
+      onSelectP1DeckId(pick.id);
+    } else {
+      onSelectP2DeckId(pick.id);
+    }
   };
 
   const handleStartSoloMatch = () => {
@@ -300,6 +304,9 @@ export function PlayLobby({
       viewerSeat: 'P1',
       firstPlayer: resolvedFirst,
       botBrain,
+      botVsBot,
+      p1BotBrain,
+      p2BotBrain,
       seed,
     });
   };
@@ -420,7 +427,13 @@ export function PlayLobby({
           <div className="min-w-0 space-y-0.5">
             <p className="text-xs font-medium text-[#94A3B8]">
               <span>
-                {role === 'player' ? 'Your Deck (Bottom Seat)' : 'Opponent Bot Deck (Top Seat)'}
+                {role === 'player'
+                  ? botVsBot
+                    ? 'P1 Bot Deck (Bottom Seat)'
+                    : 'Your Deck (Bottom Seat)'
+                  : botVsBot
+                    ? 'P2 Bot Deck (Top Seat)'
+                    : 'Opponent Bot Deck (Top Seat)'}
               </span>
               <span aria-hidden="true"> · </span>
               <span style={{ color: accentColor }}>{leadingFaction ?? 'Mono-Zal'}</span>
@@ -461,10 +474,10 @@ export function PlayLobby({
               Choose Deck
             </label>
             <div className="flex items-center gap-3">
-              {role === 'bot' && (
+              {(role === 'bot' || botVsBot) && (
                 <button
                   type="button"
-                  onClick={handleRandomizeBotDeck}
+                  onClick={() => handleRandomizeDeck(role === 'player' ? 'P1' : 'P2')}
                   className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
                 >
                   <Shuffle className="h-3 w-3" aria-hidden="true" />
@@ -1277,46 +1290,172 @@ export function PlayLobby({
         renderOnlineTab()
       ) : (
         <div className="space-y-5">
+          {/* Local Mode Sub-Toggle: Play vs AI | Watch AI vs AI */}
+          <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="group"
+              aria-label="Local match mode"
+              className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={!botVsBot}
+                onClick={() => setBotVsBot(false)}
+                className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  !botVsBot
+                    ? 'bg-[#D97706] text-[#0F172A]'
+                    : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Play vs AI</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={botVsBot}
+                onClick={() => setBotVsBot(true)}
+                className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  botVsBot
+                    ? 'bg-[#38BDF8] text-[#0F172A]'
+                    : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+                }`}
+              >
+                <Tv className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Watch AI vs AI</span>
+              </button>
+            </div>
+
+            <p className="text-xs text-[#94A3B8]">
+              {botVsBot
+                ? 'Observe any two Bot Lab generations battle with Pause, Step 1 Action, Speed presets, Undo, and dual-hand reveal.'
+                : 'Challenge any evolved Bot Lab generation from single-player POV with hidden opponent hand.'}
+            </p>
+          </section>
+
           {/* Deck Pickers */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {renderDeckPickerCard('player', playerDeck, playerValidation, onSelectP1DeckId)}
             {renderDeckPickerCard('bot', botDeck, botValidation, onSelectP2DeckId)}
           </div>
 
-          {/* Match Options: Bot Brain + First Player */}
+          {/* Match Options: Bot Lab Generation(s) + First Player */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {/* Bot Brain */}
+            {/* Bot Generation Picker(s) */}
             <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Cpu className="h-4 w-4 text-[#A78BFA]" aria-hidden="true" />
-                <h2 className="text-sm font-semibold text-[#F8FAFC]">Bot Brain</h2>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Cpu className="h-4 w-4 text-[#A78BFA]" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold text-[#F8FAFC]">
+                    {botVsBot ? 'Bot Lab Generations (P1 vs P2)' : 'Bot Generation'}
+                  </h2>
+                </div>
+                <span className="rounded border border-[#A78BFA]/40 bg-[#7C3AED]/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#DDD6FE]">
+                  Bot Lab
+                </span>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                {BOT_BRAIN_OPTIONS.map((opt) => {
-                  const selected = botBrain === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => setBotBrain(opt.id)}
-                      className={`rounded-md border p-2.5 text-left transition-colors cursor-pointer space-y-1 ${
-                        selected
-                          ? 'border-[#D97706] bg-[#D97706]/15 text-[#F8FAFC]'
-                          : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
-                      }`}
-                    >
-                      <p className="text-xs font-semibold flex items-center gap-1">
-                        {opt.id === 'hybrid' && (
-                          <Sparkles className="h-3 w-3 text-[#C4B5FD] shrink-0" aria-hidden="true" />
+
+              {botVsBot ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(() => {
+                    const p1Opt =
+                      BOT_BRAIN_OPTIONS.find((opt) => opt.id === p1BotBrain) ??
+                      BOT_BRAIN_OPTIONS[0];
+                    return (
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="ai-vs-ai-p1-brain"
+                          className="block text-xs font-medium text-[#CBD5E1]"
+                        >
+                          P1 Bot Generation (Bottom)
+                        </label>
+                        <select
+                          id="ai-vs-ai-p1-brain"
+                          value={p1Opt?.id ?? p1BotBrain}
+                          onChange={(e) => setP1BotBrain(resolveBotLabBrain(e.target.value))}
+                          className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
+                        >
+                          {BOT_BRAIN_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        {p1Opt?.tagline && (
+                          <p className="text-[11px] leading-snug text-[#94A3B8]">
+                            {p1Opt.tagline}
+                          </p>
                         )}
-                        <span>{opt.label}</span>
-                      </p>
-                      <p className="text-[11px] leading-snug text-[#94A3B8]">{opt.tagline}</p>
-                    </button>
+                      </div>
+                    );
+                  })()}
+
+                  {(() => {
+                    const p2Opt =
+                      BOT_BRAIN_OPTIONS.find((opt) => opt.id === p2BotBrain) ??
+                      BOT_BRAIN_OPTIONS[0];
+                    return (
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="ai-vs-ai-p2-brain"
+                          className="block text-xs font-medium text-[#CBD5E1]"
+                        >
+                          P2 Bot Generation (Top)
+                        </label>
+                        <select
+                          id="ai-vs-ai-p2-brain"
+                          value={p2Opt?.id ?? p2BotBrain}
+                          onChange={(e) => setP2BotBrain(resolveBotLabBrain(e.target.value))}
+                          className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
+                        >
+                          {BOT_BRAIN_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        {p2Opt?.tagline && (
+                          <p className="text-[11px] leading-snug text-[#94A3B8]">
+                            {p2Opt.tagline}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : (
+                (() => {
+                  const selectedOpt =
+                    BOT_BRAIN_OPTIONS.find((opt) => opt.id === botBrain) ??
+                    BOT_BRAIN_OPTIONS[0];
+                  return (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="solo-bot-generation"
+                        className="block text-xs font-medium text-[#CBD5E1]"
+                      >
+                        Opponent Bot Generation
+                      </label>
+                      <select
+                        id="solo-bot-generation"
+                        value={selectedOpt?.id ?? botBrain}
+                        onChange={(e) => setBotBrain(resolveBotLabBrain(e.target.value))}
+                        className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
+                      >
+                        {BOT_BRAIN_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      {selectedOpt?.tagline && (
+                        <p className="text-[11px] leading-snug text-[#94A3B8]">
+                          {selectedOpt.tagline}
+                        </p>
+                      )}
+                    </div>
                   );
-                })}
-              </div>
+                })()
+              )}
             </section>
 
             {/* First Player */}
@@ -1330,8 +1469,16 @@ export function PlayLobby({
                   {(
                     [
                       { id: 'random', label: 'Random', sub: 'Coin flip' },
-                      { id: 'P1', label: 'You (P1)', sub: 'Go first' },
-                      { id: 'P2', label: 'Bot (P2)', sub: 'Go second' },
+                      {
+                        id: 'P1',
+                        label: botVsBot ? 'P1 Bot' : 'You (P1)',
+                        sub: botVsBot ? 'P1 goes first' : 'Go first',
+                      },
+                      {
+                        id: 'P2',
+                        label: botVsBot ? 'P2 Bot' : 'Bot (P2)',
+                        sub: botVsBot ? 'P2 goes first' : 'Go second',
+                      },
                     ] as Array<{ id: FirstPlayerChoice; label: string; sub: string }>
                   ).map((opt) => {
                     const selected = firstPlayerChoice === opt.id;
@@ -1360,10 +1507,23 @@ export function PlayLobby({
                   type="button"
                   disabled={!canStart}
                   onClick={handleStartSoloMatch}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg bg-[#D97706] px-6 py-3 text-sm font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shadow-[0_6px_20px_rgba(217,119,6,0.3)]"
+                  className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg px-6 py-3 text-sm font-bold text-[#0F172A] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer ${
+                    botVsBot
+                      ? 'bg-[#38BDF8] hover:bg-[#7DD3FC] shadow-[0_6px_20px_rgba(56,189,248,0.28)]'
+                      : 'bg-[#D97706] hover:bg-[#F59E0B] shadow-[0_6px_20px_rgba(217,119,6,0.3)]'
+                  }`}
                 >
-                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                  <span>Start Solo Match</span>
+                  {botVsBot ? (
+                    <>
+                      <Tv className="h-4 w-4" aria-hidden="true" />
+                      <span>Watch AI vs AI</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                      <span>Start Solo Match</span>
+                    </>
+                  )}
                 </button>
               </div>
             </section>

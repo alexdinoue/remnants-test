@@ -13,8 +13,15 @@ import {
   Trophy,
   Undo2,
 } from 'lucide-react';
-import { heuristicBot } from '../sim/bots';
 import { getLegalActions } from '../sim/legalActions';
+import {
+  BOT_BRAIN_OPTIONS,
+  DEFAULT_BOT_BRAIN,
+  formatBotBrainDisplayName,
+  resolveBotLabBrain,
+  type BotLabBrain,
+} from '../net/matchController';
+import { getResolvedBotLabInstance } from '../net/useLocalBotController';
 import {
   getEffectiveLoyaltyAllocation,
   hasFactionAccess,
@@ -135,6 +142,8 @@ export function RulesHarnessView({
   // Bot Controls (Solo vs Bot, 2P Hotseat, Bot vs Bot Spectate) + Pause-on-Phase Breakpoints
   const [p1IsBot, setP1IsBot] = useState(false);
   const [p2IsBot, setP2IsBot] = useState(true);
+  const [p1BotBrain, setP1BotBrain] = useState<BotLabBrain>(DEFAULT_BOT_BRAIN);
+  const [p2BotBrain, setP2BotBrain] = useState<BotLabBrain>(DEFAULT_BOT_BRAIN);
   const [botPaused, setBotPaused] = useState(false);
   const [botSpeedMs, setBotSpeedMs] = useState<BotSpeedMs>(320);
   const [pauseOnPhases, setPauseOnPhases] = useState<Set<TurnPhase>>(() => new Set());
@@ -204,7 +213,10 @@ export function RulesHarnessView({
       const actorIsBot =
         (actor === 'P1' && p1IsBot) || (actor === 'P2' && p2IsBot);
       if (!actorIsBot) return prev;
-      const chosen = heuristicBot.chooseAction(
+      const resolvedBot = getResolvedBotLabInstance(
+        actor === 'P1' ? p1BotBrain : p2BotBrain
+      ).bot;
+      const chosen = resolvedBot.chooseAction(
         prev,
         legal.actions,
         actor,
@@ -299,6 +311,8 @@ export function RulesHarnessView({
     botSpeedMs,
     p1IsBot,
     p2IsBot,
+    p1BotBrain,
+    p2BotBrain,
     currentPhaseKey,
   ]);
 
@@ -677,7 +691,9 @@ export function RulesHarnessView({
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <h2 className="font-semibold text-[#F8FAFC]">
                 {player.name}
-                {isBotPlayer(playerId) ? ' (Bot)' : ''}
+                {isBotPlayer(playerId)
+                  ? ` (${formatBotBrainDisplayName(playerId === 'P1' ? p1BotBrain : p2BotBrain)})`
+                  : ''}
               </h2>
               {pendingBotActor === playerId && !botPaused && (
                 <span className="inline-flex items-center gap-1 rounded bg-[#7C3AED]/25 border border-[#A78BFA]/60 px-2 py-0.5 text-[11px] font-medium text-[#DDD6FE] animate-pulse">
@@ -1305,11 +1321,11 @@ export function RulesHarnessView({
             <div className="flex flex-wrap items-center gap-2.5 text-xs">
               <span className="font-semibold text-[#F8FAFC]">
                 {p1IsBot && p2IsBot
-                  ? 'Bot vs Bot (Spectate)'
+                  ? `Bot vs Bot (${formatBotBrainDisplayName(p1BotBrain)} vs ${formatBotBrainDisplayName(p2BotBrain)})`
                   : p2IsBot
-                    ? 'Solo Match (vs Heuristic Bot)'
+                    ? `Solo Match (vs ${formatBotBrainDisplayName(p2BotBrain)})`
                     : p1IsBot
-                      ? 'Match (P1 Bot vs P2)'
+                      ? `Match (${formatBotBrainDisplayName(p1BotBrain)} vs P2)`
                       : 'Hotseat Match Tester'}
               </span>
               <span aria-hidden="true" className="text-[#475569]">·</span>
@@ -1319,50 +1335,82 @@ export function RulesHarnessView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const nextP1 = !p1IsBot;
-                  setP1IsBot(nextP1);
-                  if (nextP1 && p2IsBot) {
-                    setHideP2Hand(false);
-                  }
-                  if (!nextP1 && !p2IsBot) {
-                    handleResumeBots();
-                  }
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  p1IsBot
-                    ? 'border-[#38BDF8]/70 bg-[#0284C7]/20 text-[#BAE6FD] hover:bg-[#0284C7]/30'
-                    : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
-                }`}
-              >
-                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>P1 Bot: {p1IsBot ? 'ON' : 'OFF'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const nextP2 = !p2IsBot;
-                  setP2IsBot(nextP2);
-                  if (p1IsBot && nextP2) {
-                    setHideP2Hand(false);
-                  } else if (!p1IsBot) {
-                    setHideP2Hand(nextP2);
-                  }
-                  if (!p1IsBot && !nextP2) {
-                    handleResumeBots();
-                  }
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  p2IsBot
-                    ? 'border-[#A78BFA]/70 bg-[#7C3AED]/20 text-[#DDD6FE] hover:bg-[#7C3AED]/30'
-                    : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
-                }`}
-              >
-                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>P2 Bot: {p2IsBot ? 'ON' : 'OFF'}</span>
-              </button>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextP1 = !p1IsBot;
+                    setP1IsBot(nextP1);
+                    if (nextP1 && p2IsBot) {
+                      setHideP2Hand(false);
+                    }
+                    if (!nextP1 && !p2IsBot) {
+                      handleResumeBots();
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                    p1IsBot
+                      ? 'border-[#38BDF8]/70 bg-[#0284C7]/20 text-[#BAE6FD] hover:bg-[#0284C7]/30'
+                      : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                  }`}
+                >
+                  <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>P1 Bot: {p1IsBot ? 'ON' : 'OFF'}</span>
+                </button>
+                {p1IsBot && (
+                  <select
+                    aria-label="P1 Bot Generation"
+                    value={p1BotBrain}
+                    onChange={(e) => setP1BotBrain(resolveBotLabBrain(e.target.value))}
+                    className="rounded-md border border-[#38BDF8]/50 bg-[#0F172A] px-2 py-1 text-xs text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
+                  >
+                    {BOT_BRAIN_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextP2 = !p2IsBot;
+                    setP2IsBot(nextP2);
+                    if (p1IsBot && nextP2) {
+                      setHideP2Hand(false);
+                    } else if (!p1IsBot) {
+                      setHideP2Hand(nextP2);
+                    }
+                    if (!p1IsBot && !nextP2) {
+                      handleResumeBots();
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                    p2IsBot
+                      ? 'border-[#A78BFA]/70 bg-[#7C3AED]/20 text-[#DDD6FE] hover:bg-[#7C3AED]/30'
+                      : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                  }`}
+                >
+                  <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>P2 Bot: {p2IsBot ? 'ON' : 'OFF'}</span>
+                </button>
+                {p2IsBot && (
+                  <select
+                    aria-label="P2 Bot Generation"
+                    value={p2BotBrain}
+                    onChange={(e) => setP2BotBrain(resolveBotLabBrain(e.target.value))}
+                    className="rounded-md border border-[#A78BFA]/50 bg-[#0F172A] px-2 py-1 text-xs text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
+                  >
+                    {BOT_BRAIN_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setHideP2Hand((prev) => !prev)}
@@ -1552,6 +1600,10 @@ export function RulesHarnessView({
           cardCatalog={cardCatalog}
           p1IsBot={p1IsBot}
           p2IsBot={p2IsBot}
+          p1BotBrain={p1BotBrain}
+          p2BotBrain={p2BotBrain}
+          onChangeP1BotBrain={setP1BotBrain}
+          onChangeP2BotBrain={setP2BotBrain}
           onChangeBotPlayers={({ p1IsBot: nextP1, p2IsBot: nextP2 }) => {
             setP1IsBot(nextP1);
             setP2IsBot(nextP2);
