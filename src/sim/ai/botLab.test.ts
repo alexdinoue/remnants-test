@@ -1347,3 +1347,168 @@ test('Step 2 Runtime 40-Card Win-Con Introspection: identifies win plans & prote
     `Expected unique win-con hand protection boost (${valWithPlan.toFixed(2)} > ${valWithoutPlan.toFixed(2)} + 1.5)`
   );
 });
+
+test('Dec 12 Rules Audit AI Polish: Whirling Golem preserves active board engines, Reanimators L2 GS discard pitches cant-play fatty over Living, and No-HP Front does not count as blocker', () => {
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+
+  // 1. SR011 Whirling Golem G/R (Use) ("Attach up to 5 cards on your field") must NEVER scoop active own minions/engines!
+  const srBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const golem = makeBoardInstance('sr-golem', getCardOrThrow('SR011'), 'P1', 'front', 0, false, {
+    attachedMp: [mp()],
+  });
+  const leech = makeBoardInstance('sr-leech', getCardOrThrow('SR005'), 'P1', 'front', 1, false, {
+    attachedMp: [mp()],
+  });
+  const battery = makeBoardInstance('sr-bat', getCardOrThrow('SR006'), 'P1', 'back', 0, false, {
+    attachedMp: [mp()],
+  });
+  const srFieldState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        hand: [mp(), mp(), mp()],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR001')),
+        frontSlots: [golem, leech, null],
+        backSlots: [battery, null, null],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const { actions: srActs } = getLegalActions(srFieldState, catalog);
+  const srPlayOrAbil = srActs.filter(
+    (a) => a.type === 'ACTIVATE_BOARD_ABILITY' || a.type === 'ADVANCE_PHASE'
+  );
+  const srChoice = bot.chooseAction(srFieldState, srPlayOrAbil, 'P1', makeTestRng(1212), catalog);
+  assert.notEqual(
+    srChoice.type === 'ACTIVATE_BOARD_ABILITY' ? srChoice.abilityId : '',
+    'sr011-use-attach',
+    'Expected Whirling Golem not to cannibalize active Mana Leech / Mana Battery'
+  );
+
+  // Even if already inside the ATTACH_OWN_BOARD_CARDS_TO_SELF prompt, bot picks 0 targets ([]) instead of eating active engines!
+  const promptedState = dispatchMatchAction(
+    srFieldState,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'sr-golem', abilityId: 'sr011-use-attach' },
+    catalog
+  );
+  // Resolve reply chain if ability went onto stack first
+  let curPromptState = promptedState;
+  for (let step = 0; step < 4 && !curPromptState.pendingPrompt && curPromptState.replyChain.active; step++) {
+    curPromptState = dispatchMatchAction(
+      curPromptState,
+      { type: 'PASS_PRIORITY', player: curPromptState.priorityPlayer },
+      catalog
+    );
+  }
+  if (curPromptState.pendingPrompt) {
+    const { actions: pActs } = getLegalActions(curPromptState, catalog);
+    const pChoice = bot.chooseAction(curPromptState, pActs, 'P1', makeTestRng(1213), catalog);
+    assert.equal(pChoice.type, 'RESOLVE_EFFECT_PROMPT');
+    if (pChoice.type === 'RESOLVE_EFFECT_PROMPT') {
+      assert.deepEqual(
+        pChoice.selectedTargetIds ?? [],
+        [],
+        `Expected Whirling Golem prompt to select 0 targets instead of active board engines, got ${JSON.stringify(pChoice.selectedTargetIds)}`
+      );
+    }
+  }
+
+  // 2. Reanimators [L2] GS (Auto): Discard 1 from hand pitches "Can't be played while in a hand" card (RA013 Ancient Archer)
+  // over a Living minion (RA012 Empathic Wanderer) or spell!
+  const raInit = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 4, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const cantPlayCard = getCardOrThrow('RA013');
+  const livingMinion = { ...getCardOrThrow('RA012'), hasLiving: true };
+  const reanimSpell = getCardOrThrow('RA020');
+  const raMullState: MatchState = {
+    ...raInit,
+    stage: 'MULLIGAN',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    fastSim: true,
+    players: {
+      ...raInit.players,
+      P1: {
+        ...raInit.players.P1,
+        hand: [livingMinion, cantPlayCard, reanimSpell],
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('RA012')),
+      },
+      P2: {
+        ...raInit.players.P2,
+        hand: [getCardOrThrow('KG027'), getCardOrThrow('KG027')],
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  let afterMull = dispatchMatchAction(raMullState, { type: 'SUBMIT_MULLIGAN', player: 'P1', handIndices: [] }, catalog);
+  afterMull = dispatchMatchAction(afterMull, { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] }, catalog);
+  assert.equal(afterMull.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  const { actions: gsActs } = getLegalActions(afterMull, catalog);
+  const gsChoice = bot.chooseAction(afterMull, gsActs, 'P1', makeTestRng(1214), catalog);
+  const afterGs = dispatchMatchAction(afterMull, gsChoice, catalog);
+  assert.equal(
+    afterGs.players.P1.discard[0]?.id,
+    'RA013',
+    `Expected Reanimators L2 GS (Auto) to discard cant-play-from-hand RA013 into Turn 1 Discard while keeping Living in hand, got ${afterGs.players.P1.discard[0]?.id}`
+  );
+
+  // 3. No-HP Front card (ZL016, HP: null) does NOT count as a Front blocker against lethal ready attackers!
+  const noHpFront = makeBoardInstance('zl-nohp', getCardOrThrow('ZL016'), 'P2', 'front', 0, false);
+  const realBlocker = makeBoardInstance('kg-blk', getCardOrThrow('KG027'), 'P2', 'front', 0, false);
+  const lethalAtk = makeBoardInstance('kg-atk', { ...getCardOrThrow('KG027'), atk: 4, hp: 4 }, 'P1', 'front', 0, false);
+  const noHpState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        life: 10,
+        frontSlots: [lethalAtk, null, null],
+      },
+      P2: {
+        ...srBase.players.P2,
+        life: 4,
+        frontSlots: [noHpFront, null, null],
+      },
+    },
+  };
+  const blockedState: MatchState = {
+    ...noHpState,
+    players: {
+      ...noHpState.players,
+      P2: {
+        ...noHpState.players.P2,
+        frontSlots: [realBlocker, null, null],
+      },
+    },
+  };
+  const scoreVsNoHpFront = evaluateState(noHpState, 'P1', CHAMPION_GENOME);
+  const scoreVsRealBlocker = evaluateState(blockedState, 'P1', CHAMPION_GENOME);
+  assert.ok(
+    scoreVsNoHpFront > scoreVsRealBlocker + 15,
+    `Expected unblocked lethal through HP:— Front card (${scoreVsNoHpFront.toFixed(1)}) to score much higher than blocked Front (${scoreVsRealBlocker.toFixed(1)})`
+  );
+});

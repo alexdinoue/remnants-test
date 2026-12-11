@@ -162,7 +162,26 @@ function quickBoardThreat(
   const abilityBonus = (script?.abilities?.length ?? 0) * 1.8 + (script?.phaseAuto ? 1.8 : 0);
   const prior = lookupCardPrior(genome, inst.card);
   const priorBonus = prior?.boardEngineBonus ? Math.max(0, prior.boardEngineBonus) * 0.9 : 0;
-  return 2 + atk * 2.2 + hp * 1.2 + inst.attachedMp.length * 1.2 + abilityBonus + priorBonus;
+  // Dormant 0-MP indestructible-while-powered constructs (e.g. Immortal Construct at 0/2) are
+  // temporarily vulnerable before their controller re-attaches MP — recognize their latent threat!
+  const effLower = inst.card.effects.toLowerCase();
+  const dormantConstructThreat =
+    isBoardCardInactive(inst) &&
+    inst.attachedMp.length === 0 &&
+    hp > 0 &&
+    effLower.includes('prevent') &&
+    effLower.includes('drain')
+      ? 9.0
+      : 0;
+  return (
+    2 +
+    atk * 2.2 +
+    hp * 1.2 +
+    inst.attachedMp.length * 1.2 +
+    abilityBonus +
+    priorBonus +
+    dormantConstructThreat
+  );
 }
 
 function preScorePromptCandidate(
@@ -175,6 +194,8 @@ function preScorePromptCandidate(
   options?: {
     isOwnFieldBury?: boolean;
     isOwnExhaustCost?: boolean;
+    isOwnFieldAttachCost?: boolean;
+    isGsReanimatorDiscard?: boolean;
     sourceInstanceId?: string | null;
   }
 ): number {
@@ -195,6 +216,45 @@ function preScorePromptCandidate(
   }
 
   if (ref.kind === 'BOARD_CARD') {
+    // Own-field attach/scoop cost (e.g., Whirling Golem G/R Use "Attach up to 5 cards on your field"):
+    // Never cannibalize active minions/buildings/engines; only siphon genuinely spare attached MP
+    // or cheap/expiring tokens when the host actually needs burst ammo!
+    if (options?.isOwnFieldAttachCost) {
+      const hostInst = options.sourceInstanceId
+        ? findBoardInstance(state, options.sourceInstanceId)?.instance
+        : undefined;
+      const hostNeedsAmmo = (hostInst?.attachedMp.length ?? 0) < 2;
+      if (ref.instanceId.startsWith('field-att-mp:')) {
+        const [, mpHostId] = ref.instanceId.split(':');
+        const mpHost = mpHostId ? findBoardInstance(state, mpHostId)?.instance : undefined;
+        if (!mpHost) return -10;
+        const desiredOnHost = Math.max(1, getDesiredSorcererAttachCount(mpHost.card));
+        if (mpHost.attachedMp.length > desiredOnHost && hostNeedsAmmo) {
+          return 6;
+        }
+        return mpHost.attachedMp.length <= 1 ? -28 : -10;
+      }
+      if (ref.instanceId.startsWith('field-att-abs:') || ref.instanceId.startsWith('field-att-act:')) {
+        return -14;
+      }
+      const foundOwn = findBoardInstance(state, ref.instanceId);
+      if (!foundOwn) return -10;
+      const ownInst = foundOwn.instance;
+      if (options.sourceInstanceId && ref.instanceId === options.sourceInstanceId) return -80;
+      const ownThreat = quickBoardThreat(state, foundOwn.playerId, ref.instanceId, genome);
+      const isExpendableToken =
+        ownInst.card.faceState === 'HUSK' ||
+        ownInst.card.faceState === 'DRONE' ||
+        (ownInst.currentDur !== null && ownInst.currentDur <= 1 && (getEffectiveBoardAtk(state, actor, ownInst) ?? 0) === 0);
+      if (isExpendableToken && hostNeedsAmmo) {
+        return 5;
+      }
+      if (isBoardCardInactive(ownInst) && getDesiredSorcererAttachCount(ownInst.card) <= 1 && hostNeedsAmmo) {
+        return 3;
+      }
+      return -14 - ownThreat * 2.2;
+    }
+
     const found = findBoardInstance(state, ref.instanceId);
     if (!found) return 0;
     const inst = found.instance;
@@ -262,7 +322,23 @@ function preScorePromptCandidate(
     const card = state.players[ref.owner].hand[ref.index];
     if (!card) return 0;
     if (ref.owner === opp) return 30;
-    return 15 - computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 2.5;
+    let baseScore =
+      15 - computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 2.5;
+    // Reanimators [L2] GS (Auto): Discard 1 from hand is a normal Discard (not a Bury!),
+    // so Living does NOT draw here — preserve Living cards in hand for Turn 1 Bury costs,
+    // while eagerly pitching "Can't be played from hand" fatties, (Dis) cards, or non-Living reanimate targets!
+    if (options?.isGsReanimatorDiscard) {
+      const eff = (card.effects ?? '').toLowerCase();
+      if (isCantPlayFromHandCard(card)) baseScore += 24;
+      if (eff.includes('(dis)')) baseScore += 14;
+      if (isMinionCard(card) && !card.hasLiving && (card.atk ?? 0) + (card.hp ?? 0) >= 6) {
+        baseScore += 10;
+      }
+      if (card.hasLiving) {
+        baseScore -= 10;
+      }
+    }
+    return baseScore;
   }
 
   if (ref.kind === 'DECK_INDEX') {
@@ -396,6 +472,8 @@ function preScorePromptAction(
     const isOwnExhaustCost =
       prompt.activeOp.op === 'FACTION_CUSTOM' &&
       prompt.activeOp.handlerId === 'mc_rule_g_exhaust_for_power';
+    const isOwnFieldAttachCost = prompt.activeOp.op === 'ATTACH_OWN_BOARD_CARDS_TO_SELF';
+    const isGsReanimatorDiscard = prompt.activeOp.op === 'GS_REANIMATORS_DISCARD_HAND';
 
     let sum = 0;
     for (const id of ids) {
@@ -404,6 +482,8 @@ function preScorePromptAction(
       sum += preScorePromptCandidate(state, actor, cand, harmful, genome, matchup, {
         isOwnFieldBury,
         isOwnExhaustCost,
+        isOwnFieldAttachCost,
+        isGsReanimatorDiscard,
         sourceInstanceId: prompt.context.sourceInstanceId,
       });
       if (
@@ -471,16 +551,25 @@ function preScorePromptAction(
           totalAbsorbUnits += getAbsorbableUnitCountForInstance(found.instance);
           const isHusk = found.instance.card.faceState === 'HUSK';
           const isDrone = found.instance.card.faceState === 'DRONE';
+          const isUnpoweredInactive =
+            prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB' &&
+            isBoardCardInactive(found.instance) &&
+            getDesiredSorcererAttachCount(found.instance.card) <= 1;
           const blindAbsorbExtra =
-            prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB' && !isHusk && !isDrone
+            prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB' &&
+            !isHusk &&
+            !isDrone &&
+            !isUnpoweredInactive
               ? w.geneBlindAbsorbPenalty * 0.8
               : 0;
           costPenalty += isHusk
             ? 0.5
-            : isDrone
-              ? 1.5
-              : quickBoardThreat(state, found.playerId, found.instance.instanceId, genome) * 0.8 +
-                blindAbsorbExtra;
+            : isUnpoweredInactive
+              ? 1.2
+              : isDrone
+                ? 1.5
+                : quickBoardThreat(state, found.playerId, found.instance.instanceId, genome) * 0.8 +
+                  blindAbsorbExtra;
         } else {
           costPenalty += 2.0;
         }
@@ -846,6 +935,10 @@ function preScoreAction(
       const safeBat = Math.max(0, getManaBatteryReserveHp(p) - 1);
       const faceupNow = p.hand.filter((c) => !c.isMpCard).length;
       if (isBoardCardInactive(inst)) {
+        // Don't convert a dormant high-ceiling MP construct if we have Hand MP ready to re-attach!
+        if (getDesiredSorcererAttachCount(inst.card) >= 3 && handMp >= 1 && !(isSorcL3 && handMp + discMp + safeBat < 3)) {
+          return -12;
+        }
         return isSorcL3 && handMp + discMp + safeBat < 3 ? 32 : 20;
       }
       if (isSorcL3 && faceupNow === 0 && handMp + discMp + safeBat < 3 && p.deck.length > 0) {
@@ -891,7 +984,13 @@ function preScoreAction(
           });
           if (unlocksHandPlay) return 35;
 
-          const oppBlockers = oppP.frontSlots.filter((s) => s !== null && !isBoardCardInactive(s));
+          const oppBlockers = oppP.frontSlots.filter(
+            (s) =>
+              s !== null &&
+              !isBoardCardInactive(s) &&
+              getEffectiveBoardHp(s) !== null &&
+              (getEffectiveBoardHp(s) ?? 0) > 0
+          );
           const minBlockerHp =
             oppBlockers.length > 0
               ? Math.min(...oppBlockers.map((s) => getEffectiveBoardHp(s!) ?? 99))
@@ -1031,6 +1130,20 @@ function preScoreAction(
         if (nonMpHand >= handLimit + 2) {
           return -22;
         }
+      }
+      // Guard against firing own-field scoop abilities (e.g., Whirling Golem G/R Use) when no expendable fodder exists
+      if (found && eff.includes('attach') && eff.includes('up to') && eff.includes('field')) {
+        if (found.instance.attachedMp.length >= 2) return -35;
+        const otherOwn = [...p.frontSlots, ...p.backSlots].filter(
+          (b) => b !== null && b.instanceId !== found.instance.instanceId && b.controller === actor
+        );
+        const hasCheapFodder = otherOwn.some(
+          (b) =>
+            b!.card.faceState === 'HUSK' ||
+            b!.card.faceState === 'DRONE' ||
+            (b!.attachedMp.length > Math.max(1, getDesiredSorcererAttachCount(b!.card)))
+        );
+        if (!hasCheapFodder) return -35;
       }
       // Guard against pointless Sorcerer recursion loop when deck is healthy
       if (found && w.sorcerersCycleLoopPenalty > 0) {
@@ -1650,6 +1763,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         rawStateScore: number;
         evalScore: number;
         isSetupEnabler: boolean;
+        isNoOp: boolean;
       }
 
       const scoreRolloutTransition = (
@@ -1770,12 +1884,20 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
           }
         }
 
+        const isNoOp =
+          rolloutState !== null &&
+          rolloutState.phase === state.phase &&
+          rolloutState.activePlayer === state.activePlayer &&
+          rolloutState.players[actor].hand.length === baselineHandLen &&
+          computeBoardFingerprint(rolloutState) === baselineFp;
+
         ply1Branches.push({
           cand,
           rolloutState,
           rawStateScore,
           evalScore,
           isSetupEnabler: isTurnSetupEnablerAction(act),
+          isNoOp,
         });
       }
 
@@ -1803,6 +1925,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
       if (canRun2Ply) {
         const expandable = ply1Branches.filter(
           (b) =>
+            !b.isNoOp &&
             b.rolloutState !== null &&
             b.rolloutState.stage === 'ACTIVE' &&
             b.rolloutState.activePlayer === actor &&

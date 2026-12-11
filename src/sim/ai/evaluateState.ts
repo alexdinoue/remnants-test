@@ -255,7 +255,8 @@ function evaluateBoardPresenceForPlayer(
         }
 
         const effAtk = getEffectiveBoardAtk(state, playerId, inst) ?? 0;
-        const effHp = getEffectiveBoardHp(inst) ?? 0;
+        const rawHp = getEffectiveBoardHp(inst);
+        const effHp = rawHp ?? 0;
 
         // Base body & stats value (Drone tokens already receive Machines swarm bonus in factions.ts,
         // so calibrate their raw body value realistically so 1-2 Drones trade into real cards/engines!)
@@ -279,7 +280,7 @@ function evaluateBoardPresenceForPlayer(
             if (effAtk > 0) cardScore += 0.5;
           } else {
             if (effAtk > 0) cardScore += 1.0;
-            if (effHp > 0 && !inactive) cardScore += 0.6; // Front blocking value
+            if (rawHp !== null && effHp > 0 && !inactive) cardScore += 0.6; // Front blocking value
           }
         } else {
           // Back row engines / spells / buildings
@@ -368,9 +369,11 @@ function evaluateBoardPresenceForPlayer(
         presenceScore += cardScore;
 
         // Track ready Front attackers & blocking Front units for lethal-pressure calculation
+        // (No-HP Front cards with `rawHp === null` and inactive Front cards never block attacks!)
         if (inst.row === 'front' && !inactive) {
           const hooks = getEffectiveHooksForInstance(inst);
-          const blocksFront = !hooks.some((h) => h.doesNotBlockFront);
+          const blocksFront =
+            rawHp !== null && rawHp > 0 && !hooks.some((h) => h.doesNotBlockFront);
           if (blocksFront && pid === playerId) {
             blockingFrontCount += 1;
             blockingFrontHpSum += Math.max(0, effHp);
