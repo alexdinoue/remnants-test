@@ -1,25 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Delimiter } from './data/csvParser';
 import { createPlaytestDecks } from './data/playtestDecks';
+import { createSeedDataset } from './data/tabs';
+import type { CardDefinition, DeckList, FactionId, NonZalFactionId, PlayerId } from './engine/types';
 import {
-  deserializeDatasetFromRepoJson,
-  importTabIntoDataset,
-  type RemnantsDataset,
-  type RemnantsTabName,
-} from './data/tabs';
-import type { DeckList, PlayerId } from './engine/types';
-import {
-  clearPersistedDataset,
-  downloadRepoJsonFile,
-  loadPersistedDataset,
-  savePersistedDataset,
-} from './storage/datasetStorage';
-import { loadCustomDecks, saveCustomDecks } from './storage/deckStorage';
-import { TopBar, type WorkspaceView } from './components/TopBar';
-import { DataImporterView } from './components/DataImporterView';
+  createNewCustomDeck,
+  loadCustomDecks,
+  saveCustomDecks,
+} from './storage/deckStorage';
+import { CodexRulesView, type CodexSection } from './components/CodexRulesView';
 import { DeckBuilderView } from './components/DeckBuilderView';
+import { parseIncomingSharedDeckFromLocation } from './components/deckShare';
 import { PlayLobby } from './components/PlayLobby';
 import { RulesHarnessView } from './components/RulesHarnessView';
+import { TopBar, type WorkspaceView } from './components/TopBar';
 
 function parseRoomQueryParams(): { roomCode: string | null; spectate: boolean } {
   if (typeof window === 'undefined') {
@@ -37,18 +30,40 @@ function parseRoomQueryParams(): { roomCode: string | null; spectate: boolean } 
 }
 
 export default function App() {
-  const [roomRoute, setRoomRoute] = useState<{ roomCode: string | null; spectate: boolean }>(() =>
-    parseRoomQueryParams()
+  // Single runtime source of truth: canonical baked internal data tables
+  const dataset = useMemo(() => createSeedDataset(), []);
+  const cardCatalog = useMemo(
+    () => new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c])),
+    [dataset.cards]
   );
-  const [activeView, setActiveView] = useState<WorkspaceView>('play');
-  const [returnMatchView, setReturnMatchView] = useState<'play' | 'harness'>('play');
-  const [selectedTab, setSelectedTab] = useState<RemnantsTabName>('Card List');
-  const [dataset, setDataset] = useState<RemnantsDataset>(() => loadPersistedDataset());
-  const [customDecks, setCustomDecks] = useState<DeckList[]>(() => loadCustomDecks());
   const playtestDecks = useMemo(
     () => createPlaytestDecks(dataset.playableCards),
     [dataset.playableCards]
   );
+
+  // Clean up any legacy browser-cached dataset override so clients never drift from canon
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.removeItem('remnants_workbench_dataset_v2');
+    } catch {
+      // Ignore restricted storage contexts
+    }
+  }, []);
+
+  const [incomingSharedDeck] = useState<DeckList | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return parseIncomingSharedDeckFromLocation(window.location.search, cardCatalog);
+  });
+
+  const [roomRoute, setRoomRoute] = useState<{ roomCode: string | null; spectate: boolean }>(() =>
+    parseRoomQueryParams()
+  );
+  const [activeView, setActiveView] = useState<WorkspaceView>(() =>
+    incomingSharedDeck ? 'deckbuilder' : 'play'
+  );
+  const [returnMatchView, setReturnMatchView] = useState<'play' | 'harness'>('play');
+  const [customDecks, setCustomDecks] = useState<DeckList[]>(() => loadCustomDecks());
   const [selectedP1DeckId, setSelectedP1DeckId] = useState<string>(
     () => playtestDecks[0]?.id ?? ''
   );
@@ -56,12 +71,19 @@ export default function App() {
     () => playtestDecks[1]?.id ?? playtestDecks[0]?.id ?? ''
   );
   const [deckBuilderInitialDeckId, setDeckBuilderInitialDeckId] = useState<string | null>(null);
+  const [deckBuilderSharedDraft, setDeckBuilderSharedDraft] = useState<DeckList | null>(
+    incomingSharedDeck
+  );
   const [deckBuilderAssignHint, setDeckBuilderAssignHint] = useState<PlayerId | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    savePersistedDataset(dataset);
-  }, [dataset]);
+  const [codexTarget, setCodexTarget] = useState<{
+    section: CodexSection;
+    faction: FactionId;
+  }>({ section: 'factions', faction: 'Kingdom' });
+  const [notice, setNotice] = useState<string | null>(() =>
+    incomingSharedDeck
+      ? `Loaded shared deck "${incomingSharedDeck.name}" from URL. Click "Save Deck" to keep it in My Decks.`
+      : null
+  );
 
   useEffect(() => {
     saveCustomDecks(customDecks);
@@ -69,36 +91,9 @@ export default function App() {
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 4000);
+    const timer = window.setTimeout(() => setNotice(null), 4500);
     return () => window.clearTimeout(timer);
   }, [notice]);
-
-  const handleImportTab = (
-    tabName: RemnantsTabName,
-    rawText: string,
-    delimiter?: Delimiter
-  ): string | null => {
-    const result = importTabIntoDataset(dataset, tabName, rawText, delimiter);
-    if (result.error) return result.error;
-    setDataset(result.dataset);
-    return null;
-  };
-
-  const handleImportRepoJson = (jsonText: string): string | null => {
-    const result = deserializeDatasetFromRepoJson(jsonText);
-    if (result.error || !result.dataset) return result.error ?? 'Failed to parse JSON bundle.';
-    setDataset(result.dataset);
-    return null;
-  };
-
-  const handleResetDataset = () => {
-    setDataset(clearPersistedDataset());
-  };
-
-  const handleExportJson = () => {
-    downloadRepoJsonFile(dataset);
-    setNotice('Exported remnants-dataset.json ready to commit to your GitHub repository.');
-  };
 
   const handleSaveCustomDeck = (deck: DeckList) => {
     setCustomDecks((prev) => {
@@ -123,11 +118,25 @@ export default function App() {
   const handleEditDeckInBuilder = (
     playerId: PlayerId | null,
     deckId?: string,
-    fromView: 'play' | 'harness' = 'harness'
+    fromView: 'play' | 'harness' = 'play'
   ) => {
     setReturnMatchView(fromView);
+    setDeckBuilderSharedDraft(null);
     setDeckBuilderInitialDeckId(deckId ?? null);
     setDeckBuilderAssignHint(playerId);
+    setActiveView('deckbuilder');
+  };
+
+  const handleOpenCodexFaction = (faction: FactionId) => {
+    setCodexTarget({ section: 'factions', faction });
+    setActiveView('codex');
+  };
+
+  const handleStartFactionDeckFromCodex = (faction: NonZalFactionId) => {
+    const fresh = createNewCustomDeck(faction, customDecks.length);
+    setDeckBuilderSharedDraft(fresh);
+    setDeckBuilderInitialDeckId(null);
+    setDeckBuilderAssignHint(null);
     setActiveView('deckbuilder');
   };
 
@@ -146,6 +155,10 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const url = new URL(window.location.href);
     if (normalized) {
+      url.searchParams.delete('d');
+      url.searchParams.delete('l');
+      url.searchParams.delete('z');
+      url.searchParams.delete('n');
       url.searchParams.set('room', normalized);
       if (nextSpectate) {
         url.searchParams.set('spectate', '1');
@@ -171,8 +184,14 @@ export default function App() {
     }
     setActiveView(returnMatchView);
     setNotice(
-      `Assigned "${deck.name}" to ${player === 'P1' ? 'Player 1' : 'Player 2'} for ${
-        returnMatchView === 'play' ? 'Play' : 'Lab / Harness'
+      `Selected "${deck.name}" for ${
+        returnMatchView === 'play'
+          ? player === 'P1'
+            ? 'Your Deck'
+            : 'Opponent / P2 Deck'
+          : player === 'P1'
+            ? 'Player 1'
+            : 'Player 2'
       }.`
     );
   };
@@ -184,10 +203,10 @@ export default function App() {
         onSelectView={(view) => {
           if (view === 'deckbuilder') {
             setDeckBuilderAssignHint(null);
+            setDeckBuilderSharedDraft(null);
           }
           setActiveView(view);
         }}
-        onExportJson={handleExportJson}
       />
 
       {notice && (
@@ -222,28 +241,28 @@ export default function App() {
           />
         )}
 
-        {activeView === 'importer' && (
-          <DataImporterView
+        {activeView === 'codex' && (
+          <CodexRulesView
             dataset={dataset}
-            selectedTab={selectedTab}
-            onSelectTab={setSelectedTab}
-            onImportTab={handleImportTab}
-            onImportRepoJson={handleImportRepoJson}
-            onResetDataset={handleResetDataset}
+            initialSection={codexTarget.section}
+            initialFaction={codexTarget.faction}
+            onStartFactionDeck={handleStartFactionDeckFromCodex}
           />
         )}
 
         {activeView === 'deckbuilder' && (
           <DeckBuilderView
-            key={`${deckBuilderInitialDeckId ?? 'default'}-${deckBuilderAssignHint ?? 'none'}`}
+            key={`${deckBuilderSharedDraft?.id ?? deckBuilderInitialDeckId ?? 'default'}-${deckBuilderAssignHint ?? 'none'}`}
             dataset={dataset}
             playtestDecks={playtestDecks}
             customDecks={customDecks}
             initialDeckId={deckBuilderInitialDeckId}
+            initialSharedDeck={deckBuilderSharedDraft}
             assignTargetHint={deckBuilderAssignHint}
             onSaveCustomDeck={handleSaveCustomDeck}
             onDeleteCustomDeck={handleDeleteCustomDeck}
             onAssignDeckToMatch={handleAssignDeckToMatch}
+            onOpenCodexFaction={handleOpenCodexFaction}
           />
         )}
 

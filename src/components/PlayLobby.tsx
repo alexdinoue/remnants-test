@@ -45,8 +45,8 @@ import {
   savePlayerName,
   useOnlineRoomController,
 } from '../net/useOnlineRoomController';
-import { deserializeDeckFromJson } from '../storage/deckStorage';
 import { PlayerMatchView } from './PlayerMatchView';
+import { parseSharedDeckInput } from './deckShare';
 
 type LobbyMode = 'solo' | 'online';
 type FirstPlayerChoice = 'random' | 'P1' | 'P2';
@@ -323,9 +323,9 @@ export function PlayLobby({
 
   const handleSubmitJsonDeck = () => {
     setJsonPasteError(null);
-    const parsed = deserializeDeckFromJson(jsonPasteText);
+    const parsed = parseSharedDeckInput(jsonPasteText, cardCatalog);
     if (parsed.error || !parsed.deck) {
-      setJsonPasteError(parsed.error ?? 'Invalid deck JSON.');
+      setJsonPasteError(parsed.error ?? 'Invalid deck link or JSON.');
       return;
     }
     const validation = validateDeck(parsed.deck, cardCatalog);
@@ -903,7 +903,7 @@ export function PlayLobby({
                   </ul>
                 )}
 
-                {/* Collapsible Paste Deck JSON */}
+                {/* Collapsible Import Deck URL / Code / JSON */}
                 <div className="border-t border-[#334155]/70 pt-3 space-y-2">
                   <button
                     type="button"
@@ -916,7 +916,9 @@ export function PlayLobby({
                   >
                     <Code2 className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
                     <span>
-                      {jsonPasteOpen ? 'Hide Paste Deck JSON' : 'Paste Deck JSON from Deck Builder'}
+                      {jsonPasteOpen
+                        ? 'Hide Deck Link / Code Import'
+                        : 'Import Shareable Deck URL, Code, or JSON'}
                     </span>
                   </button>
 
@@ -926,7 +928,7 @@ export function PlayLobby({
                         rows={4}
                         value={jsonPasteText}
                         onChange={(e) => setJsonPasteText(e.target.value)}
-                        placeholder='Paste exported Deck JSON here ({"id": "...", "name": "...", "loyalty": {...}, "cardIds": [...]})'
+                        placeholder="Paste a shareable ?d=KG001:4,... URL, ID:qty code, 4x Card Name list, or Deck JSON"
                         className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 font-mono text-xs text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#D97706] focus:outline-none"
                       />
                       {jsonPasteError && (
@@ -941,7 +943,7 @@ export function PlayLobby({
                           onClick={handleSubmitJsonDeck}
                           className="rounded-md bg-[#D97706] px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer"
                         >
-                          Submit JSON Deck
+                          Submit Imported Deck
                         </button>
                       </div>
                     </div>

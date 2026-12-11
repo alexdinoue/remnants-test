@@ -4,7 +4,7 @@
 
 ## Scope & File Ownership
 - **Write scope (exclusive):**
-  - `src/components/**` (`PlayerMatchView.tsx`, `PlayLobby.tsx`, `BoardCardTile.tsx`, `HandZone.tsx`, `InlineCardDrawer.tsx`, `FactionEffectsPanel.tsx`, `RulesHarnessView.tsx`, `DeckSetupPanel.tsx`, `DeckBuilderView.tsx`, `TopBar.tsx`, `statDiff.ts`, etc.)
+  - `src/components/**` (`PlayerMatchView.tsx`, `PlayLobby.tsx`, `BoardCardTile.tsx`, `HandZone.tsx`, `InlineCardDrawer.tsx`, `FactionEffectsPanel.tsx`, `RulesHarnessView.tsx`, `DeckSetupPanel.tsx`, `DeckBuilderView.tsx`, `CodexRulesView.tsx`, `CatalogCardTile.tsx`, `TopBar.tsx`, `deckShare.ts`, `statDiff.ts`, etc.)
   - `src/App.tsx`, `src/index.css`, `index.html`
   - `public/**` (card art, sleeves, faction icons, audio cues)
   - `docs/tracks/ui-ux/HANDOFF.md`
@@ -19,20 +19,27 @@
 3. **Always Display Card Type & Non-Obscured Stats:** Every card surface (board tile, hand, inspector) must clearly show card type + Unique + faction/loyalty, and targeting badges (`Attack Target`, `Attach MP`) must NEVER cover ATK/HP/DUR stats.
 4. **Public-Knowledge Cardbacks & Tokens:** Respect `src/engine/projection.ts` (`isHiddenCard`) — flipped cardbacks, MP cards, and hand/board tokens display their public original face; only normal unrevealed opponent hand cards and redacted deck cards show `/cards/SLEEVE.svg`.
 
-## Current Baseline (Synced to `main`)
-- **Canonical 14 CSV Playtest Decks Only in UI:** Legacy AI Studio starter decks (`createStarterDecks` / `classicStarterDecks`) are removed from `App.tsx`, `PlayLobby.tsx`, `DeckBuilderView.tsx`, `DeckSetupPanel.tsx`, and `RulesHarnessView.tsx` so all deck pickers and templates display strictly the **14 canonical 40-card CSV playtest decks** (`createPlaytestDecks`, including `Full Chronites` and `Full Zal`) plus user custom decks.
-- **`Play` Tab (Default):** `PlayLobby.tsx` (Local **Play vs AI** & **Watch AI vs AI** toggle with Bot Lab Generation dropdowns driven by `BOT_BRAIN_OPTIONS` — retiring legacy `heuristic`/`random` bots — plus live Online 1v1 Create/Join/Spectate/Deck Picker/JSON Paste/Ready) → `PlayerMatchView.tsx` (Single-Player POV layout + AI-vs-AI observer playback strip `[Pause/Resume | Step 1 Action | 120ms/380ms/750ms Speed | Reveal/Hide Hands | Undo | Rematch]`, dual-hand click-to-inspect compact strips, per-seat `Bot · Gen-###` badges, sticky Turn/Phase/Reply strip, direct-attack HP pill transformation, collapsible Right Drawer `[Inspector | Log | Zones]`, `Auto-Pass Empty / Hold Priority`, live connection & Rematch vote cues, `Zal + L4: 6-card start` Mulligan badge).
-- **`Lab / Harness` Tab:** `RulesHarnessView.tsx` + `DeckSetupPanel.tsx` preserved for 2P Hotseat, Solo vs Bot, and Bot-vs-Bot Spectator Mode — now upgraded with independent **P1 Bot Generation** and **P2 Bot Generation** dropdowns (`BOT_BRAIN_OPTIONS`, defaulting to `DEFAULT_BOT_BRAIN` `'champion'`, resolved via `getResolvedBotLabInstance`), Pause-on-Phase (`S/D/G/C/R/E` + `Every Phase` + `Step 1 Action`), grouped/filterable Action Log, Undo, and Sandbox.
+## Current Baseline
+- **Baked Canon Runtime & Retired CSV Data Importer (`App.tsx`, `TopBar.tsx`, `CodexRulesView.tsx`):**
+  - `App.tsx` reads `createSeedDataset()` directly (purging legacy `remnants_workbench_dataset_v2` `localStorage` overrides so browsers never drift from canonical card data or the Online 1v1 Worker).
+  - Global `Export Repo JSON` CTA removed from `TopBar.tsx`; navigation ordered `Play` · `Deck Builder` · `Codex & Rules` · `Lab / Harness`.
+  - Defunct `DataImporterView.tsx` replaced by **`CodexRulesView.tsx`** (`Faction Databanks` with tiered `L0–L4` rules, keywords, and reference/token card art; `Core Rulebook` chapters; searchable `Keywords & Rulings` glossary; and visual/list `Card Codex` with Chronites Past/Future `Flip`).
+- **Player-Facing 3-Column `DeckBuilderView.tsx` & Universal Deck Sharing (`deckShare.ts` + `deckShare.test.ts`):**
+  - 3-column builder with **Visual Card Grid** + **Simple List View** toggle (`CatalogCardTile.tsx`), in-place Chronites **`Flip (Past ↔ Future)`**, **`Review Visual Deck`** modal with copy-count badges, `Or Below / Exact` Loyalty filter, collapsible **Advanced Filters** (`Location`, `Type`, `Textless Only`, `Cost/ATK/HP/SPD/DUR` numeric comparisons), and 4-mode **Deck Analysis** chart (`Average Cost Curve`, `Card Types`, `Factions`, `Loyalty Levels`).
+  - Hybrid 4-Point Loyalty UX (auto-bumps Loyalty/Zal when adding cards within the 4-pt cap while preserving manual `−/+`, `2/2` Leading tie-break swap, live **Unlocked Faction Rules** preview, and 1-click deep-links into `Codex & Rules`).
+  - Official Playtest Decks open in a clean read-only preview with archetype guides (auto-cloning on edit or via `Clone & Customize`), and universal `?d=ID:QTY,...` shareable URLs, `4x Card Name` text lists, and JSON work across incoming browser URLs, `DeckBuilderView.tsx`, and Online 1v1's `PlayLobby.tsx`.
+- **Canonical CSV Playtest Decks Only in UI:** Legacy AI Studio starter decks (`createStarterDecks` / `classicStarterDecks`) are removed so all deck pickers display strictly the canonical 40-card CSV playtest decks (`createPlaytestDecks`) plus user custom decks.
+- **`Play` Tab (Default):** `PlayLobby.tsx` (Local **Play vs AI** & **Watch AI vs AI** toggle with Bot Lab Generation dropdowns driven by `BOT_BRAIN_OPTIONS` — retiring legacy `heuristic`/`random` bots — plus live Online 1v1 Create/Join/Spectate/Deck Picker/URL+Code+JSON Import/Ready) → `PlayerMatchView.tsx` (Single-Player POV layout + AI-vs-AI observer playback strip `[Pause/Resume | Step 1 Action | 120ms/380ms/750ms Speed | Reveal/Hide Hands | Undo | Rematch]`, dual-hand click-to-inspect compact strips, per-seat `Bot · Gen-###` badges, sticky Turn/Phase/Reply strip, direct-attack HP pill transformation, collapsible Right Drawer `[Inspector | Log | Zones]`, `Auto-Pass Empty / Hold Priority`, live connection & Rematch vote cues, `Zal + L4: 6-card start` Mulligan badge).
+- **`Lab / Harness` Tab:** `RulesHarnessView.tsx` + `DeckSetupPanel.tsx` preserved for 2P Hotseat, Solo vs Bot, and Bot-vs-Bot Spectator Mode — upgraded with independent **P1 Bot Generation** and **P2 Bot Generation** dropdowns (`BOT_BRAIN_OPTIONS`, defaulting to `DEFAULT_BOT_BRAIN` `'champion'`, resolved via `getResolvedBotLabInstance`), Pause-on-Phase (`S/D/G/C/R/E` + `Every Phase` + `Step 1 Action`), grouped/filterable Action Log, Undo, and Sandbox.
 - **Stat Delta Visualizer:** `src/components/statDiff.ts` + `statDiff.test.ts` (green/red/amber stat gain/loss/damage deltas vs. printed/token baselines on tiles & inspector).
 
 ## Priority Next Milestones
-1. **Board Tile Readability & Hover Tooltips:** Make board cards easier to scan at a glance — either slightly roomier tile layout on `1280×800` / `1440×900` screens and/or a crisp hover tooltip showing full rules text, type, stat deltas, and attached MP/absorbed/banished summaries (still keeping Inspector free of art preview).
+1. **Board Tile Readability & Hover Tooltips:** Make board cards easier to scan at a glance — either slightly roomier tile layout on `1280×800` / `1440×900` screens and/or a crisp hover tooltip showing full rules text, type, stat deltas, and attached MP/absorbed/banished summaries (still keeping `InlineCardDrawer.tsx` strictly free of art preview).
 2. **Playtest Polish for Live 1v1:**
    - Subtle visual/optional-audio cue when priority or a Reply Window passes to you (so friends don't miss their turn when tabbed out).
    - Clearer visual callouts for triggered effects, combat arrows/flash, and Zone Viewer ergonomics.
    - Smooth responsive layout checks across standard laptop widths (`1280×800`, `1440×900`, `1920×1080`).
 3. **Card Art & Card Backs Polish:** Ensure all faction card backs (including Zal) and local art paths render crisply in both local dev and deployed Cloudflare Static Assets.
-4. **Deck Builder QoL:** Quick filters, deck-code/JSON copy button aligned with `PlayLobby`'s Paste Deck JSON, and curve/archetype summary.
 
 ## Sync & Safety Reminder
 - Always run `npm.cmd run check` (`tsc --noEmit`, all tests including `statDiff.test.ts`, and `vite build`) before committing.
