@@ -22,7 +22,9 @@ import type {
   MatchState,
   PlayerId,
 } from '../../engine/types';
-import { evaluatePlayerFactionEconomies } from './factions';
+import type { MatchupContext } from './archetype';
+import { evaluatePlayerFactionEconomies, isCantPlayFromHandCard } from './factions';
+import { GUIDELINE_GENOME, lookupCardPrior, type BotGenome } from './genome';
 
 /**
  * Parses a card's multi-resource cost (LV / M / P / MP / C / B / CN / Bury / A / T)
@@ -45,6 +47,16 @@ export function estimateMultiResourceCost(
   return total;
 }
 
+export function cardHasInstantSelfLossRisk(
+  card: CardDefinition,
+  genome: BotGenome = GUIDELINE_GENOME
+): boolean {
+  const prior = lookupCardPrior(genome, card);
+  if (prior?.avoidSelfLossRisk) return true;
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('lose the game when this card') && eff.includes('dur reaches 0');
+}
+
 /**
  * Lightweight value of a single card sitting in `actor`'s hand.
  * Used both in hand-quality evaluation and in discard/cost/mulligan decisions.
@@ -52,7 +64,8 @@ export function estimateMultiResourceCost(
 export function computeHandCardValue(
   card: CardDefinition,
   state: MatchState,
-  actor: PlayerId
+  actor: PlayerId,
+  genome: BotGenome = GUIDELINE_GENOME
 ): number {
   if (card.isMpCard) return 1.1;
   if (card.faceState === 'VOID') return 0.6;
@@ -89,6 +102,21 @@ export function computeHandCardValue(
   }
   if (card.hasLiving) val += 0.6;
 
+  // Data-driven genome card priors (no hardcoded card-ID switch tables!)
+  const prior = lookupCardPrior(genome, card);
+  if (prior) {
+    if (prior.handKeepBonus) val += prior.handKeepBonus;
+    if (prior.buryFodderBonus) val -= prior.buryFodderBonus * 0.45;
+  }
+
+  // Cards that can't be played from hand are top Bury/discard fodder for Reanimators
+  if (
+    genome.weights.reanimatorsDiscardPlayableFodderBonus > 0 &&
+    isCantPlayFromHandCard(card)
+  ) {
+    val -= genome.weights.reanimatorsDiscardPlayableFodderBonus * 0.7;
+  }
+
   // Reward currently playable curve cards, slightly penalize stranded high-cost cards
   if (parsed.kingdomLv !== null) {
     if (parsed.kingdomLv <= p.resources.kingdomLv) val += 1.0;
@@ -101,15 +129,34 @@ export function computeHandCardValue(
 
 /**
  * Non-linear HP curve: each HP near lethal (<= 4, <= 2) carries steeper marginal weight.
+ * When `dangerUrgency > 0`, ramps urgency dynamically below `dangerThreshold`
+ * and allows slower non-Ping decks to spend excess HP as a resource above it.
  */
-function nonLinearLifeScore(life: number): number {
+function nonLinearLifeScore(
+  life: number,
+  dangerThreshold = 4,
+  dangerUrgency = 0,
+  willingToSpendExcessHp = false
+): number {
   if (life <= 0) return -60;
-  let score = 0;
   const band1 = Math.min(life, 2); // 1..2 HP: 9.0 each
   const band2 = Math.min(Math.max(0, life - 2), 2); // 3..4 HP: 6.5 each
   const band3 = Math.min(Math.max(0, life - 4), 6); // 5..10 HP: 4.5 each
   const band4 = Math.max(0, life - 10); // >10 HP: 2.4 each
-  score = band1 * 9.0 + band2 * 6.5 + band3 * 4.5 + band4 * 2.4;
+  let score = band1 * 9.0 + band2 * 6.5 + band3 * 4.5 + band4 * 2.4;
+
+  if (dangerUrgency > 0) {
+    if (life <= dangerThreshold) {
+      // Steeper survival urgency as HP drops below matchup danger threshold
+      const deficit = dangerThreshold - life + 1;
+      score -= deficit * 2.1 * dangerUrgency;
+    } else if (willingToSpendExcessHp && life > dangerThreshold + 2) {
+      // Slower deck with safe HP & no Ping threat can trade top-end HP for cards/ramp
+      const excess = life - (dangerThreshold + 2);
+      score -= Math.min(excess, 5) * 0.55 * dangerUrgency;
+    }
+  }
+
   return score;
 }
 
@@ -122,11 +169,13 @@ interface BoardSummary {
   blockingFrontHpSum: number;
   blockingFrontCount: number;
   minBlockingFrontHp: number;
+  minSelfLossDur: number | null;
 }
 
 function evaluateBoardPresenceForPlayer(
   state: MatchState,
-  playerId: PlayerId
+  playerId: PlayerId,
+  genome: BotGenome
 ): BoardSummary {
   const controlled: BoardCardInstance[] = [];
   let presenceScore = 0;
@@ -136,10 +185,12 @@ function evaluateBoardPresenceForPlayer(
   let blockingFrontHpSum = 0;
   let blockingFrontCount = 0;
   let minBlockingFrontHp = Infinity;
+  let minSelfLossDur: number | null = null;
 
   const p = state.players[playerId];
   const playerAttackLocked =
     p.cannotAttackUntilStartOf !== null || p.kingdomSkippedBattleAndDraw;
+  const preserveMult = 1 + genome.weights.selfBoardPreservation * 0.25;
 
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const bp = state.players[pid];
@@ -164,6 +215,14 @@ function evaluateBoardPresenceForPlayer(
         if (isHusk) {
           presenceScore += inactive ? 0.4 : 1.5;
           continue;
+        }
+
+        // Track Altar of Desire / instant self-loss DUR countdown
+        if (!inactive && !disabled && cardHasInstantSelfLossRisk(inst.card, genome)) {
+          const dur = inst.currentDur ?? 99;
+          if (minSelfLossDur === null || dur < minSelfLossDur) {
+            minSelfLossDur = dur;
+          }
         }
 
         const effAtk = getEffectiveBoardAtk(state, playerId, inst) ?? 0;
@@ -208,6 +267,11 @@ function evaluateBoardPresenceForPlayer(
             const abilityCount = script.abilities?.length ?? 0;
             if (abilityCount > 0) cardScore += Math.min(abilityCount, 2) * 1.45;
             if (script.phaseAuto) cardScore += 2.6;
+          }
+          // Data-driven genome board engine prior (protects Immortal Mausoleum, Collector, Repair Spire, etc.)
+          const prior = lookupCardPrior(genome, inst.card);
+          if (prior?.boardEngineBonus) {
+            cardScore += prior.boardEngineBonus * preserveMult;
           }
         }
 
@@ -291,10 +355,15 @@ function evaluateBoardPresenceForPlayer(
     blockingFrontHpSum,
     blockingFrontCount,
     minBlockingFrontHp: minBlockingFrontHp === Infinity ? 0 : minBlockingFrontHp,
+    minSelfLossDur,
   };
 }
 
-function evaluateHandAndDeck(state: MatchState, playerId: PlayerId): number {
+function evaluateHandAndDeck(
+  state: MatchState,
+  playerId: PlayerId,
+  genome: BotGenome
+): number {
   const p = state.players[playerId];
   let score = 0;
 
@@ -308,7 +377,7 @@ function evaluateHandAndDeck(state: MatchState, playerId: PlayerId): number {
     if (c.isMpCard) continue;
     nonMpCount += 1;
     seenIds.add(c.id);
-    handQuality += computeHandCardValue(c, state, playerId);
+    handQuality += computeHandCardValue(c, state, playerId, genome);
   }
 
   const withinLimit = Math.min(nonMpCount, handLimit);
@@ -316,29 +385,44 @@ function evaluateHandAndDeck(state: MatchState, playerId: PlayerId): number {
   // Base card advantage + modest card quality & unique-card diversity tie-breaker
   score += withinLimit * 2.1 + overLimit * 0.5 + handQuality * 0.28 + seenIds.size * 0.3;
 
-  // Deck-out safety penalty (especially lethal at Sorcerers L3 where discard doesn't reshuffle!)
+  // Deck-out safety penalty (especially lethal at Sorcerers L3 where discard doesn't reshuffle!).
+  // Reanimators with a stacked Discard (>= 8) and reshuffle enabled should NOT be penalized for a
+  // low deck, otherwise triggering a self-reshuffle looks like an artificial score gain!
   const deckLen = p.deck.length;
   const noReshuffle =
     hasFactionAccess(p, 'Sorcerers', 3, undefined, state) || p.discard.length === 0;
-  if (deckLen === 0) {
-    score -= noReshuffle ? 28 : 8;
-  } else if (deckLen === 1) {
-    score -= noReshuffle ? 18 : 4;
-  } else if (deckLen === 2) {
-    score -= noReshuffle ? 10 : 1.5;
-  } else if (deckLen === 3 && noReshuffle) {
-    score -= 4.5;
-  } else if (deckLen === 4 && noReshuffle) {
-    score -= 1.8;
+  const isStackedReanimatorDeck =
+    !noReshuffle &&
+    p.discard.length >= 8 &&
+    hasFactionAccess(p, 'Reanimators', 0, undefined, state);
+
+  if (!isStackedReanimatorDeck) {
+    if (deckLen === 0) {
+      score -= noReshuffle ? 28 : 8;
+    } else if (deckLen === 1) {
+      score -= noReshuffle ? 18 : 4;
+    } else if (deckLen === 2) {
+      score -= noReshuffle ? 10 : 1.5;
+    } else if (deckLen === 3 && noReshuffle) {
+      score -= 4.5;
+    } else if (deckLen === 4 && noReshuffle) {
+      score -= 1.8;
+    }
   }
 
   return score;
 }
 
 /**
- * Pure, fast (<0.05ms) global state evaluator from `actor`'s perspective.
+ * Pure, fast (<0.05ms) global state evaluator from `actor`'s perspective,
+ * parameterized by `genome` and optional matchup context.
  */
-export function evaluateState(state: MatchState, actor: PlayerId): number {
+export function evaluateState(
+  state: MatchState,
+  actor: PlayerId,
+  genome: BotGenome = GUIDELINE_GENOME,
+  matchup?: MatchupContext
+): number {
   const opp = otherPlayer(actor);
 
   // 1. Terminal Win / Loss (prefer faster wins, delay losses)
@@ -354,38 +438,82 @@ export function evaluateState(state: MatchState, actor: PlayerId): number {
   if (oppP.life <= 0 && p.life > 0) return 10000 - state.turnNumber * 5;
   if (p.life <= 0 && oppP.life > 0) return -10000 + state.turnNumber * 5;
 
-  // 2. Non-linear Life Differential
-  let score = nonLinearLifeScore(p.life) - nonLinearLifeScore(oppP.life) * 1.05;
+  const w = genome.weights;
 
-  // 3. Board Presence (own minus opponent, with slight 1.05x threat weight on enemy threats)
-  const ownBoard = evaluateBoardPresenceForPlayer(state, actor);
-  const oppBoard = evaluateBoardPresenceForPlayer(state, opp);
-  score += ownBoard.presenceScore - oppBoard.presenceScore * 1.05;
+  // 2. Board Presence first (so blocking Front count informs dangerHpThreshold dynamically!)
+  const ownBoard = evaluateBoardPresenceForPlayer(state, actor, genome);
+  const oppBoard = evaluateBoardPresenceForPlayer(state, opp, genome);
+
+  // Dynamic matchup-aware danger HP threshold
+  let ownDangerHp = 4;
+  let willingToSpendExcessHp = false;
+  if (w.dangerHpUrgency > 0) {
+    ownDangerHp = ownBoard.blockingFrontCount === 0 ? 6 : ownBoard.blockingFrontCount === 1 ? 4 : 2;
+    if (matchup) {
+      if (matchup.oppProfile.hasPingThreat) ownDangerHp += 2;
+      if (matchup.selfProfile.hasPlayerHealing) ownDangerHp -= 1;
+      ownDangerHp = Math.max(2, Math.min(9, ownDangerHp));
+      willingToSpendExcessHp =
+        (matchup.posture === 'SLOW_VS_SLOW' || matchup.posture === 'SLOW_VS_FAST') &&
+        (!matchup.oppProfile.hasPingThreat || matchup.selfProfile.hasPlayerHealing);
+    }
+  }
+
+  // Non-linear Life Differential
+  let score =
+    (nonLinearLifeScore(p.life, ownDangerHp, w.dangerHpUrgency, willingToSpendExcessHp) -
+      nonLinearLifeScore(oppP.life, 4, 0, false) * w.oppLifeThreatMult) *
+    w.lifeWeight;
+
+  // Board Presence Differential
+  score += (ownBoard.presenceScore - oppBoard.presenceScore * w.oppBoardThreatMult) * w.boardWeight;
+
+  // 3. Matchup-aware Face vs. Board Pressure
+  if (w.faceVsBoardAggroBonus > 0 && matchup) {
+    const isPingDeck = matchup.selfProfile.archetype === 'PING';
+    const oppOutHealsPing = matchup.oppProfile.hasPlayerHealing && oppP.life >= 10;
+    if (isPingDeck && !oppOutHealsPing) {
+      // Ping deck pushes opponent face damage aggressively
+      score += (10 - Math.min(oppP.life, 10)) * 1.15 * w.faceVsBoardAggroBonus;
+    } else if (
+      matchup.isFaster &&
+      (oppBoard.blockingFrontCount <= 1 || oppP.life <= 6)
+    ) {
+      // Faster non-Ping deck pushes face when opponent has few blockers or low HP
+      score += (10 - Math.min(oppP.life, 10)) * 0.7 * w.faceVsBoardAggroBonus;
+    } else if (matchup.posture === 'SLOW_VS_FAST') {
+      // Slower deck prioritizes neutralizing fast opponent Front attackers
+      score -= oppBoard.readyFrontAtkSum * 0.45 * w.faceVsBoardAggroBonus;
+    }
+  }
 
   // 4. Immediate Lethal Pressure & Combat Threat
   const actorCanFightSoon =
-    state.activePlayer === actor && (state.phase === 'S' || state.phase === 'D' || state.phase === 'G' || state.phase === 'C');
+    state.activePlayer === actor &&
+    (state.phase === 'S' || state.phase === 'D' || state.phase === 'G' || state.phase === 'C');
 
+  let actorHasImmediateLethal = false;
   if (!oppP.preventBattleDamageUntilStart && ownBoard.readyFrontAtkSum > 0) {
     if (oppBoard.blockingFrontCount === 0) {
       if (ownBoard.readyFrontAtkSum >= oppP.life) {
-        score += actorCanFightSoon ? 48 : 22;
+        actorHasImmediateLethal = actorCanFightSoon;
+        score += (actorCanFightSoon ? 48 : 22) * w.lethalUrgency;
       } else if (ownBoard.readyFrontAtkSum >= oppP.life - 2) {
-        score += actorCanFightSoon ? 12 : 6;
+        score += (actorCanFightSoon ? 12 : 6) * w.lethalUrgency;
       }
     } else if (
       ownBoard.readyFrontCount > oppBoard.blockingFrontCount &&
       ownBoard.readyFrontAtkSum >= oppBoard.blockingFrontHpSum + oppP.life
     ) {
-      score += actorCanFightSoon ? 32 : 14;
+      actorHasImmediateLethal = actorCanFightSoon;
+      score += (actorCanFightSoon ? 32 : 14) * w.lethalUrgency;
     } else if (
       state.activePlayer === actor &&
       state.phase === 'C' &&
       oppBoard.minBlockingFrontHp > 0 &&
       ownBoard.readyFrontMaxAtk >= oppBoard.minBlockingFrontHp
     ) {
-      // Bonus for bringing an enemy Front blocker into finishable range of remaining ready attackers
-      score += 2.2;
+      score += 2.2 * w.lethalUrgency;
     }
   }
 
@@ -394,25 +522,47 @@ export function evaluateState(state: MatchState, actor: PlayerId): number {
     const oppThreatMult = state.activePlayer === opp ? 1.0 : 0.7;
     if (ownBoard.blockingFrontCount === 0) {
       if (oppBoard.readyFrontAtkSum >= p.life) {
-        score -= 42 * oppThreatMult;
+        score -= 42 * oppThreatMult * w.lethalUrgency;
       } else if (oppBoard.readyFrontAtkSum >= p.life - 2) {
-        score -= 10 * oppThreatMult;
+        score -= 10 * oppThreatMult * w.lethalUrgency;
       }
     } else if (
       oppBoard.readyFrontCount > ownBoard.blockingFrontCount &&
       oppBoard.readyFrontAtkSum >= ownBoard.blockingFrontHpSum + p.life
     ) {
-      score -= 26 * oppThreatMult;
+      score -= 26 * oppThreatMult * w.lethalUrgency;
+    }
+  }
+
+  // 4b. Hard Priority: Altar of Desire instant-loss countdown avoidance
+  if (w.altarLossAvoidance > 0) {
+    if (ownBoard.minSelfLossDur !== null && !actorHasImmediateLethal) {
+      if (ownBoard.minSelfLossDur <= 1) {
+        score -= 140 * w.altarLossAvoidance;
+      } else if (ownBoard.minSelfLossDur === 2) {
+        score -= 38 * w.altarLossAvoidance;
+      } else if (ownBoard.minSelfLossDur === 3) {
+        score -= 10 * w.altarLossAvoidance;
+      }
+    }
+    if (oppBoard.minSelfLossDur !== null) {
+      if (oppBoard.minSelfLossDur <= 1) {
+        score += 95 * w.altarLossAvoidance;
+      } else if (oppBoard.minSelfLossDur === 2) {
+        score += 26 * w.altarLossAvoidance;
+      }
     }
   }
 
   // 5. Hand & Deck Advantage
-  score += evaluateHandAndDeck(state, actor) - evaluateHandAndDeck(state, opp);
+  score +=
+    (evaluateHandAndDeck(state, actor, genome) - evaluateHandAndDeck(state, opp, genome)) *
+    w.handWeight;
 
   // 6. 8 Compact Faction Economy Modules
   score +=
-    evaluatePlayerFactionEconomies(state, actor, ownBoard.controlled) -
-    evaluatePlayerFactionEconomies(state, opp, oppBoard.controlled);
+    evaluatePlayerFactionEconomies(state, actor, ownBoard.controlled, genome, matchup) -
+    evaluatePlayerFactionEconomies(state, opp, oppBoard.controlled, genome, matchup);
 
   // 7. Global Tactical Flags
   if (p.preventBattleDamageUntilStart && oppBoard.readyFrontAtkSum > 0) {

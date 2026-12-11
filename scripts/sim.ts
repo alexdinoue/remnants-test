@@ -4,7 +4,8 @@ import { createPlaytestDecks, getDeckScriptCoverage } from '../src/data/playtest
 import { createSeedDataset } from '../src/data/tabs';
 import { createStarterDecks } from '../src/engine/decks';
 import type { CardDefinition, DeckList } from '../src/engine/types';
-import { getBotByName } from '../src/sim/bots';
+import { createHybridBot, getBotByName, type SimBot } from '../src/sim/bots';
+import type { BotGenome } from '../src/sim/ai/genome';
 import { formatSimulationSummary, runBatchSimulation } from '../src/sim/runner';
 
 function parseArgs(argv: string[]): Record<string, string | boolean> {
@@ -51,15 +52,52 @@ if (args['list-decks']) {
   process.exit(0);
 }
 
+function loadGenomeBot(genomePath: string): SimBot {
+  const abs = path.resolve(process.cwd(), genomePath);
+  const raw = fs.readFileSync(abs, 'utf8');
+  const genome = JSON.parse(raw) as BotGenome;
+  if (!genome || typeof genome !== 'object' || !genome.weights) {
+    throw new Error(`Invalid BotGenome JSON at ${abs}`);
+  }
+  return createHybridBot({ name: genome.id || path.basename(abs, '.json'), genome });
+}
+
+function resolveCliBot(
+  botNameArg: string | boolean | undefined,
+  genomePathArg: string | boolean | undefined,
+  fallbackName: string
+): SimBot {
+  if (typeof genomePathArg === 'string') {
+    return loadGenomeBot(genomePathArg);
+  }
+  const name = typeof botNameArg === 'string' ? botNameArg : fallbackName;
+  if (name.toLowerCase() === 'champion') {
+    const champPath = path.resolve(process.cwd(), 'data/ai/champion.json');
+    if (fs.existsSync(champPath)) {
+      return loadGenomeBot(champPath);
+    }
+  }
+  return getBotByName(name);
+}
+
 const games = typeof args.games === 'string' ? Math.max(1, parseInt(args.games, 10) || 100) : 100;
 const seed = typeof args.seed === 'string' ? parseInt(args.seed, 10) || 20261209 : 20261209;
 const maxTurns = typeof args['max-turns'] === 'string' ? parseInt(args['max-turns'], 10) || 40 : 40;
 const defaultBot = typeof args.bot === 'string' ? args.bot : 'heuristic';
-const p1Bot = getBotByName(
-  typeof args['p1-bot'] === 'string' ? args['p1-bot'] : args.ab ? 'hybrid' : defaultBot
+const sharedGenome = typeof args.genome === 'string' ? args.genome : undefined;
+const p1Bot = resolveCliBot(
+  args['p1-bot'],
+  typeof args['p1-genome'] === 'string' ? args['p1-genome'] : sharedGenome,
+  args.ab ? 'hybrid' : defaultBot
 );
-const p2Bot = getBotByName(
-  typeof args['p2-bot'] === 'string' ? args['p2-bot'] : args.ab ? 'heuristic' : defaultBot
+const p2Bot = resolveCliBot(
+  args['p2-bot'],
+  typeof args['p2-genome'] === 'string'
+    ? args['p2-genome']
+    : !args.ab && !args['p2-bot']
+      ? sharedGenome
+      : undefined,
+  args.ab ? 'heuristic' : defaultBot
 );
 
 // Head-to-head A/B bot benchmark mode (--ab <games>, mirror matches across key decks or --decks)

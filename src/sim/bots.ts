@@ -893,7 +893,23 @@ export const heuristicBot: SimBot = {
   },
 };
 
+import { BASELINE_GENOME, CHAMPION_GENOME, GUIDELINE_GENOME } from './ai/genome';
 import { createHybridBot, hybridBot, type HybridBotOptions } from './ai/hybridBot';
+
+export const baselineBot: SimBot = createHybridBot({
+  name: BASELINE_GENOME.id,
+  genome: BASELINE_GENOME,
+});
+
+export const guidelineBot: SimBot = createHybridBot({
+  name: GUIDELINE_GENOME.id,
+  genome: GUIDELINE_GENOME,
+});
+
+export const championBot: SimBot = createHybridBot({
+  name: CHAMPION_GENOME.id,
+  genome: CHAMPION_GENOME,
+});
 
 export { createHybridBot, hybridBot, type HybridBotOptions };
 
@@ -902,6 +918,17 @@ export function getBotByName(name: string): SimBot {
     case 'random':
     case 'fuzz':
       return randomBot;
+    case 'baseline':
+    case 'gen-000':
+    case 'gen-000-baseline':
+      return baselineBot;
+    case 'guideline':
+    case 'gen-001':
+    case 'gen-001-guideline':
+      return guidelineBot;
+    case 'champion':
+    case 'gen-008':
+      return championBot;
     case 'hybrid':
     case 'ai':
       return hybridBot;
