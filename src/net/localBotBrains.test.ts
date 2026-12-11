@@ -22,9 +22,9 @@ const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, 
 const playtestDecks = createPlaytestDecks(dataset.playableCards);
 
 describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
-  it('exposes only Bot Lab generational bots in BOT_BRAIN_OPTIONS (no heuristic or random)', () => {
+  it('exposes all promoted Bot Lab generations in BOT_BRAIN_OPTIONS (no heuristic or random)', () => {
     const ids = BOT_BRAIN_OPTIONS.map((opt) => opt.id);
-    assert.deepEqual(ids, ['champion', 'guideline', 'baseline']);
+    assert.deepEqual(ids, ['champion', 'gen-006', 'gen-002', 'guideline', 'baseline']);
     assert.equal(DEFAULT_BOT_BRAIN, 'champion');
     assert.ok(!ids.some((id) => id === ('heuristic' as string) || id === ('random' as string)));
   });
@@ -38,6 +38,7 @@ describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
     assert.equal(resolveBotLabBrain('baseline'), 'baseline');
     assert.equal(resolveBotLabBrain('gen-000'), 'baseline');
     assert.equal(resolveBotLabBrain('gen-006'), 'gen-006');
+    assert.equal(resolveBotLabBrain('gen-002'), 'gen-002');
     assert.equal(resolveBotLabBrain('GEN-012'), 'gen-012');
 
     // Retired non-Bot-Lab identifiers normalize directly onto champion
@@ -46,10 +47,18 @@ describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
     assert.equal(resolveBotLabBrain(undefined), 'champion');
   });
 
-  it('resolves SimBot instances without ever selecting retired heuristic or random bots', () => {
+  it('resolves every promoted generation cleanly and never selects retired heuristic or random bots', () => {
     const champ = getResolvedBotLabInstance('champion');
     assert.equal(champ.brain, 'champion');
     assert.equal(champ.bot.name, 'gen-008');
+
+    const gen6 = getResolvedBotLabInstance('gen-006');
+    assert.equal(gen6.brain, 'gen-006');
+    assert.equal(gen6.bot.name, 'gen-006');
+
+    const gen2 = getResolvedBotLabInstance('gen-002');
+    assert.equal(gen2.brain, 'gen-002');
+    assert.equal(gen2.bot.name, 'gen-002');
 
     const guide = getResolvedBotLabInstance('hybrid');
     assert.equal(guide.brain, 'guideline');
@@ -60,7 +69,7 @@ describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
     assert.equal(base.bot.name, 'gen-000-baseline');
 
     // Even if legacy 'heuristic'/'random' or an unregistered 'gen-999' is requested,
-    // getResolvedBotLabInstance refuses heuristic/random and falls back to champion (gen-008).
+    // getResolvedBotLabInstance refuses heuristic/random and falls back to champion.
     for (const legacyOrUnregistered of ['heuristic', 'random', 'gen-999']) {
       const resolved = getResolvedBotLabInstance(legacyOrUnregistered);
       assert.notEqual(resolved.bot.name, 'heuristic');
@@ -76,6 +85,7 @@ describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
     assert.equal(formatBotBrainDisplayName('guideline'), 'Guideline Bot (Gen-001)');
     assert.equal(formatBotBrainDisplayName('baseline'), 'Baseline Bot (Gen-000)');
     assert.equal(formatBotBrainDisplayName('gen-006'), 'Bot Lab (Gen-006)');
+    assert.equal(formatBotBrainDisplayName('gen-002'), 'Bot Lab (Gen-002)');
   });
 
   it('projects both players hands unredacted in projectStateForObserver while redacting unrevealed decks', () => {

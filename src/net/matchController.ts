@@ -1,4 +1,9 @@
 import type { MatchAction, MatchState, PlayerId } from '../engine/types';
+import {
+  BOT_LAB_GENERATIONS,
+  CHAMPION_GENOME,
+  type BotLabGenerationMeta,
+} from '../sim/bots';
 
 export type MatchControllerMode = 'solo-bot' | 'online-1v1';
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
@@ -6,7 +11,7 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'di
 /**
  * Active Bot Lab generational bot identifiers (excludes retired non-Bot-Lab heuristic/random bots).
  * Includes named checkpoints ('champion', 'guideline', 'baseline', plus 'hybrid' alias) and any
- * numbered generation ID ('gen-000', 'gen-001', 'gen-008', future 'gen-009', etc.).
+ * numbered generation ID ('gen-000', 'gen-001', 'gen-002', 'gen-006', 'gen-008', future 'gen-009', etc.).
  */
 export type BotLabBrain = 'champion' | 'guideline' | 'hybrid' | 'baseline' | `gen-${string}`;
 
@@ -17,43 +22,16 @@ export type BotLabBrain = 'champion' | 'guideline' | 'hybrid' | 'baseline' | `ge
  */
 export type SoloBotBrain = BotLabBrain | 'heuristic' | 'random';
 
-export interface BotBrainOption {
-  id: BotLabBrain;
-  generation: number;
-  shortLabel: string;
-  label: string;
-  tagline: string;
-}
+export type BotBrainOption = BotLabGenerationMeta;
 
 export const DEFAULT_BOT_BRAIN: BotLabBrain = 'champion';
 
 /**
- * Canonical dropdown options for Solo vs Bot and AI vs AI generation pickers.
- * Excludes old non-Bot-Lab bots ('heuristic' and 'random').
+ * Canonical dropdown options for Solo vs Bot and AI vs AI generation pickers,
+ * backed directly by Track 1's `BOT_LAB_GENERATIONS` registry (newest/champion first;
+ * excludes old non-Bot-Lab 'heuristic' and 'random' bots).
  */
-export const BOT_BRAIN_OPTIONS: ReadonlyArray<BotBrainOption> = [
-  {
-    id: 'champion',
-    generation: 8,
-    shortLabel: 'Gen-008',
-    label: 'Champion (Gen-008)',
-    tagline: 'Latest promoted Bot Lab champion genome.',
-  },
-  {
-    id: 'guideline',
-    generation: 1,
-    shortLabel: 'Gen-001',
-    label: 'Guideline (Gen-001)',
-    tagline: 'Designer-coached Hybrid guideline genome.',
-  },
-  {
-    id: 'baseline',
-    generation: 0,
-    shortLabel: 'Gen-000',
-    label: 'Baseline (Gen-000)',
-    tagline: 'Phase 1 Hybrid baseline genome before evolution.',
-  },
-];
+export const BOT_BRAIN_OPTIONS: ReadonlyArray<BotBrainOption> = BOT_LAB_GENERATIONS;
 
 /**
  * Normalizes any bot identifier to an active Bot Lab generational brain,
@@ -61,10 +39,10 @@ export const BOT_BRAIN_OPTIONS: ReadonlyArray<BotBrainOption> = [
  */
 export function resolveBotLabBrain(brain?: string | null): BotLabBrain {
   const normalized = (brain ?? '').trim().toLowerCase();
+  if (normalized === 'champion' || normalized === CHAMPION_GENOME.id.toLowerCase()) {
+    return 'champion';
+  }
   switch (normalized) {
-    case 'champion':
-    case 'gen-008':
-      return 'champion';
     case 'guideline':
     case 'hybrid':
     case 'ai':
@@ -88,22 +66,25 @@ export function resolveBotLabBrain(brain?: string | null): BotLabBrain {
  */
 export function formatBotBrainDisplayName(brain?: string | null): string {
   const resolved = resolveBotLabBrain(brain);
-  switch (resolved) {
-    case 'champion':
-      return 'Champion Bot (Gen-008)';
-    case 'guideline':
-    case 'hybrid':
-      return 'Guideline Bot (Gen-001)';
-    case 'baseline':
-      return 'Baseline Bot (Gen-000)';
-    default: {
-      const genMatch = /^gen-(\d+)/.exec(resolved);
-      if (genMatch) {
-        return `Bot Lab (Gen-${genMatch[1].padStart(3, '0')})`;
-      }
-      return 'Champion Bot (Gen-008)';
-    }
+  const meta = BOT_BRAIN_OPTIONS.find((opt) => opt.id === resolved);
+  if (resolved === 'champion') {
+    const shortGen = meta?.shortLabel ?? `Gen-${String(CHAMPION_GENOME.generation).padStart(3, '0')}`;
+    return `Champion Bot (${shortGen})`;
   }
+  if (resolved === 'guideline' || resolved === 'hybrid') {
+    return `Guideline Bot (${meta?.shortLabel ?? 'Gen-001'})`;
+  }
+  if (resolved === 'baseline') {
+    return `Baseline Bot (${meta?.shortLabel ?? 'Gen-000'})`;
+  }
+  if (meta) {
+    return `Bot Lab (${meta.shortLabel})`;
+  }
+  const genMatch = /^gen-(\d+)/.exec(resolved);
+  if (genMatch) {
+    return `Bot Lab (Gen-${genMatch[1].padStart(3, '0')})`;
+  }
+  return `Champion Bot (Gen-${String(CHAMPION_GENOME.generation).padStart(3, '0')})`;
 }
 
 export interface MatchController {
