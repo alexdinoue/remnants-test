@@ -117,6 +117,44 @@ export function projectStateForSeat(state: MatchState, seat: ViewerSeat): MatchS
   };
 }
 
+function projectPlayerForObserver(state: MatchState, playerId: PlayerId): PlayerState {
+  const player = state.players[playerId];
+  const canSeeTopDeck =
+    Boolean(state.revealedTopDeck?.[playerId]) ||
+    hasFactionAccess(player, 'Chronites', 2, undefined, state);
+
+  const projectedDeck = player.deck.map((card, idx) =>
+    idx === 0 && canSeeTopDeck ? card : createHiddenPlaceholder(playerId, 'deck', idx)
+  );
+
+  return {
+    ...player,
+    hand: player.hand.slice(),
+    deck: projectedDeck,
+    chroniteSetAsideCards: (player.chroniteSetAsideCards ?? []).slice(),
+  };
+}
+
+/**
+ * Projects a MatchState for local AI-vs-AI / omniscient replay observation:
+ * both players' hands and set-aside zones are visible for inspection, while
+ * unrevealed deck orders, RNG seed, resolutionQueue, and undo history stay redacted.
+ * Never used for online multiplayer rooms.
+ */
+export function projectStateForObserver(state: MatchState): MatchState {
+  return {
+    ...state,
+    rngSeed: 0,
+    players: {
+      P1: projectPlayerForObserver(state, 'P1'),
+      P2: projectPlayerForObserver(state, 'P2'),
+    },
+    pendingPrompt: state.pendingPrompt,
+    resolutionQueue: [],
+    history: [],
+  };
+}
+
 /**
  * Returns a concise, non-leaking waiting label when another seat currently holds
  * an active pendingPrompt; returns null when no prompt is active or it belongs to viewerSeat.

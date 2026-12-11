@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getOpponentPromptLabel, projectStateForSeat } from '../engine/projection';
+import {
+  getOpponentPromptLabel,
+  projectStateForObserver,
+  projectStateForSeat,
+} from '../engine/projection';
 import {
   createInitialMatchState,
   dispatchMatchAction,
@@ -13,20 +17,39 @@ import type {
   MatchState,
   PlayerId,
 } from '../engine/types';
-import { getBotByName } from '../sim/bots';
+import { getBotByName, type SimBot } from '../sim/bots';
 import { getLegalActions } from '../sim/legalActions';
-import type { MatchController, SoloBotBrain } from './matchController';
+import {
+  DEFAULT_BOT_BRAIN,
+  formatBotBrainDisplayName,
+  resolveBotLabBrain,
+  type BotLabBrain,
+  type MatchController,
+  type SoloBotBrain,
+} from './matchController';
 
 export interface UseLocalBotControllerOptions {
   playerDeck: DeckList;
   botDeck: DeckList;
   viewerSeat?: PlayerId;
   firstPlayer?: PlayerId;
-  botBrain: SoloBotBrain;
+  /** Solo opponent brain (and default brain for AI vs AI if p1BotBrain/p2BotBrain are omitted). */
+  botBrain?: SoloBotBrain;
+  /** When true, both P1 and P2 are driven by Bot Lab generational bots for AI vs AI observation. */
+  botVsBot?: boolean;
+  /** Bot Lab generation assigned to P1 in AI vs AI mode (defaults to botBrain ?? 'champion'). */
+  p1BotBrain?: SoloBotBrain;
+  /** Bot Lab generation assigned to P2 in AI vs AI mode (defaults to botBrain ?? 'champion'). */
+  p2BotBrain?: SoloBotBrain;
   cardCatalog: Map<string, CardDefinition>;
   initialSeed?: number;
   stepDelayMs?: number;
+  initialPaused?: boolean;
+  /** In AI vs AI mode, defaults to true so both bots' hands can be observed simultaneously. */
+  initialRevealAllHands?: boolean;
   playerName?: string;
+  p1Name?: string;
+  p2Name?: string;
   fullControl?: boolean;
   onExitMatch?: () => void;
 }
@@ -37,19 +60,31 @@ interface LocalBotMatchBundle {
 }
 
 const DEFAULT_STEP_DELAY_MS = 520;
+const DEFAULT_BOT_VS_BOT_STEP_DELAY_MS = 380;
 const AUTO_PASS_DELAY_MS = 280;
 const MAX_VIEWER_UNDO_SNAPSHOTS = 40;
 
-function formatBotDisplayName(brain: SoloBotBrain): string {
-  switch (brain) {
-    case 'hybrid':
-      return 'Hybrid Bot';
-    case 'random':
-      return 'Random Bot';
-    case 'heuristic':
-    default:
-      return 'Heuristic Bot';
+/**
+ * Resolves a requested Bot Lab brain identifier to a `SimBot` instance while guaranteeing
+ * retired legacy bots ('heuristic' and 'random') are never selected — even if an unregistered
+ * future `gen-###` string hits `getBotByName`'s default fallback before Track 1 registers it.
+ */
+export function getResolvedBotLabInstance(brain?: string | null): {
+  brain: BotLabBrain;
+  bot: SimBot;
+} {
+  const resolved = resolveBotLabBrain(brain);
+  const candidate = getBotByName(resolved);
+  if (candidate.name === 'heuristic' || candidate.name === 'random') {
+    return {
+      brain: DEFAULT_BOT_BRAIN,
+      bot: getBotByName(DEFAULT_BOT_BRAIN),
+    };
   }
+  return {
+    brain: resolved,
+    bot: candidate,
+  };
 }
 
 function startFreshMatch(
@@ -81,15 +116,37 @@ export function useLocalBotController({
   botDeck,
   viewerSeat = 'P1',
   firstPlayer = 'P1',
-  botBrain,
+  botBrain = DEFAULT_BOT_BRAIN,
+  botVsBot = false,
+  p1BotBrain,
+  p2BotBrain,
   cardCatalog,
   initialSeed,
-  stepDelayMs = DEFAULT_STEP_DELAY_MS,
+  stepDelayMs,
+  initialPaused = false,
+  initialRevealAllHands,
   playerName = 'You',
+  p1Name,
+  p2Name,
   fullControl = false,
   onExitMatch,
 }: UseLocalBotControllerOptions): MatchController {
-  const botSeat = otherPlayer(viewerSeat);
+  const soloOpponentSeat = otherPlayer(viewerSeat);
+  const defaultDelay =
+    stepDelayMs ?? (botVsBot ? DEFAULT_BOT_VS_BOT_STEP_DELAY_MS : DEFAULT_STEP_DELAY_MS);
+
+  const [botPaused, setBotPaused] = useState<boolean>(initialPaused);
+  const [activeStepDelayMs, setActiveStepDelayMs] = useState<number>(defaultDelay);
+  const [revealAllHands, setRevealAllHands] = useState<boolean>(
+    initialRevealAllHands ?? botVsBot
+  );
+
+  useEffect(() => {
+    if (stepDelayMs !== undefined) {
+      setActiveStepDelayMs(stepDelayMs);
+    }
+  }, [stepDelayMs]);
+
   const seedRef = useRef<number>(
     initialSeed ?? (((Date.now() ^ 0x5eed1234) >>> 0) % 90_000_000) + 10_000_000
   );
@@ -114,13 +171,36 @@ export function useLocalBotController({
     viewerSnapshots: [],
   }));
 
-  const bot = useMemo(() => getBotByName(botBrain), [botBrain]);
+  const seatBots = useMemo<Partial<Record<PlayerId, { brain: BotLabBrain; bot: SimBot }>>>(() => {
+    if (botVsBot) {
+      return {
+        P1: getResolvedBotLabInstance(p1BotBrain ?? botBrain),
+        P2: getResolvedBotLabInstance(p2BotBrain ?? botBrain),
+      };
+    }
+    return {
+      [soloOpponentSeat]: getResolvedBotLabInstance(botBrain),
+    };
+  }, [botVsBot, p1BotBrain, p2BotBrain, botBrain, soloOpponentSeat]);
+
+  const botBrains = useMemo<Partial<Record<PlayerId, BotLabBrain>>>(() => {
+    const map: Partial<Record<PlayerId, BotLabBrain>> = {};
+    if (seatBots.P1) map.P1 = seatBots.P1.brain;
+    if (seatBots.P2) map.P2 = seatBots.P2.brain;
+    return map;
+  }, [seatBots]);
+
   const playerNames = useMemo<Record<PlayerId, string>>(() => {
-    const botLabel = formatBotDisplayName(botBrain);
+    if (botVsBot) {
+      const p1Label = p1Name ?? `P1 · ${formatBotBrainDisplayName(seatBots.P1?.brain)}`;
+      const p2Label = p2Name ?? `P2 · ${formatBotBrainDisplayName(seatBots.P2?.brain)}`;
+      return { P1: p1Label, P2: p2Label };
+    }
+    const oppLabel = formatBotBrainDisplayName(seatBots[soloOpponentSeat]?.brain);
     return viewerSeat === 'P1'
-      ? { P1: playerName, P2: botLabel }
-      : { P1: botLabel, P2: playerName };
-  }, [viewerSeat, playerName, botBrain]);
+      ? { P1: p1Name ?? playerName, P2: p2Name ?? oppLabel }
+      : { P1: p1Name ?? oppLabel, P2: p2Name ?? playerName };
+  }, [botVsBot, p1Name, p2Name, playerName, seatBots, soloOpponentSeat, viewerSeat]);
 
   const legalInfo = useMemo(() => {
     if (rawState.stage === 'PRE_GAME' || rawState.stage === 'GAME_OVER') {
@@ -129,11 +209,61 @@ export function useLocalBotController({
     return getLegalActions(rawState, cardCatalog);
   }, [rawState, cardCatalog]);
 
-  const isBotTurnToAct = legalInfo.actor === botSeat && legalInfo.actions.length > 0;
+  const activeBotActor: PlayerId | null =
+    legalInfo.actor !== null &&
+    legalInfo.actions.length > 0 &&
+    seatBots[legalInfo.actor] !== undefined
+      ? legalInfo.actor
+      : null;
 
-  // In default mode, automatically pass Reply Chain priority when the viewer
+  const isBotTurnToAct = activeBotActor !== null;
+
+  const executeSingleBotAction = useCallback(() => {
+    setBundle((prev) => {
+      const cur = prev.rawState;
+      if (cur.stage === 'PRE_GAME' || cur.stage === 'GAME_OVER') return prev;
+      const legal = getLegalActions(cur, cardCatalog);
+      if (!legal.actor || legal.actions.length === 0) return prev;
+      const entry = seatBots[legal.actor];
+      if (!entry) return prev;
+
+      const chosen = entry.bot.chooseAction(
+        cur,
+        legal.actions,
+        legal.actor,
+        nextBotFloat,
+        cardCatalog
+      );
+      let next = dispatchMatchAction(cur, chosen, cardCatalog);
+      if (next.lastError) {
+        for (const fallback of legal.actions) {
+          const attempt = dispatchMatchAction(cur, fallback, cardCatalog);
+          if (!attempt.lastError) {
+            next = attempt;
+            break;
+          }
+        }
+      }
+      if (!next.lastError && next !== cur && botVsBot) {
+        const snaps =
+          prev.viewerSnapshots.length >= MAX_VIEWER_UNDO_SNAPSHOTS
+            ? prev.viewerSnapshots.slice(
+                prev.viewerSnapshots.length - MAX_VIEWER_UNDO_SNAPSHOTS + 1
+              )
+            : prev.viewerSnapshots;
+        return {
+          rawState: next,
+          viewerSnapshots: [...snaps, cur],
+        };
+      }
+      return { rawState: next, viewerSnapshots: prev.viewerSnapshots };
+    });
+  }, [cardCatalog, seatBots, nextBotFloat, botVsBot]);
+
+  // In Solo vs Bot default mode, automatically pass Reply Chain priority when the human viewer
   // has zero legal responses (only PASS_PRIORITY is available).
   const viewerOnlyHasForcedPass =
+    !botVsBot &&
     !fullControl &&
     (rawState.stage === 'ACTIVE' || rawState.stage === 'GS_USE') &&
     rawState.replyChain.active &&
@@ -142,42 +272,18 @@ export function useLocalBotController({
     legalInfo.actions.length === 1 &&
     legalInfo.actions[0].type === 'PASS_PRIORITY';
 
-  // Bot automatic step timer
+  // Bot automatic step timer (honors pause state in both Solo and AI vs AI)
   useEffect(() => {
-    if (!isBotTurnToAct) return;
+    if (!isBotTurnToAct || botPaused) return;
 
     const timer = window.setTimeout(() => {
-      setBundle((prev) => {
-        const cur = prev.rawState;
-        if (cur.stage === 'PRE_GAME' || cur.stage === 'GAME_OVER') return prev;
-        const legal = getLegalActions(cur, cardCatalog);
-        if (legal.actor !== botSeat || legal.actions.length === 0) return prev;
-
-        const chosen = bot.chooseAction(
-          cur,
-          legal.actions,
-          botSeat,
-          nextBotFloat,
-          cardCatalog
-        );
-        let next = dispatchMatchAction(cur, chosen, cardCatalog);
-        if (next.lastError) {
-          for (const fallback of legal.actions) {
-            const attempt = dispatchMatchAction(cur, fallback, cardCatalog);
-            if (!attempt.lastError) {
-              next = attempt;
-              break;
-            }
-          }
-        }
-        return { rawState: next, viewerSnapshots: prev.viewerSnapshots };
-      });
-    }, stepDelayMs);
+      executeSingleBotAction();
+    }, activeStepDelayMs);
 
     return () => window.clearTimeout(timer);
-  }, [isBotTurnToAct, rawState, botSeat, bot, cardCatalog, nextBotFloat, stepDelayMs]);
+  }, [isBotTurnToAct, botPaused, rawState, executeSingleBotAction, activeStepDelayMs]);
 
-  // Smooth auto-pass for empty viewer Reply Windows (unless Full Control is enabled)
+  // Smooth auto-pass for empty human viewer Reply Windows (unless Full Control is enabled)
   useEffect(() => {
     if (!viewerOnlyHasForcedPass) return;
 
@@ -223,6 +329,7 @@ export function useLocalBotController({
       setBundle((prev) => {
         const cur = prev.rawState;
         if (cur.stage === 'GAME_OVER') return prev;
+        if (botVsBot) return prev;
         const next = dispatchMatchAction(cur, action, cardCatalog);
         if (!next.lastError && next !== cur) {
           const snaps =
@@ -239,10 +346,13 @@ export function useLocalBotController({
         return { rawState: next, viewerSnapshots: prev.viewerSnapshots };
       });
     },
-    [cardCatalog]
+    [cardCatalog, botVsBot]
   );
 
   const onUndo = useCallback(() => {
+    if (botVsBot) {
+      setBotPaused(true);
+    }
     setBundle((prev) => {
       if (prev.viewerSnapshots.length === 0) return prev;
       const target = prev.viewerSnapshots[prev.viewerSnapshots.length - 1];
@@ -251,9 +361,10 @@ export function useLocalBotController({
         viewerSnapshots: prev.viewerSnapshots.slice(0, -1),
       };
     });
-  }, []);
+  }, [botVsBot]);
 
   const onConcede = useCallback(() => {
+    if (botVsBot) return;
     setBundle((prev) => {
       const cur = prev.rawState;
       if (cur.stage === 'GAME_OVER') return prev;
@@ -270,7 +381,7 @@ export function useLocalBotController({
         rawState: {
           ...cur,
           stage: 'GAME_OVER',
-          winner: botSeat,
+          winner: soloOpponentSeat,
           winReason: reason,
           pendingPrompt: null,
           replyChain: {
@@ -286,7 +397,7 @@ export function useLocalBotController({
         viewerSnapshots: prev.viewerSnapshots,
       };
     });
-  }, [botSeat, playerNames, viewerSeat]);
+  }, [botVsBot, soloOpponentSeat, playerNames, viewerSeat]);
 
   const onRematch = useCallback(() => {
     const nextSeed = (((seedRef.current + 7919) >>> 0) % 90_000_000) + 10_000_000;
@@ -305,22 +416,46 @@ export function useLocalBotController({
     });
   }, [playerDeck, botDeck, viewerSeat, firstPlayer, cardCatalog]);
 
-  const projectedState = useMemo(
-    () => projectStateForSeat(rawState, viewerSeat),
-    [rawState, viewerSeat]
-  );
+  const onToggleBotPause = useCallback(() => {
+    setBotPaused((prev) => !prev);
+  }, []);
+
+  const onToggleRevealAllHands = useCallback(() => {
+    setRevealAllHands((prev) => !prev);
+  }, []);
+
+  const projectedState = useMemo(() => {
+    if (botVsBot) {
+      return revealAllHands
+        ? projectStateForObserver(rawState)
+        : projectStateForSeat(rawState, 'SPECTATOR');
+    }
+    return projectStateForSeat(rawState, viewerSeat);
+  }, [botVsBot, revealAllHands, rawState, viewerSeat]);
 
   const opponentPromptLabel = useMemo(() => {
+    if (botVsBot) {
+      if (!activeBotActor) return null;
+      const actorName = playerNames[activeBotActor];
+      if (botPaused) return `Paused (${actorName} to act)`;
+      if (rawState.stage === 'MULLIGAN') return `${actorName} is mulliganing…`;
+      if (rawState.stage === 'GS_USE') return `${actorName} is checking GS (Use)…`;
+      if (rawState.pendingPrompt) return `${actorName} is resolving a prompt…`;
+      if (rawState.replyChain.active) return `${actorName} is considering a reply…`;
+      return `${actorName} is thinking…`;
+    }
     const baseLabel = getOpponentPromptLabel(rawState, viewerSeat);
     if (baseLabel) return baseLabel;
-    if (isBotTurnToAct) {
-      if (rawState.stage === 'MULLIGAN') return `${playerNames[botSeat]} is mulliganing…`;
-      if (rawState.stage === 'GS_USE') return `${playerNames[botSeat]} is checking GS (Use)…`;
-      if (rawState.replyChain.active) return `${playerNames[botSeat]} is considering a reply…`;
-      return `${playerNames[botSeat]} is thinking…`;
+    if (activeBotActor) {
+      const botLabel = playerNames[activeBotActor];
+      if (botPaused) return `Paused (${botLabel} to act)`;
+      if (rawState.stage === 'MULLIGAN') return `${botLabel} is mulliganing…`;
+      if (rawState.stage === 'GS_USE') return `${botLabel} is checking GS (Use)…`;
+      if (rawState.replyChain.active) return `${botLabel} is considering a reply…`;
+      return `${botLabel} is thinking…`;
     }
     return null;
-  }, [rawState, viewerSeat, isBotTurnToAct, playerNames, botSeat]);
+  }, [botVsBot, activeBotActor, botPaused, rawState, viewerSeat, playerNames]);
 
   return {
     state: projectedState,
@@ -330,10 +465,19 @@ export function useLocalBotController({
     opponentConnected: true,
     opponentPromptLabel,
     playerNames,
+    isBotVsBot: botVsBot,
+    botBrains,
+    botPaused,
+    onToggleBotPause,
+    onStepBot: executeSingleBotAction,
+    botStepDelayMs: activeStepDelayMs,
+    onSetBotStepDelayMs: setActiveStepDelayMs,
+    revealAllHands: botVsBot ? revealAllHands : false,
+    onToggleRevealAllHands: botVsBot ? onToggleRevealAllHands : undefined,
     dispatch,
     canUndo: viewerSnapshots.length > 0,
     onUndo,
-    onConcede,
+    onConcede: botVsBot ? undefined : onConcede,
     onRematch,
     onExitMatch,
   };

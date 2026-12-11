@@ -18,8 +18,9 @@
   - All 22 confirmed canon rulings implemented (`docs/CANON_RULINGS.md`, `src/engine/canonRulings.test.ts`).
   - Strict board slot partition (`0..rowCap-1` regular slots vs `>= rowCap` non-slot & temporary overflow), unified banish-return (`returnBanishedEntryToBoard`), `CONTINUE_PHASE_AUTOS` chaining, and `Experiment: Mirror` / Reanimate / free-play multi-Unique conflict prompts all verified.
   - `src/engine/projection.ts` enforces the canonical public-knowledge rule (flipped cardbacks, MP, and hand/board tokens stay public; unrevealed normal opponent hands, both decks, opponent prompts, `resolutionQueue`, `rngSeed`, and `history` are redacted).
-- **Online 1v1 (LIVE on Cloudflare Workers!):**
+- **Online 1v1 (LIVE on Cloudflare Workers!) & Local Bot Lab Controller:**
   - Deployed to Cloudflare (`remnants-tcg`, version `13a45348`) with `MatchRoomDO` (WebSocket Hibernation API + SQLite storage), server-side `validateDeck`, seat ownership enforcement, Undo/Sandbox lockouts, reconnect tokens, Smart Auto-Pass with per-seat `holdPriority`, Concede, 2-player Rematch, and Spectator projection.
+  - `src/net/matchController.ts` & `src/net/useLocalBotController.ts` expose `BotLabBrain` (`'champion' | 'guideline' | 'hybrid' | 'baseline' | 'gen-${string}'`), `BOT_BRAIN_OPTIONS` (excluding legacy `heuristic`/`random` bots), `DEFAULT_BOT_BRAIN` (`'champion'`), `getResolvedBotLabInstance`, and full `botVsBot` AI-vs-AI playback controls (`p1BotBrain`, `p2BotBrain`, `botPaused`, `onToggleBotPause`, `onStepBot`, `botStepDelayMs`, `revealAllHands` via `projectStateForObserver`).
   - Both `npm.cmd run check` and `npm.cmd run typecheck:worker` pass cleanly.
 
 ## Priority Next Milestones & Known Items

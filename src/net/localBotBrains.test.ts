@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { createPlaytestDecks } from '../data/playtestDecks';
+import { createSeedDataset } from '../data/tabs';
+import {
+  isHiddenCard,
+  projectStateForObserver,
+  projectStateForSeat,
+} from '../engine/projection';
+import { createInitialMatchState, dispatchMatchAction } from '../engine/reducer';
+import type { CardDefinition } from '../engine/types';
+import {
+  BOT_BRAIN_OPTIONS,
+  DEFAULT_BOT_BRAIN,
+  formatBotBrainDisplayName,
+  resolveBotLabBrain,
+} from './matchController';
+import { getResolvedBotLabInstance } from './useLocalBotController';
+
+const dataset = createSeedDataset();
+const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
+const playtestDecks = createPlaytestDecks(dataset.playableCards);
+
+describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
+  it('exposes only Bot Lab generational bots in BOT_BRAIN_OPTIONS (no heuristic or random)', () => {
+    const ids = BOT_BRAIN_OPTIONS.map((opt) => opt.id);
+    assert.deepEqual(ids, ['champion', 'guideline', 'baseline']);
+    assert.equal(DEFAULT_BOT_BRAIN, 'champion');
+    assert.ok(!ids.some((id) => id === ('heuristic' as string) || id === ('random' as string)));
+  });
+
+  it('normalizes named checkpoints, numbered gen-### IDs, and retired legacy bots safely', () => {
+    assert.equal(resolveBotLabBrain('champion'), 'champion');
+    assert.equal(resolveBotLabBrain('gen-008'), 'champion');
+    assert.equal(resolveBotLabBrain('guideline'), 'guideline');
+    assert.equal(resolveBotLabBrain('hybrid'), 'guideline');
+    assert.equal(resolveBotLabBrain('gen-001'), 'guideline');
+    assert.equal(resolveBotLabBrain('baseline'), 'baseline');
+    assert.equal(resolveBotLabBrain('gen-000'), 'baseline');
+    assert.equal(resolveBotLabBrain('gen-006'), 'gen-006');
+    assert.equal(resolveBotLabBrain('GEN-012'), 'gen-012');
+
+    // Retired non-Bot-Lab identifiers normalize directly onto champion
+    assert.equal(resolveBotLabBrain('heuristic'), 'champion');
+    assert.equal(resolveBotLabBrain('random'), 'champion');
+    assert.equal(resolveBotLabBrain(undefined), 'champion');
+  });
+
+  it('resolves SimBot instances without ever selecting retired heuristic or random bots', () => {
+    const champ = getResolvedBotLabInstance('champion');
+    assert.equal(champ.brain, 'champion');
+    assert.equal(champ.bot.name, 'gen-008');
+
+    const guide = getResolvedBotLabInstance('hybrid');
+    assert.equal(guide.brain, 'guideline');
+    assert.equal(guide.bot.name, 'gen-001-guideline');
+
+    const base = getResolvedBotLabInstance('baseline');
+    assert.equal(base.brain, 'baseline');
+    assert.equal(base.bot.name, 'gen-000-baseline');
+
+    // Even if legacy 'heuristic'/'random' or an unregistered 'gen-999' is requested,
+    // getResolvedBotLabInstance refuses heuristic/random and falls back to champion (gen-008).
+    for (const legacyOrUnregistered of ['heuristic', 'random', 'gen-999']) {
+      const resolved = getResolvedBotLabInstance(legacyOrUnregistered);
+      assert.notEqual(resolved.bot.name, 'heuristic');
+      assert.notEqual(resolved.bot.name, 'random');
+      assert.equal(resolved.brain, 'champion');
+      assert.equal(resolved.bot.name, 'gen-008');
+    }
+  });
+
+  it('formats generation display labels clearly for UI headers', () => {
+    assert.equal(formatBotBrainDisplayName('champion'), 'Champion Bot (Gen-008)');
+    assert.equal(formatBotBrainDisplayName('hybrid'), 'Guideline Bot (Gen-001)');
+    assert.equal(formatBotBrainDisplayName('guideline'), 'Guideline Bot (Gen-001)');
+    assert.equal(formatBotBrainDisplayName('baseline'), 'Baseline Bot (Gen-000)');
+    assert.equal(formatBotBrainDisplayName('gen-006'), 'Bot Lab (Gen-006)');
+  });
+
+  it('projects both players hands unredacted in projectStateForObserver while redacting unrevealed decks', () => {
+    const initial = createInitialMatchState(undefined, undefined, 'MATCH');
+    const started = dispatchMatchAction(
+      initial,
+      {
+        type: 'START_MATCH',
+        p1Deck: playtestDecks[0],
+        p2Deck: playtestDecks[1],
+        firstPlayer: 'P1',
+        seed: 20261211,
+      },
+      catalog
+    );
+
+    const spectatorView = projectStateForSeat(started, 'SPECTATOR');
+    assert.ok(spectatorView.players.P1.hand.every((c) => isHiddenCard(c)));
+    assert.ok(spectatorView.players.P2.hand.every((c) => isHiddenCard(c)));
+
+    const observerView = projectStateForObserver(started);
+    assert.ok(observerView.players.P1.hand.length > 0);
+    assert.ok(observerView.players.P2.hand.length > 0);
+    assert.ok(observerView.players.P1.hand.every((c) => !isHiddenCard(c)));
+    assert.ok(observerView.players.P2.hand.every((c) => !isHiddenCard(c)));
+    assert.equal(observerView.rngSeed, 0);
+    assert.equal(observerView.history.length, 0);
+    // Non-Chronites-L2 decks remain redacted in observer view
+    assert.ok(observerView.players.P1.deck.slice(1).every((c) => isHiddenCard(c)));
+    assert.ok(observerView.players.P2.deck.slice(1).every((c) => isHiddenCard(c)));
+  });
+});
