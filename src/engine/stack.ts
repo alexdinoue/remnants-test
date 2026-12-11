@@ -1,8 +1,9 @@
 import { gainArenaResource } from './arena';
 import {
+  describeUniqueConflict,
   drawCardsForPlayer,
+  findAllControlledUniqueConflicts,
   findBoardInstance,
-  findControlledUniqueConflict,
   findOrExpandOverflowSlot,
   isBoardCardInactive,
   isSlotLocked,
@@ -443,13 +444,16 @@ export function resolveSingleStackItem(
 
     // Keyword #66 (Unique): only check after confirming a legal open/unlocked target slot
     if (isCardUnique(item.card) && !asPurity) {
-      const existingUnique = findControlledUniqueConflict(state, item.actor, item.card);
-      if (existingUnique) {
+      const uniqueConflicts = findAllControlledUniqueConflicts(state, item.actor, item.card);
+      if (uniqueConflicts.length > 0) {
         const resolvedItem =
           resolvedSlotIndex === item.targetSlotIndex
             ? item
             : { ...item, targetSlotIndex: resolvedSlotIndex };
-        if (isSlotLocked(state, existingUnique.playerId, existingUnique.row, existingUnique.slotIndex)) {
+        const lockedConflict = uniqueConflicts.find((c) =>
+          isSlotLocked(state, c.playerId, c.row, c.slotIndex)
+        );
+        if (lockedConflict) {
           const destroyedNew = runEffectOps(
             state,
             [{ op: 'UNIQUE_DESTROY_NEW', stackItem: resolvedItem }],
@@ -460,29 +464,31 @@ export function resolveSingleStackItem(
             destroyedNew,
             item.actor,
             'RESOLVE',
-            `Unique rule: existing ${item.card.name} is in a locked slot — incoming copy destroyed automatically.`
+            `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — incoming ${item.card.name} destroyed automatically.`
           );
         }
+        const copy = describeUniqueConflict(item.card, uniqueConflicts, 'play');
         return {
           ...state,
           pendingPrompt: {
             kind: 'CHOOSE_OPTION',
             player: item.actor,
-            title: `Unique Card Conflict — ${item.card.name}`,
-            description: `You already control a Unique "${item.card.name}" on the field. Destroy the existing one to play the new copy, or destroy the newly played copy before its (Play) effects trigger.`,
+            title: copy.title,
+            description: copy.description,
             options: [
               {
-                label: `Destroy existing ${item.card.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & play new copy`,
+                label: copy.destroyExistingLabel,
                 ops: [
                   {
                     op: 'UNIQUE_DESTROY_EXISTING',
-                    existingInstanceId: existingUnique.instance.instanceId,
+                    existingInstanceId: uniqueConflicts[0].instance.instanceId,
+                    existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
                     stackItem: resolvedItem,
                   },
                 ],
               },
               {
-                label: `Destroy newly played ${item.card.name} (keep existing)`,
+                label: copy.destroyNewLabel,
                 ops: [{ op: 'UNIQUE_DESTROY_NEW', stackItem: resolvedItem }],
               },
             ],

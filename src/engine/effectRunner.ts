@@ -66,8 +66,15 @@ import {
   isSpellCard,
   parseKingdomLevelCost,
 } from './factions';
+import {
+  absorbTargetOntoHost,
+  fireOnCardAbsorbedHooks,
+  notifyBoardCardPlayed,
+} from './geneHunters';
 import { allocatePowerToStores } from './machines';
+import { completeReanimateUniquePlacement } from './reanimators';
 import type {
+  BoardCardInstance,
   BoardRow,
   CardDefinition,
   CostChoiceContinuation,
@@ -1822,28 +1829,34 @@ export function runEffectOps(
           next = pushEvent(next, item.actor, 'RESOLVE', reasonMsg);
         };
 
-        const existingFound = findBoardInstance(next, op.existingInstanceId);
-        if (
-          existingFound &&
-          !isSlotLocked(next, existingFound.playerId, existingFound.row, existingFound.slotIndex)
-        ) {
-          next = destroyBoardCard(
-            next,
-            existingFound.playerId,
-            existingFound.row,
-            existingFound.slotIndex,
-            'SYSTEM',
-            `Unique rule conflict (${item.card.name})`
-          );
+        const idsToDestroy =
+          op.existingInstanceIds && op.existingInstanceIds.length > 0
+            ? op.existingInstanceIds
+            : [op.existingInstanceId];
+        for (const existingId of idsToDestroy) {
+          const existingFound = findBoardInstance(next, existingId);
+          if (
+            existingFound &&
+            !isSlotLocked(next, existingFound.playerId, existingFound.row, existingFound.slotIndex)
+          ) {
+            next = destroyBoardCard(
+              next,
+              existingFound.playerId,
+              existingFound.row,
+              existingFound.slotIndex,
+              'SYSTEM',
+              `Unique rule conflict (${item.card.name})`
+            );
+          }
         }
 
-        // Verify the existing Unique actually left the board (could be locked or saved by a replacement effect)
-        const existingStillPresent = Boolean(findBoardInstance(next, op.existingInstanceId));
+        // Verify all conflicting existing Uniques actually left the board (could be locked or saved by a replacement effect)
+        const existingStillPresent = idsToDestroy.some((id) => Boolean(findBoardInstance(next, id)));
         const otherUniqueConflict =
           !asPurity && findControlledUniqueConflict(next, item.actor, item.card) !== null;
         if (existingStillPresent || otherUniqueConflict) {
           discardIncomingForUnique(
-            `Unique rule: existing ${item.card.name} remained on the field — incoming copy was destroyed before (Play) effects.`
+            `Unique rule: existing conflicting Unique card remained on the field — incoming ${item.card.name} was destroyed before (Play) effects.`
           );
           break;
         }
@@ -2094,50 +2107,74 @@ export function runEffectOps(
       }
 
       case 'UNIQUE_RESOLVE_DIRECT': {
-        if (op.mode === 'DESTROY_NEW') {
+        const discardIncomingDirect = (reasonMsg: string) => {
           next = sendCardToDiscard(next, op.owner, {
             ...op.card,
             originalOwner: op.trueOwner,
             destroyedBeforeDiscard: true,
           });
-          next = pushEvent(
-            next,
-            op.owner,
-            'RESOLVE',
-            `Unique rule: newly ${op.placementKind === 'HEADLINE' ? 'Headlined' : op.placementKind === 'HERALD' ? 'Heralded' : 'flipped'} ${op.card.name} was destroyed before (Play) effects.`
+          for (const mp of op.attachedMp ?? []) {
+            next = sendCardToDiscard(next, op.owner, mp, { forceMp: true });
+          }
+          for (const abs of op.absorbedOnPlay ?? []) {
+            const orphanCard = abs.faceDownHusk
+              ? {
+                  ...abs.card,
+                  originalFace: abs.card.originalFace ?? abs.card,
+                  faceState: 'HUSK' as const,
+                }
+              : abs.card;
+            next = orphanCardsForPlayer(next, abs.originalOwner, [orphanCard], {
+              reason: `${op.card.name} Unique conflict`,
+            });
+          }
+          next = pushEvent(next, op.owner, 'RESOLVE', reasonMsg);
+        };
+
+        if (op.mode === 'DESTROY_NEW') {
+          const kindLabel =
+            op.placementKind === 'HEADLINE'
+              ? 'Headlined'
+              : op.placementKind === 'HERALD'
+                ? 'Heralded'
+                : op.placementKind === 'REANIMATE'
+                  ? 'Reanimated'
+                  : op.placementKind === 'FREE_PLAY'
+                    ? 'played'
+                    : 'flipped';
+          discardIncomingDirect(
+            `Unique rule: newly ${kindLabel} ${op.card.name} was destroyed before (Play) effects.`
           );
           break;
         }
 
-        const existingFound = findBoardInstance(next, op.existingInstanceId);
-        if (
-          existingFound &&
-          !isSlotLocked(next, existingFound.playerId, existingFound.row, existingFound.slotIndex)
-        ) {
-          next = destroyBoardCard(
-            next,
-            existingFound.playerId,
-            existingFound.row,
-            existingFound.slotIndex,
-            'SYSTEM',
-            `Unique rule conflict (${op.card.name})`
-          );
+        const idsToDestroy =
+          op.existingInstanceIds && op.existingInstanceIds.length > 0
+            ? op.existingInstanceIds
+            : [op.existingInstanceId];
+        for (const existingId of idsToDestroy) {
+          const existingFound = findBoardInstance(next, existingId);
+          if (
+            existingFound &&
+            !isSlotLocked(next, existingFound.playerId, existingFound.row, existingFound.slotIndex)
+          ) {
+            next = destroyBoardCard(
+              next,
+              existingFound.playerId,
+              existingFound.row,
+              existingFound.slotIndex,
+              'SYSTEM',
+              `Unique rule conflict (${op.card.name})`
+            );
+          }
         }
 
         if (
-          findBoardInstance(next, op.existingInstanceId) ||
+          idsToDestroy.some((id) => Boolean(findBoardInstance(next, id))) ||
           findControlledUniqueConflict(next, op.owner, op.card)
         ) {
-          next = sendCardToDiscard(next, op.owner, {
-            ...op.card,
-            originalOwner: op.trueOwner,
-            destroyedBeforeDiscard: true,
-          });
-          next = pushEvent(
-            next,
-            op.owner,
-            'RESOLVE',
-            `Unique rule: existing ${op.card.name} remained on the field — incoming copy was destroyed before (Play) effects.`
+          discardIncomingDirect(
+            `Unique rule: existing conflicting Unique card remained on the field — incoming ${op.card.name} was destroyed before (Play) effects.`
           );
           break;
         }
@@ -2186,6 +2223,108 @@ export function runEffectOps(
             reason: op.reason,
             cardCatalog,
           });
+        } else if (op.placementKind === 'REANIMATE') {
+          next = completeReanimateUniquePlacement(
+            next,
+            {
+              actingPlayer: op.owner,
+              trueOwner: op.trueOwner,
+              resolvedCard: op.card,
+              free: op.free,
+              attachedMp: op.attachedMp,
+              absorbedOnPlay: op.absorbedOnPlay,
+              costNote: op.costNote,
+            },
+            cardCatalog,
+            api
+          );
+        } else if (op.placementKind === 'FREE_PLAY') {
+          const destPlayer = next.players[op.owner];
+          const ignoresLimit = doesCardIgnoreSlotLimit(op.card, op.destRow, op.customFlags);
+          let nextSlots: Array<BoardCardInstance | null> | null = null;
+          let slotIndex = -1;
+          if (ignoresLimit) {
+            const ov = findOrExpandOverflowSlot(next, op.owner, op.destRow);
+            nextSlots = [...ov.nextSlots];
+            slotIndex = ov.slotIndex;
+          } else {
+            const rowCap = getRowSlotCapacity(next, destPlayer, op.destRow);
+            const raw = op.destRow === 'front' ? [...destPlayer.frontSlots] : [...destPlayer.backSlots];
+            while (raw.length < rowCap) raw.push(null);
+            const openIdx = raw.findIndex(
+              (s, idx) => idx < rowCap && s === null && !isSlotLocked(next, op.owner, op.destRow, idx)
+            );
+            if (openIdx !== -1) {
+              nextSlots = raw;
+              slotIndex = openIdx;
+            }
+          }
+          if (!nextSlots || slotIndex === -1) {
+            discardIncomingDirect(
+              `${op.card.name} fizzled after Unique conflict: no open ${op.destRow} slot remained.`
+            );
+            break;
+          }
+          const inst = makeBoardInstance(
+            `inst-${next.nextInstanceSeq}`,
+            op.card,
+            op.owner,
+            op.destRow,
+            slotIndex,
+            op.exhausted,
+            {
+              owner: op.trueOwner,
+              controller: op.owner,
+              customFlags: op.customFlags,
+              absorbedCards: op.absorbedOnPlay ? [...op.absorbedOnPlay] : [],
+            }
+          );
+          nextSlots[slotIndex] = inst;
+          next = {
+            ...next,
+            nextInstanceSeq: next.nextInstanceSeq + 1,
+            cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
+            players: {
+              ...next.players,
+              [op.owner]: {
+                ...destPlayer,
+                frontSlots: op.destRow === 'front' ? nextSlots : destPlayer.frontSlots,
+                backSlots: op.destRow === 'back' ? nextSlots : destPlayer.backSlots,
+              },
+            },
+          };
+          next = normalizePlayerBoardSlots(next, op.owner);
+          for (const absId of op.absorbSourceInstanceIds ?? []) {
+            next = absorbTargetOntoHost(
+              next,
+              absId,
+              inst.instanceId,
+              { reason: `${op.reason ?? op.card.name} Absorb cost` },
+              api
+            ).state;
+          }
+          const liveInst = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
+          next = pushEvent(
+            next,
+            op.owner,
+            'RESOLVE',
+            `Played ${op.card.name} into ${op.destRow} Slot ${liveInst.slotIndex + 1}${op.skipPlayEffects ? ' without (Play) effects' : ''}.`
+          );
+          for (const a of op.absorbedOnPlay ?? []) {
+            next = fireOnCardAbsorbedHooks(next, liveInst.instanceId, a.card, api);
+          }
+          next = notifyBoardCardPlayed(next, op.owner, liveInst, api);
+          if (!op.skipPlayEffects) {
+            const sc = getCardScript(op.card);
+            if (sc?.onPlay && sc.onPlay.length > 0 && !next.pendingPrompt) {
+              next = runEffectOps(
+                next,
+                sc.onPlay,
+                { actor: op.owner, sourceCard: op.card, sourceInstanceId: liveInst.instanceId },
+                cardCatalog
+              );
+            }
+          }
         } else {
           next = completeChroniteFlipUniquePlacement(next, {
             owner: op.owner,
@@ -2198,6 +2337,28 @@ export function runEffectOps(
             flipDirection: op.flipDirection,
             cardCatalog,
           });
+        }
+
+        if (next.pendingPrompt) {
+          if (remainingOps.length > 0) {
+            const contItem: StackItem = {
+              kind: 'ACTIVATE_CARD_EFFECT',
+              id: `unique-cont-${next.nextEventSeq}`,
+              actor: context.actor,
+              sourceCard: context.sourceCard,
+              sourceInstanceId: context.sourceInstanceId,
+              abilityId: 'unique-cont',
+              label: `${context.sourceCard.name} (continued)`,
+              spd: 0,
+              ops: remainingOps,
+            };
+            next = {
+              ...next,
+              nextEventSeq: next.nextEventSeq + 1,
+              resolutionQueue: [...next.resolutionQueue, contItem],
+            };
+          }
+          return next;
         }
         break;
       }

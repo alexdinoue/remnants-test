@@ -1,4 +1,6 @@
 import {
+  describeUniqueConflict,
+  findAllControlledUniqueConflicts,
   findBoardInstance,
   findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
@@ -24,6 +26,7 @@ import {
   instIsBuilding,
   instIsMinion,
   instIsSpell,
+  isCardUnique,
   isMinionCard,
 } from '../factions';
 import {
@@ -74,15 +77,101 @@ function playCardFreeOntoBoard(
   preferredRow: BoardRow,
   slotIndex: number,
   api: Parameters<CustomOpHandler['run']>[0]['api'],
-  cardCatalog?: Map<string, CardDefinition>
-): { state: MatchState; inst: BoardCardInstance } {
+  cardCatalog?: Map<string, CardDefinition>,
+  options?: {
+    absorbedOnPlay?: AbsorbedCardEntry[];
+    remainingOps?: EffectOp[];
+    context?: Parameters<CustomOpHandler['run']>[0]['context'];
+  }
+): { state: MatchState; inst: BoardCardInstance | null } {
   const p = state.players[actor];
   const card: CardDefinition = { ...rawCard, isMpCard: false };
+  const trueOwner = card.originalOwner ?? actor;
   const exhausted = isMinionCard(card);
   const customFlags: Record<string, boolean> = {
     playedForFree: true,
     ...(card.faceState === 'DRONE' ? { ignoreFrontCap: true } : {}),
   };
+
+  // Keyword #66 (Unique): show standard Unique conflict prompt instead of silently placing/destroying
+  const uniqueConflicts = isCardUnique(card)
+    ? findAllControlledUniqueConflicts(state, actor, card)
+    : [];
+  if (uniqueConflicts.length > 0) {
+    const lockedConflict = uniqueConflicts.find((c) =>
+      isSlotLocked(state, c.playerId, c.row, c.slotIndex)
+    );
+    if (lockedConflict) {
+      let destroyed = sendCardToDiscard(state, actor, {
+        ...card,
+        originalOwner: trueOwner,
+        destroyedBeforeDiscard: true,
+      });
+      for (const abs of options?.absorbedOnPlay ?? []) {
+        const orphanCard = abs.faceDownHusk
+          ? {
+              ...abs.card,
+              originalFace: abs.card.originalFace ?? abs.card,
+              faceState: 'HUSK' as const,
+            }
+          : abs.card;
+        destroyed = orphanCardsForPlayer(destroyed, abs.originalOwner, [orphanCard], {
+          reason: `${card.name} Unique conflict`,
+        });
+      }
+      destroyed = api.pushEvent(
+        destroyed,
+        actor,
+        'RESOLVE',
+        `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — incoming ${card.name} was destroyed before (Play) effects.`
+      );
+      return { state: destroyed, inst: null };
+    }
+    const copy = describeUniqueConflict(card, uniqueConflicts, 'play');
+    const baseDirectOp = {
+      op: 'UNIQUE_RESOLVE_DIRECT' as const,
+      existingInstanceId: uniqueConflicts[0].instance.instanceId,
+      existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
+      placementKind: 'FREE_PLAY' as const,
+      owner: actor,
+      trueOwner,
+      actor,
+      card,
+      destRow: preferredRow,
+      exhausted,
+      customFlags,
+      absorbedOnPlay: options?.absorbedOnPlay,
+    };
+    return {
+      state: {
+        ...state,
+        pendingPrompt: {
+          kind: 'CHOOSE_OPTION',
+          player: actor,
+          title: copy.title,
+          description: copy.description,
+          options: [
+            {
+              label: copy.destroyExistingLabel,
+              ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+            },
+            {
+              label: copy.destroyNewLabel,
+              ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
+            },
+          ],
+          remainingOps: options?.remainingOps ?? [],
+          context: options?.context ?? {
+            actor,
+            sourceCard: card,
+            sourceInstanceId: null,
+          },
+        },
+      },
+      inst: null,
+    };
+  }
+
   const ignoresLimit = doesCardIgnoreSlotLimit(card, preferredRow, customFlags);
 
   let nextSlots: Array<BoardCardInstance | null>;
@@ -106,9 +195,10 @@ function playCardFreeOntoBoard(
     resolvedSlotIndex,
     exhausted,
     {
-      owner: card.originalOwner ?? actor,
+      owner: trueOwner,
       controller: actor,
       customFlags,
+      absorbedCards: options?.absorbedOnPlay ? [...options.absorbedOnPlay] : [],
     }
   );
   nextSlots[resolvedSlotIndex] = inst;
@@ -133,6 +223,9 @@ function playCardFreeOntoBoard(
     'RESOLVE',
     `Played ${card.name} for free into ${preferredRow} Slot ${liveInst.slotIndex + 1}.`
   );
+  for (const a of options?.absorbedOnPlay ?? []) {
+    next = fireOnCardAbsorbedHooks(next, liveInst.instanceId, a.card, api);
+  }
   next = notifyBoardCardPlayed(next, actor, liveInst, api);
   const script = getCardScript(card);
   if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt) {
@@ -1998,17 +2091,17 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (unitsPaid < need) return state;
       const finalSlot = pickBestRowForCard(next, context.actor, entry.card);
       if (!finalSlot) return state;
-      const played = playCardFreeOntoBoard(next, context.actor, entry.card, finalSlot.row, finalSlot.slotIndex, api, cardCatalog);
+      const played = playCardFreeOntoBoard(
+        next,
+        context.actor,
+        entry.card,
+        finalSlot.row,
+        finalSlot.slotIndex,
+        api,
+        cardCatalog,
+        { absorbedOnPlay: absorbedForPlay, remainingOps, context }
+      );
       next = played.state;
-      if (absorbedForPlay.length > 0) {
-        next = api.updateBoardInstance(next, played.inst.instanceId, (inst) => ({
-          ...inst,
-          absorbedCards: [...inst.absorbedCards, ...absorbedForPlay],
-        }));
-        for (const a of absorbedForPlay) {
-          next = fireOnCardAbsorbedHooks(next, played.inst.instanceId, a.card, api);
-        }
-      }
       if (remainingOps.length > 0 && !next.pendingPrompt) {
         next = api.runEffectOps(next, remainingOps, context, cardCatalog);
       }

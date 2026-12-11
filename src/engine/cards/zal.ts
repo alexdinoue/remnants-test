@@ -1,4 +1,6 @@
 import {
+  describeUniqueConflict,
+  findAllControlledUniqueConflicts,
   findOrExpandOverflowSlot,
   getEffectiveBoardHp,
   isBoardCardInactive,
@@ -580,48 +582,16 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       }
 
       // Remove chosen from handOwner's hand (if not actor) and play onto handOwner's field without (Play) effects
-      let uniqueBlockedNewCopy = false;
-      if (isCardUnique(chosen)) {
-        const allBoard = [
-          ...next.players.P1.frontSlots,
-          ...next.players.P1.backSlots,
-          ...next.players.P2.frontSlots,
-          ...next.players.P2.backSlots,
-        ];
-        const existingUnique = allBoard.find(
-          (b) =>
-            b !== null &&
-            b.controller === handOwner &&
-            isCardUnique(b.card) &&
-            (cardMatchesName(b.card, chosen.name) || cardMatchesName(chosen, b.card.name))
-        );
-        if (existingUnique) {
-          const existingFound = api.findBoardInstance(next, existingUnique.instanceId);
-          if (
-            existingFound &&
-            !isSlotLocked(next, existingFound.playerId, existingFound.row, existingFound.slotIndex)
-          ) {
-            next = api.destroyBoardCard(
-              next,
-              existingFound.playerId,
-              existingFound.row,
-              existingFound.slotIndex,
-              handOwner,
-              `Unique conflict replacing ${existingUnique.card.name}`
-            );
-          } else {
-            uniqueBlockedNewCopy = true;
-          }
-        }
-      }
-
       const freshOwner = next.players[handOwner];
       const remHand =
         handOwner === context.actor
           ? freshOwner.hand
           : freshOwner.hand.filter((_, i) => i !== ref.index);
 
-      if (uniqueBlockedNewCopy) {
+      const uniqueConflicts = isCardUnique(chosen)
+        ? findAllControlledUniqueConflicts(next, handOwner, chosen)
+        : [];
+      if (uniqueConflicts.length > 0) {
         next = {
           ...next,
           players: {
@@ -629,13 +599,60 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             [handOwner]: { ...freshOwner, hand: remHand },
           },
         };
-        next = api.sendCardToDiscard(next, handOwner, chosen, { fromHand: true });
-        return api.pushEvent(
-          next,
-          context.actor,
-          'EFFECT',
-          `${context.sourceCard.name}: Unique conflict destroyed incoming ${chosen.name} because existing copy is in a locked slot.`
+        const lockedConflict = uniqueConflicts.find((c) =>
+          isSlotLocked(next, c.playerId, c.row, c.slotIndex)
         );
+        if (lockedConflict) {
+          next = api.sendCardToDiscard(next, handOwner, {
+            ...chosen,
+            originalOwner: chosen.originalOwner ?? handOwner,
+            destroyedBeforeDiscard: true,
+          }, { fromHand: true });
+          return api.pushEvent(
+            next,
+            context.actor,
+            'EFFECT',
+            `${context.sourceCard.name}: Unique conflict destroyed incoming ${chosen.name} because existing ${lockedConflict.instance.card.name} is in a locked slot.`
+          );
+        }
+        const playSlot = findOpenSlotForCard(next, handOwner, chosen) ?? slot;
+        const copy = describeUniqueConflict(chosen, uniqueConflicts, 'play');
+        const baseDirectOp = {
+          op: 'UNIQUE_RESOLVE_DIRECT' as const,
+          existingInstanceId: uniqueConflicts[0].instance.instanceId,
+          existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
+          placementKind: 'FREE_PLAY' as const,
+          owner: handOwner,
+          trueOwner: chosen.originalOwner ?? handOwner,
+          actor: context.actor,
+          card: chosen,
+          destRow: playSlot.row,
+          exhausted: isMinionCard(chosen),
+          skipPlayEffects: true,
+          absorbSourceInstanceIds: absorbPool,
+          reason: context.sourceCard.name,
+        };
+        return {
+          ...next,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: handOwner,
+            title: copy.title,
+            description: copy.description,
+            options: [
+              {
+                label: copy.destroyExistingLabel,
+                ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+              },
+              {
+                label: copy.destroyNewLabel,
+                ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
+              },
+            ],
+            remainingOps: [],
+            context,
+          },
+        };
       }
 
       const playSlot =

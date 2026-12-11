@@ -1313,9 +1313,20 @@ export function PlayerMatchView({
                         </span>
                       </>
                     ) : isViewerMulligan ? (
-                      <span className="inline-flex items-center gap-1.5 rounded bg-[#D97706] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-[#0F172A]">
-                        Your Mulligan
-                      </span>
+                      <>
+                        <span className="inline-flex items-center gap-1.5 rounded bg-[#D97706] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-[#0F172A]">
+                          Your Mulligan
+                        </span>
+                        {viewerPlayer.usesZal &&
+                          Object.values(viewerPlayer.loyalty).some((v) => v >= 4) && (
+                            <span
+                              title="Zal Rules (ZLR01): If you declared an L4 faction with Zal, draw 1 less card to start (6 instead of 7)."
+                              className="inline-flex items-center rounded border border-[#64748B]/60 bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1]"
+                            >
+                              Zal + L4: 6-card start
+                            </span>
+                          )}
+                      </>
                     ) : isViewerGsUse ? (
                       <span className="inline-flex items-center gap-1.5 rounded bg-[#38BDF8] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-[#0F172A]">
                         Your GS (Use) Window

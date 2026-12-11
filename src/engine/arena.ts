@@ -1,6 +1,7 @@
 import {
+  describeUniqueConflict,
+  findAllControlledUniqueConflicts,
   findBoardInstance,
-  findControlledUniqueConflict,
   findOrExpandOverflowSlot,
   isBoardCardInactive,
   isSlotLocked,
@@ -471,16 +472,19 @@ export function headlineBoardCard(
   // Keyword #66 (Unique): flipping a facedown Crowd Member faceup into a Unique card
   // triggers Unique conflict resolution if controller already controls that Unique name.
   if (wasCrowdMember) {
-    const existingUnique = findControlledUniqueConflict(
+    const uniqueConflicts = findAllControlledUniqueConflicts(
       afterBackRemoved,
       owner,
       restoredCard,
       found.instance.instanceId
     );
-    if (existingUnique) {
+    if (uniqueConflicts.length > 0) {
       const trueOwner = found.instance.owner ?? restoredCard.originalOwner ?? owner;
-      if (isSlotLocked(afterBackRemoved, existingUnique.playerId, existingUnique.row, existingUnique.slotIndex)) {
-        let destroyedIncoming = sendCardToDiscard(afterBackRemoved, owner, {
+      const lockedConflict = uniqueConflicts.find((c) =>
+        isSlotLocked(afterBackRemoved, c.playerId, c.row, c.slotIndex)
+      );
+      if (lockedConflict) {
+        const destroyedIncoming = sendCardToDiscard(afterBackRemoved, owner, {
           ...restoredCard,
           originalOwner: trueOwner,
           destroyedBeforeDiscard: true,
@@ -489,12 +493,14 @@ export function headlineBoardCard(
           destroyedIncoming,
           owner,
           'RESOLVE',
-          `Unique rule: existing ${restoredCard.name} is in a locked slot — newly Headlined ${restoredCard.name} was destroyed before (Play) effects.`
+          `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — newly Headlined ${restoredCard.name} was destroyed before (Play) effects.`
         );
       }
+      const copy = describeUniqueConflict(restoredCard, uniqueConflicts, 'Headline');
       const baseDirectOp = {
         op: 'UNIQUE_RESOLVE_DIRECT' as const,
-        existingInstanceId: existingUnique.instance.instanceId,
+        existingInstanceId: uniqueConflicts[0].instance.instanceId,
+        existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
         placementKind: 'HEADLINE' as const,
         owner,
         trueOwner,
@@ -513,15 +519,15 @@ export function headlineBoardCard(
         pendingPrompt: {
           kind: 'CHOOSE_OPTION',
           player: owner,
-          title: `Unique Card Conflict — ${restoredCard.name}`,
-          description: `You already control a Unique "${restoredCard.name}" on the field. Destroy the existing one to Headline the new copy, or destroy the newly Headlined copy before its (Play) effects trigger.`,
+          title: copy.title,
+          description: copy.description,
           options: [
             {
-              label: `Destroy existing ${restoredCard.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & Headline new copy`,
+              label: copy.destroyExistingLabel,
               ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
             },
             {
-              label: `Destroy newly Headlined ${restoredCard.name} (keep existing)`,
+              label: copy.destroyNewLabel,
               ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
             },
           ],

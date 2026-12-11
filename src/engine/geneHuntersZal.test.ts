@@ -840,7 +840,7 @@ test('Batch Simulations: randomBot (15+ games) & heuristicBot (15+ games) on Gen
   assert.equal(heurReport2.terminationCounts.INVARIANT_VIOLATION, 0, JSON.stringify(heurReport2.sampleFailures));
 });
 
-test('Regression: ZL001 Mirror Unique conflict must also apply during Reanimate', () => {
+test('Regression: ZL001 Mirror Unique conflict must open standard Unique prompt during Reanimate', () => {
   let state = createInitialMatchState(
     { ...createEmptyLoyalty(), Reanimators: 2 },
     createEmptyLoyalty(),
@@ -865,11 +865,40 @@ test('Regression: ZL001 Mirror Unique conflict must also apply during Reanimate'
     },
   };
 
-  state = reanimateCardFromDiscard(state, 'P1', 'P1', 0, { free: true }, catalog, getEngineOpsApi());
+  const prompted = reanimateCardFromDiscard(state, 'P1', 'P1', 0, { free: true }, catalog, getEngineOpsApi());
+  assert.equal(prompted.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Unique conflict during Reanimate must prompt instead of silently destroying');
+  assert.ok(
+    findBoardInstance(prompted, 'mir-reg'),
+    'Existing ZL001 Mirror must NOT be destroyed before the player chooses'
+  );
+  assert.match(prompted.pendingPrompt!.title, /Lonely Visage.*Experiment: Mirror/);
+
+  // Branch A: choose Option 1 (keep existing Mirror, destroy incoming Lonely Visage)
+  const keptMirror = dispatchMatchAction(
+    prompted,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 1 },
+    catalog
+  );
+  assert.ok(findBoardInstance(keptMirror, 'mir-reg'), 'Choosing keep existing preserves ZL001 Mirror');
+  assert.ok(
+    keptMirror.players.P1.discard.some((c) => c.id === 'RA020'),
+    'Incoming RA020 was destroyed to Discard when keeping Mirror'
+  );
+
+  // Branch B: choose Option 0 (destroy existing Mirror, Reanimate Lonely Visage)
+  const replacedMirror = dispatchMatchAction(
+    prompted,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
   assert.equal(
-    findBoardInstance(state, 'mir-reg'),
+    findBoardInstance(replacedMirror, 'mir-reg'),
     null,
-    'Reanimating Unique RA020 while controlling ZL001 Mirror (matchesAllNames) must trigger Unique replacement'
+    'Choosing destroy existing removes ZL001 Mirror'
+  );
+  assert.ok(
+    replacedMirror.players.P1.frontSlots.some((s) => s?.card.id === 'RA020'),
+    'RA020 entered the field after destroying ZL001 Mirror'
   );
 });
 
@@ -1561,13 +1590,26 @@ test('Regression: ZL005 Zal Merchant must enforce Unique card conflicts when pla
     catalog
   );
 
-  const activeUniqueCount = state.players.P1.frontSlots.filter((s) => s?.card.id === 'KG014').length;
+  assert.equal(
+    state.pendingPrompt?.kind,
+    'CHOOSE_OPTION',
+    'ZL005 Zal Merchant must prompt for Unique card conflict instead of silently destroying existing copy'
+  );
+  assert.ok(findBoardInstance(state, 'kg-uniq-1'), 'Original Unique copy stays until player chooses');
+
+  // Choose Option 0 (destroy existing copy & play incoming copy)
+  const replaced = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  const activeUniqueCount = replaced.players.P1.frontSlots.filter((s) => s?.card.id === 'KG014').length;
   assert.equal(
     activeUniqueCount,
     1,
     'ZL005 Zal Merchant must not leave two active copies of Unique KG014 on the field'
   );
-  assert.equal(findBoardInstance(state, 'kg-uniq-1'), null, 'Original Unique copy should be replaced');
+  assert.equal(findBoardInstance(replaced, 'kg-uniq-1'), null, 'Original Unique copy should be replaced after choosing Option 0');
 });
 
 test('Regression: ZL012 Zal Mystic building cost reduction must stack rather than clobber when multiple ZL012 are played', () => {

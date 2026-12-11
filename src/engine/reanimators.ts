@@ -1,5 +1,7 @@
 import {
+  describeUniqueConflict,
   drawCardsForPlayer,
+  findAllControlledUniqueConflicts,
   findBoardInstance,
   findOrExpandOverflowSlot,
   isBoardCardInactive,
@@ -824,12 +826,16 @@ export interface ReanimateCostPayload {
   remainingOps?: EffectOp[];
 }
 
-function finalizeReanimatePlacement(
+/**
+ * Completes placing a Reanimated card onto the field after it has been removed from Discard
+ * and any Unique conflict prompt has been resolved.
+ */
+export function completeReanimateUniquePlacement(
   state: MatchState,
-  actingPlayer: PlayerId,
-  discardOwner: PlayerId,
-  discardIndex: number,
-  options: {
+  params: {
+    actingPlayer: PlayerId;
+    trueOwner: PlayerId;
+    resolvedCard: CardDefinition;
     free?: boolean;
     attachedMp?: CardDefinition[];
     absorbedOnPlay?: AbsorbedCardEntry[];
@@ -841,82 +847,47 @@ function finalizeReanimatePlacement(
   cardCatalog: Map<string, CardDefinition> | undefined,
   api: EngineOpsApi
 ): MatchState {
-  const dp = state.players[discardOwner];
-  if (discardIndex < 0 || discardIndex >= dp.discard.length) {
-    return pushEvent(state, actingPlayer, 'ERROR', 'Reanimate target is no longer in Discard.');
-  }
-  const rawCard = dp.discard[discardIndex];
-  const slot = findOpenSlotForCard(state, actingPlayer, rawCard);
-  if (!slot) {
-    return pushEvent(
-      state,
-      actingPlayer,
-      'ERROR',
-      `No open slot on ${state.players[actingPlayer].name}'s field to Reanimate ${rawCard.name}.`
-    );
-  }
-
-  const trueOwner = rawCard.originalOwner ?? discardOwner;
-  const resolvedCard = revertCardToOriginalFace({ ...rawCard, originalOwner: trueOwner });
-  const actorState = state.players[actingPlayer];
-
-  // Unique card check: if actingPlayer already controls same Unique card, prompt or replace
-  if (isCardUnique(resolvedCard)) {
-    const existing = [
-      ...state.players.P1.frontSlots,
-      ...state.players.P1.backSlots,
-      ...state.players.P2.frontSlots,
-      ...state.players.P2.backSlots,
-    ].find(
-      (b) =>
-        b !== null &&
-        b.controller === actingPlayer &&
-        isCardUnique(b.card) &&
-        (cardMatchesName(b.card, resolvedCard.name) || cardMatchesName(resolvedCard, b.card.name))
-    );
-    if (existing) {
-      // Remove existing before placing new copy (or destroy new if locked)
-      if (!isSlotLocked(state, existing.controller, existing.row, existing.slotIndex)) {
-        state = api.destroyBoardCard(
-          state,
-          existing.controller,
-          existing.row,
-          existing.slotIndex,
-          actingPlayer,
-          `Unique conflict replacing ${existing.card.name}`
-        );
-      } else {
-        return pushEvent(
-          state,
-          actingPlayer,
-          'ERROR',
-          `Unique conflict: cannot Reanimate ${resolvedCard.name} while existing copy is in a locked slot.`
-        );
-      }
-    }
-  }
-
-  // Re-fetch discard & slot after potential unique destruction
-  const latestDp = state.players[discardOwner];
-  const actualIdx =
-    latestDp.discard[discardIndex]?.id === rawCard.id
-      ? discardIndex
-      : latestDp.discard.findIndex((c) => !c.isMpCard && c.id === rawCard.id);
-  if (actualIdx === -1) return state;
-
+  const { actingPlayer, trueOwner, resolvedCard } = params;
   const freshActor = state.players[actingPlayer];
   const freshSlot = findOpenSlotForCard(state, actingPlayer, resolvedCard);
-  if (!freshSlot) return state;
+  if (!freshSlot) {
+    let fizzled = sendCardToDiscard(state, actingPlayer, {
+      ...resolvedCard,
+      originalOwner: trueOwner,
+    });
+    for (const mp of params.attachedMp ?? []) {
+      fizzled = sendCardToDiscard(fizzled, actingPlayer, mp, { forceMp: true });
+    }
+    for (const abs of params.absorbedOnPlay ?? []) {
+      const orphanCard = abs.faceDownHusk
+        ? {
+            ...abs.card,
+            originalFace: abs.card.originalFace ?? abs.card,
+            faceState: 'HUSK' as const,
+          }
+        : abs.card;
+      fizzled = orphanCardsForPlayer(fizzled, abs.originalOwner, [orphanCard], {
+        reason: `${resolvedCard.name} Reanimate fizzled`,
+      });
+    }
+    return pushEvent(
+      fizzled,
+      actingPlayer,
+      'ERROR',
+      `No open slot remained on ${freshActor.name}'s field to Reanimate ${resolvedCard.name}.`
+    );
+  }
 
-  const nextDiscard = latestDp.discard.filter((_, i) => i !== actualIdx);
   const nextSlots =
     freshSlot.row === 'front' ? [...freshActor.frontSlots] : [...freshActor.backSlots];
   while (nextSlots.length <= freshSlot.slotIndex) nextSlots.push(null);
 
   const arenaL2Unexhausted =
-    cardHasFaction(resolvedCard, 'Arena') && hasFactionAccess(freshActor, 'Arena', 2);
+    cardHasFaction(resolvedCard, 'Arena') &&
+    hasFactionAccess(freshActor, 'Arena', 2, undefined, state);
   const droneL3Unexhausted =
-    resolvedCard.faceState === 'DRONE' && hasFactionAccess(freshActor, 'Machines', 3);
+    resolvedCard.faceState === 'DRONE' &&
+    hasFactionAccess(freshActor, 'Machines', 3, undefined, state);
 
   const instance = makeBoardInstance(
     `inst-${state.nextInstanceSeq}`,
@@ -928,8 +899,8 @@ function finalizeReanimatePlacement(
     {
       owner: trueOwner,
       controller: actingPlayer,
-      attachedMp: options.attachedMp ? [...options.attachedMp] : [],
-      absorbedCards: options.absorbedOnPlay ? [...options.absorbedOnPlay] : [],
+      attachedMp: params.attachedMp ? [...params.attachedMp] : [],
+      absorbedCards: params.absorbedOnPlay ? [...params.absorbedOnPlay] : [],
     }
   );
   nextSlots[freshSlot.slotIndex] = instance;
@@ -940,26 +911,11 @@ function finalizeReanimatePlacement(
     cardsPlayedThisTurn: (state.cardsPlayedThisTurn ?? 0) + 1,
     players: {
       ...state.players,
-      ...(discardOwner === actingPlayer
-        ? {
-            [actingPlayer]: {
-              ...freshActor,
-              discard: nextDiscard,
-              frontSlots: freshSlot.row === 'front' ? nextSlots : freshActor.frontSlots,
-              backSlots: freshSlot.row === 'back' ? nextSlots : freshActor.backSlots,
-            },
-          }
-        : {
-            [discardOwner]: {
-              ...latestDp,
-              discard: nextDiscard,
-            },
-            [actingPlayer]: {
-              ...freshActor,
-              frontSlots: freshSlot.row === 'front' ? nextSlots : freshActor.frontSlots,
-              backSlots: freshSlot.row === 'back' ? nextSlots : freshActor.backSlots,
-            },
-          }),
+      [actingPlayer]: {
+        ...freshActor,
+        frontSlots: freshSlot.row === 'front' ? nextSlots : freshActor.frontSlots,
+        backSlots: freshSlot.row === 'back' ? nextSlots : freshActor.backSlots,
+      },
     },
   };
 
@@ -969,7 +925,7 @@ function finalizeReanimatePlacement(
     next,
     actingPlayer,
     'RESOLVE',
-    `${actorState.name} Reanimated ${resolvedCard.name}${options.free ? ' for free' : ''}${options.costNote ?? ''} into ${freshSlot.row === 'front' ? 'Front' : 'Back'} Slot ${liveReanimated.slotIndex + 1}.`
+    `${freshActor.name} Reanimated ${resolvedCard.name}${params.free ? ' for free' : ''}${params.costNote ?? ''} into ${freshSlot.row === 'front' ? 'Front' : 'Back'} Slot ${liveReanimated.slotIndex + 1}.`
   );
 
   // Fire onOwnerPlayedCard and onOpponentPlayedCard hooks
@@ -1035,26 +991,193 @@ function finalizeReanimatePlacement(
     }
   }
 
-  if (options.remainingOps && options.remainingOps.length > 0 && options.context) {
+  if (params.remainingOps && params.remainingOps.length > 0 && params.context) {
     if (next.pendingPrompt) {
       const contItem: StackItem = {
         kind: 'ACTIVATE_CARD_EFFECT',
         id: `reanimate-cont-${next.nextEventSeq}`,
-        actor: options.context.actor,
-        sourceCard: options.context.sourceCard,
-        sourceInstanceId: options.context.sourceInstanceId,
+        actor: params.context.actor,
+        sourceCard: params.context.sourceCard,
+        sourceInstanceId: params.context.sourceInstanceId,
         abilityId: 'reanimate-cont',
-        label: `${options.context.sourceCard.name} (continued)`,
+        label: `${params.context.sourceCard.name} (continued)`,
         spd: 0,
-        ops: options.remainingOps,
+        ops: params.remainingOps,
       };
       next = { ...next, resolutionQueue: [...next.resolutionQueue, contItem] };
-    } else if (!options.callerHandlesSyncRemainingOps) {
-      next = runEffectOps(next, options.remainingOps, options.context, cardCatalog);
+    } else if (!params.callerHandlesSyncRemainingOps) {
+      next = runEffectOps(next, params.remainingOps, params.context, cardCatalog);
     }
   }
 
   return next;
+}
+
+function finalizeReanimatePlacement(
+  state: MatchState,
+  actingPlayer: PlayerId,
+  discardOwner: PlayerId,
+  discardIndex: number,
+  options: {
+    free?: boolean;
+    attachedMp?: CardDefinition[];
+    absorbedOnPlay?: AbsorbedCardEntry[];
+    costNote?: string;
+    remainingOps?: EffectOp[];
+    context?: EffectContext;
+    callerHandlesSyncRemainingOps?: boolean;
+  },
+  cardCatalog: Map<string, CardDefinition> | undefined,
+  api: EngineOpsApi
+): MatchState {
+  const dp = state.players[discardOwner];
+  if (discardIndex < 0 || discardIndex >= dp.discard.length) {
+    return pushEvent(state, actingPlayer, 'ERROR', 'Reanimate target is no longer in Discard.');
+  }
+  const rawCard = dp.discard[discardIndex];
+  const slot = findOpenSlotForCard(state, actingPlayer, rawCard);
+  if (!slot) {
+    return pushEvent(
+      state,
+      actingPlayer,
+      'ERROR',
+      `No open slot on ${state.players[actingPlayer].name}'s field to Reanimate ${rawCard.name}.`
+    );
+  }
+
+  const trueOwner = rawCard.originalOwner ?? discardOwner;
+  const resolvedCard = revertCardToOriginalFace({ ...rawCard, originalOwner: trueOwner });
+
+  // Remove the card from Discard as it enters resolution
+  const stateWithoutDiscard: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [discardOwner]: {
+        ...dp,
+        discard: dp.discard.filter((_, i) => i !== discardIndex),
+      },
+    },
+  };
+
+  // Keyword #66 (Unique): show the standard Unique conflict prompt instead of silently destroying existing copies
+  const uniqueConflicts = isCardUnique(resolvedCard)
+    ? findAllControlledUniqueConflicts(stateWithoutDiscard, actingPlayer, resolvedCard)
+    : [];
+  if (uniqueConflicts.length > 0) {
+    const lockedConflict = uniqueConflicts.find((c) =>
+      isSlotLocked(stateWithoutDiscard, c.playerId, c.row, c.slotIndex)
+    );
+    if (lockedConflict) {
+      let destroyedIncoming = sendCardToDiscard(stateWithoutDiscard, actingPlayer, {
+        ...resolvedCard,
+        originalOwner: trueOwner,
+        destroyedBeforeDiscard: true,
+      });
+      for (const mp of options.attachedMp ?? []) {
+        destroyedIncoming = sendCardToDiscard(destroyedIncoming, actingPlayer, mp, { forceMp: true });
+      }
+      for (const abs of options.absorbedOnPlay ?? []) {
+        const orphanCard = abs.faceDownHusk
+          ? {
+              ...abs.card,
+              originalFace: abs.card.originalFace ?? abs.card,
+              faceState: 'HUSK' as const,
+            }
+          : abs.card;
+        destroyedIncoming = orphanCardsForPlayer(destroyedIncoming, abs.originalOwner, [orphanCard], {
+          reason: `${resolvedCard.name} Unique conflict`,
+        });
+      }
+      destroyedIncoming = pushEvent(
+        destroyedIncoming,
+        actingPlayer,
+        'RESOLVE',
+        `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — newly Reanimated ${resolvedCard.name} was destroyed before (Play) effects.`
+      );
+      if (
+        options.remainingOps &&
+        options.remainingOps.length > 0 &&
+        options.context &&
+        !options.callerHandlesSyncRemainingOps
+      ) {
+        return runEffectOps(destroyedIncoming, options.remainingOps, options.context, cardCatalog);
+      }
+      return destroyedIncoming;
+    }
+
+    const freshActor = stateWithoutDiscard.players[actingPlayer];
+    const arenaL2Unexhausted =
+      cardHasFaction(resolvedCard, 'Arena') &&
+      hasFactionAccess(freshActor, 'Arena', 2, undefined, stateWithoutDiscard);
+    const droneL3Unexhausted =
+      resolvedCard.faceState === 'DRONE' &&
+      hasFactionAccess(freshActor, 'Machines', 3, undefined, stateWithoutDiscard);
+    const entersExhausted = isMinionCard(resolvedCard)
+      ? !(arenaL2Unexhausted || droneL3Unexhausted)
+      : false;
+
+    const copy = describeUniqueConflict(resolvedCard, uniqueConflicts, 'Reanimate');
+    const baseDirectOp = {
+      op: 'UNIQUE_RESOLVE_DIRECT' as const,
+      existingInstanceId: uniqueConflicts[0].instance.instanceId,
+      existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
+      placementKind: 'REANIMATE' as const,
+      owner: actingPlayer,
+      trueOwner,
+      actor: actingPlayer,
+      card: resolvedCard,
+      destRow: slot.row,
+      exhausted: entersExhausted,
+      free: options.free,
+      attachedMp: options.attachedMp,
+      absorbedOnPlay: options.absorbedOnPlay,
+      costNote: options.costNote,
+    };
+    return {
+      ...stateWithoutDiscard,
+      pendingPrompt: {
+        kind: 'CHOOSE_OPTION',
+        player: actingPlayer,
+        title: copy.title,
+        description: copy.description,
+        options: [
+          {
+            label: copy.destroyExistingLabel,
+            ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+          },
+          {
+            label: copy.destroyNewLabel,
+            ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
+          },
+        ],
+        remainingOps: options.remainingOps ?? [],
+        context: options.context ?? {
+          actor: actingPlayer,
+          sourceCard: resolvedCard,
+          sourceInstanceId: null,
+        },
+      },
+    };
+  }
+
+  return completeReanimateUniquePlacement(
+    stateWithoutDiscard,
+    {
+      actingPlayer,
+      trueOwner,
+      resolvedCard,
+      free: options.free,
+      attachedMp: options.attachedMp,
+      absorbedOnPlay: options.absorbedOnPlay,
+      costNote: options.costNote,
+      remainingOps: options.remainingOps,
+      context: options.context,
+      callerHandlesSyncRemainingOps: options.callerHandlesSyncRemainingOps,
+    },
+    cardCatalog,
+    api
+  );
 }
 
 export function reanimateCardFromDiscard(

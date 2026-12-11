@@ -1195,3 +1195,290 @@ test('Regression: RAR01 L2 Turn 1 Start prompts discard choice when hand > 1 & R
   assert.equal(afterPick.players.P1.hand.length, 1);
   assert.equal(afterPick.players.P1.hand[0].id, 'RA008', 'Kept the card the player chose not to discard');
 });
+
+test('Regression: Reanimators starts with 7 cards (non-Zal) then discards 1 at Start of Turn 1; Zal+L4 draws 6 via ZLR01 then discards 1', () => {
+  const fullReanim = playtestDecks.find((d) => d.id === 'playtest-full-reanimators');
+  const magicTricks = playtestDecks.find((d) => d.id === 'playtest-reanimator-magic-tricks');
+  assert.ok(fullReanim, 'Full Reanimators deck exists');
+  assert.ok(magicTricks, 'Reanimator Magic Tricks deck exists');
+  assert.equal(fullReanim.usesZal, false, 'Full Reanimators does not use Zal');
+  assert.equal(magicTricks.usesZal, true, 'Reanimator Magic Tricks uses Zal (Experiment: Mirror, etc.)');
+
+  let state = createInitialMatchState(fullReanim.loyalty, magicTricks.loyalty, 'MATCH');
+  state = dispatchMatchAction(
+    state,
+    {
+      type: 'START_MATCH',
+      p1Deck: fullReanim,
+      p2Deck: magicTricks,
+      firstPlayer: 'P1',
+      seed: 12345,
+    },
+    catalog
+  );
+  assert.equal(state.stage, 'MULLIGAN');
+  assert.equal(state.players.P1.hand.length, 7, 'Pure Reanimators L4 starts with full 7-card opening hand');
+  assert.equal(state.players.P2.hand.length, 6, 'Reanimators L4 + Zal starts with 6 cards due to ZLR01');
+
+  // Both players keep opening hands -> P1 Turn 1 Start triggers RAR01 L2 discard prompt
+  state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P1', handIndices: [] }, catalog);
+  state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] }, catalog);
+  assert.equal(state.stage, 'ACTIVE');
+  assert.equal(state.turnNumber, 1);
+  assert.equal(state.activePlayer, 'P1');
+  assert.equal(state.phase, 'S');
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'P1 Turn 1 Start prompts RAR01 L2 discard');
+  assert.equal(state.players.P1.hand.length, 7, 'P1 still has 7 cards before resolving Turn 1 discard');
+
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [state.pendingPrompt!.candidates[0].id] },
+    catalog
+  );
+  assert.equal(state.pendingPrompt, null);
+  assert.equal(state.players.P1.hand.length, 6, 'P1 discarded 1 at Start of Turn 1 (7 -> 6)');
+  assert.equal(state.players.P1.discard.length, 1);
+
+  // Advance P1 Turn 1 through End -> P2 Turn 1 Start prompts RAR01 L2 discard for P2
+  while (state.activePlayer === 'P1') {
+    if (state.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+      state = dispatchMatchAction(
+        state,
+        { type: 'RESOLVE_EFFECT_PROMPT', player: state.pendingPrompt.player, selectedTargetIds: [state.pendingPrompt.candidates[0].id] },
+        catalog
+      );
+    } else {
+      state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+    }
+  }
+  assert.equal(state.activePlayer, 'P2');
+  assert.equal(state.turnNumber, 1);
+  assert.equal(state.phase, 'S');
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'P2 Turn 1 Start prompts RAR01 L2 discard');
+  assert.equal(state.players.P2.hand.length, 6);
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [state.pendingPrompt!.candidates[0].id] },
+    catalog
+  );
+  assert.equal(state.players.P2.hand.length, 5, 'P2 (Zal+L4) discarded 1 at Start of Turn 1 (6 -> 5)');
+
+  // Advance to P1 Turn 2 Start -> RAR01 Turn 1 discard must NOT trigger again
+  while (state.activePlayer === 'P2') {
+    if (state.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+      state = dispatchMatchAction(
+        state,
+        { type: 'RESOLVE_EFFECT_PROMPT', player: state.pendingPrompt.player, selectedTargetIds: [state.pendingPrompt.candidates[0].id] },
+        catalog
+      );
+    } else {
+      state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, catalog);
+    }
+  }
+  assert.equal(state.activePlayer, 'P1');
+  assert.equal(state.turnNumber, 2);
+  assert.equal(state.pendingPrompt, null, 'RAR01 L2 Turn 1 discard does not trigger again on Turn 2');
+});
+
+test('Regression: RA002 Master Animator free-Reanimating ZL001 Experiment: Mirror opens Unique conflict prompt (never silently destroys Master Animator)', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Reanimators: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  // Hand has 6 cards so RA002 (requires >5 cards in hand) is legal; 2 cards for B2 cost, 2 for RA002 (Play) Bury 2, plus 1 leftover
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        hand: [
+          { ...cardById('RA002'), originalOwner: 'P1' },
+          { ...cardById('RA020'), originalOwner: 'P1' },
+          { ...cardById('RA020'), originalOwner: 'P1' },
+          { ...cardById('RA020'), originalOwner: 'P1' },
+          { ...cardById('RA020'), originalOwner: 'P1' },
+          { ...cardById('RA020'), originalOwner: 'P1' },
+        ],
+        discard: [
+          { ...cardById('ZL001'), originalOwner: 'P1' }, // Experiment: Mirror (1 HP, Unique All, matchesAllNames)
+          { ...cardById('RA008'), originalOwner: 'P1' }, // 1 HP non-Unique minion to verify batch queue continues
+        ],
+      },
+    },
+  };
+
+  // Play RA002 Master Animator (B2 cost -> bury indices 1 & 2)
+  state = dispatchMatchAction(
+    state,
+    {
+      type: 'PLAY_FROM_HAND',
+      player: 'P1',
+      handIndex: 0,
+      row: 'front',
+      slotIndex: 0,
+      buryCostIndices: [1, 2],
+    },
+    catalog
+  );
+  assert.equal(state.lastError, null, 'Playing Master Animator succeeds');
+  state = passBoth(state);
+
+  // RA002 (Play) optional prompt: choose Option 0 (Bury 2 -> Reanimate up to 3 1-HP free)
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  // Choose 2 cards from hand to Bury (3 cards left in hand)
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  state = dispatchMatchAction(
+    state,
+    {
+      type: 'RESOLVE_EFFECT_PROMPT',
+      player: 'P1',
+      selectedTargetIds: [
+        state.pendingPrompt!.candidates[0].id,
+        state.pendingPrompt!.candidates[1].id,
+      ],
+    },
+    catalog
+  );
+
+  // Now pick ZL001 Experiment: Mirror AND RA008 from Discard
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  const mirrorCand = state.pendingPrompt!.candidates.find((c) => c.label.includes('Experiment: Mirror'));
+  const secondCand = state.pendingPrompt!.candidates.find((c) => c.label.includes(cardById('RA008').name));
+  assert.ok(mirrorCand && secondCand, 'Both Experiment: Mirror and RA008 are eligible 1-HP Reanimate candidates');
+
+  const uniquePromptState = dispatchMatchAction(
+    state,
+    {
+      type: 'RESOLVE_EFFECT_PROMPT',
+      player: 'P1',
+      selectedTargetIds: [mirrorCand.id, secondCand.id],
+    },
+    catalog
+  );
+
+  // CRITICAL: Master Animator MUST still be alive on the field, and standard Unique prompt must be open!
+  assert.ok(
+    uniquePromptState.players.P1.frontSlots.some((s) => s?.card.id === 'RA002'),
+    'Master Animator must NOT be silently destroyed when Experiment: Mirror enters via free Reanimate'
+  );
+  assert.equal(uniquePromptState.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Standard Unique conflict prompt opened');
+  assert.match(uniquePromptState.pendingPrompt!.title, /Experiment: Mirror vs Master Animator/);
+  assert.match(uniquePromptState.pendingPrompt!.description, /Master Animator/);
+  assert.match(uniquePromptState.pendingPrompt!.options[0].label, /Destroy existing Master Animator/);
+  assert.match(uniquePromptState.pendingPrompt!.options[1].label, /keep Master Animator/);
+
+  // Branch A: Choose Option 1 (keep Master Animator, destroy incoming Experiment: Mirror)
+  const keptMa = dispatchMatchAction(
+    uniquePromptState,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 1 },
+    catalog
+  );
+  assert.ok(
+    keptMa.players.P1.frontSlots.some((s) => s?.card.id === 'RA002'),
+    'Master Animator remained on the field'
+  );
+  assert.ok(
+    !keptMa.players.P1.frontSlots.some((s) => s?.card.id === 'ZL001'),
+    'Experiment: Mirror did not enter the field'
+  );
+  assert.ok(
+    keptMa.players.P1.discard.some((c) => c.id === 'ZL001'),
+    'Experiment: Mirror went to Discard'
+  );
+  assert.ok(
+    keptMa.players.P1.frontSlots.some((s) => s?.card.id === 'RA008'),
+    'Second queued 1-HP card (RA008) still Reanimated cleanly from resolutionQueue'
+  );
+
+  // Branch B: Choose Option 0 (destroy Master Animator, Reanimate Experiment: Mirror)
+  const keptMirror = dispatchMatchAction(
+    uniquePromptState,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.ok(
+    !keptMirror.players.P1.frontSlots.some((s) => s?.card.id === 'RA002'),
+    'Master Animator was destroyed per player choice'
+  );
+  assert.ok(
+    keptMirror.players.P1.discard.some((c) => c.id === 'RA002'),
+    'Master Animator went to Discard'
+  );
+  assert.ok(
+    keptMirror.players.P1.frontSlots.some((s) => s?.card.id === 'ZL001'),
+    'Experiment: Mirror entered the field'
+  );
+});
+
+test('Regression: Playing ZL001 Experiment: Mirror from hand with multiple Unique cards on field prompts and names all conflicts', () => {
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Reanimators: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const ma = makeBoardInstance('ma-1', { ...cardById('RA002'), originalOwner: 'P1' }, 'P1', 'front', 0, false);
+  const uniqBldg = makeBoardInstance('uniq-bldg-1', { ...cardById('RA028'), originalOwner: 'P1' }, 'P1', 'back', 0, false);
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        usesZal: true,
+        frontSlots: [ma, null, null, null, null],
+        backSlots: [uniqBldg, null, null, null, null],
+        hand: [
+          { ...cardById('ZL001'), originalOwner: 'P1' },
+          { ...cardById('RA020'), originalOwner: 'P1' },
+          { ...cardById('RA020'), originalOwner: 'P1' },
+        ],
+      },
+    },
+  };
+
+  // Play ZL001 (cost T+1 = 2 discards for 1 declared faction)
+  state = dispatchMatchAction(
+    state,
+    {
+      type: 'PLAY_FROM_HAND',
+      player: 'P1',
+      handIndex: 0,
+      row: 'front',
+      slotIndex: 1,
+      discardCostIndices: [1, 2],
+    },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  assert.match(state.pendingPrompt!.description, /Master Animator/);
+  assert.match(state.pendingPrompt!.description, new RegExp(cardById('RA028').name));
+
+  // Option 0 destroys BOTH Unique cards so Experiment: Mirror stays cleanly
+  const afterReplace = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.ok(!afterReplace.players.P1.frontSlots.some((s) => s?.instanceId === 'ma-1'));
+  assert.ok(!afterReplace.players.P1.backSlots.some((s) => s?.instanceId === 'uniq-bldg-1'));
+  assert.ok(afterReplace.players.P1.frontSlots.some((s) => s?.card.id === 'ZL001'));
+});

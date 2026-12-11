@@ -1,7 +1,8 @@
 import {
   applyLivingOnHandEntry,
+  describeUniqueConflict,
+  findAllControlledUniqueConflicts,
   findBoardInstance,
-  findControlledUniqueConflict,
   findOrExpandOverflowSlot,
   getCardOwner,
   getEffectiveBoardAtk,
@@ -458,9 +459,12 @@ export function heraldCard(
             : false;
 
       // Keyword #66 (Unique): check AFTER confirming an open slot exists
-      const existingUnique = findControlledUniqueConflict(next, owner, reverted);
-      if (existingUnique) {
-        if (isSlotLocked(next, existingUnique.playerId, existingUnique.row, existingUnique.slotIndex)) {
+      const uniqueConflicts = findAllControlledUniqueConflicts(next, owner, reverted);
+      if (uniqueConflicts.length > 0) {
+        const lockedConflict = uniqueConflicts.find((c) =>
+          isSlotLocked(next, c.playerId, c.row, c.slotIndex)
+        );
+        if (lockedConflict) {
           next = sendCardToDiscard(next, owner, {
             ...reverted,
             originalOwner: trueOwner,
@@ -470,12 +474,14 @@ export function heraldCard(
             next,
             owner,
             'RESOLVE',
-            `Unique rule: existing ${reverted.name} is in a locked slot — newly Heralded ${reverted.name} was destroyed before (Play) effects.`
+            `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — newly Heralded ${reverted.name} was destroyed before (Play) effects.`
           );
         }
+        const copy = describeUniqueConflict(reverted, uniqueConflicts, 'Herald');
         const baseDirectOp = {
           op: 'UNIQUE_RESOLVE_DIRECT' as const,
-          existingInstanceId: existingUnique.instance.instanceId,
+          existingInstanceId: uniqueConflicts[0].instance.instanceId,
+          existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
           placementKind: 'HERALD' as const,
           owner,
           trueOwner,
@@ -497,15 +503,15 @@ export function heraldCard(
           pendingPrompt: {
             kind: 'CHOOSE_OPTION',
             player: owner,
-            title: `Unique Card Conflict — ${reverted.name}`,
-            description: `You already control a Unique "${reverted.name}" on the field. Destroy the existing one to Herald the new copy, or destroy the newly Heralded copy before its (Play) effects trigger.`,
+            title: copy.title,
+            description: copy.description,
             options: [
               {
-                label: `Destroy existing ${reverted.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & Herald new copy`,
+                label: copy.destroyExistingLabel,
                 ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
               },
               {
-                label: `Destroy newly Heralded ${reverted.name} (keep existing)`,
+                label: copy.destroyNewLabel,
                 ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
               },
             ],
@@ -991,9 +997,12 @@ export function ageOrRevertBoardInstance(
   const entersExhausted = isMinionCard(preservedFlippedDef) ? !arenaL2Unexhausted : false;
 
   // Keyword #66 (Unique): check AFTER confirming an open slot exists
-  const existingUnique = findControlledUniqueConflict(next, controller, preservedFlippedDef);
-  if (existingUnique) {
-    if (isSlotLocked(next, existingUnique.playerId, existingUnique.row, existingUnique.slotIndex)) {
+  const uniqueConflicts = findAllControlledUniqueConflicts(next, controller, preservedFlippedDef);
+  if (uniqueConflicts.length > 0) {
+    const lockedConflict = uniqueConflicts.find((c) =>
+      isSlotLocked(next, c.playerId, c.row, c.slotIndex)
+    );
+    if (lockedConflict) {
       next = sendCardToDiscard(next, controller, {
         ...preservedFlippedDef,
         originalOwner: trueOwner,
@@ -1003,12 +1012,14 @@ export function ageOrRevertBoardInstance(
         next,
         controller,
         'DUR',
-        `Unique rule: existing ${preservedFlippedDef.name} is in a locked slot — flipped ${preservedFlippedDef.name} was destroyed before (Play) effects.`
+        `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — flipped ${preservedFlippedDef.name} was destroyed before (Play) effects.`
       );
     }
+    const copy = describeUniqueConflict(preservedFlippedDef, uniqueConflicts, 'flip into');
     const baseDirectOp = {
       op: 'UNIQUE_RESOLVE_DIRECT' as const,
-      existingInstanceId: existingUnique.instance.instanceId,
+      existingInstanceId: uniqueConflicts[0].instance.instanceId,
+      existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
       placementKind: 'CHRONITE_FLIP' as const,
       owner: controller,
       trueOwner,
@@ -1025,15 +1036,15 @@ export function ageOrRevertBoardInstance(
       pendingPrompt: {
         kind: 'CHOOSE_OPTION',
         player: controller,
-        title: `Unique Card Conflict — ${preservedFlippedDef.name}`,
-        description: `You already control a Unique "${preservedFlippedDef.name}" on the field. Destroy the existing one to finish flipping into the new copy, or destroy the newly flipped copy before its (Play) effects trigger.`,
+        title: copy.title,
+        description: copy.description,
         options: [
           {
-            label: `Destroy existing ${preservedFlippedDef.name} (${existingUnique.row} #${existingUnique.slotIndex + 1}) & flip into new copy`,
+            label: copy.destroyExistingLabel,
             ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
           },
           {
-            label: `Destroy newly flipped ${preservedFlippedDef.name} (keep existing)`,
+            label: copy.destroyNewLabel,
             ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
           },
         ],

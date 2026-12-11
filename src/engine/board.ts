@@ -396,25 +396,33 @@ export function normalizePlayerBoardSlots(state: MatchState, playerId: PlayerId)
   return normalizeRowSlots(afterFront, playerId, 'back');
 }
 
+export interface ControlledUniqueConflict {
+  playerId: PlayerId;
+  row: BoardRow;
+  slotIndex: number;
+  instance: BoardCardInstance;
+}
+
 /**
- * Finds an existing faceup Unique card controlled by `controller` matching `card`'s name
+ * Finds all existing faceup Unique cards controlled by `controller` matching `card`'s name
  * (General Keywords #66). Ignores facedown token/non-card faces (Crowd Member, Drone, Husk, Void).
  */
-export function findControlledUniqueConflict(
+export function findAllControlledUniqueConflicts(
   state: MatchState,
   controller: PlayerId,
   card: CardDefinition,
   excludeInstanceId?: string
-): { playerId: PlayerId; row: BoardRow; slotIndex: number; instance: BoardCardInstance } | null {
-  if (!isCardUnique(card)) return null;
+): ControlledUniqueConflict[] {
+  if (!isCardUnique(card)) return [];
   if (
     card.faceState === 'CROWD_MEMBER' ||
     card.faceState === 'DRONE' ||
     card.faceState === 'HUSK' ||
     card.faceState === 'VOID'
   ) {
-    return null;
+    return [];
   }
+  const conflicts: ControlledUniqueConflict[] = [];
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const p = state.players[pid];
     for (const row of ['front', 'back'] as BoardRow[]) {
@@ -435,12 +443,68 @@ export function findControlledUniqueConflict(
           isCardUnique(b.card) &&
           (cardMatchesName(b.card, card.name) || cardMatchesName(card, b.card.name))
         ) {
-          return { playerId: pid, row, slotIndex: i, instance: b };
+          conflicts.push({ playerId: pid, row, slotIndex: i, instance: b });
         }
       }
     }
   }
-  return null;
+  return conflicts;
+}
+
+/**
+ * Finds an existing faceup Unique card controlled by `controller` matching `card`'s name
+ * (General Keywords #66). Ignores facedown token/non-card faces (Crowd Member, Drone, Husk, Void).
+ */
+export function findControlledUniqueConflict(
+  state: MatchState,
+  controller: PlayerId,
+  card: CardDefinition,
+  excludeInstanceId?: string
+): ControlledUniqueConflict | null {
+  return findAllControlledUniqueConflicts(state, controller, card, excludeInstanceId)[0] ?? null;
+}
+
+/**
+ * Formats clear player-facing Unique conflict prompt copy, including when an all-names Unique card
+ * conflicts with a differently named Unique card (or multiple Unique cards) on the field.
+ */
+export function describeUniqueConflict(
+  incomingCard: CardDefinition,
+  conflicts: ControlledUniqueConflict[],
+  verb: string
+): {
+  title: string;
+  description: string;
+  destroyExistingLabel: string;
+  destroyNewLabel: string;
+} {
+  if (conflicts.length === 1) {
+    const existing = conflicts[0];
+    const existingName = existing.instance.card.name;
+    const slotText = `${existing.row} #${existing.slotIndex + 1}`;
+    if (existingName === incomingCard.name) {
+      return {
+        title: `Unique Card Conflict — ${incomingCard.name}`,
+        description: `You already control a Unique "${existingName}" on the field. Destroy the existing one to ${verb} the new copy, or destroy the incoming copy before its (Play) effects trigger.`,
+        destroyExistingLabel: `Destroy existing ${existingName} (${slotText}) & ${verb} new copy`,
+        destroyNewLabel: `Destroy incoming ${incomingCard.name} (keep existing)`,
+      };
+    }
+    return {
+      title: `Unique Card Conflict — ${incomingCard.name} vs ${existingName}`,
+      description: `${incomingCard.name} shares a name and Unique typing with your "${existingName}" on the field. Destroy existing ${existingName} to ${verb} ${incomingCard.name}, or destroy incoming ${incomingCard.name} before its (Play) effects trigger.`,
+      destroyExistingLabel: `Destroy existing ${existingName} (${slotText}) & ${verb} ${incomingCard.name}`,
+      destroyNewLabel: `Destroy incoming ${incomingCard.name} (keep ${existingName})`,
+    };
+  }
+
+  const names = conflicts.map((c) => `${c.instance.card.name} (${c.row} #${c.slotIndex + 1})`).join(', ');
+  return {
+    title: `Unique Card Conflict — ${incomingCard.name} (${conflicts.length} Unique cards)`,
+    description: `${incomingCard.name} shares a name and Unique typing with your Unique cards on the field (${names}). Destroy those existing Unique cards to ${verb} ${incomingCard.name}, or destroy incoming ${incomingCard.name} before its (Play) effects trigger.`,
+    destroyExistingLabel: `Destroy existing Unique cards (${names}) & ${verb} ${incomingCard.name}`,
+    destroyNewLabel: `Destroy incoming ${incomingCard.name} (keep existing)`,
+  };
 }
 
 /**

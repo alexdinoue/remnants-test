@@ -528,6 +528,7 @@ export type EffectOp =
   | {
       op: 'UNIQUE_DESTROY_EXISTING';
       existingInstanceId: string;
+      existingInstanceIds?: string[];
       stackItem: PlayCardStackItem;
     }
   | {
@@ -538,7 +539,8 @@ export type EffectOp =
       op: 'UNIQUE_RESOLVE_DIRECT';
       mode: 'DESTROY_EXISTING' | 'DESTROY_NEW';
       existingInstanceId: string;
-      placementKind: 'HERALD' | 'CHRONITE_FLIP' | 'HEADLINE';
+      existingInstanceIds?: string[];
+      placementKind: 'HERALD' | 'CHRONITE_FLIP' | 'HEADLINE' | 'REANIMATE' | 'FREE_PLAY';
       owner: PlayerId;
       trueOwner: PlayerId;
       actor: PlayerId;
@@ -546,6 +548,11 @@ export type EffectOp =
       destRow: BoardRow;
       exhausted: boolean;
       wasExhausted?: boolean;
+      free?: boolean;
+      attachedMp?: CardDefinition[];
+      absorbedOnPlay?: AbsorbedCardEntry[];
+      absorbSourceInstanceIds?: string[];
+      costNote?: string;
       setAtk?: number;
       setHp?: number;
       effectsDisabled?: boolean;
