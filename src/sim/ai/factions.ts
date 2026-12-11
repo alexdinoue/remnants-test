@@ -300,17 +300,18 @@ export function evaluateSorcerersEconomy(
     }
   }
 
-  // Oblivion fuel
+  // Oblivion fuel (value actual `(Obl)` ability cards strongly, tiny tie-break on raw Oblivion count
+  // so Sorcerers never self-mill their own deck just to pad non-(Obl) Oblivion count!)
   const oblLen = p.oblivion.length;
   if (oblLen > 0) {
-    score += Math.min(oblLen, 8) * 0.35;
+    score += Math.min(oblLen, 8) * 0.1;
     let oblAbilityCount = 0;
     for (let i = 0; i < oblLen; i++) {
       if (p.oblivion[i].effects.includes('(Obl)')) {
         oblAbilityCount += 1;
       }
     }
-    score += Math.min(oblAbilityCount, 3) * 1.4;
+    score += Math.min(oblAbilityCount, 3) * 1.6;
   }
 
   return score * w.sorcerersWeight;

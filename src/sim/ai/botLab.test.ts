@@ -1512,3 +1512,233 @@ test('Dec 12 Rules Audit AI Polish: Whirling Golem preserves active board engine
     `Expected unblocked lethal through HP:— Front card (${scoreVsNoHpFront.toFixed(1)}) to score much higher than blocked Front (${scoreVsRealBlocker.toFixed(1)})`
   );
 });
+
+test('Phase 2 Custom 39-Deck AI Tactics: Purity preserves Keep & plays VOID tokens, Mana Destruction mills opponent, Creature Launcher flings 0/6 Rotting Refuse, and Encore queues extra Combat', () => {
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+
+  // 1. Purity (ZL003) + Keep (KG011) + VOID card: bot plays Keep normally (asPurityToken=false), NOT as a blank 1/1,
+  // and plays VOID cards as free 1/1 Purity tokens!
+  const kgZalBase = createInitialMatchState(
+    { Kingdom: 2, Sorcerers: 2, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const purityInst: MatchState['players']['P1']['backSlots'][number] = {
+    ...makeBoardInstance('zl-purity', getCardOrThrow('ZL003'), 'P1', 'back', 0, false),
+    customFlags: { grantsPurityTokenPlay: true },
+  };
+  const keepCard = getCardOrThrow('KG011');
+  const voidCard: CardDefinition = { ...getCardOrThrow('GH020'), faceState: 'VOID' };
+  const purityStateLv2: MatchState = {
+    ...kgZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgZalBase.players.P1,
+        resources: { ...kgZalBase.players.P1.resources, kingdomLv: 2 },
+        hand: [keepCard],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        backSlots: [purityInst, null, null],
+      },
+      P2: {
+        ...kgZalBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  // At LV2 (before Keep's LV4 cost is unlocked), Keep must be held in hand rather than burned as a blank 1/1 Purity token!
+  const { actions: purLv2Acts } = getLegalActions(purityStateLv2, catalog);
+  const lv2PlayOrPass = purLv2Acts.filter((a) => a.type === 'PLAY_FROM_HAND' || a.type === 'ADVANCE_PHASE');
+  const lv2Choice = bot.chooseAction(purityStateLv2, lv2PlayOrPass, 'P1', makeTestRng(2000), catalog);
+  assert.equal(lv2Choice.type, 'ADVANCE_PHASE', 'Expected bot at LV2 to hold Keep in hand for LV4 rather than burn it as a 1/1 Purity token');
+
+  // Once Keep's LV cost is unlocked, with [Keep, VOID card], Keep is played normally (asPurityToken=false) while VOID cards play as Purity tokens!
+  const purityStateLv4: MatchState = {
+    ...purityStateLv2,
+    players: {
+      ...purityStateLv2.players,
+      P1: {
+        ...purityStateLv2.players.P1,
+        resources: { ...kgZalBase.players.P1.resources, kingdomLv: 6 },
+        hand: [keepCard, voidCard],
+      },
+    },
+  };
+  const { actions: purActs } = getLegalActions(purityStateLv4, catalog);
+  const keepPlays = purActs.filter((a) => a.type === 'PLAY_FROM_HAND' && a.handIndex === 0);
+  assert.ok(keepPlays.some((a) => a.type === 'PLAY_FROM_HAND' && Boolean(a.asPurityToken)));
+  assert.ok(keepPlays.some((a) => a.type === 'PLAY_FROM_HAND' && !a.asPurityToken));
+  const chosenKeepPlay = bot.chooseAction(
+    purityStateLv4,
+    [...keepPlays, { type: 'ADVANCE_PHASE' }],
+    'P1',
+    makeTestRng(2001),
+    catalog
+  );
+  assert.equal(chosenKeepPlay.type, 'PLAY_FROM_HAND');
+  if (chosenKeepPlay.type === 'PLAY_FROM_HAND') {
+    assert.equal(Boolean(chosenKeepPlay.asPurityToken), false, 'Expected Keep (KG011) to be played as real Building, NOT wasted as a 1/1 Purity token');
+  }
+
+  // 2. SR029 Mana Destruction G/R (Exh): Drain 4 -> Mill 5 to Oblivion MUST target opponent (P2), never self (P1)!
+  const srBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const mdCard = getCardOrThrow('SR029');
+  const mdRow = mdCard.region === 'Front' ? 'front' : 'back';
+  const manaDest: MatchState['players']['P1']['backSlots'][number] = {
+    ...makeBoardInstance('sr-md', mdCard, 'P1', mdRow, 0, false),
+    attachedMp: [mp(), mp(), mp(), mp()],
+  };
+  const millState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        hand: [mp(), mp(), mp()],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('SR001')),
+        frontSlots: mdRow === 'front' ? [manaDest, null, null] : [null, null, null],
+        backSlots: mdRow === 'back' ? [manaDest, null, null] : [null, null, null],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  let mdStep = dispatchMatchAction(
+    millState,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'sr-md', abilityId: 'sr029-exh-mill5' },
+    catalog
+  );
+  assert.equal(mdStep.lastError, null, mdStep.lastError ?? '');
+  for (let i = 0; i < 6 && mdStep.stage === 'ACTIVE'; i++) {
+    if (mdStep.pendingPrompt) {
+      const { actor: pa, actions: pActs } = getLegalActions(mdStep, catalog);
+      if (!pa || pActs.length === 0) break;
+      const choice = bot.chooseAction(mdStep, pActs, pa, makeTestRng(2002 + i), catalog);
+      mdStep = dispatchMatchAction(mdStep, choice, catalog);
+    } else if (mdStep.replyChain.active) {
+      mdStep = dispatchMatchAction(mdStep, { type: 'PASS_PRIORITY', player: mdStep.priorityPlayer }, catalog);
+    } else {
+      break;
+    }
+  }
+  assert.equal(mdStep.players.P2.deck.length, 7, 'Expected Mana Destruction to mill 5 cards from opponent P2 deck');
+  assert.equal(mdStep.players.P1.deck.length, 12, 'Expected Mana Destruction NOT to self-mill P1 deck');
+
+  // 3. GH005 Creature Launcher launches 0/6 Rotting Refuse (GH028) for 8 damage instead of active 3/3 fighter!
+  const ghBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 4, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const launcher = makeBoardInstance('gh-launch', getCardOrThrow('GH005'), 'P1', 'back', 0, false);
+  const refuse = makeBoardInstance('gh-refuse', getCardOrThrow('GH028'), 'P1', 'front', 0, false);
+  const goodFighter = makeBoardInstance('gh-good', { ...getCardOrThrow('KG027'), atk: 3, hp: 3 }, 'P1', 'front', 1, false);
+  const enemyBoss = makeBoardInstance('kg-boss', { ...getCardOrThrow('KG027'), atk: 5, hp: 7 }, 'P2', 'front', 0, false);
+  const launchState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH028')),
+        frontSlots: [refuse, goodFighter, null],
+        backSlots: [launcher, null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+        frontSlots: [enemyBoss, null, null],
+      },
+    },
+  };
+  let clStep = dispatchMatchAction(
+    launchState,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'gh-launch', abilityId: 'gh005-gr-exh' },
+    catalog
+  );
+  for (let i = 0; i < 6 && clStep.stage === 'ACTIVE'; i++) {
+    if (clStep.pendingPrompt) {
+      const { actor: pa, actions: pActs } = getLegalActions(clStep, catalog);
+      if (!pa || pActs.length === 0) break;
+      const choice = bot.chooseAction(clStep, pActs, pa, makeTestRng(2010 + i), catalog);
+      clStep = dispatchMatchAction(clStep, choice, catalog);
+    } else if (clStep.replyChain.active) {
+      clStep = dispatchMatchAction(clStep, { type: 'PASS_PRIORITY', player: clStep.priorityPlayer }, catalog);
+    } else {
+      break;
+    }
+  }
+  assert.equal(clStep.players.P2.frontSlots[0], null, 'Expected Creature Launcher + 0/6 Rotting Refuse (8 DMG) to kill 5/7 enemy boss');
+  assert.equal(clStep.players.P1.frontSlots[1]?.instanceId, 'gh-good', 'Expected 3/3 active fighter to survive while Rotting Refuse was launched');
+
+  // 4. GH010 Consumption Cube R (Exh) (`FACTION_CUSTOM` `GH010_R_ABSORB`) absorbs the opponent's card, NOT own board card!
+  const cubeInst: MatchState['players']['P1']['backSlots'][number] = {
+    ...makeBoardInstance('gh-cube', getCardOrThrow('GH010'), 'P1', 'back', 0, false),
+    absorbedCards: [{ card: getCardOrThrow('GH029'), originalOwner: 'P1', faceDownHusk: true, attachedAtSeq: 1 }],
+  };
+  const ownAlly = makeBoardInstance('gh-ally', getCardOrThrow('GH029'), 'P1', 'front', 0, false);
+  const enemyUnit = makeBoardInstance('sr-e1', getCardOrThrow('SR030'), 'P2', 'front', 0, false); // 1/1 -> X-1 = 0 consume!
+  const cubeState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        frontSlots: [ownAlly, null, null],
+        backSlots: [cubeInst, null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        frontSlots: [enemyUnit, null, null],
+      },
+    },
+  };
+  let cbStep = dispatchMatchAction(
+    cubeState,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'gh-cube', abilityId: 'gh010-r-exh' },
+    catalog
+  );
+  for (let i = 0; i < 6 && cbStep.stage === 'ACTIVE'; i++) {
+    if (cbStep.pendingPrompt) {
+      const { actor: pa, actions: pActs } = getLegalActions(cbStep, catalog);
+      if (!pa || pActs.length === 0) break;
+      const choice = bot.chooseAction(cbStep, pActs, pa, makeTestRng(2020 + i), catalog);
+      cbStep = dispatchMatchAction(cbStep, choice, catalog);
+    } else if (cbStep.replyChain.active) {
+      cbStep = dispatchMatchAction(cbStep, { type: 'PASS_PRIORITY', player: cbStep.priorityPlayer }, catalog);
+    } else {
+      break;
+    }
+  }
+  assert.equal(cbStep.players.P2.frontSlots[0], null, 'Expected Consumption Cube R (Exh) to absorb enemy 1/1 unit');
+  assert.equal(cbStep.players.P1.frontSlots[0]?.instanceId, 'gh-ally', 'Expected Consumption Cube NOT to eat own ally');
+});

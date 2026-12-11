@@ -650,9 +650,14 @@ export function evaluateState(
   }
 
   // 4. Immediate Lethal Pressure & Expected Pre-Combat Attack Potential
+  // (Include Regroup phase when an extra Combat phase is queued via Encore effects!)
   const actorCanFightSoon =
     state.activePlayer === actor &&
-    (state.phase === 'S' || state.phase === 'D' || state.phase === 'G' || state.phase === 'C');
+    (state.phase === 'S' ||
+      state.phase === 'D' ||
+      state.phase === 'G' ||
+      state.phase === 'C' ||
+      (state.phase === 'R' && p.extraCombatPhasesQueued > 0));
 
   let actorHasImmediateLethal = false;
   if (!oppP.preventBattleDamageUntilStart) {
@@ -757,11 +762,14 @@ export function evaluateState(
     } else if (ownDeckSurvival.turnsUntilDeckOut === 3) {
       score -= 6;
     }
+    // Conserve own total drawable pool (deck + reshuffleable discard) against self-obliteration
+    score -= Math.max(0, 22 - ownDeckSurvival.totalDrawablePool) * 0.28;
   }
 
   if (oppDeckSurvival.totalMatchCards >= 6) {
     const oppHasKingdomSkip = hasFactionAccess(oppP, 'Kingdom', 2, undefined, state);
-    const millMult = matchup?.selfWinPlan?.primaryWinPlan === 'MILL_LOCKOUT' ? 1.25 : 1.0;
+    const isMillPlan = matchup?.selfWinPlan?.primaryWinPlan === 'MILL_LOCKOUT';
+    const millMult = isMillPlan ? 1.25 : 1.0;
     if (oppDeckSurvival.willDeckOutNextDraw) {
       score += (oppHasKingdomSkip ? 55 : 125) * millMult;
     } else if (oppDeckSurvival.deckLen === 0 && oppDeckSurvival.ownedDiscardCount === 0) {
@@ -771,10 +779,10 @@ export function evaluateState(
       score += 42 * millMult;
     } else if (oppDeckSurvival.turnsUntilDeckOut === 2) {
       score += 16 * millMult;
-    } else if (matchup?.selfWinPlan?.primaryWinPlan === 'MILL_LOCKOUT') {
-      // Reward steady mill/hand-lock progress for GIMMICK mill decks so they close games cleanly
-      score += Math.max(0, 28 - oppDeckSurvival.totalDrawablePool) * 0.75;
     }
+    // Always reward permanently shrinking opponent's drawable pool (e.g. Mana Destruction / Void Anchor),
+    // with steeper weight for dedicated mill/lockout plans.
+    score += Math.max(0, 30 - oppDeckSurvival.totalDrawablePool) * (isMillPlan ? 0.8 : 0.32);
   }
 
   // 6. 8 Compact Faction Economy Modules

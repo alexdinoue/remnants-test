@@ -95,13 +95,24 @@ function isHarmfulOp(op: EffectOp): boolean {
     case 'CANCEL_STACK_PLAY':
     case 'FIRESTORM_BARRAGE':
     case 'BANISH_UNDER_SELF_UNTIL_END':
+    case 'MILL_TO_OBLIVION':
+    case 'OBLITERATE_HAND_CARD':
+    case 'STEAL_HAND_CARD_AS_MP':
+    case 'VOID_ANCHOR_AURA':
+    case 'SIDELINE_TARGET':
       return true;
     case 'MODIFY_TARGET_ATK':
       return op.delta < 0;
     case 'MODIFY_DUR':
       return op.delta < 0;
     default: {
-      const name = op.op.toUpperCase();
+      const name =
+        op.op === 'FACTION_CUSTOM'
+          ? `${op.handlerId} ${op.label ?? ''}`.toUpperCase()
+          : op.op.toUpperCase();
+      if (name.includes('ABSORB_SELF') || name.includes('OWN_')) {
+        return false;
+      }
       return (
         name.includes('DAMAGE') ||
         name.includes('DESTROY') ||
@@ -111,7 +122,15 @@ function isHarmfulOp(op: EffectOp): boolean {
         name.includes('STEAL') ||
         name.includes('SAP') ||
         name.includes('BANISH') ||
-        name.includes('DRAIN')
+        name.includes('DRAIN') ||
+        name.includes('MILL') ||
+        name.includes('VOID_ANCHOR') ||
+        name.includes('SIDELINE_TARGET') ||
+        name.includes('FORCE_DISCARD') ||
+        name.includes('ABSORB') ||
+        name.includes('INFECT') ||
+        name.includes('PLAGUE') ||
+        name.includes('WEAKEN')
       );
     }
   }
@@ -196,6 +215,9 @@ function preScorePromptCandidate(
     isOwnExhaustCost?: boolean;
     isOwnFieldAttachCost?: boolean;
     isGsReanimatorDiscard?: boolean;
+    isOwnSacrificeForHpDamage?: boolean;
+    isEncoreSidelineStep?: boolean;
+    isEncoreHeadlineStep?: boolean;
     sourceInstanceId?: string | null;
   }
 ): number {
@@ -288,6 +310,50 @@ function preScorePromptCandidate(
         buryScore -= 55;
       }
       return buryScore;
+    }
+
+    // Own-minion sacrifice to deal damage scaling with sacrificed HP (e.g., Creature Launcher):
+    // Maximize HP while preserving high-ATK attackers and scripted board engines (launch 0/6 fodder first!).
+    if (options?.isOwnSacrificeForHpDamage && !isEnemy) {
+      const myHp = getEffectiveBoardHp(inst) ?? 0;
+      const myAtk = getEffectiveBoardAtk(state, actor, inst) ?? 0;
+      const script = getCardScript(inst.card);
+      const abilVal = (script?.abilities?.length ?? 0) * 1.8 + (script?.phaseAuto ? 2.2 : 0);
+      const prior = lookupCardPrior(genome, inst.card);
+      const priorVal = Math.max(0, prior?.boardEngineBonus ?? 0);
+      return myHp * 5.2 - myAtk * 4.5 - (abilVal + priorVal) * 3.5;
+    }
+
+    // Encore extra-Combat sequencing:
+    // Step 1 (Sideline): if we have >=2 Front cards, sidelining our weakest excess Front card drops us toward 1 solo Front;
+    // if we already have <=1 Front card, sideline the opponent's Front blocker so our solo attacker swings unblocked!
+    if (options?.isEncoreSidelineStep) {
+      const ownFrontCount = state.players[actor].frontSlots.filter(Boolean).length;
+      if (ownFrontCount >= 2) {
+        if (!isEnemy) {
+          return 32 - threat; // sideline weakest friendly Front so strongest stays solo!
+        }
+        return 10 + threat * 0.5;
+      }
+      return isEnemy ? 35 + threat : -65 - threat;
+    }
+
+    // Step 2 (Headline): Encore triggers extra Combat ONLY when `ownFrontCount === 1` after Headlining!
+    // - If `ownFrontCount === 1` already, Headline an ENEMY fragile Back engine into their Front (keeps `ownFrontCount === 1`!).
+    // - If `ownFrontCount === 0`, Headline our strongest friendly Back fighter into Front (`ownFrontCount -> 1`!).
+    if (options?.isEncoreHeadlineStep) {
+      const ownFrontCount = state.players[actor].frontSlots.filter(Boolean).length;
+      if (ownFrontCount === 1) {
+        if (isEnemy) {
+          const enemyAtk = getEffectiveBoardAtk(state, opp, inst) ?? 0;
+          return 36 - enemyAtk * 3 + threat * 0.4;
+        }
+        return -45; // Headlining a 2nd friendly card would break the solo-Front extra Combat condition!
+      }
+      if (ownFrontCount === 0 && !isEnemy) {
+        const myAtk = getEffectiveBoardAtk(state, actor, inst) ?? 0;
+        return 30 + myAtk * 6 + threat * 0.5;
+      }
     }
 
     // Machines L2 G (Use): Exhaust own minion for +1 Power — strongly prefer lowest-ATK / 1/1 Drone!
@@ -474,6 +540,14 @@ function preScorePromptAction(
       prompt.activeOp.handlerId === 'mc_rule_g_exhaust_for_power';
     const isOwnFieldAttachCost = prompt.activeOp.op === 'ATTACH_OWN_BOARD_CARDS_TO_SELF';
     const isGsReanimatorDiscard = prompt.activeOp.op === 'GS_REANIMATORS_DISCARD_HAND';
+    const titleLower = prompt.title.toLowerCase();
+    const descLower = prompt.description.toLowerCase();
+    const isOwnSacrificeForHpDamage =
+      titleLower.includes('to launch') ||
+      (descLower.includes('destroy') && descLower.includes('its hp'));
+    const hasEncoreFinish = prompt.remainingOps.some((op) => op.op === 'ENCORE_CHANT_FINISH');
+    const isEncoreSidelineStep = hasEncoreFinish && prompt.activeOp.op === 'SIDELINE_TARGET';
+    const isEncoreHeadlineStep = hasEncoreFinish && prompt.activeOp.op === 'HEADLINE_TARGET';
 
     let sum = 0;
     for (const id of ids) {
@@ -484,6 +558,9 @@ function preScorePromptAction(
         isOwnExhaustCost,
         isOwnFieldAttachCost,
         isGsReanimatorDiscard,
+        isOwnSacrificeForHpDamage,
+        isEncoreSidelineStep,
+        isEncoreHeadlineStep,
         sourceInstanceId: prompt.context.sourceInstanceId,
       });
       if (
@@ -731,12 +808,46 @@ function preScoreAction(
         cardCatalog?.has(baseCard.linkedCardId)
           ? cardCatalog.get(baseCard.linkedCardId)!
           : baseCard;
+
+      const hasActiveTextlessEngine = [...p.frontSlots, ...p.backSlots].some(
+        (b) =>
+          b !== null &&
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          (b.card.effects.toLowerCase().includes('no effect text') ||
+            b.card.effects.toLowerCase().includes('without effect text') ||
+            b.card.effects.toLowerCase().includes('textless'))
+      );
+
+      // Purity token mode (`asPurityToken: true`): plays into Front as a free blank 1/1 textless token!
+      // - Eagerly convert unplayable `VOID` cards (or off-faction L2+ cards we lack Loyalty to cast normally)
+      //   into free 1/1 Purity tokens (or 3/1 cantrips when a textless-card engine like Keep is active!).
+      // - NEVER waste a real castable L2+ engine/bomb from our declared factions (like Keep itself!) as a blank 1/1!
+      if (action.asPurityToken) {
+        const textlessSynergy = hasActiveTextlessEngine ? 16 : 0;
+        if (baseCard.faceState === 'VOID') {
+          return 34 + textlessSynergy;
+        }
+        const reqLoyalty = card.l0Override ? 0 : (card.loyaltyLevel ?? 0);
+        const canCastNormally =
+          card.faction === 'Zal' ||
+          reqLoyalty === 0 ||
+          hasFactionAccess(p, card.faction, reqLoyalty, undefined, state);
+        if (!canCastNormally) {
+          return 30 + textlessSynergy;
+        }
+        return -38;
+      }
+
       const declaredCount = getDeclaredFactionCount(p);
       const costNum = estimateMultiResourceCost(card, declaredCount);
       const atk = card.atk ?? 0;
       const hp = card.hp ?? 0;
       let score = 26 + atk * 4 + hp * 2.5 + costNum * 2.2;
       if (action.row === 'front' && card.region !== 'Any') score += 6;
+      if (hasActiveTextlessEngine && (!card.effects || card.effects.trim().length === 0)) {
+        score += 16;
+      }
 
       const eff = card.effects.toLowerCase();
       if (card.effects && card.effects.trim().length > 0) {
@@ -1811,6 +1922,27 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             computeBoardFingerprint(toState) === fromFp
           ) {
             s -= 2.0;
+          }
+          // Purity discipline in rollout: never throw away a real declared-faction L2+ card (e.g. Keep while ramping LV1..3!)
+          // as a blank 1/1 Purity token unless it prevents immediate lethal or wins on the spot.
+          if (act.type === 'PLAY_FROM_HAND' && act.asPurityToken) {
+            const playedHandCard = fromState.players[actor].hand[act.handIndex];
+            if (playedHandCard && playedHandCard.faceState !== 'VOID') {
+              const cardFace =
+                act.playFutureSide &&
+                playedHandCard.linkedCardId &&
+                cardCatalog?.has(playedHandCard.linkedCardId)
+                  ? cardCatalog.get(playedHandCard.linkedCardId)!
+                  : playedHandCard;
+              const reqLoyalty = cardFace.l0Override ? 0 : (cardFace.loyaltyLevel ?? 0);
+              const canCastInDeck =
+                cardFace.faction === 'Zal' ||
+                reqLoyalty === 0 ||
+                hasFactionAccess(fromState.players[actor], cardFace.faction, reqLoyalty, undefined, fromState);
+              if (canCastInDeck) {
+                s -= 14.0;
+              }
+            }
           }
         }
 
