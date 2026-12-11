@@ -1,0 +1,40 @@
+# Track 2 Handoff — Rules, Core Engine & Online 1v1 (`Remnants [2]`)
+
+> **Read first:** `AGENTS.md`, `docs/tracks/README.md`, and `docs/CANON_RULINGS.md`.
+> **Before editing Cloudflare Worker / DO files**, read `C:\Users\udons\.gemini\config\plugins\cloudflare\rules\workers.md` and the `workers-best-practices`, `durable-objects`, and `wrangler` skills.
+
+## Scope & File Ownership
+- **Write scope (exclusive):**
+  - `src/engine/**` (core engine, `src/engine/cards/<faction>.ts`, `src/engine/projection.ts`, all engine tests)
+  - `worker/**` (`worker/index.ts`, `worker/MatchRoomDO.ts`)
+  - `src/net/**` (`protocol.ts`, `roomEngine.ts`, `roomEngine.test.ts`, `matchController.ts`, `useLocalBotController.ts`, `useOnlineRoomController.ts`)
+  - `wrangler.jsonc`, `tsconfig.worker.json`, `worker-configuration.d.ts`
+  - `docs/CANON_RULINGS.md`, `docs/tracks/rules-and-online/HANDOFF.md`
+- **Do NOT edit:** `src/sim/**`, `src/data/**`, `src/components/**` (except coordinating tiny contract updates with Track 4 if `MatchController` changes).
+
+## Current Baseline (Synced to `main` @ `cad4b64`)
+- **Rules Engine:**
+  - All 8/8 factions (270 playable cards + 16 rules cards) scripted, tested (**202/202** repo tests passing), and guarded against card IDs in `src/engine/*.ts`.
+  - All 22 confirmed canon rulings implemented (`docs/CANON_RULINGS.md`, `src/engine/canonRulings.test.ts`).
+  - Strict board slot partition (`0..rowCap-1` regular slots vs `>= rowCap` non-slot & temporary overflow), unified banish-return (`returnBanishedEntryToBoard`), `CONTINUE_PHASE_AUTOS` chaining, and `Experiment: Mirror` / Reanimate / free-play multi-Unique conflict prompts all verified.
+  - `src/engine/projection.ts` enforces the canonical public-knowledge rule (flipped cardbacks, MP, and hand/board tokens stay public; unrevealed normal opponent hands, both decks, opponent prompts, `resolutionQueue`, `rngSeed`, and `history` are redacted).
+- **Online 1v1 (LIVE on Cloudflare Workers!):**
+  - Deployed to Cloudflare (`remnants-tcg`, version `13a45348`) with `MatchRoomDO` (WebSocket Hibernation API + SQLite storage), server-side `validateDeck`, seat ownership enforcement, Undo/Sandbox lockouts, reconnect tokens, Smart Auto-Pass with per-seat `holdPriority`, Concede, 2-player Rematch, and Spectator projection.
+  - Both `npm.cmd run check` and `npm.cmd run typecheck:worker` pass cleanly.
+
+## Priority Next Milestones & Known Items
+1. **Live Playtest Bug Triage (Priority #1 through Dec 15+):**
+   - Fast-turnaround fixes for any rules edge cases or online sync quirks discovered during live friend-vs-friend games (supports **Emergency Hotfix to `main` + `npm.cmd run deploy`** on command!).
+2. **Engine & Rules Refinements (When Designer Approves):**
+   - Confirm whether Zal `ZLR01` (L4 + Zal = 6-card starting hand) stays canonical or changes.
+   - Implement engine hook changes for any approved card reworks from Track 3 (notably `SR015` Lockdown moving away from exact slot-number targeting).
+   - Audit any remaining subtle timing/priority (GA #15) or cross-faction edge cases surfaced by human play or Track 1 fuzzing.
+3. **Online 1v1 Hardening & Structural Polish:**
+   - Durable Object room TTL / alarm cleanup so abandoned rooms expire cleanly after inactivity.
+   - Graceful reconnect UX polish (disconnect grace indicator, optional kick/reset stale lobby seat, deck-validation error details).
+   - Optional match log export (JSON/text) for bug reports from online games!
+
+## Sync & Safety Reminder
+- Run both `npm.cmd run check` and `npm.cmd run typecheck:worker` before every commit.
+- Never reference card IDs (`KG###`, `SR###`, etc.) in `src/engine/*.ts` (including comments).
+- Stage only Track 2 files before committing.
