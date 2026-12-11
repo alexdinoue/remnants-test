@@ -146,6 +146,25 @@ export function parsePlaytestDecksCsvRows(csvText: string): SerializedPlaytestDe
   return rows;
 }
 
+/**
+ * Normalizes physical decklist card IDs imported from external deck-builder URLs:
+ * Chronites double-faced cards may be clicked on either their Past or Future face in the external
+ * web deck-builder, whereas canonical Remnants physical decklists represent each double-faced card
+ * by its starting Past face (`linkedCardId`).
+ */
+export function normalizePhysicalDeckCardIds(
+  cardIds: string[],
+  cardCatalog: Map<string, CardDefinition>
+): string[] {
+  return cardIds.map((id) => {
+    const card = cardCatalog.get(id);
+    if (card && card.faction === 'Chronites' && card.region === 'Future' && card.linkedCardId) {
+      return card.linkedCardId;
+    }
+    return id;
+  });
+}
+
 export function buildPlaytestDecksFromRows(
   rows: SerializedPlaytestDeckRow[],
   playableCards: CardDefinition[]
@@ -154,8 +173,9 @@ export function buildPlaytestDecksFromRows(
   const decks: PlaytestDeckEntry[] = [];
 
   for (const row of rows) {
-    const cardIds = parseDeckBuilderUrl(row.url);
-    if (cardIds.length === 0) continue;
+    const rawCardIds = parseDeckBuilderUrl(row.url);
+    if (rawCardIds.length === 0) continue;
+    const cardIds = normalizePhysicalDeckCardIds(rawCardIds, catalog);
     const inferred = inferDeckLoyalty(cardIds, catalog);
     const usesZal =
       inferred.usesZal ||

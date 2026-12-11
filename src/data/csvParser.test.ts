@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { detectDelimiter, normalizeCardList, parseDelimitedText } from './csvParser';
 import {
+  createPlaytestDecks,
+  getDeckScriptCoverage,
+  normalizePhysicalDeckCardIds,
+} from './playtestDecks';
+import {
   CANONICAL_TAB_NAMES,
   createSeedDataset,
   deserializeDatasetFromRepoJson,
@@ -74,4 +79,48 @@ test('Multi-tab import and Repo JSON serialization round-trip cleanly', () => {
   assert.equal(restored.tabs['Battle Order'].status, 'loaded');
   assert.equal(restored.tabs['Battle Order'].rows.length, 2);
   assert.equal(restored.playableCards.length, updated.playableCards.length);
+});
+
+test('Playtest decks bake all 14 canonical 40-card CSV decks (including Full Chronites & Pure 0-Loyalty Full Zal) at 100% script coverage', () => {
+  const dataset = createSeedDataset();
+  const catalog = new Map(dataset.playableCards.map((c) => [c.id, c]));
+  const playtests = createPlaytestDecks(dataset.playableCards);
+
+  assert.equal(playtests.length, 14);
+
+  // Verify Chronites Future-face deck-builder URL normalization (CN024 -> CN023, CN030 -> CN029)
+  assert.deepEqual(normalizePhysicalDeckCardIds(['CN024', 'CN030', 'CN001'], catalog), [
+    'CN023',
+    'CN029',
+    'CN001',
+  ]);
+
+  const fullChronites = playtests.find((d) => d.id === 'playtest-full-chronites');
+  assert.ok(fullChronites, 'Expected playtest-full-chronites');
+  assert.equal(fullChronites.cardIds.length, 40);
+  assert.equal(fullChronites.loyalty.Chronites, 4);
+  assert.equal(fullChronites.usesZal, false);
+  assert.ok(fullChronites.cardIds.includes('CN023') && !fullChronites.cardIds.includes('CN024'));
+  assert.ok(fullChronites.cardIds.includes('CN029') && !fullChronites.cardIds.includes('CN030'));
+
+  const fullZal = playtests.find((d) => d.id === 'playtest-full-zal');
+  assert.ok(fullZal, 'Expected playtest-full-zal');
+  assert.equal(fullZal.cardIds.length, 40);
+  assert.equal(fullZal.usesZal, true);
+  assert.equal(
+    Object.values(fullZal.loyalty).reduce((sum, v) => sum + v, 0),
+    0,
+    'Full Zal should have 0 non-Zal Loyalty points'
+  );
+  assert.ok(fullZal.cardIds.every((id) => id.startsWith('ZL')));
+
+  for (const deck of playtests) {
+    assert.equal(deck.cardIds.length, 40, `Expected 40 cards in ${deck.name}`);
+    const cov = getDeckScriptCoverage(deck, catalog);
+    assert.equal(
+      cov.fullyScripted,
+      true,
+      `Expected 100% script coverage for ${deck.name}, missing: ${cov.missingIds.join(', ')}`
+    );
+  }
 });

@@ -82,5 +82,19 @@
     "name": "Andrea's Even Kingdom",
     "notes": "No Zal",
     "howToPlay": ""
+  },
+  {
+    "index": 13,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN024:4,CN049:4,CN057:4,CN011:4,CN017:4,CN037:4,CN053:2,CN035:2,CN025:2,CN030:4,CN045:2",
+    "name": "Full Chronites",
+    "notes": "No Zal",
+    "howToPlay": ""
+  },
+  {
+    "index": 14,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL001:2,ZL004:4,ZL012:4,ZL011:2,ZL007:2,ZL010:4,ZL018:4,ZL013:2,ZL014:4,ZL023:2,ZL022:4,ZL020:2,ZL006:4",
+    "name": "Full Zal",
+    "notes": "Zal cards",
+    "howToPlay": ""
   }
 ]
