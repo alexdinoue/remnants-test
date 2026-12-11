@@ -16,11 +16,11 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'di
 export type BotLabBrain = 'champion' | 'guideline' | 'hybrid' | 'baseline' | `gen-${string}`;
 
 /**
- * Transitional alias kept compatible with untouched Track 4 UI imports until PlayLobby switches
- * to `BotLabBrain` / `BOT_BRAIN_OPTIONS`. `resolveBotLabBrain()` normalizes any legacy
- * 'heuristic' | 'random' value to `DEFAULT_BOT_BRAIN` ('champion') so retired bots never run.
+ * Active Bot Lab generational bot identifier used across Solo vs Bot and Watch AI vs AI selectors.
+ * Excludes retired legacy 'heuristic' and 'random' bots; `resolveBotLabBrain()` also normalizes
+ * any stale runtime strings onto `DEFAULT_BOT_BRAIN` ('champion').
  */
-export type SoloBotBrain = BotLabBrain | 'heuristic' | 'random';
+export type SoloBotBrain = BotLabBrain;
 
 export type BotBrainOption = BotLabGenerationMeta;
 
