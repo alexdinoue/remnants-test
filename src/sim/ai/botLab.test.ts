@@ -5,6 +5,19 @@ import { createSeedDataset } from '../../data/tabs';
 import { makeBoardInstance } from '../../engine/board';
 import { createInitialMatchState, dispatchMatchAction } from '../../engine/reducer';
 import type { CardDefinition, MatchState } from '../../engine/types';
+import {
+  BOT_LAB_GENERATIONS,
+  baselineBot,
+  championBot,
+  gen002Bot,
+  gen006Bot,
+  gen008Bot,
+  getBotByName,
+  guidelineBot,
+  heuristicBot,
+  hybridBot,
+  randomBot,
+} from '../bots';
 import { getLegalActions } from '../legalActions';
 import {
   classifyDeckProfile,
@@ -14,6 +27,10 @@ import {
 import { evaluateState } from './evaluateState';
 import {
   BASELINE_GENOME,
+  CHAMPION_GENOME,
+  GEN_002_GENOME,
+  GEN_006_GENOME,
+  GEN_008_GENOME,
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
@@ -756,4 +773,57 @@ test('Coach Fix 4: Arena Combat Cheer/Boo symmetry rewards active attacker winni
     sAfter > sBefore,
     `Expected active Arena attacker gaining +1 Cheer vs defender +1 Boo in Combat to be net positive (${sAfter.toFixed(2)} > ${sBefore.toFixed(2)})`
   );
+});
+
+test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanly without heuristic/random', () => {
+  const promotedGenomes = [
+    { genome: BASELINE_GENOME, expectedGen: 0, expectedId: 'gen-000-baseline' },
+    { genome: GUIDELINE_GENOME, expectedGen: 1, expectedId: 'gen-001-guideline' },
+    { genome: GEN_002_GENOME, expectedGen: 2, expectedId: 'gen-002' },
+    { genome: GEN_006_GENOME, expectedGen: 6, expectedId: 'gen-006' },
+    { genome: GEN_008_GENOME, expectedGen: 8, expectedId: 'gen-008' },
+    { genome: CHAMPION_GENOME, expectedGen: GEN_008_GENOME.generation, expectedId: GEN_008_GENOME.id },
+  ];
+
+  for (const { genome, expectedGen, expectedId } of promotedGenomes) {
+    assert.equal(genome.generation, expectedGen);
+    assert.equal(genome.id, expectedId);
+    for (const key of Object.keys(WEIGHT_BOUNDS) as Array<keyof BotGenomeWeights>) {
+      const [lo, hi] = WEIGHT_BOUNDS[key];
+      const val = genome.weights[key];
+      assert.ok(Number.isFinite(val), `Expected finite weight ${key} in ${genome.id}`);
+      assert.ok(val >= lo && val <= hi, `Expected ${genome.id}.${key}=${val} within [${lo}, ${hi}]`);
+    }
+  }
+
+  // Ordered newest / champion first, excluding heuristic and random
+  assert.deepEqual(
+    BOT_LAB_GENERATIONS.map((entry) => entry.id),
+    ['champion', 'gen-006', 'gen-002', 'guideline', 'baseline']
+  );
+  assert.deepEqual(
+    BOT_LAB_GENERATIONS.map((entry) => entry.generation),
+    [CHAMPION_GENOME.generation, 6, 2, 1, 0]
+  );
+
+  for (const entry of BOT_LAB_GENERATIONS) {
+    assert.ok(entry.shortLabel.startsWith('Gen-'));
+    assert.ok(entry.label.length > 0 && entry.tagline.length > 0);
+    const resolved = getBotByName(entry.id);
+    assert.notEqual(resolved.name, 'heuristic');
+    assert.notEqual(resolved.name, 'random');
+  }
+
+  // Exact generation & legacy alias bindings in getBotByName
+  assert.equal(getBotByName('champion'), championBot);
+  assert.equal(getBotByName('gen-008'), gen008Bot);
+  assert.equal(getBotByName('gen-006'), gen006Bot);
+  assert.equal(getBotByName('gen-002'), gen002Bot);
+  assert.equal(getBotByName('guideline'), guidelineBot);
+  assert.equal(getBotByName('gen-001'), guidelineBot);
+  assert.equal(getBotByName('baseline'), baselineBot);
+  assert.equal(getBotByName('gen-000'), baselineBot);
+  assert.equal(getBotByName('hybrid'), hybridBot);
+  assert.equal(getBotByName('heuristic'), heuristicBot);
+  assert.equal(getBotByName('random'), randomBot);
 });

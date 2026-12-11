@@ -11,14 +11,15 @@
 - **Do NOT edit:** `src/engine/**`, `src/data/**`, `src/components/**`, `worker/**`, `src/net/**`.
 - **Browser-bundle guardrail:** NEVER import `node:fs` or `node:path` inside `src/sim/**` (`PlayerMatchView.tsx` imports `getBotByName` from `src/sim/bots.ts`!). Keep all JSON file I/O inside `scripts/`.
 
-## Current Baseline (Synced to `main` @ `cad4b64`)
+## Current Baseline (Synced to `main` @ `b764ab1`+)
 - **Hybrid AI Phase 1 + Generational Bot Lab is live and verified:**
-  - `src/sim/ai/genome.ts` (`BASELINE_GENOME`, `GUIDELINE_GENOME`, `CHAMPION_GENOME` = `gen-008`, `mutateGenome`)
+  - `src/sim/ai/genome.ts` (`BASELINE_GENOME`, `GUIDELINE_GENOME`, static JSON-synced `CHAMPION_GENOME` -> `data/ai/champion.json`, `GEN_002_GENOME` -> `data/ai/gen-002.json`, `GEN_006_GENOME` -> `data/ai/gen-006.json`, `GEN_008_GENOME` -> `data/ai/gen-008.json`, `mutateGenome`)
+  - `src/sim/bots.ts` (`BOT_LAB_GENERATIONS` browser-safe metadata registry ordered newest/champion first without `heuristic`/`random`; `getBotByName` resolving `'champion'`, `'gen-008'`, `'gen-006'`, `'gen-002'`, `'guideline'`/`'gen-001'`, `'baseline'`/`'gen-000'`, `'hybrid'`, `'heuristic'`, `'random'`)
   - `src/sim/ai/archetype.ts` (5 designer macro archetypes: `BLITZ_AGRO`, `AGRO_MIDRANGE`, `PING`, `SCALER`, `GIMMICK` + public-only opponent inference + dynamic `dangerHpThreshold`)
   - `src/sim/ai/telemetry.ts` (all 7 designer Dead-End Telemetry Detectors + deterministic MM Bradley-Terry Elo)
   - `src/sim/ai/factions.ts`, `src/sim/ai/evaluateState.ts`, `src/sim/ai/hybridBot.ts`, `src/sim/ai/unstuck.ts`
   - `scripts/train-bots.ts` (`npm.cmd run train-bots`) with Hall-of-Fame sparring league, disjoint-seed validation gates, and lineage tracking in `data/ai/lineage.json`.
-  - Unit tests: `src/sim/ai/hybridBot.test.ts` + `src/sim/ai/botLab.test.ts` (all 202 repo tests green).
+  - Unit tests: `src/sim/ai/hybridBot.test.ts` + `src/sim/ai/botLab.test.ts` (all repo tests green).
 - **Latest Fresh-Seed 12-Deck Validation (`seed 20269999`, 0 `STUCK`/`ENGINE_ERROR`/`INVARIANT_VIOLATION`):**
   - `gen-008` (`CHAMPION_GENOME`) vs `heuristic`: **108–23 (82.4% WR)**
   - `gen-008` vs `gen-001-guideline`: **72–50 (59.0% WR)**

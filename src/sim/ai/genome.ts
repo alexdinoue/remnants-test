@@ -1,3 +1,7 @@
+import championGenomeRaw from '../../../data/ai/champion.json';
+import gen002GenomeRaw from '../../../data/ai/gen-002.json';
+import gen006GenomeRaw from '../../../data/ai/gen-006.json';
+import gen008GenomeRaw from '../../../data/ai/gen-008.json';
 import type { CardDefinition } from '../../engine/types';
 
 export interface CardPrior {
@@ -429,171 +433,18 @@ export const GUIDELINE_GENOME: BotGenome = {
 };
 
 /**
- * Gen-008: Validated champion from the Generational Bot Lab (Pass 1 + Coach Pass + Pass 2).
- * Promoted from gen-006 on disjoint validation (57.1% vs gen-006, 78.3% vs heuristic on core 6 decks,
- * 54.3% vs gen-000-baseline, 52.9% vs gen-001-guideline; Elo 1548.2).
+ * Promoted Generational Bot Lab genomes imported statically from `data/ai/*.json`
+ * (browser-bundle safe via Vite & tsx static JSON imports; zero `node:fs` / `node:path`).
  */
-export const CHAMPION_GENOME: BotGenome = {
-  version: 1,
-  id: 'gen-008',
-  generation: 8,
-  parentId: 'gen-006',
-  notes:
-    'Promoted gen 8 from gen-006: val 57.1% vs champ, 78.3% vs heuristic, Elo=1548.2, deadEndPen=132.5 vs 109.5.',
-  weights: {
-    lifeWeight: 1,
-    oppLifeThreatMult: 1.102,
-    boardWeight: 1.05,
-    oppBoardThreatMult: 0.967,
-    handWeight: 0.916,
-    lethalUrgency: 1.15,
-    dangerHpUrgency: 1,
-    faceVsBoardAggroBonus: 0.845,
-    replyGreedWeight: 1.057,
-    altarLossAvoidance: 1.063,
-    selfBoardPreservation: 0.962,
-    mulliganCurveWeight: 8.5,
-    mulliganEngineWeight: 5.474,
-    mulliganDeadHighPenalty: 4.8,
-    kingdomWeight: 1.188,
-    kingdomOrphanSUsePenalty: 18,
-    kingdomEarlyLevelBonus: 3.2,
-    sorcerersWeight: 1.023,
-    sorcerersEarlyDrawGreed: 2.834,
-    sorcerersCycleLoopPenalty: 6.383,
-    sorcerersSpentBlockerMpBonus: 3.348,
-    arenaWeight: 1.05,
-    arenaCrowdWeight: 1.048,
-    arenaOpponentTurnBankBonus: 2.2,
-    arenaBlitzCrowdCap: 2,
-    machinesWeight: 1.05,
-    machinesMaterialHoardPenalty: 2.5,
-    machinesDroneWeight: 1.405,
-    machinesInitAccelBonus: 2.062,
-    chronitesWeight: 0.85,
-    chronitesFullRowAgePenalty: 8.5,
-    chronitesEarlyDrawBonus: 2.559,
-    reanimatorsWeight: 1.05,
-    reanimatorsLivingBuryBonus: 3.954,
-    reanimatorsDiscardPlayableFodderBonus: 3.2,
-    reanimatorsReshuffleRiskPenalty: 16.042,
-    geneHuntersWeight: 1.242,
-    geneBackEnginePlacementBonus: 3.808,
-    geneBlindAbsorbPenalty: 3.988,
-    geneHuskPopoutInsurance: 2.017,
-    zalWeight: 1,
-    zalEngineSetupBonus: 2.732,
-    zalControlTargetBonus: 2.446,
-  },
-  search: {
-    beamWidth: 8,
-    promptBeamWidth: 6,
-    maxPromptSteps: 4,
-    maxStackSteps: 6,
-    macroPromptBeam: 3,
-  },
-  cardPriors: {
-    'altar of desire': {
-      boardEngineBonus: 1.479,
-      handKeepBonus: 0.5,
-      mulliganPriority: -2.853,
-      avoidSelfLossRisk: true,
-    },
-    assistant: {
-      boardEngineBonus: 3.5,
-      handKeepBonus: 2,
-      mulliganPriority: 6,
-    },
-    'chronite commander': {
-      boardEngineBonus: 6,
-      handKeepBonus: 2.85,
-      mulliganPriority: 7.558,
-    },
-    'chronite guide': {
-      boardEngineBonus: 3.536,
-      handKeepBonus: 2.4,
-      mulliganPriority: 8.12,
-    },
-    collector: {
-      boardEngineBonus: 6.742,
-      handKeepBonus: 3.998,
-      mulliganPriority: 11.881,
-    },
-    conjure: {
-      boardEngineBonus: 3.5,
-      handKeepBonus: 2.2,
-      mulliganPriority: 6.5,
-    },
-    'cursed ritualist': {
-      boardEngineBonus: 4.713,
-      handKeepBonus: 2.2,
-      mulliganPriority: 6.5,
-    },
-    'drone cannon': {
-      boardEngineBonus: 4.2,
-      handKeepBonus: 1.887,
-      mulliganPriority: 6,
-    },
-    'gene converter': {
-      boardEngineBonus: 5.823,
-      handKeepBonus: 3.2,
-      mulliganPriority: 10.083,
-      fragileBackEngine: true,
-    },
-    'immortal construct': {
-      boardEngineBonus: 4.737,
-      handKeepBonus: 2.079,
-      mulliganPriority: 5.451,
-    },
-    'immortal mausoleum': {
-      boardEngineBonus: 8.288,
-      handKeepBonus: 2.749,
-      mulliganPriority: 11.129,
-    },
-    jumpstart: {
-      boardEngineBonus: 3.5,
-      handKeepBonus: 3.2,
-      mulliganPriority: 12,
-    },
-    'mana battery': {
-      boardEngineBonus: 5.5,
-      handKeepBonus: 3.4,
-      mulliganPriority: 10.852,
-    },
-    overload: {
-      boardEngineBonus: 4.5,
-      handKeepBonus: 3,
-      mulliganPriority: 10.154,
-    },
-    quarry: {
-      boardEngineBonus: 4.336,
-      handKeepBonus: 2.395,
-      mulliganPriority: 8.537,
-    },
-    reconstitute: {
-      boardEngineBonus: -1.334,
-      handKeepBonus: -1.419,
-      buryFodderBonus: 2.376,
-      mulliganPriority: -5,
-    },
-    'repair spire': {
-      boardEngineBonus: 5.5,
-      handKeepBonus: 2.8,
-      mulliganPriority: 9.5,
-    },
-    'roaming researcher': {
-      boardEngineBonus: 4.2,
-      handKeepBonus: 2.001,
-      mulliganPriority: 7,
-      fragileBackEngine: true,
-    },
-    wealth: {
-      boardEngineBonus: 4.8,
-      handKeepBonus: 2.771,
-      mulliganPriority: 8.5,
-    },
-  },
-};
+export const GEN_002_GENOME: BotGenome = gen002GenomeRaw as unknown as BotGenome;
+export const GEN_006_GENOME: BotGenome = gen006GenomeRaw as unknown as BotGenome;
+export const GEN_008_GENOME: BotGenome = gen008GenomeRaw as unknown as BotGenome;
+
+/**
+ * Active validated champion from the Generational Bot Lab, automatically synced
+ * whenever `scripts/train-bots.ts` promotes a new `data/ai/champion.json`.
+ */
+export const CHAMPION_GENOME: BotGenome = championGenomeRaw as unknown as BotGenome;
 
 function clamp(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;

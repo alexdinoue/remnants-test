@@ -893,7 +893,14 @@ export const heuristicBot: SimBot = {
   },
 };
 
-import { BASELINE_GENOME, CHAMPION_GENOME, GUIDELINE_GENOME } from './ai/genome';
+import {
+  BASELINE_GENOME,
+  CHAMPION_GENOME,
+  GEN_002_GENOME,
+  GEN_006_GENOME,
+  GEN_008_GENOME,
+  GUIDELINE_GENOME,
+} from './ai/genome';
 import { createHybridBot, hybridBot, type HybridBotOptions } from './ai/hybridBot';
 
 export const baselineBot: SimBot = createHybridBot({
@@ -906,15 +913,116 @@ export const guidelineBot: SimBot = createHybridBot({
   genome: GUIDELINE_GENOME,
 });
 
+export const gen002Bot: SimBot = createHybridBot({
+  name: GEN_002_GENOME.id,
+  genome: GEN_002_GENOME,
+});
+
+export const gen006Bot: SimBot = createHybridBot({
+  name: GEN_006_GENOME.id,
+  genome: GEN_006_GENOME,
+});
+
+export const gen008Bot: SimBot = createHybridBot({
+  name: GEN_008_GENOME.id,
+  genome: GEN_008_GENOME,
+});
+
 export const championBot: SimBot = createHybridBot({
   name: CHAMPION_GENOME.id,
   genome: CHAMPION_GENOME,
 });
 
-export { createHybridBot, hybridBot, type HybridBotOptions };
+export type BotLabGenerationId =
+  | 'champion'
+  | 'guideline'
+  | 'baseline'
+  | `gen-${string}`;
+
+export interface BotLabGenerationMeta {
+  id: BotLabGenerationId;
+  generation: number;
+  shortLabel: string;
+  label: string;
+  tagline: string;
+}
+
+function formatGenShortLabel(generation: number): string {
+  return `Gen-${String(generation).padStart(3, '0')}`;
+}
+
+const PROMOTED_HISTORICAL_GENERATIONS: ReadonlyArray<BotLabGenerationMeta> = [
+  {
+    id: 'gen-008',
+    generation: GEN_008_GENOME.generation,
+    shortLabel: formatGenShortLabel(GEN_008_GENOME.generation),
+    label: `Bot Lab (${formatGenShortLabel(GEN_008_GENOME.generation)})`,
+    tagline: 'Pass 2 promoted genome — stronger Sorcerers MP tempo & Reanimators reshuffle discipline.',
+  },
+  {
+    id: 'gen-006',
+    generation: GEN_006_GENOME.generation,
+    shortLabel: formatGenShortLabel(GEN_006_GENOME.generation),
+    label: `Bot Lab (${formatGenShortLabel(GEN_006_GENOME.generation)})`,
+    tagline: 'Coach-pass promoted genome — sharper board threat & dead-end discipline.',
+  },
+  {
+    id: 'gen-002',
+    generation: GEN_002_GENOME.generation,
+    shortLabel: formatGenShortLabel(GEN_002_GENOME.generation),
+    label: `Bot Lab (${formatGenShortLabel(GEN_002_GENOME.generation)})`,
+    tagline: 'First evolved promotion — boosted Kingdom, Gene Hunters & Zal engine weights.',
+  },
+];
+
+/**
+ * Browser-safe metadata list of active Bot Lab generations (ordered newest / champion first).
+ * Excludes retired non-Bot-Lab bots ('heuristic' and 'random') and stays automatically synced
+ * with `data/ai/champion.json` promotions.
+ */
+export const BOT_LAB_GENERATIONS: ReadonlyArray<BotLabGenerationMeta> = [
+  {
+    id: 'champion',
+    generation: CHAMPION_GENOME.generation,
+    shortLabel: formatGenShortLabel(CHAMPION_GENOME.generation),
+    label: `Champion (${formatGenShortLabel(CHAMPION_GENOME.generation)})`,
+    tagline: 'Latest promoted Bot Lab champion genome.',
+  },
+  ...PROMOTED_HISTORICAL_GENERATIONS.filter(
+    (entry) =>
+      entry.id !== CHAMPION_GENOME.id && entry.generation !== CHAMPION_GENOME.generation
+  ),
+  {
+    id: 'guideline',
+    generation: GUIDELINE_GENOME.generation,
+    shortLabel: formatGenShortLabel(GUIDELINE_GENOME.generation),
+    label: `Guideline (${formatGenShortLabel(GUIDELINE_GENOME.generation)})`,
+    tagline: 'Designer-coached Hybrid guideline genome.',
+  },
+  {
+    id: 'baseline',
+    generation: BASELINE_GENOME.generation,
+    shortLabel: formatGenShortLabel(BASELINE_GENOME.generation),
+    label: `Baseline (${formatGenShortLabel(BASELINE_GENOME.generation)})`,
+    tagline: 'Phase 1 Hybrid baseline genome before evolution.',
+  },
+];
+
+export {
+  BASELINE_GENOME,
+  CHAMPION_GENOME,
+  GEN_002_GENOME,
+  GEN_006_GENOME,
+  GEN_008_GENOME,
+  GUIDELINE_GENOME,
+  createHybridBot,
+  hybridBot,
+  type HybridBotOptions,
+};
 
 export function getBotByName(name: string): SimBot {
-  switch (name.toLowerCase()) {
+  const normalized = name.trim().toLowerCase();
+  switch (normalized) {
     case 'random':
     case 'fuzz':
       return randomBot;
@@ -926,15 +1034,24 @@ export function getBotByName(name: string): SimBot {
     case 'gen-001':
     case 'gen-001-guideline':
       return guidelineBot;
-    case 'champion':
+    case 'gen-002':
+      return gen002Bot;
+    case 'gen-006':
+      return gen006Bot;
     case 'gen-008':
+      return gen008Bot;
+    case 'champion':
       return championBot;
     case 'hybrid':
     case 'ai':
       return hybridBot;
     case 'heuristic':
     case 'smart':
+      return heuristicBot;
     default:
+      if (normalized === CHAMPION_GENOME.id.toLowerCase()) {
+        return championBot;
+      }
       return heuristicBot;
   }
 }
