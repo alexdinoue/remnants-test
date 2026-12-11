@@ -2,22 +2,30 @@
   "version": 1,
   "seed": 20261211,
   "decks": [
-    "playtest-arena-ramp",
-    "playtest-full-machines",
-    "playtest-full-reanimators",
+    "playtest-even-kingdom",
     "playtest-gene-converter-heaven",
+    "playtest-agro-arena-kingdom",
+    "playtest-reanimator-magic-tricks",
     "playtest-minion-sorcs",
-    "playtest-kingdom-chronites"
+    "playtest-hand-destruction-sorcs",
+    "playtest-drone-spam",
+    "playtest-kingdom-chronites",
+    "playtest-full-reanimators",
+    "playtest-full-machines",
+    "playtest-arena-ramp",
+    "playtest-andreas-even-kingdom",
+    "playtest-full-chronites",
+    "playtest-full-zal"
   ],
-  "championId": "gen-008",
-  "nextGenerationNumber": 11,
+  "championId": "gen-011",
+  "nextGenerationNumber": 14,
   "sparringLeagueIds": [
     "heuristic",
     "gen-000-baseline",
-    "gen-001-guideline",
     "gen-002",
     "gen-006",
-    "gen-008"
+    "gen-008",
+    "gen-011"
   ],
   "allParticipantIds": [
     "heuristic",
@@ -25,94 +33,103 @@
     "gen-001-guideline",
     "gen-002",
     "gen-006",
-    "gen-008"
+    "gen-008",
+    "gen-011"
   ],
   "eloMatches": [
     {
       "playerA": "heuristic",
       "playerB": "gen-000-baseline",
-      "winsA": 19,
-      "winsB": 41,
-      "draws": 0
+      "winsA": 11,
+      "winsB": 61,
+      "draws": 12
     },
     {
       "playerA": "heuristic",
       "playerB": "gen-001-guideline",
-      "winsA": 13,
-      "winsB": 44,
-      "draws": 3
+      "winsA": 7,
+      "winsB": 63,
+      "draws": 14
     },
     {
       "playerA": "heuristic",
-      "playerB": "gen-006",
-      "winsA": 15,
-      "winsB": 40,
-      "draws": 5
-    },
-    {
-      "playerA": "gen-000-baseline",
-      "playerB": "gen-001-guideline",
-      "winsA": 31,
-      "winsB": 22,
-      "draws": 7
-    },
-    {
-      "playerA": "gen-000-baseline",
-      "playerB": "gen-006",
-      "winsA": 28,
-      "winsB": 28,
-      "draws": 4
-    },
-    {
-      "playerA": "gen-001-guideline",
-      "playerB": "gen-006",
-      "winsA": 25,
-      "winsB": 28,
-      "draws": 7
-    },
-    {
-      "playerA": "gen-008",
-      "playerB": "gen-006",
-      "winsA": 28,
-      "winsB": 21,
+      "playerB": "gen-008",
+      "winsA": 10,
+      "winsB": 63,
       "draws": 11
     },
     {
-      "playerA": "gen-008",
-      "playerB": "heuristic",
-      "winsA": 47,
-      "winsB": 13,
-      "draws": 0
-    },
-    {
-      "playerA": "gen-008",
-      "playerB": "gen-000-baseline",
-      "winsA": 19,
-      "winsB": 16,
-      "draws": 1
-    },
-    {
-      "playerA": "gen-008",
+      "playerA": "gen-000-baseline",
       "playerB": "gen-001-guideline",
-      "winsA": 18,
-      "winsB": 16,
-      "draws": 2
+      "winsA": 42,
+      "winsB": 26,
+      "draws": 16
     },
     {
-      "playerA": "gen-008",
+      "playerA": "gen-000-baseline",
+      "playerB": "gen-008",
+      "winsA": 30,
+      "winsB": 36,
+      "draws": 18
+    },
+    {
+      "playerA": "gen-001-guideline",
+      "playerB": "gen-008",
+      "winsA": 39,
+      "winsB": 30,
+      "draws": 15
+    },
+    {
+      "playerA": "gen-011",
+      "playerB": "gen-008",
+      "winsA": 36,
+      "winsB": 30,
+      "draws": 18
+    },
+    {
+      "playerA": "gen-011",
+      "playerB": "heuristic",
+      "winsA": 66,
+      "winsB": 7,
+      "draws": 11
+    },
+    {
+      "playerA": "gen-011",
+      "playerB": "gen-000-baseline",
+      "winsA": 39,
+      "winsB": 31,
+      "draws": 14
+    },
+    {
+      "playerA": "gen-011",
+      "playerB": "gen-001-guideline",
+      "winsA": 31,
+      "winsB": 37,
+      "draws": 16
+    },
+    {
+      "playerA": "gen-011",
       "playerB": "gen-002",
-      "winsA": 14,
-      "winsB": 17,
-      "draws": 5
+      "winsA": 32,
+      "winsB": 38,
+      "draws": 14
+    },
+    {
+      "playerA": "gen-011",
+      "playerB": "gen-006",
+      "winsA": 35,
+      "winsB": 33,
+      "draws": 16
     }
   ],
   "eloRankings": {
-    "gen-000-baseline": 1517.11,
-    "gen-001-guideline": 1502.62,
-    "gen-002": 1577.2,
-    "gen-006": 1511.23,
-    "gen-008": 1548.18,
-    "heuristic": 1343.65
+    "gen-000-baseline": 1530.52,
+    "gen-001-guideline": 1533.23,
+    "gen-002": 1568.97,
+    "gen-006": 1535.83,
+    "gen-008": 1523.31,
+    "gen-011": 1544.11,
+    "heuristic": 1264.04
   },
   "baselineBenchmark": {
     "label": "initial-league-benchmark",
@@ -4438,6 +4455,1884 @@
         "heuristic": 1343.65
       },
       "elapsedMs": 46790
+    },
+    {
+      "generation": 11,
+      "timestamp": "2026-12-11T11:39:08.086Z",
+      "parentId": "gen-008",
+      "promoted": true,
+      "promotedId": "gen-011",
+      "reason": "Promoted: beat gen-008 54.5% WR on disjoint validation, Elo 1544.1 vs 1523.3, vs heuristic 90.4%.",
+      "screeningGamesPerDeck": 4,
+      "validationGamesPerDeck": 6,
+      "screening": [
+        {
+          "id": "gen-011-m2",
+          "mutationRate": 0.25,
+          "mutationScale": 0.2,
+          "winsVsChamp": 21,
+          "lossesVsChamp": 23,
+          "unresolved": 12,
+          "winRateVsChamp": 0.477,
+          "deadEndPenalty": 66,
+          "champDeadEndPenalty": 115,
+          "deadEndPenaltyDeltaPer10": -8.75,
+          "fitness": 60.83,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 1,
+            "machineMaterialHoardTurns": 1,
+            "kingdomOrphanStartLevelUps": 1,
+            "reanimatorReshuffleWipes": 5,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 7
+          },
+          "topWeightDeltas": [
+            {
+              "key": "search.promptBeamWidth",
+              "before": 6,
+              "after": 7,
+              "delta": 1
+            },
+            {
+              "key": "reanimatorsLivingBuryBonus",
+              "before": 3.954,
+              "after": 3.538,
+              "delta": -0.416
+            },
+            {
+              "key": "arenaWeight",
+              "before": 1.05,
+              "after": 1.151,
+              "delta": 0.101
+            },
+            {
+              "key": "zalWeight",
+              "before": 1,
+              "after": 0.905,
+              "delta": -0.095
+            },
+            {
+              "key": "chronitesFullRowAgePenalty",
+              "before": 8.5,
+              "after": 9.073,
+              "delta": 0.573
+            },
+            {
+              "key": "oppBoardThreatMult",
+              "before": 0.967,
+              "after": 0.934,
+              "delta": -0.033
+            }
+          ]
+        },
+        {
+          "id": "gen-011-m4",
+          "mutationRate": 0.45,
+          "mutationScale": 0.34,
+          "winsVsChamp": 23,
+          "lossesVsChamp": 22,
+          "unresolved": 11,
+          "winRateVsChamp": 0.511,
+          "deadEndPenalty": 42,
+          "champDeadEndPenalty": 62,
+          "deadEndPenaltyDeltaPer10": -3.57,
+          "fitness": 56.46,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 1,
+            "kingdomOrphanStartLevelUps": 2,
+            "reanimatorReshuffleWipes": 0,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 7
+          },
+          "topWeightDeltas": [
+            {
+              "key": "mulliganDeadHighPenalty",
+              "before": 4.8,
+              "after": 3.452,
+              "delta": -1.348
+            },
+            {
+              "key": "kingdomEarlyLevelBonus",
+              "before": 3.2,
+              "after": 2.343,
+              "delta": -0.857
+            },
+            {
+              "key": "replyGreedWeight",
+              "before": 1.057,
+              "after": 1.34,
+              "delta": 0.283
+            },
+            {
+              "key": "boardWeight",
+              "before": 1.05,
+              "after": 1.244,
+              "delta": 0.194
+            },
+            {
+              "key": "reanimatorsReshuffleRiskPenalty",
+              "before": 16.042,
+              "after": 18.946,
+              "delta": 2.904
+            },
+            {
+              "key": "altarLossAvoidance",
+              "before": 1.063,
+              "after": 1.241,
+              "delta": 0.178
+            }
+          ]
+        },
+        {
+          "id": "gen-011-m1",
+          "mutationRate": 0.16,
+          "mutationScale": 0.14,
+          "winsVsChamp": 21,
+          "lossesVsChamp": 22,
+          "unresolved": 13,
+          "winRateVsChamp": 0.488,
+          "deadEndPenalty": 48.5,
+          "champDeadEndPenalty": 73.5,
+          "deadEndPenaltyDeltaPer10": -4.46,
+          "fitness": 55.49,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 1,
+            "kingdomOrphanStartLevelUps": 1,
+            "reanimatorReshuffleWipes": 3,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 6
+          },
+          "topWeightDeltas": [
+            {
+              "key": "handWeight",
+              "before": 0.916,
+              "after": 0.808,
+              "delta": -0.108
+            },
+            {
+              "key": "sorcerersEarlyDrawGreed",
+              "before": 2.834,
+              "after": 3.139,
+              "delta": 0.305
+            },
+            {
+              "key": "oppLifeThreatMult",
+              "before": 1.102,
+              "after": 1.172,
+              "delta": 0.07
+            },
+            {
+              "key": "altarLossAvoidance",
+              "before": 1.063,
+              "after": 1.118,
+              "delta": 0.055
+            },
+            {
+              "key": "machinesDroneWeight",
+              "before": 1.405,
+              "after": 1.367,
+              "delta": -0.038
+            },
+            {
+              "key": "sorcerersSpentBlockerMpBonus",
+              "before": 3.348,
+              "after": 3.429,
+              "delta": 0.081
+            }
+          ]
+        },
+        {
+          "id": "gen-011-m3",
+          "mutationRate": 0.36,
+          "mutationScale": 0.28,
+          "winsVsChamp": 19,
+          "lossesVsChamp": 25,
+          "unresolved": 12,
+          "winRateVsChamp": 0.432,
+          "deadEndPenalty": 59.5,
+          "champDeadEndPenalty": 68.5,
+          "deadEndPenaltyDeltaPer10": -1.61,
+          "fitness": 45.62,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 1,
+            "machineMaterialHoardTurns": 1,
+            "kingdomOrphanStartLevelUps": 2,
+            "reanimatorReshuffleWipes": 2,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 8
+          },
+          "topWeightDeltas": [
+            {
+              "key": "mulliganCurveWeight",
+              "before": 8.5,
+              "after": 10.441,
+              "delta": 1.941
+            },
+            {
+              "key": "dangerHpUrgency",
+              "before": 1,
+              "after": 0.802,
+              "delta": -0.198
+            },
+            {
+              "key": "kingdomWeight",
+              "before": 1.188,
+              "after": 0.967,
+              "delta": -0.221
+            },
+            {
+              "key": "replyGreedWeight",
+              "before": 1.057,
+              "after": 1.242,
+              "delta": 0.185
+            },
+            {
+              "key": "machinesDroneWeight",
+              "before": 1.405,
+              "after": 1.531,
+              "delta": 0.126
+            },
+            {
+              "key": "zalEngineSetupBonus",
+              "before": 2.732,
+              "after": 2.549,
+              "delta": -0.183
+            }
+          ]
+        }
+      ],
+      "validationAttempts": [
+        {
+          "candidateId": "gen-011-m2",
+          "gamesPerDeck": 6,
+          "vsChamp": {
+            "wins": 36,
+            "losses": 30,
+            "unresolved": 18,
+            "winRate": 0.545,
+            "candidatePenalty": 110.5,
+            "champPenalty": 100.5,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 1,
+              "kingdomOrphanStartLevelUps": 4,
+              "reanimatorReshuffleWipes": 4,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 16
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 0,
+              "kingdomOrphanStartLevelUps": 2,
+              "reanimatorReshuffleWipes": 5,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 15
+            },
+            "perDeck": [
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-gene-converter-heaven",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-agro-arena-kingdom",
+                "wins": 1,
+                "losses": 4,
+                "unresolved": 1,
+                "winRate": 0.2
+              },
+              {
+                "deckId": "playtest-reanimator-magic-tricks",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-minion-sorcs",
+                "wins": 1,
+                "losses": 2,
+                "unresolved": 3,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-hand-destruction-sorcs",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 2,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-kingdom-chronites",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-full-reanimators",
+                "wins": 2,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 2,
+                "losses": 2,
+                "unresolved": 2,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-andreas-even-kingdom",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-full-chronites",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-full-zal",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              }
+            ]
+          },
+          "eloBeforeChamp": 1561.1,
+          "hardFailures": 0,
+          "promoted": true,
+          "reason": "Promoted: beat gen-008 54.5% WR on disjoint validation, Elo 1544.1 vs 1523.3, vs heuristic 90.4%.",
+          "vsHeuristic": {
+            "wins": 66,
+            "losses": 7,
+            "unresolved": 11,
+            "winRate": 0.904,
+            "candidatePenalty": 102,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 0,
+              "kingdomOrphanStartLevelUps": 1,
+              "reanimatorReshuffleWipes": 7,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 14
+            },
+            "perDeck": [
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-gene-converter-heaven",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-agro-arena-kingdom",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-reanimator-magic-tricks",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-minion-sorcs",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-hand-destruction-sorcs",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-kingdom-chronites",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-full-reanimators",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-andreas-even-kingdom",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-full-chronites",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-full-zal",
+                "wins": 1,
+                "losses": 0,
+                "unresolved": 5,
+                "winRate": 1
+              }
+            ]
+          },
+          "vsLeague": [
+            {
+              "opponentId": "gen-000-baseline",
+              "wins": 39,
+              "losses": 31,
+              "unresolved": 14,
+              "winRate": 0.557,
+              "candidatePenalty": 112
+            },
+            {
+              "opponentId": "gen-001-guideline",
+              "wins": 31,
+              "losses": 37,
+              "unresolved": 16,
+              "winRate": 0.456,
+              "candidatePenalty": 164
+            },
+            {
+              "opponentId": "gen-002",
+              "wins": 32,
+              "losses": 38,
+              "unresolved": 14,
+              "winRate": 0.457,
+              "candidatePenalty": 152.5
+            },
+            {
+              "opponentId": "gen-006",
+              "wins": 35,
+              "losses": 33,
+              "unresolved": 16,
+              "winRate": 0.515,
+              "candidatePenalty": 117.5
+            }
+          ],
+          "eloCandidate": 1544.11
+        }
+      ],
+      "topMutatedWeights": [
+        {
+          "key": "search.promptBeamWidth",
+          "before": 6,
+          "after": 7,
+          "delta": 1
+        },
+        {
+          "key": "reanimatorsLivingBuryBonus",
+          "before": 3.954,
+          "after": 3.538,
+          "delta": -0.416
+        },
+        {
+          "key": "arenaWeight",
+          "before": 1.05,
+          "after": 1.151,
+          "delta": 0.101
+        },
+        {
+          "key": "zalWeight",
+          "before": 1,
+          "after": 0.905,
+          "delta": -0.095
+        },
+        {
+          "key": "chronitesFullRowAgePenalty",
+          "before": 8.5,
+          "after": 9.073,
+          "delta": 0.573
+        },
+        {
+          "key": "oppBoardThreatMult",
+          "before": 0.967,
+          "after": 0.934,
+          "delta": -0.033
+        },
+        {
+          "key": "zalControlTargetBonus",
+          "before": 2.446,
+          "after": 2.38,
+          "delta": -0.066
+        },
+        {
+          "key": "boardWeight",
+          "before": 1.05,
+          "after": 1.054,
+          "delta": 0.004
+        }
+      ],
+      "eloRankings": {
+        "gen-000-baseline": 1530.52,
+        "gen-001-guideline": 1533.23,
+        "gen-002": 1568.97,
+        "gen-006": 1535.83,
+        "gen-008": 1523.31,
+        "gen-011": 1544.11,
+        "heuristic": 1264.04
+      },
+      "elapsedMs": 547303
+    },
+    {
+      "generation": 12,
+      "timestamp": "2026-12-11T11:43:08.566Z",
+      "parentId": "gen-011",
+      "promoted": false,
+      "promotedId": null,
+      "reason": "Rejected: val WR vs champ 51.4% < 52.5% and did not cut dead-end penalty by >=20% (112.5 vs 107.5).",
+      "screeningGamesPerDeck": 4,
+      "validationGamesPerDeck": 6,
+      "screening": [
+        {
+          "id": "gen-012-m2",
+          "mutationRate": 0.25,
+          "mutationScale": 0.2,
+          "winsVsChamp": 19,
+          "lossesVsChamp": 24,
+          "unresolved": 13,
+          "winRateVsChamp": 0.442,
+          "deadEndPenalty": 64,
+          "champDeadEndPenalty": 112.5,
+          "deadEndPenaltyDeltaPer10": -8.66,
+          "fitness": 57.19,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 0,
+            "kingdomOrphanStartLevelUps": 2,
+            "reanimatorReshuffleWipes": 4,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 8
+          },
+          "topWeightDeltas": [
+            {
+              "key": "sorcerersSpentBlockerMpBonus",
+              "before": 3.348,
+              "after": 2.85,
+              "delta": -0.498
+            },
+            {
+              "key": "chronitesFullRowAgePenalty",
+              "before": 9.073,
+              "after": 7.725,
+              "delta": -1.348
+            },
+            {
+              "key": "oppBoardThreatMult",
+              "before": 0.934,
+              "after": 1.033,
+              "delta": 0.099
+            },
+            {
+              "key": "faceVsBoardAggroBonus",
+              "before": 0.845,
+              "after": 0.924,
+              "delta": 0.079
+            },
+            {
+              "key": "zalEngineSetupBonus",
+              "before": 2.732,
+              "after": 2.477,
+              "delta": -0.255
+            },
+            {
+              "key": "arenaBlitzCrowdCap",
+              "before": 2,
+              "after": 1.82,
+              "delta": -0.18
+            }
+          ]
+        },
+        {
+          "id": "gen-012-m1",
+          "mutationRate": 0.16,
+          "mutationScale": 0.14,
+          "winsVsChamp": 19,
+          "lossesVsChamp": 24,
+          "unresolved": 13,
+          "winRateVsChamp": 0.442,
+          "deadEndPenalty": 75,
+          "champDeadEndPenalty": 113.5,
+          "deadEndPenaltyDeltaPer10": -6.87,
+          "fitness": 54.51,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 0,
+            "kingdomOrphanStartLevelUps": 2,
+            "reanimatorReshuffleWipes": 8,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 6
+          },
+          "topWeightDeltas": [
+            {
+              "key": "geneBlindAbsorbPenalty",
+              "before": 3.988,
+              "after": 3.619,
+              "delta": -0.369
+            },
+            {
+              "key": "chronitesWeight",
+              "before": 0.85,
+              "after": 0.794,
+              "delta": -0.056
+            },
+            {
+              "key": "selfBoardPreservation",
+              "before": 0.962,
+              "after": 0.91,
+              "delta": -0.052
+            },
+            {
+              "key": "chronitesFullRowAgePenalty",
+              "before": 9.073,
+              "after": 8.624,
+              "delta": -0.449
+            },
+            {
+              "key": "arenaBlitzCrowdCap",
+              "before": 2,
+              "after": 2.056,
+              "delta": 0.056
+            },
+            {
+              "key": "zalEngineSetupBonus",
+              "before": 2.732,
+              "after": 2.695,
+              "delta": -0.037
+            }
+          ]
+        },
+        {
+          "id": "gen-012-m4",
+          "mutationRate": 0.45,
+          "mutationScale": 0.34,
+          "winsVsChamp": 20,
+          "lossesVsChamp": 23,
+          "unresolved": 13,
+          "winRateVsChamp": 0.465,
+          "deadEndPenalty": 82.5,
+          "champDeadEndPenalty": 83.5,
+          "deadEndPenaltyDeltaPer10": -0.18,
+          "fitness": 46.77,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 1,
+            "machineMaterialHoardTurns": 0,
+            "kingdomOrphanStartLevelUps": 2,
+            "reanimatorReshuffleWipes": 8,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 7
+          },
+          "topWeightDeltas": [
+            {
+              "key": "mulliganDeadHighPenalty",
+              "before": 4.8,
+              "after": 6.232,
+              "delta": 1.432
+            },
+            {
+              "key": "arenaOpponentTurnBankBonus",
+              "before": 2.2,
+              "after": 2.838,
+              "delta": 0.638
+            },
+            {
+              "key": "sorcerersWeight",
+              "before": 1.023,
+              "after": 1.291,
+              "delta": 0.268
+            },
+            {
+              "key": "selfBoardPreservation",
+              "before": 0.962,
+              "after": 1.205,
+              "delta": 0.243
+            },
+            {
+              "key": "geneBlindAbsorbPenalty",
+              "before": 3.988,
+              "after": 4.991,
+              "delta": 1.003
+            },
+            {
+              "key": "machinesDroneWeight",
+              "before": 1.405,
+              "after": 1.69,
+              "delta": 0.285
+            }
+          ]
+        },
+        {
+          "id": "gen-012-m3",
+          "mutationRate": 0.36,
+          "mutationScale": 0.28,
+          "winsVsChamp": 18,
+          "lossesVsChamp": 26,
+          "unresolved": 12,
+          "winRateVsChamp": 0.409,
+          "deadEndPenalty": 97,
+          "champDeadEndPenalty": 88,
+          "deadEndPenaltyDeltaPer10": 1.61,
+          "fitness": 38.49,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 1,
+            "machineMaterialHoardTurns": 0,
+            "kingdomOrphanStartLevelUps": 2,
+            "reanimatorReshuffleWipes": 10,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 8
+          },
+          "topWeightDeltas": [
+            {
+              "key": "selfBoardPreservation",
+              "before": 0.962,
+              "after": 1.181,
+              "delta": 0.219
+            },
+            {
+              "key": "reanimatorsLivingBuryBonus",
+              "before": 3.538,
+              "after": 2.939,
+              "delta": -0.599
+            },
+            {
+              "key": "mulliganEngineWeight",
+              "before": 5.474,
+              "after": 6.29,
+              "delta": 0.816
+            },
+            {
+              "key": "dangerHpUrgency",
+              "before": 1,
+              "after": 0.851,
+              "delta": -0.149
+            },
+            {
+              "key": "oppLifeThreatMult",
+              "before": 1.103,
+              "after": 0.951,
+              "delta": -0.152
+            },
+            {
+              "key": "search.beamWidth",
+              "before": 8,
+              "after": 7,
+              "delta": -1
+            }
+          ]
+        }
+      ],
+      "validationAttempts": [
+        {
+          "candidateId": "gen-012-m2",
+          "gamesPerDeck": 6,
+          "vsChamp": {
+            "wins": 31,
+            "losses": 34,
+            "unresolved": 19,
+            "winRate": 0.477,
+            "candidatePenalty": 182,
+            "champPenalty": 182,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 0,
+              "kingdomOrphanStartLevelUps": 1,
+              "reanimatorReshuffleWipes": 14,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 24
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 1,
+              "machineMaterialHoardTurns": 2,
+              "kingdomOrphanStartLevelUps": 2,
+              "reanimatorReshuffleWipes": 17,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 18
+            },
+            "perDeck": [
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-gene-converter-heaven",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-agro-arena-kingdom",
+                "wins": 2,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-reanimator-magic-tricks",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-minion-sorcs",
+                "wins": 1,
+                "losses": 2,
+                "unresolved": 3,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-hand-destruction-sorcs",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-kingdom-chronites",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-reanimators",
+                "wins": 1,
+                "losses": 4,
+                "unresolved": 1,
+                "winRate": 0.2
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 1,
+                "losses": 1,
+                "unresolved": 4,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-andreas-even-kingdom",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-chronites",
+                "wins": 2,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-full-zal",
+                "wins": 1,
+                "losses": 0,
+                "unresolved": 5,
+                "winRate": 1
+              }
+            ]
+          },
+          "eloBeforeChamp": 1544.11,
+          "hardFailures": 0,
+          "promoted": false,
+          "reason": "Rejected: val WR vs champ 47.7% < 52.5% and did not cut dead-end penalty by >=20% (182.0 vs 182.0)."
+        },
+        {
+          "candidateId": "gen-012-m1",
+          "gamesPerDeck": 6,
+          "vsChamp": {
+            "wins": 37,
+            "losses": 35,
+            "unresolved": 12,
+            "winRate": 0.514,
+            "candidatePenalty": 112.5,
+            "champPenalty": 107.5,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 0,
+              "kingdomOrphanStartLevelUps": 2,
+              "reanimatorReshuffleWipes": 2,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 21
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 1,
+              "kingdomOrphanStartLevelUps": 2,
+              "reanimatorReshuffleWipes": 5,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 16
+            },
+            "perDeck": [
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-gene-converter-heaven",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-agro-arena-kingdom",
+                "wins": 2,
+                "losses": 3,
+                "unresolved": 1,
+                "winRate": 0.4
+              },
+              {
+                "deckId": "playtest-reanimator-magic-tricks",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-minion-sorcs",
+                "wins": 4,
+                "losses": 1,
+                "unresolved": 1,
+                "winRate": 0.8
+              },
+              {
+                "deckId": "playtest-hand-destruction-sorcs",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-kingdom-chronites",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-full-reanimators",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 2,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 3,
+                "losses": 1,
+                "unresolved": 2,
+                "winRate": 0.75
+              },
+              {
+                "deckId": "playtest-andreas-even-kingdom",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-chronites",
+                "wins": 1,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.167
+              },
+              {
+                "deckId": "playtest-full-zal",
+                "wins": 0,
+                "losses": 4,
+                "unresolved": 2,
+                "winRate": 0
+              }
+            ]
+          },
+          "eloBeforeChamp": 1544.11,
+          "hardFailures": 0,
+          "promoted": false,
+          "reason": "Rejected: val WR vs champ 51.4% < 52.5% and did not cut dead-end penalty by >=20% (112.5 vs 107.5)."
+        }
+      ],
+      "topMutatedWeights": [
+        {
+          "key": "sorcerersSpentBlockerMpBonus",
+          "before": 3.348,
+          "after": 2.85,
+          "delta": -0.498
+        },
+        {
+          "key": "chronitesFullRowAgePenalty",
+          "before": 9.073,
+          "after": 7.725,
+          "delta": -1.348
+        },
+        {
+          "key": "oppBoardThreatMult",
+          "before": 0.934,
+          "after": 1.033,
+          "delta": 0.099
+        },
+        {
+          "key": "faceVsBoardAggroBonus",
+          "before": 0.845,
+          "after": 0.924,
+          "delta": 0.079
+        },
+        {
+          "key": "zalEngineSetupBonus",
+          "before": 2.732,
+          "after": 2.477,
+          "delta": -0.255
+        },
+        {
+          "key": "arenaBlitzCrowdCap",
+          "before": 2,
+          "after": 1.82,
+          "delta": -0.18
+        }
+      ],
+      "eloRankings": {
+        "gen-000-baseline": 1530.52,
+        "gen-001-guideline": 1533.23,
+        "gen-002": 1568.97,
+        "gen-006": 1535.83,
+        "gen-008": 1523.31,
+        "gen-011": 1544.11,
+        "heuristic": 1264.04
+      },
+      "elapsedMs": 240481
+    },
+    {
+      "generation": 13,
+      "timestamp": "2026-12-11T11:52:21.179Z",
+      "parentId": "gen-011",
+      "promoted": false,
+      "promotedId": null,
+      "reason": "Rejected: val WR vs champ 48.5% < 52.5% and did not cut dead-end penalty by >=20% (102.0 vs 160.0).",
+      "screeningGamesPerDeck": 4,
+      "validationGamesPerDeck": 6,
+      "screening": [
+        {
+          "id": "gen-013-m2",
+          "mutationRate": 0.25,
+          "mutationScale": 0.2,
+          "winsVsChamp": 24,
+          "lossesVsChamp": 23,
+          "unresolved": 9,
+          "winRateVsChamp": 0.511,
+          "deadEndPenalty": 70.5,
+          "champDeadEndPenalty": 125.5,
+          "deadEndPenaltyDeltaPer10": -9.82,
+          "fitness": 65.83,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 1,
+            "kingdomOrphanStartLevelUps": 0,
+            "reanimatorReshuffleWipes": 10,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 4
+          },
+          "topWeightDeltas": [
+            {
+              "key": "handWeight",
+              "before": 0.916,
+              "after": 0.751,
+              "delta": -0.165
+            },
+            {
+              "key": "kingdomOrphanSUsePenalty",
+              "before": 18,
+              "after": 15.786,
+              "delta": -2.214
+            },
+            {
+              "key": "chronitesEarlyDrawBonus",
+              "before": 2.559,
+              "after": 2.327,
+              "delta": -0.232
+            },
+            {
+              "key": "kingdomEarlyLevelBonus",
+              "before": 3.205,
+              "after": 3.438,
+              "delta": 0.233
+            },
+            {
+              "key": "machinesDroneWeight",
+              "before": 1.405,
+              "after": 1.505,
+              "delta": 0.1
+            },
+            {
+              "key": "selfBoardPreservation",
+              "before": 0.962,
+              "after": 1.03,
+              "delta": 0.068
+            }
+          ]
+        },
+        {
+          "id": "gen-013-m1",
+          "mutationRate": 0.16,
+          "mutationScale": 0.14,
+          "winsVsChamp": 18,
+          "lossesVsChamp": 26,
+          "unresolved": 12,
+          "winRateVsChamp": 0.409,
+          "deadEndPenalty": 89.5,
+          "champDeadEndPenalty": 121.5,
+          "deadEndPenaltyDeltaPer10": -5.71,
+          "fitness": 49.47,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 1,
+            "kingdomOrphanStartLevelUps": 0,
+            "reanimatorReshuffleWipes": 12,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 6
+          },
+          "topWeightDeltas": [
+            {
+              "key": "zalWeight",
+              "before": 0.905,
+              "after": 0.863,
+              "delta": -0.042
+            },
+            {
+              "key": "sorcerersCycleLoopPenalty",
+              "before": 6.383,
+              "after": 6.394,
+              "delta": 0.011
+            }
+          ]
+        },
+        {
+          "id": "gen-013-m4",
+          "mutationRate": 0.45,
+          "mutationScale": 0.34,
+          "winsVsChamp": 19,
+          "lossesVsChamp": 21,
+          "unresolved": 16,
+          "winRateVsChamp": 0.475,
+          "deadEndPenalty": 97.5,
+          "champDeadEndPenalty": 92,
+          "deadEndPenaltyDeltaPer10": 0.98,
+          "fitness": 46.03,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 1,
+            "kingdomOrphanStartLevelUps": 0,
+            "reanimatorReshuffleWipes": 10,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 10
+          },
+          "topWeightDeltas": [
+            {
+              "key": "machinesMaterialHoardPenalty",
+              "before": 2.5,
+              "after": 3.135,
+              "delta": 0.635
+            },
+            {
+              "key": "selfBoardPreservation",
+              "before": 0.962,
+              "after": 1.196,
+              "delta": 0.234
+            },
+            {
+              "key": "mulliganEngineWeight",
+              "before": 5.474,
+              "after": 4.171,
+              "delta": -1.303
+            },
+            {
+              "key": "machinesDroneWeight",
+              "before": 1.405,
+              "after": 1.09,
+              "delta": -0.315
+            },
+            {
+              "key": "zalControlTargetBonus",
+              "before": 2.38,
+              "after": 2.026,
+              "delta": -0.354
+            },
+            {
+              "key": "zalWeight",
+              "before": 0.905,
+              "after": 1.037,
+              "delta": 0.132
+            }
+          ]
+        },
+        {
+          "id": "gen-013-m3",
+          "mutationRate": 0.36,
+          "mutationScale": 0.28,
+          "winsVsChamp": 19,
+          "lossesVsChamp": 25,
+          "unresolved": 12,
+          "winRateVsChamp": 0.432,
+          "deadEndPenalty": 102,
+          "champDeadEndPenalty": 101.5,
+          "deadEndPenaltyDeltaPer10": 0.09,
+          "fitness": 43.07,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 1,
+            "kingdomOrphanStartLevelUps": 1,
+            "reanimatorReshuffleWipes": 11,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 9
+          },
+          "topWeightDeltas": [
+            {
+              "key": "arenaWeight",
+              "before": 1.151,
+              "after": 0.901,
+              "delta": -0.25
+            },
+            {
+              "key": "reanimatorsReshuffleRiskPenalty",
+              "before": 16.042,
+              "after": 12.568,
+              "delta": -3.474
+            },
+            {
+              "key": "sorcerersWeight",
+              "before": 1.023,
+              "after": 0.808,
+              "delta": -0.215
+            },
+            {
+              "key": "kingdomWeight",
+              "before": 1.188,
+              "after": 0.95,
+              "delta": -0.238
+            },
+            {
+              "key": "sorcerersCycleLoopPenalty",
+              "before": 6.383,
+              "after": 5.464,
+              "delta": -0.919
+            },
+            {
+              "key": "chronitesFullRowAgePenalty",
+              "before": 9.073,
+              "after": 7.904,
+              "delta": -1.169
+            }
+          ]
+        }
+      ],
+      "validationAttempts": [
+        {
+          "candidateId": "gen-013-m2",
+          "gamesPerDeck": 6,
+          "vsChamp": {
+            "wins": 36,
+            "losses": 30,
+            "unresolved": 18,
+            "winRate": 0.545,
+            "candidatePenalty": 157,
+            "champPenalty": 161,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 0,
+              "kingdomOrphanStartLevelUps": 0,
+              "reanimatorReshuffleWipes": 17,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 16
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 1,
+              "kingdomOrphanStartLevelUps": 2,
+              "reanimatorReshuffleWipes": 13,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 19
+            },
+            "perDeck": [
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 2,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-gene-converter-heaven",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-agro-arena-kingdom",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-reanimator-magic-tricks",
+                "wins": 2,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-minion-sorcs",
+                "wins": 1,
+                "losses": 3,
+                "unresolved": 2,
+                "winRate": 0.25
+              },
+              {
+                "deckId": "playtest-hand-destruction-sorcs",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-kingdom-chronites",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-full-reanimators",
+                "wins": 2,
+                "losses": 2,
+                "unresolved": 2,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 4,
+                "losses": 0,
+                "unresolved": 2,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-andreas-even-kingdom",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-full-chronites",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-zal",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              }
+            ]
+          },
+          "eloBeforeChamp": 1544.11,
+          "hardFailures": 0,
+          "promoted": false,
+          "reason": "Rejected: validation Bradley-Terry Elo 1530.3 did not beat champion Elo 1534.4.",
+          "vsHeuristic": {
+            "wins": 60,
+            "losses": 15,
+            "unresolved": 9,
+            "winRate": 0.8,
+            "candidatePenalty": 86,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 1,
+              "kingdomOrphanStartLevelUps": 0,
+              "reanimatorReshuffleWipes": 5,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 13
+            },
+            "perDeck": [
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-gene-converter-heaven",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-agro-arena-kingdom",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-reanimator-magic-tricks",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-minion-sorcs",
+                "wins": 2,
+                "losses": 3,
+                "unresolved": 1,
+                "winRate": 0.4
+              },
+              {
+                "deckId": "playtest-hand-destruction-sorcs",
+                "wins": 1,
+                "losses": 0,
+                "unresolved": 5,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-kingdom-chronites",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-full-reanimators",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-andreas-even-kingdom",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-full-chronites",
+                "wins": 6,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "playtest-full-zal",
+                "wins": 3,
+                "losses": 0,
+                "unresolved": 3,
+                "winRate": 1
+              }
+            ]
+          },
+          "vsLeague": [
+            {
+              "opponentId": "gen-000-baseline",
+              "wins": 32,
+              "losses": 34,
+              "unresolved": 18,
+              "winRate": 0.485,
+              "candidatePenalty": 95.5
+            },
+            {
+              "opponentId": "gen-002",
+              "wins": 30,
+              "losses": 34,
+              "unresolved": 20,
+              "winRate": 0.469,
+              "candidatePenalty": 116
+            },
+            {
+              "opponentId": "gen-006",
+              "wins": 34,
+              "losses": 30,
+              "unresolved": 20,
+              "winRate": 0.531,
+              "candidatePenalty": 154.5
+            },
+            {
+              "opponentId": "gen-008",
+              "wins": 33,
+              "losses": 32,
+              "unresolved": 19,
+              "winRate": 0.508,
+              "candidatePenalty": 178
+            }
+          ],
+          "eloCandidate": 1530.29
+        },
+        {
+          "candidateId": "gen-013-m1",
+          "gamesPerDeck": 6,
+          "vsChamp": {
+            "wins": 32,
+            "losses": 34,
+            "unresolved": 18,
+            "winRate": 0.485,
+            "candidatePenalty": 102,
+            "champPenalty": 160,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 0,
+              "kingdomOrphanStartLevelUps": 3,
+              "reanimatorReshuffleWipes": 9,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 10
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 0,
+              "machineMaterialHoardTurns": 3,
+              "kingdomOrphanStartLevelUps": 1,
+              "reanimatorReshuffleWipes": 9,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 23
+            },
+            "perDeck": [
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 2,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.333
+              },
+              {
+                "deckId": "playtest-gene-converter-heaven",
+                "wins": 5,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.833
+              },
+              {
+                "deckId": "playtest-agro-arena-kingdom",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-reanimator-magic-tricks",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-minion-sorcs",
+                "wins": 0,
+                "losses": 2,
+                "unresolved": 4,
+                "winRate": 0
+              },
+              {
+                "deckId": "playtest-hand-destruction-sorcs",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-kingdom-chronites",
+                "wins": 1,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.167
+              },
+              {
+                "deckId": "playtest-full-reanimators",
+                "wins": 4,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.667
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 3,
+                "losses": 1,
+                "unresolved": 2,
+                "winRate": 0.75
+              },
+              {
+                "deckId": "playtest-andreas-even-kingdom",
+                "wins": 1,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.167
+              },
+              {
+                "deckId": "playtest-full-chronites",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-zal",
+                "wins": 0,
+                "losses": 0,
+                "unresolved": 6,
+                "winRate": 0.5
+              }
+            ]
+          },
+          "eloBeforeChamp": 1544.11,
+          "hardFailures": 0,
+          "promoted": false,
+          "reason": "Rejected: val WR vs champ 48.5% < 52.5% and did not cut dead-end penalty by >=20% (102.0 vs 160.0)."
+        }
+      ],
+      "topMutatedWeights": [
+        {
+          "key": "handWeight",
+          "before": 0.916,
+          "after": 0.751,
+          "delta": -0.165
+        },
+        {
+          "key": "kingdomOrphanSUsePenalty",
+          "before": 18,
+          "after": 15.786,
+          "delta": -2.214
+        },
+        {
+          "key": "chronitesEarlyDrawBonus",
+          "before": 2.559,
+          "after": 2.327,
+          "delta": -0.232
+        },
+        {
+          "key": "kingdomEarlyLevelBonus",
+          "before": 3.205,
+          "after": 3.438,
+          "delta": 0.233
+        },
+        {
+          "key": "machinesDroneWeight",
+          "before": 1.405,
+          "after": 1.505,
+          "delta": 0.1
+        },
+        {
+          "key": "selfBoardPreservation",
+          "before": 0.962,
+          "after": 1.03,
+          "delta": 0.068
+        }
+      ],
+      "eloRankings": {
+        "gen-000-baseline": 1530.52,
+        "gen-001-guideline": 1533.23,
+        "gen-002": 1568.97,
+        "gen-006": 1535.83,
+        "gen-008": 1523.31,
+        "gen-011": 1544.11,
+        "heuristic": 1264.04
+      },
+      "elapsedMs": 552614
     }
   ],
   "coachRebenchmarks": [
@@ -4855,6 +6750,761 @@
               "winsB": 5,
               "unresolved": 0,
               "winRateA": 0.5
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "coach-rebenchmark-2",
+      "timestamp": "2026-12-11T11:30:00.783Z",
+      "gamesPerDeck": 6,
+      "eloRankings": {
+        "gen-000-baseline": 1572.6,
+        "gen-001-guideline": 1559.95,
+        "gen-008": 1561.1,
+        "heuristic": 1306.35
+      },
+      "participants": {
+        "heuristic": {
+          "id": "heuristic",
+          "elo": 1306.35,
+          "totalGames": 252,
+          "wins": 28,
+          "losses": 187,
+          "unresolved": 37,
+          "winRate": 0.13,
+          "deadEndMetrics": {
+            "sorcererCycleLoops": 182,
+            "machineMaterialHoardTurns": 4,
+            "kingdomOrphanStartLevelUps": 18,
+            "reanimatorReshuffleWipes": 6,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 171
+          },
+          "deadEndPenalty": 1427.5,
+          "deadEndPenaltyPer100": 566.47
+        },
+        "gen-000-baseline": {
+          "id": "gen-000-baseline",
+          "elo": 1572.6,
+          "totalGames": 252,
+          "wins": 133,
+          "losses": 73,
+          "unresolved": 46,
+          "winRate": 0.646,
+          "deadEndMetrics": {
+            "sorcererCycleLoops": 0,
+            "machineMaterialHoardTurns": 3,
+            "kingdomOrphanStartLevelUps": 6,
+            "reanimatorReshuffleWipes": 33,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 7,
+            "selfBoardClearBlunders": 44
+          },
+          "deadEndPenalty": 478.5,
+          "deadEndPenaltyPer100": 189.88
+        },
+        "gen-001-guideline": {
+          "id": "gen-001-guideline",
+          "elo": 1559.95,
+          "totalGames": 252,
+          "wins": 128,
+          "losses": 79,
+          "unresolved": 45,
+          "winRate": 0.618,
+          "deadEndMetrics": {
+            "sorcererCycleLoops": 2,
+            "machineMaterialHoardTurns": 4,
+            "kingdomOrphanStartLevelUps": 6,
+            "reanimatorReshuffleWipes": 19,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 50
+          },
+          "deadEndPenalty": 360,
+          "deadEndPenaltyPer100": 142.86
+        },
+        "gen-008": {
+          "id": "gen-008",
+          "elo": 1561.1,
+          "totalGames": 252,
+          "wins": 129,
+          "losses": 79,
+          "unresolved": 44,
+          "winRate": 0.62,
+          "deadEndMetrics": {
+            "sorcererCycleLoops": 1,
+            "machineMaterialHoardTurns": 0,
+            "kingdomOrphanStartLevelUps": 6,
+            "reanimatorReshuffleWipes": 31,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 75
+          },
+          "deadEndPenalty": 519.5,
+          "deadEndPenaltyPer100": 206.15
+        }
+      },
+      "pairings": [
+        {
+          "playerA": "heuristic",
+          "playerB": "gen-000-baseline",
+          "winsA": 11,
+          "winsB": 61,
+          "unresolved": 12,
+          "winRateA": 0.153,
+          "penaltyA": 498.5,
+          "penaltyB": 139,
+          "perDeck": [
+            {
+              "deckId": "playtest-even-kingdom",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-gene-converter-heaven",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-agro-arena-kingdom",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-reanimator-magic-tricks",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-minion-sorcs",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-hand-destruction-sorcs",
+              "winsA": 0,
+              "winsB": 0,
+              "unresolved": 6,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-drone-spam",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-kingdom-chronites",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-full-reanimators",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-full-machines",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-arena-ramp",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-andreas-even-kingdom",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-full-chronites",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-full-zal",
+              "winsA": 0,
+              "winsB": 0,
+              "unresolved": 6,
+              "winRateA": 0.5
+            }
+          ]
+        },
+        {
+          "playerA": "heuristic",
+          "playerB": "gen-001-guideline",
+          "winsA": 7,
+          "winsB": 63,
+          "unresolved": 14,
+          "winRateA": 0.1,
+          "penaltyA": 531.5,
+          "penaltyB": 98,
+          "perDeck": [
+            {
+              "deckId": "playtest-even-kingdom",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-gene-converter-heaven",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-agro-arena-kingdom",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-reanimator-magic-tricks",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-minion-sorcs",
+              "winsA": 1,
+              "winsB": 2,
+              "unresolved": 3,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-hand-destruction-sorcs",
+              "winsA": 0,
+              "winsB": 0,
+              "unresolved": 6,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-drone-spam",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-kingdom-chronites",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-full-reanimators",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-full-machines",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-arena-ramp",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-andreas-even-kingdom",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-full-chronites",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-full-zal",
+              "winsA": 0,
+              "winsB": 1,
+              "unresolved": 5,
+              "winRateA": 0
+            }
+          ]
+        },
+        {
+          "playerA": "heuristic",
+          "playerB": "gen-008",
+          "winsA": 10,
+          "winsB": 63,
+          "unresolved": 11,
+          "winRateA": 0.137,
+          "penaltyA": 397.5,
+          "penaltyB": 151,
+          "perDeck": [
+            {
+              "deckId": "playtest-even-kingdom",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-gene-converter-heaven",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-agro-arena-kingdom",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-reanimator-magic-tricks",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-minion-sorcs",
+              "winsA": 2,
+              "winsB": 3,
+              "unresolved": 1,
+              "winRateA": 0.4
+            },
+            {
+              "deckId": "playtest-hand-destruction-sorcs",
+              "winsA": 0,
+              "winsB": 0,
+              "unresolved": 6,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-drone-spam",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-kingdom-chronites",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-full-reanimators",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-full-machines",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-arena-ramp",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-andreas-even-kingdom",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-full-chronites",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-full-zal",
+              "winsA": 0,
+              "winsB": 2,
+              "unresolved": 4,
+              "winRateA": 0
+            }
+          ]
+        },
+        {
+          "playerA": "gen-000-baseline",
+          "playerB": "gen-001-guideline",
+          "winsA": 42,
+          "winsB": 26,
+          "unresolved": 16,
+          "winRateA": 0.618,
+          "penaltyA": 159.5,
+          "penaltyB": 103,
+          "perDeck": [
+            {
+              "deckId": "playtest-even-kingdom",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-gene-converter-heaven",
+              "winsA": 5,
+              "winsB": 1,
+              "unresolved": 0,
+              "winRateA": 0.833
+            },
+            {
+              "deckId": "playtest-agro-arena-kingdom",
+              "winsA": 5,
+              "winsB": 0,
+              "unresolved": 1,
+              "winRateA": 1
+            },
+            {
+              "deckId": "playtest-reanimator-magic-tricks",
+              "winsA": 0,
+              "winsB": 6,
+              "unresolved": 0,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-minion-sorcs",
+              "winsA": 2,
+              "winsB": 1,
+              "unresolved": 3,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-hand-destruction-sorcs",
+              "winsA": 0,
+              "winsB": 0,
+              "unresolved": 6,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-drone-spam",
+              "winsA": 5,
+              "winsB": 1,
+              "unresolved": 0,
+              "winRateA": 0.833
+            },
+            {
+              "deckId": "playtest-kingdom-chronites",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-full-reanimators",
+              "winsA": 3,
+              "winsB": 2,
+              "unresolved": 1,
+              "winRateA": 0.6
+            },
+            {
+              "deckId": "playtest-full-machines",
+              "winsA": 3,
+              "winsB": 3,
+              "unresolved": 0,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-arena-ramp",
+              "winsA": 3,
+              "winsB": 3,
+              "unresolved": 0,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-andreas-even-kingdom",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-full-chronites",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-full-zal",
+              "winsA": 0,
+              "winsB": 1,
+              "unresolved": 5,
+              "winRateA": 0
+            }
+          ]
+        },
+        {
+          "playerA": "gen-000-baseline",
+          "playerB": "gen-008",
+          "winsA": 30,
+          "winsB": 36,
+          "unresolved": 18,
+          "winRateA": 0.455,
+          "penaltyA": 180,
+          "penaltyB": 146.5,
+          "perDeck": [
+            {
+              "deckId": "playtest-even-kingdom",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-gene-converter-heaven",
+              "winsA": 1,
+              "winsB": 5,
+              "unresolved": 0,
+              "winRateA": 0.167
+            },
+            {
+              "deckId": "playtest-agro-arena-kingdom",
+              "winsA": 6,
+              "winsB": 0,
+              "unresolved": 0,
+              "winRateA": 1
+            },
+            {
+              "deckId": "playtest-reanimator-magic-tricks",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-minion-sorcs",
+              "winsA": 0,
+              "winsB": 3,
+              "unresolved": 3,
+              "winRateA": 0
+            },
+            {
+              "deckId": "playtest-hand-destruction-sorcs",
+              "winsA": 0,
+              "winsB": 0,
+              "unresolved": 6,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-drone-spam",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-kingdom-chronites",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-full-reanimators",
+              "winsA": 2,
+              "winsB": 3,
+              "unresolved": 1,
+              "winRateA": 0.4
+            },
+            {
+              "deckId": "playtest-full-machines",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-arena-ramp",
+              "winsA": 4,
+              "winsB": 0,
+              "unresolved": 2,
+              "winRateA": 1
+            },
+            {
+              "deckId": "playtest-andreas-even-kingdom",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-full-chronites",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-full-zal",
+              "winsA": 0,
+              "winsB": 0,
+              "unresolved": 6,
+              "winRateA": 0.5
+            }
+          ]
+        },
+        {
+          "playerA": "gen-001-guideline",
+          "playerB": "gen-008",
+          "winsA": 39,
+          "winsB": 30,
+          "unresolved": 15,
+          "winRateA": 0.565,
+          "penaltyA": 159,
+          "penaltyB": 222,
+          "perDeck": [
+            {
+              "deckId": "playtest-even-kingdom",
+              "winsA": 3,
+              "winsB": 3,
+              "unresolved": 0,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-gene-converter-heaven",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-agro-arena-kingdom",
+              "winsA": 5,
+              "winsB": 1,
+              "unresolved": 0,
+              "winRateA": 0.833
+            },
+            {
+              "deckId": "playtest-reanimator-magic-tricks",
+              "winsA": 3,
+              "winsB": 3,
+              "unresolved": 0,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-minion-sorcs",
+              "winsA": 2,
+              "winsB": 1,
+              "unresolved": 3,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-hand-destruction-sorcs",
+              "winsA": 0,
+              "winsB": 0,
+              "unresolved": 6,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-drone-spam",
+              "winsA": 5,
+              "winsB": 1,
+              "unresolved": 0,
+              "winRateA": 0.833
+            },
+            {
+              "deckId": "playtest-kingdom-chronites",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-full-reanimators",
+              "winsA": 3,
+              "winsB": 3,
+              "unresolved": 0,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-full-machines",
+              "winsA": 2,
+              "winsB": 4,
+              "unresolved": 0,
+              "winRateA": 0.333
+            },
+            {
+              "deckId": "playtest-arena-ramp",
+              "winsA": 3,
+              "winsB": 2,
+              "unresolved": 1,
+              "winRateA": 0.6
+            },
+            {
+              "deckId": "playtest-andreas-even-kingdom",
+              "winsA": 3,
+              "winsB": 3,
+              "unresolved": 0,
+              "winRateA": 0.5
+            },
+            {
+              "deckId": "playtest-full-chronites",
+              "winsA": 4,
+              "winsB": 2,
+              "unresolved": 0,
+              "winRateA": 0.667
+            },
+            {
+              "deckId": "playtest-full-zal",
+              "winsA": 0,
+              "winsB": 1,
+              "unresolved": 5,
+              "winRateA": 0
             }
           ]
         }

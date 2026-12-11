@@ -13,6 +13,7 @@ import {
   gen002Bot,
   gen006Bot,
   gen008Bot,
+  gen011Bot,
   getBotByName,
   guidelineBot,
   heuristicBot,
@@ -37,6 +38,7 @@ import {
   GEN_002_GENOME,
   GEN_006_GENOME,
   GEN_008_GENOME,
+  GEN_011_GENOME,
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
@@ -788,7 +790,8 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
     { genome: GEN_002_GENOME, expectedGen: 2, expectedId: 'gen-002' },
     { genome: GEN_006_GENOME, expectedGen: 6, expectedId: 'gen-006' },
     { genome: GEN_008_GENOME, expectedGen: 8, expectedId: 'gen-008' },
-    { genome: CHAMPION_GENOME, expectedGen: GEN_008_GENOME.generation, expectedId: GEN_008_GENOME.id },
+    { genome: GEN_011_GENOME, expectedGen: 11, expectedId: 'gen-011' },
+    { genome: CHAMPION_GENOME, expectedGen: GEN_011_GENOME.generation, expectedId: GEN_011_GENOME.id },
   ];
 
   for (const { genome, expectedGen, expectedId } of promotedGenomes) {
@@ -805,11 +808,11 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
   // Ordered newest / champion first, excluding heuristic and random
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.id),
-    ['champion', 'gen-006', 'gen-002', 'guideline', 'baseline']
+    ['champion', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
   );
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.generation),
-    [CHAMPION_GENOME.generation, 6, 2, 1, 0]
+    [CHAMPION_GENOME.generation, 8, 6, 2, 1, 0]
   );
 
   for (const entry of BOT_LAB_GENERATIONS) {
@@ -822,6 +825,7 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
 
   // Exact generation & legacy alias bindings in getBotByName
   assert.equal(getBotByName('champion'), championBot);
+  assert.equal(getBotByName('gen-011'), gen011Bot);
   assert.equal(getBotByName('gen-008'), gen008Bot);
   assert.equal(getBotByName('gen-006'), gen006Bot);
   assert.equal(getBotByName('gen-002'), gen002Bot);

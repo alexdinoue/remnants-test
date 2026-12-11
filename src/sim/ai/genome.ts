@@ -2,6 +2,7 @@ import championGenomeRaw from '../../../data/ai/champion.json';
 import gen002GenomeRaw from '../../../data/ai/gen-002.json';
 import gen006GenomeRaw from '../../../data/ai/gen-006.json';
 import gen008GenomeRaw from '../../../data/ai/gen-008.json';
+import gen011GenomeRaw from '../../../data/ai/gen-011.json';
 import type { CardDefinition } from '../../engine/types';
 
 export interface CardPrior {
@@ -443,6 +444,7 @@ export const GUIDELINE_GENOME: BotGenome = {
 export const GEN_002_GENOME: BotGenome = gen002GenomeRaw as unknown as BotGenome;
 export const GEN_006_GENOME: BotGenome = gen006GenomeRaw as unknown as BotGenome;
 export const GEN_008_GENOME: BotGenome = gen008GenomeRaw as unknown as BotGenome;
+export const GEN_011_GENOME: BotGenome = gen011GenomeRaw as unknown as BotGenome;
 
 /**
  * Active validated champion from the Generational Bot Lab, automatically synced
