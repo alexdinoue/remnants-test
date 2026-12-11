@@ -180,11 +180,27 @@ describe('roomEngine lobby, join, reconnect & deck validation', () => {
     assert.equal(earlyReady.ok, false);
     if (!earlyReady.ok) assert.equal(earlyReady.code, 'DECK_REQUIRED');
 
-    // Invalid short deck rejected
+    // Invalid short deck rejected, and non-Zal off-loyalty deck rejected, while Zal Void Card Purity deck is accepted!
     const badDeck: DeckList = { ...kingdomDeck, cardIds: kingdomDeck.cardIds.slice(0, 10) };
     const badSubmit = submitDeck(room, 'P1', badDeck, catalog);
     assert.equal(badSubmit.ok, false);
     if (!badSubmit.ok) assert.equal(badSubmit.code, 'INVALID_DECK');
+
+    const accidentalVoidDeck: DeckList = {
+      ...kingdomDeck,
+      usesZal: false,
+      cardIds: [...kingdomDeck.cardIds.slice(0, 39), 'AR002'],
+    };
+    const accidentalSubmit = submitDeck(room, 'P1', accidentalVoidDeck, catalog);
+    assert.equal(accidentalSubmit.ok, false);
+
+    const zalVoidPurityDeck: DeckList = {
+      ...kingdomDeck,
+      usesZal: true,
+      cardIds: [...kingdomDeck.cardIds.slice(0, 36), 'ZL003', 'ZL003', 'AR002', 'AR019'],
+    };
+    const zalVoidSubmit = submitDeck(room, 'P1', zalVoidPurityDeck, catalog);
+    assert.equal(zalVoidSubmit.ok, true, 'Zal Void Card (Purity) deck accepted in Online 1v1 rooms');
 
     // Valid deck accepted, ready toggles on, then deck swap resets ready
     const okSubmit = submitDeck(room, 'P1', kingdomDeck, catalog);

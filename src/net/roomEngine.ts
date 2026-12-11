@@ -518,7 +518,9 @@ export function submitDeck(
     };
   }
 
-  const validation = validateDeck(deck, catalog);
+  const validation = validateDeck(deck, catalog, {
+    allowVoidCards: Boolean(deck.usesZal),
+  });
   if (!validation.valid) {
     return {
       ok: false,
