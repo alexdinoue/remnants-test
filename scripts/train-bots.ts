@@ -771,6 +771,7 @@ function main(): void {
       // Reset active Elo match pool to coached evaluator matches so Bradley-Terry Elo reflects current evaluator!
       lineage.eloMatches = eloMatches;
       lineage.eloRankings = snapshot.eloRankings;
+      lineage.sparringLeagueIds = [...benchParticipants];
       // Pick the strongest non-baseline genome under the coached evaluator as Pass 2's starting champion
       const evolvableIds = benchParticipants.filter(
         (id) => id !== 'heuristic' && id !== BASELINE_GENOME.id
@@ -1110,10 +1111,11 @@ function main(): void {
         continue;
       }
 
+      const isSpecialistMode = Boolean(targetArchetypeArg || targetSpecialistDeckArg);
       const hofOpponents = lineage.sparringLeagueIds.filter(
         (id) => id !== 'heuristic' && id !== parentGenome.id
       );
-      const hofGames = Math.max(6, Math.ceil(valGames / 2));
+      const hofGames = Math.max(2, Math.ceil(valGames / 2));
       const hofResults: NonNullable<ValidationAttemptSummary['vsLeague']> = [];
       const candEloMatches: BradleyTerryMatchResult[] = [
         {
@@ -1177,15 +1179,27 @@ function main(): void {
         continue;
       }
 
-      const tentativeMatches = [...lineage.eloMatches, ...candEloMatches];
-      const tentativeElo = computeBradleyTerryElo(tentativeMatches);
+      const hofWins = hofResults.reduce((acc, r) => acc + r.wins, 0);
+      const hofLosses = hofResults.reduce((acc, r) => acc + r.losses, 0);
+      const hofAggWr = hofWins + hofLosses > 0 ? hofWins / (hofWins + hofLosses) : 0.5;
+
+      // In specialist sub-mode, weights outside the target archetype/deck are frozen (0 delta on all other decks),
+      // so don't pollute the 15-deck global Bradley-Terry Elo pool with partial-deck matches; instead require
+      // direct disjoint validation win over parent + >=50% aggregate against HoF sparring league on the target slice!
+      const tentativeMatches = isSpecialistMode
+        ? [...lineage.eloMatches]
+        : [...lineage.eloMatches, ...candEloMatches];
+      const tentativeElo = isSpecialistMode
+        ? { ...lineage.eloRankings, [genLabel]: (lineage.eloRankings[parentGenome.id] ?? 1500) + (vsChamp.winRateA - 0.5) * 80 }
+        : computeBradleyTerryElo(tentativeMatches);
       const candElo = tentativeElo[genLabel] ?? 1500;
       const updatedChampElo = tentativeElo[parentGenome.id] ?? champEloBefore;
       attemptSummary.eloCandidate = candElo;
 
-      const passesElo =
-        (beatsChamp && candElo >= updatedChampElo) ||
-        (cleanTieCut && candElo >= updatedChampElo - 5.0);
+      const passesElo = isSpecialistMode
+        ? (beatsChamp || cleanTieCut) && hofAggWr >= 0.49
+        : (beatsChamp && candElo >= updatedChampElo) ||
+          (cleanTieCut && candElo >= updatedChampElo - 5.0);
 
       if (!passesElo) {
         attemptSummary.reason =

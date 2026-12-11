@@ -14,6 +14,9 @@ import {
   gen006Bot,
   gen008Bot,
   gen011Bot,
+  gen017Bot,
+  gen022Bot,
+  gen030Bot,
   getBotByName,
   guidelineBot,
   heuristicBot,
@@ -39,6 +42,9 @@ import {
   GEN_006_GENOME,
   GEN_008_GENOME,
   GEN_011_GENOME,
+  GEN_017_GENOME,
+  GEN_022_GENOME,
+  GEN_030_GENOME,
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
@@ -792,7 +798,10 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
     { genome: GEN_006_GENOME, expectedGen: 6, expectedId: 'gen-006' },
     { genome: GEN_008_GENOME, expectedGen: 8, expectedId: 'gen-008' },
     { genome: GEN_011_GENOME, expectedGen: 11, expectedId: 'gen-011' },
-    { genome: CHAMPION_GENOME, expectedGen: GEN_011_GENOME.generation, expectedId: GEN_011_GENOME.id },
+    { genome: GEN_017_GENOME, expectedGen: 17, expectedId: 'gen-017' },
+    { genome: GEN_022_GENOME, expectedGen: 22, expectedId: 'gen-022' },
+    { genome: GEN_030_GENOME, expectedGen: 30, expectedId: 'gen-030' },
+    { genome: CHAMPION_GENOME, expectedGen: GEN_030_GENOME.generation, expectedId: GEN_030_GENOME.id },
   ];
 
   for (const { genome, expectedGen, expectedId } of promotedGenomes) {
@@ -809,11 +818,11 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
   // Ordered newest / champion first, excluding heuristic and random
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.id),
-    ['champion', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
+    ['champion', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
   );
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.generation),
-    [CHAMPION_GENOME.generation, 8, 6, 2, 1, 0]
+    [CHAMPION_GENOME.generation, 22, 17, 11, 8, 6, 2, 1, 0]
   );
 
   for (const entry of BOT_LAB_GENERATIONS) {
@@ -826,6 +835,9 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
 
   // Exact generation & legacy alias bindings in getBotByName
   assert.equal(getBotByName('champion'), championBot);
+  assert.equal(getBotByName('gen-030'), gen030Bot);
+  assert.equal(getBotByName('gen-022'), gen022Bot);
+  assert.equal(getBotByName('gen-017'), gen017Bot);
   assert.equal(getBotByName('gen-011'), gen011Bot);
   assert.equal(getBotByName('gen-008'), gen008Bot);
   assert.equal(getBotByName('gen-006'), gen006Bot);
@@ -1267,8 +1279,8 @@ test('Coach Pass 3: Sap Mana caps Drain attach to preserve Sorcerers L3+ 3-MP fl
   assert.ok(archMut.archetypeWeights?.BLITZ_AGRO, 'Expected BLITZ_AGRO specialist overrides');
   const resolvedBlitz = resolveEffectiveGenome(archMut, 'BLITZ_AGRO');
   const resolvedScaler = resolveEffectiveGenome(archMut, 'SCALER');
-  assert.deepEqual(resolvedScaler.weights, CHAMPION_GENOME.weights);
-  assert.notDeepEqual(resolvedBlitz.weights, CHAMPION_GENOME.weights);
+  assert.deepEqual(resolvedScaler.weights, resolveEffectiveGenome(CHAMPION_GENOME, 'SCALER').weights);
+  assert.notDeepEqual(resolvedBlitz.weights, resolveEffectiveGenome(CHAMPION_GENOME, 'BLITZ_AGRO').weights);
 
   const deckMut = mutateGenome(archMut, makeTestRng(910), {
     generation: 13,

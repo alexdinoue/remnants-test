@@ -11,28 +11,25 @@
 - **Do NOT edit:** `src/engine/**`, `src/data/**`, `src/components/**`, `worker/**`, `src/net/**`.
 - **Browser-bundle guardrail:** NEVER import `node:fs` or `node:path` inside `src/sim/**` (`PlayerMatchView.tsx` imports `getBotByName` from `src/sim/bots.ts`!). Keep all JSON file I/O inside `scripts/`.
 
-## Current Baseline (Stage 2 AI + `gen-011` 14-CSV-Deck Champion)
-- **Hybrid AI Stage 2 + Generational Bot Lab is live and verified across all 14 canonical 40-card CSV decks:**
-  - `src/sim/ai/genome.ts` (`BASELINE_GENOME`, `GUIDELINE_GENOME`, static JSON-synced `CHAMPION_GENOME` = `gen-011` -> `data/ai/champion.json`, `GEN_002_GENOME`, `GEN_006_GENOME`, `GEN_008_GENOME`, `GEN_011_GENOME`, optional `turnSeqBeam`/`ply2Beam`, `mutateGenome`)
-  - `src/sim/bots.ts` (`BOT_LAB_GENERATIONS` browser-safe metadata registry ordered newest/champion first: `'champion'` [`gen-011`], `'gen-008'`, `'gen-006'`, `'gen-002'`, `'guideline'` [`gen-001`], `'baseline'` [`gen-000`]; `getBotByName` resolving all promoted generations)
-  - `src/sim/ai/archetype.ts` (5 designer macro archetypes + runtime 40-card `analyzeDeckWinPlan` tagging `winConCardIds`/`engineCardIds`/`fodderCardIds` & `primaryWinPlan` including `DRONE_SWARM` and `MILL_LOCKOUT`, plus exact 0-Loyalty Pure Zal 0-Tax support)
-  - `src/sim/ai/evaluateState.ts` (Drone token trade calibration, non-vanishing `projectedOppLife` near-lethal pressure, pre-combat unblocked/gang-up attack potential, and `computeDeckSurvivalStatus` exact Deck-Out horizon math covering Sorcerers L3 no-reshuffle, Machines L3 `D (Auto)`, Machines L4 `5`-card `+4` reshuffle floor, and opponent mill closing)
-  - `src/sim/ai/hybridBot.ts` (Selective **2-Ply Beam Turn Sequencer**, **Multi-Attacker Combat Gang-Up Planner** for 2–3 Drone takedowns, and `MACHINES_G_EXHAUST_FOR_POWER` pre-combat restraint)
-  - `scripts/sim.ts` & `scripts/train-bots.ts` (legacy AI Studio `createStarterDecks` pruned — focused strictly on the 14 canonical 40-card CSV playtest decks including `Full Chronites` & `Full Zal`)
-  - Unit tests: `src/sim/ai/hybridBot.test.ts` + `src/sim/ai/botLab.test.ts` (all 213 repo tests green).
-- **Latest Disjoint-Seed All-14-CSV-Deck Validation (`gen-011` = `CHAMPION_GENOME`, 0 `STUCK`/`ENGINE_ERROR`/`INVARIANT_VIOLATION`):**
-  - `gen-011` (`CHAMPION_GENOME`) vs `heuristic`: **66–7 (90.4% WR)** (`heuristic` Elo dropped to `1264.0`)
-  - `gen-011` vs previous champion `gen-008`: **36–30 (54.5% WR)**
-  - `gen-011` vs `gen-000-baseline`: **39–31 (55.7% WR)**
-  - `gen-011` vs `gen-006`: **35–33 (51.5% WR)**
-  - Evolved highlights in `gen-011`: `search.promptBeamWidth: 6 -> 7`, `arenaWeight: 1.05 -> 1.151`, `chronitesFullRowAgePenalty: 8.5 -> 9.073`, `zalWeight: 1.0 -> 0.905`.
+## Current Baseline (Coach Pass 3 + Specialist Architecture + `gen-030` 15-Deck Converged Champion)
+- **Hybrid AI Coach Pass 3 + Archetype/Deck-Specialist Genome Architecture is live and converged across all 15 canonical 40-card decks:**
+  - `src/sim/ai/genome.ts` (`BASELINE_GENOME`, `GUIDELINE_GENOME`, static JSON-synced `CHAMPION_GENOME` = `gen-030` -> `data/ai/champion.json`, `GEN_002_GENOME`, `GEN_006_GENOME`, `GEN_008_GENOME`, `GEN_011_GENOME`, `GEN_017_GENOME`, `GEN_022_GENOME`, `GEN_030_GENOME`, layered `archetypeWeights` + `deckWeights` merged via WeakMap-cached `resolveEffectiveGenome`, `mutateGenome` supporting `targetArchetype` & `targetDeckId`)
+  - `src/sim/bots.ts` (`BOT_LAB_GENERATIONS` browser-safe metadata registry ordered newest/champion first: `'champion'` [`gen-030`], `'gen-022'`, `'gen-017'`, `'gen-011'`, `'gen-008'`, `'gen-006'`, `'gen-002'`, `'guideline'` [`gen-001`], `'baseline'` [`gen-000`]; `getBotByName` resolving all promoted generations)
+  - `src/sim/ai/archetype.ts` (5 designer macro archetypes + runtime 40-card `analyzeDeckWinPlan` tagging `winConCardIds`/`engineCardIds`/`fodderCardIds` & `primaryWinPlan` including `DRONE_SWARM`, `MILL_LOCKOUT`, `DIRECT_BURN`, and `Full Gene Hunters` `SCALING_PAYOFF`)
+  - `src/sim/ai/factions.ts` & `src/sim/ai/evaluateState.ts` (Sorcerers L1 `D (Auto)` Discard-MP recovery credit + Sorcerers L3+ 3-MP permanent draw floor + `Drain X` useful attach cap, exact faction Draw-phase modifier horizon simulation in `computeDeckSurvivalStatus`, Drone token trade calibration, and automatic archetype/deck weight resolution)
+  - `src/sim/ai/hybridBot.ts` (Selective **2-Ply Beam Turn Sequencer** with dynamic big-board beam tightening for 6-slot `Zal Home` fields, **Multi-Attacker Combat Gang-Up Planner**, universal `Any`-row Front/Back placement for `Ultimate Lifeform` / `Zal Home` / `Zal Mystic`, and Pure Zal over-hand-cap tutor restraint)
+  - `scripts/train-bots.ts` (**Zero-bias duplicate-deal cross-deck matchups** + `--archetype <ARCH>` and `--specialist <deckId>` specialist training modes)
+  - Unit tests: `src/sim/ai/hybridBot.test.ts` + `src/sim/ai/botLab.test.ts` (all 214 repo tests green).
+- **Latest Disjoint-Seed All-15-Canonical-Deck Benchmark (`gen-030` = `CHAMPION_GENOME`, Elo `1548.6`, 0 hard failures):**
+  - `gen-030` (`CHAMPION_GENOME`) vs `heuristic` (mixed mirror + cross-deck duplicate deals across 15 decks): **42–14 (75.0% WR)**, cutting dead-end penalties by **63% (`213.0 -> 78.0`)** (`Full Gene Hunters` **4–0 / 100%**, `Gene Converter Heaven` **4–0 / 100%**, `Andreas Even Kingdom` **4–0 / 100%**)
+  - `gen-030` vs previous 14-deck mirror champion `gen-011`: **30–24 (55.6% WR)** (`75.0%` WR on `Full Gene Hunters`, `Full Machines`, `Arena Ramp`, `Andreas Even Kingdom`)
+  - `gen-030` vs `gen-001-guideline`: **31–26 (54.4% WR)** while cutting dead-end penalties by **49% (`118.0 -> 60.0`)**
+  - Evolved layers in `gen-030`: 15-deck cross-matchup generalist base (`gen-017`) + `archetypeWeights.PING` (`gen-022`, `70.0%` val WR on `Kingdom Chronites`) + `archetypeWeights.SCALER` (`gen-030`, `76%` dead-end cut across the 10 scaler decks).
 
 ## Priority Next Milestones
-1. **All-12-Deck Evolution (`--decks all`):** Train next generations across all 12 playtest decks so champions generalize without overfitting to 6 decks, plus add an ablation CLI mode (inspired by *Runes of Zun*).
-2. **Phase 2 — 2-Ply Turn Sequencer:** Upgrade `hybridBot` from 1-ply rollout to a fast depth-2/beam turn sequencer so the bot plans multi-action lines (*play ramp/engine → trigger effect → attack*, *Bury Living → Reanimate payoff*, *Sorcerers MP conversion → draw → play*).
-3. **Empirical `cardPriors.json` Fitting:** Automatically estimate per-card board/hand/mulligan priors from simulated game telemetry, seeded by `docs/AI_GUIDELINES.md`.
-4. **Difficulty Profiles (`Easy / Normal / Strong`):** Orthogonal *rozo*-style dials (`valuationFlatness`, search depth/beam width, reply lookahead) selectable in `PlayLobby` (coordinate prop handoff with Track 4).
-5. **Manager Coach Loops:** Periodically mine losing replays & dead-end telemetry (especially `Hand Destruction Sorcs` 41-turn stalemates, `Machines` mid-game scaling, `Arena` Crowd/Sideline/Headline timing, and `Gene Hunters` Absorb/Consume planning).
+1. **Curated 2-L4 + 1-Hybrid Per Faction Canonical Deck Suite (with Track 3):** As Track 3 expands/rebalances the in-game 40-card deck suite toward two L4 builds + at least one hybrid per faction, re-run `npm.cmd run train-bots -- --decks all --resume --rebenchmark` and optionally `--specialist <newDeckId>` for signature combo lists.
+2. **Empirical `cardPriors.json` Fitting:** Automatically estimate per-card board/hand/mulligan priors from simulated game telemetry, seeded by `docs/AI_GUIDELINES.md`.
+3. **Difficulty Profiles (`Easy / Normal / Strong`):** Orthogonal *rozo*-style dials (`valuationFlatness`, search depth/beam width, reply lookahead) selectable in `PlayLobby` (coordinate prop handoff with Track 4).
 
 ## Sync & Safety Reminder
 - Coordinate with **Track 3 (Balance)** before/after card balance patches: never evolve against mid-flight balance edits; after a balance patch merges to `main`, pull `main` and start a new patch-tagged lineage baseline.

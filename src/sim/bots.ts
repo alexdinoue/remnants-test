@@ -900,6 +900,9 @@ import {
   GEN_006_GENOME,
   GEN_008_GENOME,
   GEN_011_GENOME,
+  GEN_017_GENOME,
+  GEN_022_GENOME,
+  GEN_030_GENOME,
   GUIDELINE_GENOME,
 } from './ai/genome';
 import { createHybridBot, hybridBot, type HybridBotOptions } from './ai/hybridBot';
@@ -934,6 +937,21 @@ export const gen011Bot: SimBot = createHybridBot({
   genome: GEN_011_GENOME,
 });
 
+export const gen017Bot: SimBot = createHybridBot({
+  name: GEN_017_GENOME.id,
+  genome: GEN_017_GENOME,
+});
+
+export const gen022Bot: SimBot = createHybridBot({
+  name: GEN_022_GENOME.id,
+  genome: GEN_022_GENOME,
+});
+
+export const gen030Bot: SimBot = createHybridBot({
+  name: GEN_030_GENOME.id,
+  genome: GEN_030_GENOME,
+});
+
 export const championBot: SimBot = createHybridBot({
   name: CHAMPION_GENOME.id,
   genome: CHAMPION_GENOME,
@@ -959,12 +977,36 @@ function formatGenShortLabel(generation: number): string {
 
 const PROMOTED_HISTORICAL_GENERATIONS: ReadonlyArray<BotLabGenerationMeta> = [
   {
+    id: 'gen-030',
+    generation: GEN_030_GENOME.generation,
+    shortLabel: formatGenShortLabel(GEN_030_GENOME.generation),
+    label: `Bot Lab (${formatGenShortLabel(GEN_030_GENOME.generation)})`,
+    tagline:
+      'Converged 15-deck cross-matchup + archetype-specialized genome (PING + SCALER specialist overrides, 75.0% cross-deck WR vs heuristic).',
+  },
+  {
+    id: 'gen-022',
+    generation: GEN_022_GENOME.generation,
+    shortLabel: formatGenShortLabel(GEN_022_GENOME.generation),
+    label: `Bot Lab (${formatGenShortLabel(GEN_022_GENOME.generation)})`,
+    tagline:
+      'First archetype-specialist promotion — PING direct-burn overrides on top of 15-deck generalist Gen-017.',
+  },
+  {
+    id: 'gen-017',
+    generation: GEN_017_GENOME.generation,
+    shortLabel: formatGenShortLabel(GEN_017_GENOME.generation),
+    label: `Bot Lab (${formatGenShortLabel(GEN_017_GENOME.generation)})`,
+    tagline:
+      'Coach Pass 3 15-deck duplicate cross-matchup generalist genome (78.6% val WR vs heuristic, 31% fewer dead-ends).',
+  },
+  {
     id: 'gen-011',
     generation: GEN_011_GENOME.generation,
     shortLabel: formatGenShortLabel(GEN_011_GENOME.generation),
     label: `Bot Lab (${formatGenShortLabel(GEN_011_GENOME.generation)})`,
     tagline:
-      'Stage 2 14-CSV-deck promoted genome (90.4% vs heuristic, wider prompt beam + Arena/Chronites/Zal tuning).',
+      'Stage 2 14-CSV-deck mirror-trained genome (90.4% mirror WR vs heuristic, wider prompt beam).',
   },
   {
     id: 'gen-008',
@@ -1029,6 +1071,9 @@ export {
   GEN_006_GENOME,
   GEN_008_GENOME,
   GEN_011_GENOME,
+  GEN_017_GENOME,
+  GEN_022_GENOME,
+  GEN_030_GENOME,
   GUIDELINE_GENOME,
   createHybridBot,
   hybridBot,
@@ -1057,6 +1102,12 @@ export function getBotByName(name: string): SimBot {
       return gen008Bot;
     case 'gen-011':
       return gen011Bot;
+    case 'gen-017':
+      return gen017Bot;
+    case 'gen-022':
+      return gen022Bot;
+    case 'gen-030':
+      return gen030Bot;
     case 'champion':
       return championBot;
     case 'hybrid':

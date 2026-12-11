@@ -3,6 +3,9 @@ import gen002GenomeRaw from '../../../data/ai/gen-002.json';
 import gen006GenomeRaw from '../../../data/ai/gen-006.json';
 import gen008GenomeRaw from '../../../data/ai/gen-008.json';
 import gen011GenomeRaw from '../../../data/ai/gen-011.json';
+import gen017GenomeRaw from '../../../data/ai/gen-017.json';
+import gen022GenomeRaw from '../../../data/ai/gen-022.json';
+import gen030GenomeRaw from '../../../data/ai/gen-030.json';
 import type { CardDefinition } from '../../engine/types';
 import type { DeckArchetype } from './archetype';
 
@@ -456,6 +459,9 @@ export const GEN_002_GENOME: BotGenome = gen002GenomeRaw as unknown as BotGenome
 export const GEN_006_GENOME: BotGenome = gen006GenomeRaw as unknown as BotGenome;
 export const GEN_008_GENOME: BotGenome = gen008GenomeRaw as unknown as BotGenome;
 export const GEN_011_GENOME: BotGenome = gen011GenomeRaw as unknown as BotGenome;
+export const GEN_017_GENOME: BotGenome = gen017GenomeRaw as unknown as BotGenome;
+export const GEN_022_GENOME: BotGenome = gen022GenomeRaw as unknown as BotGenome;
+export const GEN_030_GENOME: BotGenome = gen030GenomeRaw as unknown as BotGenome;
 
 /**
  * Active validated champion from the Generational Bot Lab, automatically synced
