@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSeedDataset } from '../data/tabs';
-import { drawCardsForPlayer } from './board';
+import { drawCardsForPlayer, isBoardCardInactive } from './board';
 import { heraldCard } from './chronites';
 import { getAttackLegality } from './combat';
 import { getEngineOpsApi } from './damage';
@@ -550,4 +550,166 @@ test('Audit Fix "set" rule & SR011 Whirling Golem: GH003 sets only existing non-
   );
   assert.equal(srState.players.P1.frontSlots[1], null, 'Scooped field card removed from field slot');
 });
+
+test('Audit Fix 10: [convert in place] -> [put into hand] MP conversion order & SR007 dormant 0/2 slot-occupying inactive lifecycle + Striker overkill', () => {
+  // 1. Field-to-MP converts in place first, so CN023 "would leave the field" replacement does NOT fire,
+  //    while SR001 Assistant's explicit "turned into MP while on the field" draw DOES fire!
+  let mpState = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 2, Chronites: 2 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const hopper = makeBoardInstance('cn-hop', cardById('CN023', 'P1'), 'P1', 'front', 0, false);
+  const assistant = makeBoardInstance('sr-ast', cardById('SR001', 'P1'), 'P1', 'front', 1, false);
+  mpState = {
+    ...mpState,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    turnNumber: 2,
+    players: {
+      ...mpState.players,
+      P1: {
+        ...mpState.players.P1,
+        frontSlots: [hopper, assistant, null, null, null],
+        deck: [cardById('SR030', 'P1'), cardById('CN059', 'P1')],
+      },
+    },
+  };
+  mpState = dispatchMatchAction(
+    mpState,
+    { type: 'CONVERT_BOARD_CARD_TO_MP', player: 'P1', instanceId: 'cn-hop' },
+    catalog
+  );
+  assert.equal(mpState.pendingPrompt, null, 'CN023 leave-replacement did NOT fire on field-to-MP conversion');
+  assert.equal(mpState.players.P1.frontSlots[0], null);
+  assert.equal(mpState.players.P1.hand.length, 1);
+  assert.equal(mpState.players.P1.hand[0]?.isMpCard, true);
+
+  // Reset OPT to test SR001 Assistant on the next turn/window
+  mpState = {
+    ...mpState,
+    players: {
+      ...mpState.players,
+      P1: { ...mpState.players.P1, optUsed: {} },
+    },
+  };
+  mpState = dispatchMatchAction(
+    mpState,
+    { type: 'CONVERT_BOARD_CARD_TO_MP', player: 'P1', instanceId: 'sr-ast' },
+    catalog
+  );
+  assert.equal(mpState.players.P1.hand.length, 3, 'SR001 became 1 Hand MP AND drew 1 card from deck');
+
+  // 2. SR007 Immortal Construct with 1 MP (2/2 active, plus a temporary +2 ATK buff prior to going inactive)
+  //    is attacked by MC016 Striker (5 ATK):
+  //    - Striker deals 5 battle damage -> 3 overkill damage to P1 (5 - 2 = 3)!
+  //    - SR007 retaliates 5 damage to another card, Drains 1 MP, survives (never dies in 1 hit),
+  //      and transitions to dormant 0/2 (wiping prior extra stats)!
+  //    - While dormant 0/2, SR007 does NOT block Front, cannot initiate attacks, CAN be buffed (e.g. +2 HP -> 0/4
+  //      persisting across Start phase), CAN be attacked directly, and dies when damaged to 0 HP!
+  let icState = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Machines: 4 },
+    'MATCH'
+  );
+  const construct = makeBoardInstance('sr-ic', cardById('SR007', 'P1'), 'P1', 'front', 0, false, {
+    attachedMp: [{ ...cardById('SR030', 'P1'), isMpCard: true }],
+    tempAtkDeltaUntilEot: 2, // Pre-dormant buff that must be wiped upon going inactive!
+    currentHp: 5, // Pre-dormant extra HP that must reset to printed 2 upon going inactive!
+    maxHp: 5,
+  });
+  const striker = makeBoardInstance('mc-str', cardById('MC016', 'P2'), 'P2', 'front', 0, false, {
+    currentAtk: 5,
+  });
+  const bystander = makeBoardInstance('mc-bys', cardById('MC030', 'P2'), 'P2', 'front', 1, false, {
+    currentHp: 6,
+    maxHp: 6,
+  });
+  icState = {
+    ...icState,
+    stage: 'ACTIVE',
+    phase: 'C',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    turnNumber: 2,
+    players: {
+      ...icState.players,
+      P1: {
+        ...icState.players.P1,
+        frontSlots: [construct, null, null, null, null],
+        deck: [cardById('SR030', 'P1'), cardById('SR030', 'P1')],
+      },
+      P2: {
+        ...icState.players.P2,
+        frontSlots: [striker, bystander, null, null, null],
+        deck: [cardById('MC030', 'P2'), cardById('MC030', 'P2')],
+      },
+    },
+  };
+  assert.equal(getEffectiveBoardAtk(icState, 'P1', icState.players.P1.frontSlots[0]!), 4, '2 base + 2 temp ATK while active');
+  assert.equal(getEffectiveBoardHp(icState.players.P1.frontSlots[0]!), 2, 'Active HP = X+1 = 2');
+
+  icState = dispatchMatchAction(
+    icState,
+    { type: 'DECLARE_ATTACK', player: 'P2', attackerInstanceId: 'mc-str', targetPlayer: 'P1', targetInstanceId: 'sr-ic' },
+    catalog
+  );
+  icState = passBoth(icState);
+  // SR007 prompts P1 to choose retaliation target (cannot target itself!)
+  assert.equal(icState.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.ok(
+    !icState.pendingPrompt!.candidates.some((c) => c.id === 'board:sr-ic'),
+    'SR007 retaliation only targets another card'
+  );
+  icState = dispatchMatchAction(
+    icState,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:mc-bys'] },
+    catalog
+  );
+  const postHitConstruct = findBoardInstance(icState, 'sr-ic')?.instance;
+  assert.ok(postHitConstruct, 'SR007 survived the 5-ATK hit while 1 MP was attached');
+  assert.equal(icState.players.P1.life, 7, 'MC016 Striker dealt 3 overkill burn (5 dealt - 2 HP = 3) to P1');
+  assert.equal(findBoardInstance(icState, 'mc-bys')?.instance.currentHp, 1, 'Bystander took 5 retaliation DMG (6 -> 1)');
+  assert.equal(isBoardCardInactive(postHitConstruct), true, 'SR007 is now inactive at 0 MP');
+  assert.equal(getEffectiveBoardAtk(icState, 'P1', postHitConstruct), 0, 'Pre-dormant temp ATK wiped -> printed 0 ATK');
+  assert.equal(getEffectiveBoardHp(postHitConstruct), 2, 'Reverted cleanly to printed 2 HP');
+
+  // Dormant 0/2 SR007 does NOT block direct attacks on P1, YET CAN itself be attacked directly!
+  assert.equal(
+    getAttackLegality(icState, 'P2', 'mc-bys', 'P1', null).legal,
+    true,
+    'Dormant 0/2 SR007 cannot block attacks on P1'
+  );
+  assert.equal(
+    getAttackLegality(icState, 'P2', 'mc-bys', 'P1', 'sr-ic').legal,
+    true,
+    'Dormant 0/2 SR007 occupies its slot and CAN be attacked directly'
+  );
+
+  // Buff dormant SR007 (+2 HP -> 0/4) and verify it persists across Start phase, then dies when damaged for 4!
+  icState = {
+    ...icState,
+    players: {
+      ...icState.players,
+      P1: {
+        ...icState.players.P1,
+        frontSlots: icState.players.P1.frontSlots.map((s) =>
+          s?.instanceId === 'sr-ic' ? { ...s, currentHp: 4, maxHp: 4 } : s
+        ),
+      },
+    },
+  };
+  icState = enterStartPhase(icState, 'P1', 3, catalog);
+  assert.equal(
+    getEffectiveBoardHp(findBoardInstance(icState, 'sr-ic')!.instance),
+    4,
+    'Post-dormant +2 HP buff on inactive SR007 persists across turns'
+  );
+  const api = getEngineOpsApi();
+  icState = api.dealDamageToBoardCard(icState, 'sr-ic', 4, 'Test Finish Off', 'P2').state;
+  assert.equal(findBoardInstance(icState, 'sr-ic'), null, 'Dormant SR007 is destroyed when reduced to 0 HP');
+});
+
 

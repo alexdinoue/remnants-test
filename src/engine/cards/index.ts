@@ -100,8 +100,15 @@ function isFaceDownOrTokenInstance(inst: BoardCardInstance): boolean {
 }
 
 export function areInstanceGeneEffectsSuppressed(inst: BoardCardInstance): boolean {
-  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst)) return true;
+  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst) || inst.card.isMpCard) return true;
   const baseScript = getCardScript(inst.card);
+  if (baseScript?.hooks?.isInactive?.(inst)) return true;
+  for (const merged of inst.mergedCards ?? []) {
+    if (getCardScript(merged)?.hooks?.isInactive?.(inst)) return true;
+  }
+  if (inst.copiedEffectCard && getCardScript(inst.copiedEffectCard)?.hooks?.isInactive?.(inst)) {
+    return true;
+  }
   if (baseScript?.hooks?.suppressesGeneEffects?.(inst)) return true;
   if (baseScript?.gene?.hooks?.suppressesGeneEffects?.(inst)) return true;
   for (const entry of inst.absorbedCards ?? []) {
@@ -114,7 +121,7 @@ export function areInstanceGeneEffectsSuppressed(inst: BoardCardInstance): boole
 }
 
 export function getEffectiveHooksForInstance(inst: BoardCardInstance): CardHooks[] {
-  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst)) return [];
+  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst) || inst.card.isMpCard) return [];
   const hooks: CardHooks[] = [];
   const baseScript = getCardScript(inst.card);
   if (baseScript?.hooks) hooks.push(baseScript.hooks);
@@ -143,13 +150,27 @@ export function getEffectiveHooksForInstance(inst: BoardCardInstance): CardHooks
     if (!geneSuppressed && csc?.gene?.hooks) hooks.push(csc.gene.hooks);
   }
 
+  const inactiveHook = hooks.find((h) => Boolean(h.isInactive && h.isInactive(inst)));
+  if (inactiveHook) {
+    return [
+      {
+        isInactive: inactiveHook.isInactive,
+        getBaseStats: inactiveHook.getBaseStats,
+        onAttachedMpDepleted: inactiveHook.onAttachedMpDepleted,
+      },
+    ];
+  }
+
   return hooks;
 }
 
 export function getEffectiveAbilitiesForInstance(
   inst: BoardCardInstance
 ): CardAbilityDefinition[] {
-  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst)) return [];
+  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst) || inst.card.isMpCard) return [];
+  if (getEffectiveHooksForInstance(inst).some((h) => Boolean(h.isInactive && h.isInactive(inst)))) {
+    return [];
+  }
   const abilities: CardAbilityDefinition[] = [];
   const seenIds = new Set<string>();
 
@@ -218,7 +239,10 @@ export function getEffectivePhaseAutoForInstance(
   inst: BoardCardInstance,
   phase: TurnPhase
 ): Array<{ ops: EffectOp[]; sourceCard: CardDefinition }> {
-  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst)) return [];
+  if (inst.effectsDisabled || isFaceDownOrTokenInstance(inst) || inst.card.isMpCard) return [];
+  if (getEffectiveHooksForInstance(inst).some((h) => Boolean(h.isInactive && h.isInactive(inst)))) {
+    return [];
+  }
   const list: Array<{ ops: EffectOp[]; sourceCard: CardDefinition }> = [];
 
   const baseScript = getCardScript(inst.card);

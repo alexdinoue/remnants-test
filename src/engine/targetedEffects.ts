@@ -54,6 +54,7 @@ import {
   destroyBoardCardByInstanceId,
   getEngineOpsApi,
   markAffectedByEffectNotified,
+  notifyAttachedMpDepleted,
   obliterateBoardCardByInstanceId,
   releaseBanishedUnder,
 } from './damage';
@@ -1141,11 +1142,16 @@ export function applyTargetedEffectOp(
           picked.push({ ...rev, isMpCard: true });
         });
         if (picked.length > 0) {
+          const hadAttachedBefore = hostFound.instance.attachedMp.length > 0;
+          const remainingCount = hostFound.instance.attachedMp.filter((_, idx) => !removeSet.has(idx)).length;
           next = updateBoardInstance(next, hostId, (inst) => ({
             ...inst,
             attachedMp: inst.attachedMp.filter((_, idx) => !removeSet.has(idx)),
           }));
           attachedCards.push(...picked);
+          if (hadAttachedBefore && remainingCount === 0) {
+            next = notifyAttachedMpDepleted(next, hostId);
+          }
           next = checkAttachedMpEmptyHook(next, hostId);
         }
       }
@@ -1179,14 +1185,6 @@ export function applyTargetedEffectOp(
           (a) => a.instanceId === attId && a.controller === context.actor
         );
         if (!attInst || attInst.card.faceState === 'VOID') continue;
-        const leaveRep = checkBeforeNonDestroyLeaveField(
-          next,
-          attInst.instanceId,
-          'CONVERT_TO_MP',
-          `${context.sourceCard.name} attached as MP`
-        );
-        next = leaveRep.state;
-        if (leaveRep.preventLeave) continue;
         for (const h of getEffectiveHooksForInstance(attInst)) {
           if (h.onBeforeLeaveField) {
             next = h.onBeforeLeaveField({
@@ -1223,16 +1221,6 @@ export function applyTargetedEffectOp(
           );
           continue;
         }
-        const leaveRep = checkBeforeNonDestroyLeaveField(
-          next,
-          boardId,
-          'CONVERT_TO_MP',
-          `${context.sourceCard.name} attached as MP`
-        );
-        next = leaveRep.state;
-        if (leaveRep.preventLeave) continue;
-        found = findBoardInstance(next, boardId);
-        if (!found) continue;
         for (const h of getEffectiveHooksForInstance(found.instance)) {
           if (h.onBeforeLeaveField) {
             const latestSelf = findBoardInstance(next, boardId)?.instance ?? found.instance;

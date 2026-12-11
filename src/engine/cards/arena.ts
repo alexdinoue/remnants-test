@@ -40,7 +40,7 @@ import type {
 import { removeBoardCardForNonDestroyLeave } from '../zal';
 import { getCardScript, getEffectiveHooksForInstance } from './index';
 
-type LeaveKindType = 'BOUNCE_HAND' | 'TUCK_DECK' | 'BANISH' | 'BURY' | 'CONVERT_TO_MP';
+type LeaveKindType = 'BOUNCE_HAND' | 'TUCK_DECK' | 'BANISH' | 'BURY';
 
 function handleComebackChampLeave(
   state: MatchState,
@@ -589,12 +589,6 @@ export const ARENA_CUSTOM_OPS: Record<string, CustomOpHandler> = {
 
       const leaveKind = (op.payload?.leaveKind as LeaveKindType | undefined) ?? 'BOUNCE_HAND';
       const controller = found.instance.controller;
-      if (leaveKind === 'CONVERT_TO_MP') {
-        return api.convertBoardCardToMp(state, controller, instanceId, {
-          fromEffect: true,
-          bypassLeaveReplacement: true,
-        });
-      }
       if (leaveKind === 'BURY') {
         return buryBoardInstance(state, controller, instanceId, api, null, {
           bypassLeaveReplacement: true,

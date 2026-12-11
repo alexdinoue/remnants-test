@@ -1170,9 +1170,10 @@ export function stealCardToHand(
 }
 
 /**
- * Sets detached/inactive cards aside in the owner's Orphans zone (not occupying slots).
- * Per General Keywords #14/#45 and General Turn Order Step 31, orphaned cards remain set aside
- * without triggering effects until they are discarded at the next End phase.
+ * Routes orphaned cards for `owner`:
+ * - Orphaned MP cards are destroyed immediately and sent directly to their owner's Discard.
+ * - Non-MP orphaned cards remain set aside in `player.orphans` (not occupying slots and not
+ *   triggering effects) until they are destroyed at End phase Step 31.
  */
 export function orphanCardsForPlayer(
   state: MatchState,
@@ -1181,31 +1182,52 @@ export function orphanCardsForPlayer(
   options?: { forceMp?: boolean; reason?: string }
 ): MatchState {
   if (cards.length === 0) return state;
-  const p = state.players[owner];
   const storedCards = cards.map((card) => ({
     ...card,
     isMpCard: Boolean(options?.forceMp || card.isMpCard),
   }));
-  let next: MatchState = {
-    ...state,
-    players: {
-      ...state.players,
-      [owner]: {
-        ...p,
-        orphans: [...p.orphans, ...storedCards],
-      },
-    },
-  };
-  if (options?.reason) {
-    const label = storedCards.every((c) => c.isMpCard)
-      ? `${storedCards.length} attached MP card${storedCards.length === 1 ? '' : 's'}`
-      : storedCards.map((c) => (c.isMpCard ? `MP (${c.name})` : c.name)).join(', ');
+  const mpOrphans = storedCards.filter((c) => c.isMpCard);
+  const nonMpOrphans = storedCards.filter((c) => !c.isMpCard);
+
+  let next = state;
+  for (const mpCard of mpOrphans) {
+    next = sendCardToDiscard(
+      next,
+      owner,
+      { ...mpCard, destroyedBeforeDiscard: true },
+      { forceMp: true, destroyedBeforeDiscard: true }
+    );
+  }
+  if (mpOrphans.length > 0 && options?.reason) {
     next = pushEvent(
       next,
       owner,
       'INFO',
-      `Orphaned ${label} (${options.reason}) — set aside until destroyed at End phase.`
+      `Orphaned ${mpOrphans.length} attached MP card${mpOrphans.length === 1 ? '' : 's'} (${options.reason}) — destroyed immediately.`
     );
+  }
+
+  if (nonMpOrphans.length > 0) {
+    const p = next.players[owner];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [owner]: {
+          ...p,
+          orphans: [...p.orphans, ...nonMpOrphans],
+        },
+      },
+    };
+    if (options?.reason) {
+      const label = nonMpOrphans.map((c) => c.name).join(', ');
+      next = pushEvent(
+        next,
+        owner,
+        'INFO',
+        `Orphaned ${label} (${options.reason}) — set aside until destroyed at End phase.`
+      );
+    }
   }
   return next;
 }

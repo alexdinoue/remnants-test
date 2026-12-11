@@ -15,7 +15,7 @@ This document records confirmed canonical rulings and card-wording errata agreed
   - **Bury vs. Generic Discard/Destroy (`#14`):** The Reanimators Bury faction rules (`Living` draw, L3 theft, `Bury` hooks) apply strictly to explicit **Bury** effects/costs — never generic non-Reanimator discard or destroy effects.
 - **Sorcerers (`SRR01` / `SRR02` & Clarification #8):**
   - **Mana Battery HP Substitution (`#4`):** `SR003` Mana Battery's HP may substitute for spending/Draining MP costs when **playing a card**, **Draining MP on cards**, and paying the **Sorcerers faction rule (`3 MP → Draw 1`)**. It does **not** substitute for attaching MP to a Sorcerer card.
-  - **Orphaned MP Timing (`#5`):** Discarded MP enters the Discard pile immediately; orphaned MP stays in the Orphan zone until the End phase cleanup step (Step 31).
+  - **Orphaned MP Timing (`#5` / `SRR02`):** Both discarded MP and **orphaned MP** are destroyed and enter their owner's Discard pile **immediately** (`destroyedBeforeDiscard: true`). Non-MP orphaned cards stay in the Orphan zone (`player.orphans`) until End phase cleanup (Step 31), where they are destroyed.
 - **Arena (`ARR01` / `ARR02`):**
   - **Destroying Crowd Members (`#8`):** Crowd Members are Arena minions. Destroying a Crowd Member awards `+1 Cheer` (to opponent) / `+1 Boo` (to owner) at L0/L1; non-destruction removals only award Cheer/Boo at L2+.
   - **Headlining Crowd Members (`#22`):** Headlined Crowd Members are treated as played and **their full play cost must be paid** (LV/MP/M/P/C/B/CN/Tax/Bury/Absorb/Obliterate) unless the effect explicitly states `"for free"` (e.g. `AR005` Fan Favorite).
@@ -107,7 +107,13 @@ This document records confirmed canonical rulings and card-wording errata agreed
       - `Living` Bury draw follows standard `OPT` rules (once on your turn and once on an opponent's turn if a Living card you own is Buried on their turn).
     - **Temporary HP Consumed First (`Clarifications #5`):** Temporary HP absorbs damage before real/permanent HP and never stacks or heals lost real HP upon expiring (`newCurrentHp = min(currentHp, newMaxHp)`).
     - **Orphans at End Phase (`GTO #31`):** Orphaned cards are **destroyed** at End phase Step 31 (`destroyedBeforeDiscard: true`; inactive orphans still do not trigger active on-board self effects unless an ability explicitly watches orphaning, such as `GHR01` `[L3]` or `GH009` Failed Merge).
-    - **`Absorb` vs. `"Leave the Field"`:** Absorbing a board card makes it attached and inactive on the field rather than leaving the field (whereas true off-field zone moves — bounce to hand, tuck to deck, banish, bury, convert-to-MP in hand, destroy, obliterate — trigger leave-the-field hooks such as `CN023` Planar Hopper, `KG017` Mercenary, `AR005` Fan Favorite, `AR015` Comeback Champ, and `GH003` Latent Potential).
+    - **`Absorb` / In-Place Conversion vs. `"Leave the Field"` & Field-to-MP Order:**
+      - `Absorb`, attaching field cards onto a host (`SR011`), and in-place token conversions (`Husk`, `Clown`, `Drone`) do **not** count as `"leaving the field"`.
+      - Sorcerers `SRR01` field-to-MP (`G/R (Use): Create MP out of any non-MP card on your field and put it into your hand`) executes strictly in the order **`[convert in place] -> [put into your hand]`**, so `"would leave the field"` replacement hooks (`CN023` Planar Hopper, `KG017` Mercenary, `AR005` Fan Favorite, `AR015` Comeback Champ, `GH003` Latent Potential) do **not** trigger when converting to MP (while `SR001` Assistant's explicit `"when turned into MP ... while on the field"` draw still triggers).
+      - True off-field zone moves of an active card (bounce to hand, tuck to deck, banish, bury, destroy, obliterate) trigger leave-the-field hooks.
+    - **Unattached Slot-Occupying Inactive Cards & `SR007` Immortal Construct (`0/2` Dormant Baseline):**
+      - Attached/orphaned inactive cards cannot be targeted directly, whereas **unattached slot-occupying inactive cards** (e.g. `SR007` Immortal Construct at `0` attached MP) revert upon going inactive to their normal printed stats (`0/2` for `SR007`, wiping extra stats gained prior to going inactive and turning off all card-text/Gene effects), cannot initiate attacks or activate abilities, and **do not block Front**, yet still occupy their slot and **can** be targeted, buffed, attacked directly, damaged, and destroyed.
+      - While `SR007` has `X >= 1` MP attached (`ATK/HP = X+1`), it never dies in one hit (retaliating `X` damage to **another** card and Draining up to `X` MP; overkill battle damage in Step 5 still counts for effects like `MC016` Striker and `GH007` Ultimate Lifeform).
     - **Card Updates Confirmed:**
       - `GH010` Consumption Cube gains `(Play): Unexhaust this card` and checks live effective board stats.
       - `SR011` Whirling Golem `G/R (Use)` attaches up to 5 cards **from your field** (other controlled board cards, including inactive non-orphaned cards, or attached sub-cards) and deals `X*2` damage **to that card** in `C (Auto)`.
@@ -121,4 +127,3 @@ This document records confirmed canonical rulings and card-wording errata agreed
 
 - **`SR015` Lockdown:** Flagged for future rework (underpowered card + moving away from exact slot-number targeting like `#1` vs `#3`).
 - **`CN019` Accelerate & `CN020` Decelerate:** Flagged for future mini-rework (`0 DUR` timing vs. post-flip granted `(Use)` abilities).
-- **Open Designer Discussions:** `SR007` Immortal Construct dormant in-slot targetability & Battle Steps overkill/bite damage; Orphaned MP immediate destruction vs. Step 31 window; in-place token conversion (`Husk`/`Clown`) leave/conversion trigger rules.

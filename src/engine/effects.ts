@@ -292,9 +292,10 @@ export function collectTargetCandidates(
           const effHp = getEffectiveBoardHp(inst);
           const effAtk = getEffectiveBoardAtk(state, controller, inst);
 
-          // Keyword #36: Inactive cards have disabled stats and cannot be targeted by stat-interacting effects
+          // Facedown MP and Void cards have no active stats; unattached slot-occupying inactive
+          // cards revert to their printed stats and remain targetable if their stats qualify.
           if (
-            isBoardCardInactive(inst) &&
+            (inst.card.isMpCard || inst.card.faceState === 'VOID') &&
             (options?.requireHpStat ||
               options?.requireAtkStat ||
               options?.maxHp !== undefined ||

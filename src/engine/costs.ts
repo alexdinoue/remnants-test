@@ -4,6 +4,7 @@ import {
   updateBoardInstance,
 } from './board';
 import { getEffectiveHooksForInstance } from './cards';
+import { checkAttachedMpEmptyHook, notifyAttachedMpDepleted } from './damage';
 import type {
   EngineOpsApi,
   MatchState,
@@ -313,6 +314,7 @@ export function applyChosenDrainSources(
   let next = state;
   let drainedAttached = 0;
   if (attachedIndices.size > 0) {
+    const hadAttachedBefore = found.instance.attachedMp.length > 0;
     const drainedCards = found.instance.attachedMp.filter((_, idx) => attachedIndices.has(idx));
     const remainingAttached = found.instance.attachedMp.filter((_, idx) => !attachedIndices.has(idx));
     drainedAttached = drainedCards.length;
@@ -322,6 +324,10 @@ export function applyChosenDrainSources(
     }));
     for (const c of drainedCards) {
       next = sendCardToDiscard(next, found.playerId, c, { forceMp: true });
+    }
+    if (hadAttachedBefore && remainingAttached.length === 0) {
+      next = notifyAttachedMpDepleted(next, sourceInstanceId);
+      next = checkAttachedMpEmptyHook(next, sourceInstanceId);
     }
   }
 
@@ -371,12 +377,17 @@ export function drainAttachedMp(
   const remainingAttached = found.instance.attachedMp.slice(takeAttached);
 
   if (takeAttached > 0) {
+    const hadAttachedBefore = found.instance.attachedMp.length > 0;
     next = updateBoardInstance(next, sourceInstanceId, (inst) => ({
       ...inst,
       attachedMp: remainingAttached,
     }));
     for (const c of drainedCards) {
       next = sendCardToDiscard(next, found.playerId, c, { forceMp: true });
+    }
+    if (hadAttachedBefore && remainingAttached.length === 0) {
+      next = notifyAttachedMpDepleted(next, sourceInstanceId);
+      next = checkAttachedMpEmptyHook(next, sourceInstanceId);
     }
   }
 

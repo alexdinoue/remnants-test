@@ -530,11 +530,12 @@ test('Sorcerers SR007 Immortal Construct (dynamic stats + Drain on DMG) & SR012 
     'SANDBOX'
   );
 
-  // Place SR007 Immortal Construct in P1 Front 0 -> starts at 0 MP (Inactive, null/null)
+  // Place SR007 Immortal Construct in P1 Front 0 -> starts at 0 MP (Inactive, printed 0/2)
   state = placeSandboxCard(state, 'P1', 'SR007', 'front', 0);
   const constructId = state.players.P1.frontSlots[0]!.instanceId;
   assert.equal(isBoardCardInactive(state.players.P1.frontSlots[0]!), true);
-  assert.equal(getEffectiveBoardAtk(state, 'P1', state.players.P1.frontSlots[0]!), null);
+  assert.equal(getEffectiveBoardAtk(state, 'P1', state.players.P1.frontSlots[0]!), 0);
+  assert.equal(getEffectiveBoardHp(state.players.P1.frontSlots[0]!), 2);
 
   // Give P1 2 facedown MP in hand and attach both to Immortal Construct -> becomes 3/3!
   state = {

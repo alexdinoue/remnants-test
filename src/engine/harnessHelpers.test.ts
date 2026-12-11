@@ -11,7 +11,7 @@ import {
   isHandCardPlayableNow,
   passBothAndResolve,
 } from './harnessHelpers';
-import { createInitialMatchState, dispatchMatchAction } from './reducer';
+import { createInitialMatchState, dispatchMatchAction, makeBoardInstance } from './reducer';
 import type { CardDefinition, MatchState } from './types';
 
 const dataset = createSeedDataset();
@@ -566,10 +566,11 @@ test('Multi-step Cancel: Deconstructor skipping optional Drain still deals base 
   assert.equal(blockedCancel.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
 });
 
-test('Orphans: Converting a board card with attached MP to MP orphans its attached MP until End phase Step 31', () => {
+test('Orphans: Orphaned MP is destroyed immediately (SRR02) while non-MP orphans wait until End phase Step 31', () => {
   const scholar = cardById('SR016'); // 2MP Front Minion
   const mp1 = { ...cardById('SR001'), isMpCard: true };
   const mp2 = { ...cardById('SR002'), isMpCard: true };
+  const nonMpAttached = makeBoardInstance('att-non-mp', cardById('KG030'), 'P1', 'front', 0, false);
 
   let state = makeActiveMatch(
     { ...createEmptyLoyalty(), Sorcerers: 4 },
@@ -598,7 +599,7 @@ test('Orphans: Converting a board card with attached MP to MP orphans its attach
     true
   );
   const inst = state.players.P1.frontSlots[0]!;
-  // Reset discard to empty so we cleanly track ONLY the orphaned MP from the conversion
+  // Reset discard to empty and attach both 2 MP cards AND 1 non-MP active card so we verify both paths!
   state = {
     ...state,
     players: {
@@ -606,7 +607,13 @@ test('Orphans: Converting a board card with attached MP to MP orphans its attach
       P1: {
         ...state.players.P1,
         discard: [],
-        frontSlots: [{ ...inst, attachedMp: [mp1, mp2] }, null, null, null, null],
+        frontSlots: [
+          { ...inst, attachedMp: [mp1, mp2], attachedActiveCards: [nonMpAttached] },
+          null,
+          null,
+          null,
+          null,
+        ],
       },
     },
   };
@@ -624,23 +631,31 @@ test('Orphans: Converting a board card with attached MP to MP orphans its attach
     1,
     'Converted board card became 1 Hand MP'
   );
-  assert.equal(state.players.P1.discard.length, 0, 'Detached MP must NOT go straight to Discard');
-  assert.equal(state.players.P1.orphans.length, 2, 'Detached MP must wait in Orphans until End phase');
+  assert.equal(
+    state.players.P1.discard.length,
+    2,
+    'Orphaned MP cards are destroyed immediately and enter Discard right away'
+  );
+  assert.equal(
+    state.players.P1.discard.every((c) => c.isMpCard && c.destroyedBeforeDiscard === true),
+    true,
+    'Immediately destroyed orphaned MP stays MP in Sorcerers discard with destroyedBeforeDiscard'
+  );
+  assert.equal(state.players.P1.orphans.length, 1, 'Non-MP orphan waits in Orphans until End phase Step 31');
+  assert.equal(state.players.P1.orphans[0]?.id, 'KG030');
 
-  // Advance G -> C -> R -> E: orphans remain in Orphans until End phase Step 31 completes!
+  // Advance G -> C -> R -> E: non-MP orphan remains in Orphans until End phase Step 31 completes!
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, cardCatalog); // C
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, cardCatalog); // R
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, cardCatalog); // E
   assert.equal(state.phase, 'E');
-  assert.equal(state.players.P1.orphans.length, 2, 'Orphans stay set aside during E until Step 31');
-  assert.equal(state.players.P1.discard.length, 0);
+  assert.equal(state.players.P1.orphans.length, 1, 'Non-MP orphan stays set aside during E until Step 31');
 
-  // Complete End phase (Step 31 runs) -> orphans move to Discard as MP!
+  // Complete End phase (Step 31 runs) -> non-MP orphan is destroyed to Discard!
   state = dispatchMatchAction(state, { type: 'ADVANCE_PHASE' }, cardCatalog);
   assert.equal(state.activePlayer, 'P2');
   assert.equal(state.players.P1.orphans.length, 0, 'Orphans cleared at End phase Step 31');
-  assert.equal(state.players.P1.discard.length, 2, 'Orphaned MP moved to Discard at End phase Step 31');
-  assert.equal(state.players.P1.discard.every((c) => c.isMpCard), true);
+  assert.equal(state.players.P1.discard.length, 3, 'Non-MP orphan moved to Discard at End phase Step 31');
 });
 
 test('Repliable timing & KG019 Sapper: blocked outside Reply windows on opponent turn, and blows up battle opponent when defending (lethal or non-lethal) or pre-armed', () => {

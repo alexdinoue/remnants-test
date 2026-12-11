@@ -261,10 +261,10 @@ export function getAttackLegality(
   if (foundTarget.instance.instanceId === attackerInstanceId) {
     return { legal: false, reason: 'A card cannot attack itself.' };
   }
-  if (isBoardCardInactive(foundTarget.instance)) {
+  if (foundTarget.instance.card.isMpCard || foundTarget.instance.card.faceState === 'VOID') {
     return {
       legal: false,
-      reason: `${foundTarget.instance.card.name} is Inactive and cannot be joined into battle.`,
+      reason: `${foundTarget.instance.card.name} is facedown MP or Void and cannot be joined into battle.`,
     };
   }
   if (getEffectiveHooksForInstance(foundTarget.instance).some((h) => h.cannotBeAttacked)) {
@@ -686,6 +686,14 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
   }
 
   const attackerInst = foundAttacker.instance;
+  if (isBoardCardInactive(attackerInst)) {
+    return pushEvent(
+      state,
+      item.actor,
+      'COMBAT',
+      `[Step 3] Battle ended prematurely: attacker ${item.attackerName} became Inactive.`
+    );
+  }
   const attackerEffHp = getEffectiveBoardHp(attackerInst);
   if (attackerEffHp !== null && attackerEffHp <= 0) {
     return pushEvent(
@@ -914,12 +922,16 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
   const postJoinAttackerHp = postJoinAttackerFound
     ? getEffectiveBoardHp(postJoinAttackerFound.instance)
     : null;
-  if (!postJoinAttackerFound || (postJoinAttackerHp !== null && postJoinAttackerHp <= 0)) {
+  if (
+    !postJoinAttackerFound ||
+    isBoardCardInactive(postJoinAttackerFound.instance) ||
+    (postJoinAttackerHp !== null && postJoinAttackerHp <= 0)
+  ) {
     return pushEvent(
       next,
       item.actor,
       'COMBAT',
-      `[Step 3] Battle ended prematurely: attacker ${item.attackerName} left the board or reached 0 HP before joining battle.`
+      `[Step 3] Battle ended prematurely: attacker ${item.attackerName} left the board, became Inactive, or reached 0 HP before joining battle.`
     );
   }
   const postJoinTargetFound = findBoardInstance(next, item.targetInstanceId);

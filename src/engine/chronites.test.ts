@@ -136,7 +136,11 @@ test('Chronites L0 Age/Revert: 0-DUR flips, flippedFromStats, exhausted minions 
   assert.equal(agedSentinel.exhausted, false, 'Sentinel (Play): Unexhausts self');
   assert.equal(agedSentinel.currentDur, 5, 'Sentinel (Play): +2 DUR if Aged (3 + 2)');
   assert.equal(agedSentinel.flippedFromStats?.reason, 'AGE');
-  assert.equal(state.players.P1.orphans.length, 1, 'Attached MP orphaned on Chronite flip (Clarification #2)');
+  assert.equal(state.players.P1.orphans.length, 0, 'Orphaned MP destroyed immediately on Chronite flip (SRR02)');
+  assert.ok(
+    state.players.P1.discard.some((c) => c.id === 'KG030' && c.destroyedBeforeDiscard === true),
+    'Orphaned attached MP immediately entered owner Discard as destroyed'
+  );
 
   const agedMedic = state.players.P1.frontSlots[1]!;
   assert.equal(agedMedic.card.id, 'CN044');

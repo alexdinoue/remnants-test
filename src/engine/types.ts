@@ -1088,6 +1088,13 @@ export interface CardHooks {
     owner: PlayerId;
     api: EngineOpsApi;
   }) => MatchState;
+  /** Fires strictly when this board card's attached MP transitions from > 0 down to 0 */
+  onAttachedMpDepleted?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
   /** Fires when this board card is targeted by an effect (e.g. Noble -1 LV redirect) */
   onTargetedByEffect?: (args: {
     state: MatchState;
@@ -1359,7 +1366,7 @@ export interface CardHooks {
     state: MatchState;
     self: BoardCardInstance;
     owner: PlayerId;
-    leaveKind: 'BOUNCE_HAND' | 'TUCK_DECK' | 'BANISH' | 'BURY' | 'CONVERT_TO_MP';
+    leaveKind: 'BOUNCE_HAND' | 'TUCK_DECK' | 'BANISH' | 'BURY';
     reason: string;
     api: EngineOpsApi;
   }) => { state: MatchState; preventLeave: boolean };

@@ -124,8 +124,7 @@ export type NonDestroyLeaveKind =
   | 'BOUNCE_HAND'
   | 'TUCK_DECK'
   | 'BANISH'
-  | 'BURY'
-  | 'CONVERT_TO_MP';
+  | 'BURY';
 
 export function checkBeforeNonDestroyLeaveField(
   state: MatchState,
@@ -762,6 +761,29 @@ export function releaseBanishedUnder(
   let next = state;
   for (const entry of sourceInst.banishedUnder) {
     next = returnBanishedEntryToBoard(next, entry, reason).state;
+  }
+  return next;
+}
+
+/**
+ * Triggers a board card's `onAttachedMpDepleted` hook strictly when attached MP transitions from > 0 to 0.
+ */
+export function notifyAttachedMpDepleted(state: MatchState, instanceId: string): MatchState {
+  const found = findBoardInstance(state, instanceId);
+  if (!found || found.instance.attachedMp.length > 0) return state;
+  let next = state;
+  const api = getEngineOpsApi();
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onAttachedMpDepleted) {
+      const latest = findBoardInstance(next, instanceId);
+      if (!latest || latest.instance.attachedMp.length > 0) break;
+      next = h.onAttachedMpDepleted({
+        state: next,
+        self: latest.instance,
+        owner: latest.instance.controller,
+        api,
+      });
+    }
   }
   return next;
 }
@@ -1538,19 +1560,10 @@ export function convertBoardCardToMp(
     );
   }
 
+  // Field-to-MP conversion order is [convert in place] -> [put into hand], so "would leave the field"
+  // replacement hooks on the active face do not fire before conversion.
   const api = getEngineOpsApi();
-  const leaveRep = checkBeforeNonDestroyLeaveField(
-    state,
-    instanceId,
-    'CONVERT_TO_MP',
-    `${found.instance.card.name} converted to MP`,
-    { bypassLeaveReplacement: options?.bypassLeaveReplacement, api }
-  );
-  if (leaveRep.preventLeave) {
-    return leaveRep.state;
-  }
-
-  let next = leaveRep.state;
+  let next = state;
   for (const h of getEffectiveHooksForInstance(found.instance)) {
     if (h.onBeforeLeaveField) {
       const latestSelf = findBoardInstance(next, instanceId)?.instance ?? found.instance;

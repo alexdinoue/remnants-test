@@ -252,9 +252,29 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
       isInactive: (inst) => inst.attachedMp.length === 0,
       getBaseStats: (inst) =>
         inst.attachedMp.length === 0
-          ? { atk: null, hp: null }
+          ? { atk: inst.currentAtk, hp: inst.currentHp }
           : { atk: inst.attachedMp.length + 1, hp: inst.attachedMp.length + 1 },
+      onAttachedMpDepleted: ({ state, self, api }) =>
+        api.updateBoardInstance(state, self.instanceId, (inst) => ({
+          ...inst,
+          currentAtk: inst.card.atk,
+          currentHp: inst.card.hp,
+          maxHp: inst.card.hp,
+          tempAtkRestore: null,
+          tempAtkDeltaUntilEot: 0,
+          tempAtkDeltaUntilCombatEnd: 0,
+          customCounters: {
+            ...inst.customCounters,
+            tempHpGainUntilStartOfOwnerTurn: 0,
+            tempHpGainUntilStartOfP1: 0,
+            tempHpGainUntilStartOfP2: 0,
+            tempAtkDeltaUntilBattleEnd: 0,
+          },
+        })),
       onIncomingDamage: ({ state, self, owner, amount, sourceLabel, actor, options, api }) => {
+        if (self.attachedMp.length === 0) {
+          return { state, handled: false, destroyed: false, dealt: 0 };
+        }
         // Collect legal active, unprotected OTHER board cards with HP to retaliate against
         const candidates =
           amount > 0 && !state.pendingPrompt
