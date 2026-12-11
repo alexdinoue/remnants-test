@@ -3,6 +3,7 @@ build/
 dist/
 coverage/
 sim-results/
+.wrangler/
 .DS_Store
 *.log
 .env*

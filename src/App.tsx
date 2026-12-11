@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Delimiter } from './data/csvParser';
 import { createPlaytestDecks } from './data/playtestDecks';
 import {
@@ -22,7 +22,25 @@ import { DeckBuilderView } from './components/DeckBuilderView';
 import { PlayLobby } from './components/PlayLobby';
 import { RulesHarnessView } from './components/RulesHarnessView';
 
+function parseRoomQueryParams(): { roomCode: string | null; spectate: boolean } {
+  if (typeof window === 'undefined') {
+    return { roomCode: null, spectate: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawRoom = params.get('room');
+  const cleaned = rawRoom
+    ? rawRoom.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12)
+    : '';
+  const roomCode = cleaned.length >= 4 ? cleaned : null;
+  const rawSpectate = params.get('spectate');
+  const spectate = rawSpectate === '1' || rawSpectate === 'true';
+  return { roomCode, spectate };
+}
+
 export default function App() {
+  const [roomRoute, setRoomRoute] = useState<{ roomCode: string | null; spectate: boolean }>(() =>
+    parseRoomQueryParams()
+  );
   const [activeView, setActiveView] = useState<WorkspaceView>('play');
   const [returnMatchView, setReturnMatchView] = useState<'play' | 'harness'>('play');
   const [selectedTab, setSelectedTab] = useState<RemnantsTabName>('Card List');
@@ -114,6 +132,38 @@ export default function App() {
     setActiveView('deckbuilder');
   };
 
+  const handleRoomUrlSync = useCallback((roomCode: string | null, spectate = false) => {
+    const normalized = roomCode
+      ? roomCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12)
+      : null;
+    const nextSpectate = Boolean(normalized && spectate);
+
+    setRoomRoute((prev) =>
+      prev.roomCode === normalized && prev.spectate === nextSpectate
+        ? prev
+        : { roomCode: normalized, spectate: nextSpectate }
+    );
+
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (normalized) {
+      url.searchParams.set('room', normalized);
+      if (nextSpectate) {
+        url.searchParams.set('spectate', '1');
+      } else {
+        url.searchParams.delete('spectate');
+      }
+    } else {
+      url.searchParams.delete('room');
+      url.searchParams.delete('spectate');
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, []);
+
   const handleAssignDeckToMatch = (player: PlayerId, deck: DeckList) => {
     if (player === 'P1') {
       setSelectedP1DeckId(deck.id);
@@ -167,6 +217,9 @@ export default function App() {
             onSelectP1DeckId={setSelectedP1DeckId}
             onSelectP2DeckId={setSelectedP2DeckId}
             onOpenDeckBuilder={(pid, did) => handleEditDeckInBuilder(pid, did, 'play')}
+            initialRoomCode={roomRoute.roomCode}
+            initialSpectate={roomRoute.spectate}
+            onRoomUrlSync={handleRoomUrlSync}
           />
         )}
 

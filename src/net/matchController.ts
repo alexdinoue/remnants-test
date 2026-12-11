@@ -8,10 +8,14 @@ export interface MatchController {
   state: MatchState;
   viewerSeat: PlayerId; // Always rendered at the bottom
   mode: MatchControllerMode;
+  roomCode?: string;
   connectionStatus?: ConnectionStatus;
   opponentConnected?: boolean;
   opponentPromptLabel?: string | null;
   playerNames?: Record<PlayerId, string>;
+  holdPriority?: boolean;
+  onSetHoldPriority?: (hold: boolean) => void;
+  rematchVotes?: Record<PlayerId, boolean>;
   dispatch: (action: MatchAction) => void;
   canUndo: boolean;
   onUndo?: () => void;

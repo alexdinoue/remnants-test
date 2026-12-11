@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
+  Eye,
   Flag,
   PanelRightClose,
   PanelRightOpen,
+  RefreshCw,
   RotateCcw,
   Shield,
   Sparkles,
@@ -106,6 +108,10 @@ interface PlayerMatchViewProps {
   cardCatalog: Map<string, CardDefinition>;
   fullControl?: boolean;
   onToggleFullControl?: () => void;
+  spectator?: boolean;
+  onlineError?: string | null;
+  onDismissOnlineError?: () => void;
+  onReconnect?: () => void;
 }
 
 export function PlayerMatchView({
@@ -113,15 +119,23 @@ export function PlayerMatchView({
   cardCatalog,
   fullControl = false,
   onToggleFullControl,
+  spectator = false,
+  onlineError = null,
+  onDismissOnlineError,
+  onReconnect,
 }: PlayerMatchViewProps) {
   const {
     state,
     viewerSeat,
     mode,
+    roomCode,
     connectionStatus,
     opponentConnected,
     opponentPromptLabel,
     playerNames,
+    holdPriority,
+    onSetHoldPriority,
+    rematchVotes,
     dispatch,
     canUndo,
     onUndo,
@@ -252,6 +266,19 @@ export function PlayerMatchView({
     slotIndex: number,
     existing: BoardCardInstance | null
   ) => {
+    if (spectator) {
+      if (existing) {
+        setSelectedBoardInstId(existing.instanceId);
+        setSelectedHandIndex(null);
+        setInspectedZoneCard(null);
+        setPlayFutureSide(false);
+        openInspector();
+      } else {
+        setSelectedBoardInstId(null);
+      }
+      return;
+    }
+
     // 1. Attack target selection
     if (effectiveAttackingInstId) {
       if (existing) {
@@ -493,20 +520,28 @@ export function PlayerMatchView({
 
   // Turn / Priority visual state flags
   const isViewerPrompt =
-    state.pendingPrompt !== null && state.pendingPrompt.player === viewerSeat;
+    !spectator &&
+    state.pendingPrompt !== null &&
+    state.pendingPrompt.player === viewerSeat;
   const isViewerReplyWindow =
+    !spectator &&
     (state.stage === 'ACTIVE' || state.stage === 'GS_USE') &&
     state.replyChain.active &&
     state.priorityPlayer === viewerSeat &&
     !isViewerPrompt;
   const isViewerMulligan =
-    state.stage === 'MULLIGAN' && state.priorityPlayer === viewerSeat;
+    !spectator &&
+    state.stage === 'MULLIGAN' &&
+    state.priorityPlayer === viewerSeat;
   const isViewerGsUse =
+    !spectator &&
     state.stage === 'GS_USE' &&
     state.priorityPlayer === viewerSeat &&
     !state.replyChain.active;
   const isViewerTurn =
-    state.stage === 'ACTIVE' && state.activePlayer === viewerSeat;
+    !spectator &&
+    state.stage === 'ACTIVE' &&
+    state.activePlayer === viewerSeat;
 
   // Helper: render compact faction loyalty & resource chips for either seat
   const renderStatusResourceChips = (pid: PlayerId) => {
@@ -628,6 +663,7 @@ export function PlayerMatchView({
 
   // Helper: render a single board half (opponent mirrored outside-in, viewer outside-in)
   const renderBoardSide = (pid: PlayerId, isOpponentSide: boolean) => {
+    const allowInteract = !isOpponentSide && !spectator;
     const p = state.players[pid];
     const effectiveLoyalty = getEffectiveLoyaltyAllocation(p);
     const topology = getBoardTopology(effectiveLoyalty, { state, player: p });
@@ -647,14 +683,14 @@ export function PlayerMatchView({
         }
       }
       const placementIgnoresLimit = Boolean(
-        !isOpponentSide &&
+        allowInteract &&
           activePlacementCard !== null &&
           !asPurityToken &&
           doesCardIgnoreSlotLimit(activePlacementCard, row)
       );
       const overflowTargetIdx = Math.max(rawSlots.length, rowCap);
       const canPlayToNonSlotZone =
-        !isOpponentSide &&
+        allowInteract &&
         activePlacementCard !== null &&
         placementIgnoresLimit &&
         isRowAllowedForCard(activePlacementCard, row) &&
@@ -696,7 +732,7 @@ export function PlayerMatchView({
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
             {meta.overflowEntries.map(({ inst, slotIndex }) => {
               const isAttachMpTarget =
-                !isOpponentSide &&
+                allowInteract &&
                 isAttachingHandMp &&
                 inst.card.faction === 'Sorcerers' &&
                 inst.attachedMp.length === 0;
@@ -716,7 +752,7 @@ export function PlayerMatchView({
                   isPlaceableTarget={false}
                   isAttachMpTarget={isAttachMpTarget}
                   isNonSlot
-                  interactive={!isOpponentSide}
+                  interactive={allowInteract}
                   onSlotClick={handleSlotClick}
                   onActivateBoardAbility={handleActivateBoardAbility}
                   onToggleAttackMode={handleToggleAttackMode}
@@ -760,7 +796,7 @@ export function PlayerMatchView({
           {meta.regularSlots.map((inst, idx) => {
             const slotLocked = isSlotLocked(state, pid, meta.row, idx);
             const isPlaceableTarget =
-              !isOpponentSide &&
+              allowInteract &&
               !slotLocked &&
               !meta.placementIgnoresLimit &&
               idx < meta.rowCap &&
@@ -778,7 +814,7 @@ export function PlayerMatchView({
               }).legal;
 
             const isAttachMpTarget =
-              !isOpponentSide &&
+              allowInteract &&
               isAttachingHandMp &&
               inst !== null &&
               inst.card.faction === 'Sorcerers' &&
@@ -798,7 +834,7 @@ export function PlayerMatchView({
                 selectedBoardInstId={selectedBoardInstId}
                 isPlaceableTarget={isPlaceableTarget}
                 isAttachMpTarget={isAttachMpTarget}
-                interactive={!isOpponentSide}
+                interactive={allowInteract}
                 onSlotClick={handleSlotClick}
                 onActivateBoardAbility={handleActivateBoardAbility}
                 onToggleAttackMode={handleToggleAttackMode}
@@ -882,7 +918,7 @@ export function PlayerMatchView({
         {[...state.replyChain.items].reverse().map((item, revIdx) => {
           const stackNum = state.replyChain.items.length - revIdx;
           const actorLabel =
-            item.actor === viewerSeat ? 'You' : getDisplayName(item.actor);
+            !spectator && item.actor === viewerSeat ? 'You' : getDisplayName(item.actor);
           return (
             <li
               key={item.id}
@@ -954,11 +990,9 @@ export function PlayerMatchView({
                 ) : (
                   <span
                     className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                      opponentConnected && connectionStatus === 'connected'
+                      opponentConnected
                         ? 'border-[#16A34A]/50 bg-[#16A34A]/15 text-[#86EFAC]'
-                        : connectionStatus === 'reconnecting'
-                          ? 'border-[#D97706]/60 bg-[#D97706]/15 text-[#FDE68A]'
-                          : 'border-[#DC2626]/60 bg-[#DC2626]/15 text-[#FCA5A5]'
+                        : 'border-[#DC2626]/60 bg-[#DC2626]/15 text-[#FCA5A5]'
                     }`}
                   >
                     {opponentConnected ? (
@@ -967,11 +1001,13 @@ export function PlayerMatchView({
                       <WifiOff className="h-3 w-3 shrink-0" aria-hidden="true" />
                     )}
                     <span>
-                      {opponentConnected
-                        ? connectionStatus === 'reconnecting'
-                          ? 'Reconnecting'
-                          : 'Connected'
-                        : 'Disconnected'}
+                      {spectator
+                        ? opponentConnected
+                          ? 'Online'
+                          : 'Offline'
+                        : opponentConnected
+                          ? 'Opponent Online'
+                          : 'Opponent Disconnected'}
                     </span>
                   </span>
                 )}
@@ -1087,25 +1123,35 @@ export function PlayerMatchView({
               <section
                 role="status"
                 className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border-2 px-3.5 py-2.5 shadow-[0_8px_24px_rgba(15,23,42,0.85)] ${
-                  state.winner === viewerSeat
-                    ? 'border-[#16A34A] bg-[#052E16]/90'
-                    : 'border-[#DC2626] bg-[#450A0A]/90'
+                  spectator
+                    ? 'border-[#38BDF8] bg-[#0C4A6E]/90'
+                    : state.winner === viewerSeat
+                      ? 'border-[#16A34A] bg-[#052E16]/90'
+                      : 'border-[#DC2626] bg-[#450A0A]/90'
                 }`}
               >
                 <div className="flex items-center gap-2.5">
                   <Trophy
                     className={`h-5 w-5 shrink-0 ${
-                      state.winner === viewerSeat ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'
+                      spectator
+                        ? 'text-[#7DD3FC]'
+                        : state.winner === viewerSeat
+                          ? 'text-[#86EFAC]'
+                          : 'text-[#FCA5A5]'
                     }`}
                     aria-hidden="true"
                   />
                   <div>
                     <h2 className="text-sm font-bold text-[#F8FAFC]">
-                      {state.winner === viewerSeat
-                        ? 'Victory! You Won the Match'
-                        : state.winner
-                          ? `Defeat — ${getDisplayName(state.winner)} Wins`
-                          : 'Match Ended'}
+                      {spectator
+                        ? state.winner
+                          ? `${getDisplayName(state.winner)} Wins the Match`
+                          : 'Match Ended'
+                        : state.winner === viewerSeat
+                          ? 'Victory! You Won the Match'
+                          : state.winner
+                            ? `Defeat — ${getDisplayName(state.winner)} Wins`
+                            : 'Match Ended'}
                     </h2>
                     {state.winReason && (
                       <p className="text-xs text-[#CBD5E1]">{state.winReason}</p>
@@ -1113,19 +1159,70 @@ export function PlayerMatchView({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {onRematch && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearSelections();
-                        onRematch();
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer whitespace-nowrap"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Rematch</span>
-                    </button>
+                  {mode === 'online-1v1' && roomCode && (
+                    <span className="rounded border border-[#475569] bg-[#0F172A]/80 px-2 py-1 font-mono text-[11px] font-semibold text-[#CBD5E1]">
+                      Room {roomCode}
+                    </span>
                   )}
+                  {!spectator && onRematch && (() => {
+                    if (mode === 'online-1v1') {
+                      const myVote = rematchVotes?.[viewerSeat] ?? false;
+                      const oppVote = rematchVotes?.[oppSeat] ?? false;
+                      if (myVote && !oppVote) {
+                        return (
+                          <button
+                            type="button"
+                            disabled
+                            className="inline-flex items-center gap-1.5 rounded-md border border-[#D97706]/70 bg-[#D97706]/20 px-3.5 py-1.5 text-xs font-semibold text-[#FDE68A] cursor-default whitespace-nowrap"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            <span>Waiting for Opponent…</span>
+                          </button>
+                        );
+                      }
+                      if (!myVote && oppVote) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearSelections();
+                              onRematch();
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-[#16A34A] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#22C55E] ring-2 ring-[#4ADE80]/60 cursor-pointer whitespace-nowrap animate-pulse"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Opponent wants a Rematch! Accept</span>
+                          </button>
+                        );
+                      }
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearSelections();
+                            onRematch();
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer whitespace-nowrap"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Request Rematch</span>
+                        </button>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearSelections();
+                          onRematch();
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Rematch</span>
+                      </button>
+                    );
+                  })()}
                   {onExitMatch && (
                     <button
                       type="button"
@@ -1133,7 +1230,7 @@ export function PlayerMatchView({
                       className="inline-flex items-center gap-1.5 rounded-md border border-[#475569] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#E2E8F0] hover:border-[#94A3B8] cursor-pointer whitespace-nowrap"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Back to Lobby</span>
+                      <span>{mode === 'online-1v1' ? 'Leave Room' : 'Back to Lobby'}</span>
                     </button>
                   )}
                 </div>
@@ -1145,13 +1242,67 @@ export function PlayerMatchView({
                     ? 'border-[#A78BFA] bg-[#1E1B4B]/95 ring-1 ring-[#A78BFA]/50'
                     : isViewerTurn || isViewerMulligan || isViewerGsUse
                       ? 'border-[#D97706] bg-[#1E293B]/95 ring-1 ring-[#D97706]/35'
-                      : 'border-[#334155] bg-[#1E293B]/95'
+                      : spectator
+                        ? 'border-[#38BDF8]/60 bg-[#1E293B]/95'
+                        : 'border-[#334155] bg-[#1E293B]/95'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  {/* Left: Turn / Priority Pill + Phase Pills */}
+                  {/* Left: Room/Spectator Pill + Turn / Priority Pill + Phase Pills */}
                   <div className="flex flex-wrap items-center gap-2">
-                    {isViewerReplyWindow ? (
+                    {mode === 'online-1v1' && roomCode && (
+                      <span
+                        title={`Online room ${roomCode} (${connectionStatus ?? 'connected'})`}
+                        className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                          connectionStatus === 'connected'
+                            ? 'border-[#334155] bg-[#0F172A] text-[#CBD5E1]'
+                            : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
+                              ? 'border-[#D97706]/70 bg-[#D97706]/15 text-[#FDE68A]'
+                              : 'border-[#DC2626]/70 bg-[#DC2626]/15 text-[#FCA5A5]'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                            connectionStatus === 'connected'
+                              ? 'bg-[#4ADE80]'
+                              : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
+                                ? 'bg-[#F59E0B] animate-pulse'
+                                : 'bg-[#EF4444]'
+                          }`}
+                        />
+                        <span>{roomCode}</span>
+                        {connectionStatus !== 'connected' && (
+                          <span>
+                            ·{' '}
+                            {connectionStatus === 'reconnecting'
+                              ? 'Reconnecting…'
+                              : connectionStatus === 'connecting'
+                                ? 'Connecting…'
+                                : 'Disconnected'}
+                          </span>
+                        )}
+                      </span>
+                    )}
+
+                    {spectator && (
+                      <span className="inline-flex items-center gap-1 rounded border border-[#38BDF8]/60 bg-[#0C4A6E]/50 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]">
+                        <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Spectator</span>
+                      </span>
+                    )}
+
+                    {spectator ? (
+                      <span className="inline-flex items-center gap-1.5 rounded border border-[#475569] bg-[#0F172A] px-2 py-0.5 text-[11px] font-semibold text-[#E2E8F0]">
+                        {state.stage === 'MULLIGAN'
+                          ? `${getDisplayName(state.priorityPlayer)} Mulligan`
+                          : state.stage === 'GS_USE'
+                            ? `${getDisplayName(state.priorityPlayer)} GS (Use)`
+                            : state.replyChain.active
+                              ? `Reply Chain · ${getDisplayName(state.priorityPlayer)} (SPD >= ${state.replyChain.speedFloor})`
+                              : `${getDisplayName(state.activePlayer)}'s Turn · T${state.turnNumber}`}
+                      </span>
+                    ) : isViewerReplyWindow ? (
                       <>
                         <span className="inline-flex items-center gap-1 rounded bg-[#7C3AED] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
                           <Sparkles className="h-3 w-3" aria-hidden="true" />
@@ -1282,26 +1433,56 @@ export function PlayerMatchView({
                       </button>
                     )}
 
-                    {/* Optional Full Control Reply Stop Toggle (Solo vs Bot) */}
-                    {onToggleFullControl && (
+                    {/* Manual Reconnect CTA if auto-reconnect exhausted */}
+                    {mode === 'online-1v1' && connectionStatus === 'disconnected' && onReconnect && (
+                      <button
+                        type="button"
+                        onClick={onReconnect}
+                        className="inline-flex items-center gap-1 rounded-md bg-[#D97706] px-2.5 py-1 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] cursor-pointer whitespace-nowrap"
+                      >
+                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                        <span>Reconnect</span>
+                      </button>
+                    )}
+
+                    {/* Reply Stop Toggle: Hold Priority (Online 1v1) or Full Control (Solo vs Bot) */}
+                    {!spectator && mode === 'online-1v1' && onSetHoldPriority ? (
                       <button
                         type="button"
                         role="switch"
-                        aria-checked={fullControl}
-                        onClick={onToggleFullControl}
-                        title="Hold Full Control to manually confirm every Reply Window even with no legal (Re) cards"
+                        aria-checked={Boolean(holdPriority)}
+                        onClick={() => onSetHoldPriority(!holdPriority)}
+                        title="Hold Priority to manually confirm every Reply Window even with no legal (Re) cards"
                         className={`rounded-md border px-2 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
-                          fullControl
+                          holdPriority
                             ? 'border-[#A78BFA] bg-[#7C3AED]/20 text-[#DDD6FE]'
                             : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:text-[#CBD5E1]'
                         }`}
                       >
-                        {fullControl ? 'Full Control: ON' : 'Auto-Pass Empty'}
+                        {holdPriority ? 'Hold Priority' : 'Auto-Pass Empty'}
                       </button>
+                    ) : (
+                      !spectator &&
+                      onToggleFullControl && (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={fullControl}
+                          onClick={onToggleFullControl}
+                          title="Hold Full Control to manually confirm every Reply Window even with no legal (Re) cards"
+                          className={`rounded-md border px-2 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                            fullControl
+                              ? 'border-[#A78BFA] bg-[#7C3AED]/20 text-[#DDD6FE]'
+                              : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:text-[#CBD5E1]'
+                          }`}
+                        >
+                          {fullControl ? 'Full Control: ON' : 'Auto-Pass Empty'}
+                        </button>
+                      )
                     )}
 
                     {/* Undo (only in modes that support undo, e.g. solo-bot) */}
-                    {(mode === 'solo-bot' || canUndo) && onUndo && (
+                    {!spectator && (mode === 'solo-bot' || canUndo) && onUndo && (
                       <button
                         type="button"
                         disabled={!canUndo}
@@ -1318,7 +1499,7 @@ export function PlayerMatchView({
                     )}
 
                     {/* Concede with 1-click inline confirmation */}
-                    {onConcede && (
+                    {!spectator && onConcede && (
                       confirmingConcede ? (
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -1448,6 +1629,25 @@ export function PlayerMatchView({
                 Rule Check: {state.lastError}
               </div>
             )}
+
+            {/* Online Server Error Banner */}
+            {onlineError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-md border border-[#DC2626]/70 bg-[#DC2626]/15 px-3 py-1.5 text-xs text-[#FCA5A5]"
+              >
+                <span>Online: {onlineError}</span>
+                {onDismissOnlineError && (
+                  <button
+                    type="button"
+                    onClick={onDismissOnlineError}
+                    className="rounded border border-[#DC2626]/50 px-1.5 py-0.5 text-[10px] text-[#FECACA] hover:bg-[#DC2626]/25 cursor-pointer shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* ==============================================================
@@ -1528,15 +1728,17 @@ export function PlayerMatchView({
             </div>
 
             {/* Compact Collapsible Faction Effects Panel (defaultExpanded={false}) */}
-            <FactionEffectsPanel
-              match={state}
-              playerId={viewerSeat}
-              defaultExpanded={false}
-              onActivateFactionRule={handleActivateFactionRule}
-            />
+            {!spectator && (
+              <FactionEffectsPanel
+                match={state}
+                playerId={viewerSeat}
+                defaultExpanded={false}
+                onActivateFactionRule={handleActivateFactionRule}
+              />
+            )}
 
             {/* Activatable Oblivion (Obl) Abilities Strip */}
-            {viewerOblEntries.length > 0 && (
+            {!spectator && viewerOblEntries.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 border-t border-[#334155] pt-1.5 text-xs">
                 <span className="font-mono text-[10px] text-[#94A3B8]">
                   Oblivion ({viewerPlayer.oblivion.length}):
@@ -1571,7 +1773,7 @@ export function PlayerMatchView({
             )}
 
             {/* Activatable Discard (Dis) Abilities Strip */}
-            {viewerDisEntries.length > 0 && (
+            {!spectator && viewerDisEntries.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 border-t border-[#334155] pt-1.5 text-xs">
                 <span className="font-mono text-[10px] text-[#94A3B8]">
                   Discard ({viewerPlayer.discard.length}):
@@ -1605,36 +1807,54 @@ export function PlayerMatchView({
               </div>
             )}
 
-            {/* Your Interactive Hand Zone */}
-            <HandZone
-              match={state}
-              playerId={viewerSeat}
-              cardCatalog={cardCatalog}
-              selectedHandIndex={validSelectedHandIndex}
-              playFutureSide={playFutureSide}
-              onSelectHandCard={(_pid, idx) => {
-                setPlayFutureSide(false);
-                setUseAlternateCost(false);
-                setAsPurityToken(false);
-                setAttachMpOnPlayCount(0);
-                setSelectedBoardInstId(null);
-                setInspectedZoneCard(null);
-                setAttackingInstId(null);
-                setSelectedHandIndex(idx);
-                if (idx !== null) {
-                  openInspector();
+            {/* Your Interactive Hand Zone (or hidden compact strip in Spectator mode) */}
+            {spectator ? (
+              <HandZone
+                match={state}
+                playerId={viewerSeat}
+                cardCatalog={cardCatalog}
+                selectedHandIndex={null}
+                playFutureSide={false}
+                hidden
+                compactStrip
+                onSelectHandCard={NOOP}
+                onToggleFutureSide={NOOP}
+                onSubmitMulligan={NOOP}
+                onResolveHandLimitDiscard={NOOP}
+                onActivateHandAbility={NOOP}
+                onConvertHandToMp={NOOP}
+              />
+            ) : (
+              <HandZone
+                match={state}
+                playerId={viewerSeat}
+                cardCatalog={cardCatalog}
+                selectedHandIndex={validSelectedHandIndex}
+                playFutureSide={playFutureSide}
+                onSelectHandCard={(_pid, idx) => {
+                  setPlayFutureSide(false);
+                  setUseAlternateCost(false);
+                  setAsPurityToken(false);
+                  setAttachMpOnPlayCount(0);
+                  setSelectedBoardInstId(null);
+                  setInspectedZoneCard(null);
+                  setAttackingInstId(null);
+                  setSelectedHandIndex(idx);
+                  if (idx !== null) {
+                    openInspector();
+                  }
+                }}
+                onToggleFutureSide={setPlayFutureSide}
+                onSubmitMulligan={(pid, indices) =>
+                  dispatch({ type: 'SUBMIT_MULLIGAN', player: pid, handIndices: indices })
                 }
-              }}
-              onToggleFutureSide={setPlayFutureSide}
-              onSubmitMulligan={(pid, indices) =>
-                dispatch({ type: 'SUBMIT_MULLIGAN', player: pid, handIndices: indices })
-              }
-              onResolveHandLimitDiscard={(pid, indices) =>
-                dispatch({ type: 'RESOLVE_HAND_LIMIT_DISCARD', player: pid, handIndices: indices })
-              }
-              onActivateHandAbility={handleActivateHandAbility}
-              onConvertHandToMp={handleConvertHandToMp}
-            />
+                onResolveHandLimitDiscard={(pid, indices) =>
+                  dispatch({ type: 'RESOLVE_HAND_LIMIT_DISCARD', player: pid, handIndices: indices })
+                }
+                onActivateHandAbility={handleActivateHandAbility}
+                onConvertHandToMp={handleConvertHandToMp}
+              />
+            )}
           </section>
         </div>
 
@@ -1714,7 +1934,7 @@ export function PlayerMatchView({
                       attachMpOnPlayCount={0}
                       cardCatalog={cardCatalog}
                       attackingInstId={effectiveAttackingInstId}
-                      readOnly={validSelectedBoardEntry.playerId !== viewerSeat}
+                      readOnly={spectator || validSelectedBoardEntry.playerId !== viewerSeat}
                       onCloseBoard={() => {
                         setSelectedBoardInstId(null);
                         setAttackingInstId(null);
@@ -1932,9 +2152,11 @@ export function PlayerMatchView({
                         const actorDisplay =
                           ev.actor === 'SYSTEM'
                             ? 'SYS'
-                            : ev.actor === viewerSeat
-                              ? 'YOU'
-                              : 'OPP';
+                            : spectator
+                              ? ev.actor
+                              : ev.actor === viewerSeat
+                                ? 'YOU'
+                                : 'OPP';
 
                         const items = [];
                         if (showGroupHeader) {
@@ -1953,7 +2175,9 @@ export function PlayerMatchView({
                                       : 'text-[#6EE7B7]'
                                   }
                                 >
-                                  {turnOwner === viewerSeat ? 'You' : getDisplayName(turnOwner)}
+                                  {!spectator && turnOwner === viewerSeat
+                                    ? 'You'
+                                    : getDisplayName(turnOwner)}
                                 </span>
                                 <span aria-hidden="true" className="text-[#475569]">·</span>
                                 <span className="text-[#FDE68A]">
@@ -2014,7 +2238,7 @@ export function PlayerMatchView({
                           : 'text-[#94A3B8] hover:text-[#CBD5E1]'
                       }`}
                     >
-                      Your Zones
+                      {spectator ? getDisplayName(viewerSeat) : 'Your Zones'}
                     </button>
                     <button
                       type="button"
