@@ -66,7 +66,7 @@ interface ActiveSoloSession {
 
 interface PlayLobbyProps {
   dataset: RemnantsDataset;
-  starterDecks: DeckList[];
+  playtestDecks: DeckList[];
   customDecks: DeckList[];
   selectedP1DeckId: string;
   selectedP2DeckId: string;
@@ -152,7 +152,7 @@ function ActiveSoloMatch({
 
 export function PlayLobby({
   dataset,
-  starterDecks,
+  playtestDecks,
   customDecks,
   selectedP1DeckId,
   selectedP2DeckId,
@@ -231,27 +231,18 @@ export function PlayLobby({
   );
 
   const allDecks = useMemo(
-    () => [...customDecks, ...starterDecks],
-    [customDecks, starterDecks]
-  );
-
-  const playtestDecks = useMemo(
-    () => starterDecks.filter((d) => d.id.startsWith('playtest-')),
-    [starterDecks]
-  );
-  const classicStarterDecks = useMemo(
-    () => starterDecks.filter((d) => !d.id.startsWith('playtest-')),
-    [starterDecks]
+    () => [...customDecks, ...playtestDecks],
+    [customDecks, playtestDecks]
   );
 
   const resolveDeck = useCallback(
     (deckId: string, fallbackIndex: number): DeckList => {
       const found = allDecks.find((d) => d.id === deckId);
       if (found) return { ...found, leadingOrder: [...found.leadingOrder] };
-      const fb = starterDecks[fallbackIndex] ?? starterDecks[0] ?? FALLBACK_DECK;
+      const fb = playtestDecks[fallbackIndex] ?? playtestDecks[0] ?? FALLBACK_DECK;
       return { ...fb, leadingOrder: [...fb.leadingOrder] };
     },
-    [allDecks, starterDecks]
+    [allDecks, playtestDecks]
   );
 
   const playerDeck = useMemo(
@@ -511,17 +502,8 @@ export function PlayLobby({
               </optgroup>
             )}
             {playtestDecks.length > 0 && (
-              <optgroup label="Competitive Playtest Decks">
+              <optgroup label="Playtest Decks">
                 {playtestDecks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {classicStarterDecks.length > 0 && (
-              <optgroup label="Starter Decks">
-                {classicStarterDecks.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
                   </option>
@@ -844,7 +826,7 @@ export function PlayLobby({
                       htmlFor="online-deck-select"
                       className="text-xs font-medium text-[#CBD5E1]"
                     >
-                      Select Saved or Starter Deck
+                      Select Saved or Playtest Deck
                     </label>
                     <button
                       type="button"
@@ -872,17 +854,8 @@ export function PlayLobby({
                       </optgroup>
                     )}
                     {playtestDecks.length > 0 && (
-                      <optgroup label="Competitive Playtest Decks">
+                      <optgroup label="Playtest Decks">
                         {playtestDecks.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {classicStarterDecks.length > 0 && (
-                      <optgroup label="Starter Decks">
-                        {classicStarterDecks.map((d) => (
                           <option key={d.id} value={d.id}>
                             {d.name}
                           </option>

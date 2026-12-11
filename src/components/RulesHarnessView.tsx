@@ -115,7 +115,7 @@ function matchesLogFilter(ev: EngineEvent, filter: LogFilter): boolean {
 
 interface RulesHarnessViewProps {
   dataset: RemnantsDataset;
-  starterDecks: DeckList[];
+  playtestDecks: DeckList[];
   customDecks: DeckList[];
   selectedP1DeckId: string;
   selectedP2DeckId: string;
@@ -126,7 +126,7 @@ interface RulesHarnessViewProps {
 
 export function RulesHarnessView({
   dataset,
-  starterDecks,
+  playtestDecks,
   customDecks,
   selectedP1DeckId,
   selectedP2DeckId,
@@ -1591,7 +1591,7 @@ export function RulesHarnessView({
       {/* Pre-Game Deck Setup Screen (Match Mode) */}
       {match.stage === 'PRE_GAME' ? (
         <DeckSetupPanel
-          starterDecks={starterDecks}
+          playtestDecks={playtestDecks}
           customDecks={customDecks}
           selectedP1DeckId={selectedP1DeckId}
           selectedP2DeckId={selectedP2DeckId}

@@ -7,7 +7,6 @@ import {
   type RemnantsDataset,
   type RemnantsTabName,
 } from './data/tabs';
-import { createStarterDecks } from './engine/decks';
 import type { DeckList, PlayerId } from './engine/types';
 import {
   clearPersistedDataset,
@@ -46,19 +45,19 @@ export default function App() {
   const [selectedTab, setSelectedTab] = useState<RemnantsTabName>('Card List');
   const [dataset, setDataset] = useState<RemnantsDataset>(() => loadPersistedDataset());
   const [customDecks, setCustomDecks] = useState<DeckList[]>(() => loadCustomDecks());
-  const [selectedP1DeckId, setSelectedP1DeckId] = useState<string>('starter-kingdom-l4');
-  const [selectedP2DeckId, setSelectedP2DeckId] = useState<string>('starter-sorcerers-l4');
+  const playtestDecks = useMemo(
+    () => createPlaytestDecks(dataset.playableCards),
+    [dataset.playableCards]
+  );
+  const [selectedP1DeckId, setSelectedP1DeckId] = useState<string>(
+    () => playtestDecks[0]?.id ?? ''
+  );
+  const [selectedP2DeckId, setSelectedP2DeckId] = useState<string>(
+    () => playtestDecks[1]?.id ?? playtestDecks[0]?.id ?? ''
+  );
   const [deckBuilderInitialDeckId, setDeckBuilderInitialDeckId] = useState<string | null>(null);
   const [deckBuilderAssignHint, setDeckBuilderAssignHint] = useState<PlayerId | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-
-  const starterDecks = useMemo(
-    () => [
-      ...createPlaytestDecks(dataset.playableCards),
-      ...createStarterDecks(dataset.playableCards),
-    ],
-    [dataset.playableCards]
-  );
 
   useEffect(() => {
     savePersistedDataset(dataset);
@@ -114,10 +113,10 @@ export default function App() {
   const handleDeleteCustomDeck = (deckId: string) => {
     setCustomDecks((prev) => prev.filter((d) => d.id !== deckId));
     if (selectedP1DeckId === deckId) {
-      setSelectedP1DeckId(starterDecks[0]?.id ?? 'starter-kingdom-l4');
+      setSelectedP1DeckId(playtestDecks[0]?.id ?? '');
     }
     if (selectedP2DeckId === deckId) {
-      setSelectedP2DeckId(starterDecks[1]?.id ?? starterDecks[0]?.id ?? 'starter-sorcerers-l4');
+      setSelectedP2DeckId(playtestDecks[1]?.id ?? playtestDecks[0]?.id ?? '');
     }
   };
 
@@ -210,7 +209,7 @@ export default function App() {
         {activeView === 'play' && (
           <PlayLobby
             dataset={dataset}
-            starterDecks={starterDecks}
+            playtestDecks={playtestDecks}
             customDecks={customDecks}
             selectedP1DeckId={selectedP1DeckId}
             selectedP2DeckId={selectedP2DeckId}
@@ -238,7 +237,7 @@ export default function App() {
           <DeckBuilderView
             key={`${deckBuilderInitialDeckId ?? 'default'}-${deckBuilderAssignHint ?? 'none'}`}
             dataset={dataset}
-            starterDecks={starterDecks}
+            playtestDecks={playtestDecks}
             customDecks={customDecks}
             initialDeckId={deckBuilderInitialDeckId}
             assignTargetHint={deckBuilderAssignHint}
@@ -251,7 +250,7 @@ export default function App() {
         {activeView === 'harness' && (
           <RulesHarnessView
             dataset={dataset}
-            starterDecks={starterDecks}
+            playtestDecks={playtestDecks}
             customDecks={customDecks}
             selectedP1DeckId={selectedP1DeckId}
             selectedP2DeckId={selectedP2DeckId}

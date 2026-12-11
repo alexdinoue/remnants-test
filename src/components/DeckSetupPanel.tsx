@@ -16,7 +16,7 @@ import {
 } from '../net/matchController';
 
 interface DeckSetupPanelProps {
-  starterDecks: DeckList[];
+  playtestDecks: DeckList[];
   customDecks: DeckList[];
   selectedP1DeckId: string;
   selectedP2DeckId: string;
@@ -54,7 +54,7 @@ const FALLBACK_EMPTY_DECK: DeckList = {
 };
 
 export function DeckSetupPanel({
-  starterDecks,
+  playtestDecks,
   customDecks,
   selectedP1DeckId,
   selectedP2DeckId,
@@ -73,12 +73,12 @@ export function DeckSetupPanel({
   onStartMatch,
   onEditInDeckBuilder,
 }: DeckSetupPanelProps) {
-  const allDecks = useMemo(() => [...customDecks, ...starterDecks], [customDecks, starterDecks]);
+  const allDecks = useMemo(() => [...customDecks, ...playtestDecks], [customDecks, playtestDecks]);
 
   const resolveDeck = (deckId: string, fallbackIndex: number): DeckList => {
     const exact = allDecks.find((d) => d.id === deckId);
     if (exact) return { ...exact, leadingOrder: [...exact.leadingOrder] };
-    const fb = starterDecks[fallbackIndex] ?? starterDecks[0] ?? FALLBACK_EMPTY_DECK;
+    const fb = playtestDecks[fallbackIndex] ?? playtestDecks[0] ?? FALLBACK_EMPTY_DECK;
     return { ...fb, leadingOrder: [...fb.leadingOrder] };
   };
 
@@ -99,12 +99,12 @@ export function DeckSetupPanel({
   const p1Deck = useMemo(() => {
     const base = resolveDeck(selectedP1DeckId, 0);
     return p1LeadingOverride ? { ...base, leadingOrder: p1LeadingOverride } : base;
-  }, [allDecks, starterDecks, selectedP1DeckId, p1LeadingOverride]);
+  }, [allDecks, playtestDecks, selectedP1DeckId, p1LeadingOverride]);
 
   const p2Deck = useMemo(() => {
     const base = resolveDeck(selectedP2DeckId, 1);
     return p2LeadingOverride ? { ...base, leadingOrder: p2LeadingOverride } : base;
-  }, [allDecks, starterDecks, selectedP2DeckId, p2LeadingOverride]);
+  }, [allDecks, playtestDecks, selectedP2DeckId, p2LeadingOverride]);
 
   const p1Validation = useMemo(() => validateDeck(p1Deck, cardCatalog), [p1Deck, cardCatalog]);
   const p2Validation = useMemo(() => validateDeck(p2Deck, cardCatalog), [p2Deck, cardCatalog]);
@@ -219,8 +219,8 @@ export function DeckSetupPanel({
                 ))}
               </optgroup>
             )}
-            <optgroup label="Built-in Starter Decks">
-              {starterDecks.map((preset) => (
+            <optgroup label="Playtest Decks">
+              {playtestDecks.map((preset) => (
                 <option key={preset.id} value={preset.id}>
                   {preset.name} ({preset.cardIds.length} cards)
                 </option>

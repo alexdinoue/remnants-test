@@ -44,7 +44,7 @@ import {
 
 interface DeckBuilderViewProps {
   dataset: RemnantsDataset;
-  starterDecks: DeckList[];
+  playtestDecks: DeckList[];
   customDecks: DeckList[];
   initialDeckId?: string | null;
   assignTargetHint?: PlayerId | null;
@@ -71,7 +71,7 @@ function getCardTypeBucket(card: CardDefinition): 'Minion' | 'Building' | 'Spell
 
 export function DeckBuilderView({
   dataset,
-  starterDecks,
+  playtestDecks,
   customDecks,
   initialDeckId,
   assignTargetHint,
@@ -93,14 +93,14 @@ export function DeckBuilderView({
     if (initialDeckId) {
       const custom = customDecks.find((d) => d.id === initialDeckId);
       if (custom) return normalizeDeckList(custom);
-      const starter = starterDecks.find((d) => d.id === initialDeckId);
-      if (starter) return duplicateDeckAsCustom(starter);
+      const preset = playtestDecks.find((d) => d.id === initialDeckId);
+      if (preset) return duplicateDeckAsCustom(preset);
     }
     if (customDecks.length > 0) {
       return normalizeDeckList(customDecks[0]);
     }
-    if (starterDecks.length > 0) {
-      return duplicateDeckAsCustom(starterDecks[0]);
+    if (playtestDecks.length > 0) {
+      return duplicateDeckAsCustom(playtestDecks[0]);
     }
     return createNewCustomDeck('Kingdom', 0);
   };
@@ -254,7 +254,7 @@ export function DeckBuilderView({
     onAssignDeckToMatch(player, saved);
   };
 
-  const handleSelectSavedOrStarter = (value: string) => {
+  const handleSelectSavedOrPreset = (value: string) => {
     const existingCustom = customDecks.find((d) => d.id === value);
     if (existingCustom) {
       setDraft(normalizeDeckList(existingCustom));
@@ -262,12 +262,12 @@ export function DeckBuilderView({
       setStatusMessage(null);
       return;
     }
-    const starter = starterDecks.find((d) => d.id === value);
-    if (starter) {
-      const copy = duplicateDeckAsCustom(starter);
+    const preset = playtestDecks.find((d) => d.id === value);
+    if (preset) {
+      const copy = duplicateDeckAsCustom(preset);
       setDraft(copy);
       setDirty(true);
-      setStatusMessage(`Cloned starter "${starter.name}" into an editable custom draft.`);
+      setStatusMessage(`Cloned playtest deck "${preset.name}" into an editable custom draft.`);
     }
   };
 
@@ -293,8 +293,8 @@ export function DeckBuilderView({
     if (remaining.length > 0) {
       setDraft(normalizeDeckList(remaining[0]));
       setDirty(false);
-    } else if (starterDecks.length > 0) {
-      setDraft(duplicateDeckAsCustom(starterDecks[0]));
+    } else if (playtestDecks.length > 0) {
+      setDraft(duplicateDeckAsCustom(playtestDecks[0]));
       setDirty(true);
     } else {
       setDraft(createNewCustomDeck('Kingdom', 0));
@@ -421,13 +421,13 @@ export function DeckBuilderView({
           <div className="h-8 w-px bg-[#334155] hidden sm:block" aria-hidden="true" />
 
           <label className="sr-only" htmlFor="deck-builder-select">
-            Load saved deck or starter template
+            Load saved deck or playtest deck
           </label>
           <select
             id="deck-builder-select"
             value={isSavedCustom ? draft.id : ''}
             onChange={(e) => {
-              if (e.target.value) handleSelectSavedOrStarter(e.target.value);
+              if (e.target.value) handleSelectSavedOrPreset(e.target.value);
             }}
             className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-xs text-[#F8FAFC] focus:border-[#D97706] focus:outline-none max-w-[260px]"
           >
@@ -441,8 +441,8 @@ export function DeckBuilderView({
                 ))}
               </optgroup>
             )}
-            <optgroup label="Clone Starter Template">
-              {starterDecks.map((d) => (
+            <optgroup label="Clone Playtest Deck">
+              {playtestDecks.map((d) => (
                 <option key={d.id} value={d.id}>
                   Clone: {d.name}
                 </option>
