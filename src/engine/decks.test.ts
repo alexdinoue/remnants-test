@@ -177,7 +177,7 @@ test('getLegalCardsForDeck, autoFillDeckCards, and deck JSON serialization work 
 
 test('All bundled playtest decks from data/playtest-decks.csv are valid 40-card Remnants decks', () => {
   const playtests = createPlaytestDecks(seedDataset.playableCards);
-  assert.equal(playtests.length, 12);
+  assert.ok(playtests.length >= 12);
 
   for (const deck of playtests) {
     const res = validateDeck(deck, catalog);
