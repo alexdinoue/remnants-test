@@ -54,6 +54,10 @@ export function isTargetProtectedFromEffect(
   }
   if (!targetInst) return false;
 
+  const sourceIsSpell =
+    context.sourceCard.type.toLowerCase().includes('spell') || isSpellCard(context.sourceCard);
+  const sourceIsActivatable = Boolean(context.isActivatable);
+
   for (const targetHook of getEffectiveHooksForInstance(targetInst)) {
     if (
       targetHook.isImmuneToEffects &&
@@ -63,13 +67,18 @@ export function isTargetProtectedFromEffect(
         owner: targetOwner,
         context,
         isDamageEffect,
+        isSpell: sourceIsSpell,
+        isActivatable: sourceIsActivatable,
+        sourceContext: {
+          sourceCard: context.sourceCard,
+          isSpell: sourceIsSpell,
+          isActivatable: sourceIsActivatable,
+        },
       })
     ) {
       return true;
     }
   }
-
-  const sourceIsSpell = isSpellCard(context.sourceCard);
 
   for (const ally of allControlledByOwner) {
     for (const allyHook of getEffectiveHooksForInstance(ally)) {
@@ -566,6 +575,11 @@ export function describeEffectOp(op: EffectOp, sourceName: string): { title: str
       return {
         title: `${sourceName} — 0-DUR Chronites Order`,
         description: 'Resolve selected 0-DUR Chronites Age/Revert flip.',
+      };
+    case 'GS_REANIMATORS_DISCARD_HAND':
+      return {
+        title: 'Reanimators [L2] GS (Auto) — Discard 1',
+        description: 'Choose 1 card from your hand to discard at Game Start.',
       };
     case 'FACTION_CUSTOM':
       return {

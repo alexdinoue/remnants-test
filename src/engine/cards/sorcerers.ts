@@ -1,6 +1,12 @@
-import { isBoardCardInactive, removeFromShelterLists, revertCardToOriginalFace } from '../board';
+import {
+  isBoardCardInactive,
+  isSlotLocked,
+  removeFromShelterLists,
+  revertCardToOriginalFace,
+} from '../board';
 import { getReserveMpForPlayer } from '../costs';
-import type { BoardCardInstance, CardScriptDefinition, PlayerId } from '../types';
+import { getRowSlotCapacity } from '../factions';
+import type { BoardCardInstance, CardScriptDefinition, PlayerId, StackItem } from '../types';
 
 /**
  * Self-contained Sorcerers card definitions (all 29 non-textless Sorcerers cards; SR030 Essence is textless).
@@ -249,19 +255,26 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
           ? { atk: null, hp: null }
           : { atk: inst.attachedMp.length + 1, hp: inst.attachedMp.length + 1 },
       onIncomingDamage: ({ state, self, owner, amount, sourceLabel, actor, options, api }) => {
-        // Check if any OTHER card with HP exists on either board to retaliate against
-        const otherTargets: Array<{ pid: PlayerId; inst: BoardCardInstance }> = [];
-        for (const pid of ['P1', 'P2'] as PlayerId[]) {
-          const p = state.players[pid];
-          for (const slot of [...p.frontSlots, ...p.backSlots]) {
-            if (!slot || slot.instanceId === self.instanceId) continue;
-            if (slot.currentHp !== null) {
-              otherTargets.push({ pid, inst: slot });
-            }
-          }
-        }
+        // Collect legal active, unprotected OTHER board cards with HP to retaliate against
+        const candidates =
+          amount > 0 && !state.pendingPrompt
+            ? api.collectTargetCandidates(
+                state,
+                'OTHER_BOARD_CARD',
+                {
+                  actor: owner,
+                  sourceCard: self.card,
+                  sourceInstanceId: self.instanceId,
+                  isActivatable: false,
+                },
+                {
+                  requireHpStat: true,
+                  isDamageEffect: true,
+                }
+              )
+            : [];
 
-        if (otherTargets.length > 0 && !state.pendingPrompt && amount > 0) {
+        if (candidates.length > 0 && !state.pendingPrompt && amount > 0) {
           const next = {
             ...state,
             pendingPrompt: {
@@ -271,12 +284,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
               description: `Immortal Construct took ${amount} damage from ${sourceLabel}. Choose a card with HP to deal ${amount} damage to, then Drain ${amount} MP.`,
               minTargets: 1,
               maxTargets: 1,
-              candidates: otherTargets.map(({ pid, inst }) => ({
-                id: `board:${inst.instanceId}`,
-                label: `${inst.card.name} (${state.players[pid].name} ${inst.row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1})`,
-                sublabel: `HP ${inst.currentHp ?? '—'}`,
-                ref: { kind: 'BOARD_CARD' as const, instanceId: inst.instanceId },
-              })),
+              candidates,
               activeOp: {
                 op: 'IMMORTAL_CONSTRUCT_RETALIATE_AND_DRAIN' as const,
                 amount,
@@ -289,6 +297,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
                 actor: owner,
                 sourceCard: self.card,
                 sourceInstanceId: self.instanceId,
+                isActivatable: false,
               },
             },
           };
@@ -412,6 +421,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
       onBeforeDestroy: ({ state, self, owner, reason, isObliterate, api }) => {
         if (
           !self.mimicOriginalCard ||
+          self.attachedMp.length === 0 ||
           isObliterate ||
           reason === 'manually destroyed in harness'
         ) {
@@ -420,12 +430,9 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         const found = api.findBoardInstance(state, self.instanceId);
         if (!found) return { state, preventDestroy: false };
         const ownerP = state.players[owner];
+        const backCap = getRowSlotCapacity(state, ownerP, 'back');
         const openBackIdx = ownerP.backSlots.findIndex(
-          (slot, idx) =>
-            slot === null &&
-            !state.lockedSlots.some(
-              (m) => m.owner === owner && m.row === 'back' && m.slotIndex === idx
-            )
+          (slot, idx) => idx < backCap && slot === null && !isSlotLocked(state, owner, 'back', idx)
         );
         if (openBackIdx === -1) {
           return { state, preventDestroy: false };
@@ -503,6 +510,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
     ],
     hooks: {
       onBattleFailedToDestroyTarget: ({ state, self, attackerOwner, target, api }) => {
+        if (state.phase !== 'C') return state;
         const t = target.card.type.toLowerCase();
         if (!t.includes('minion') && !t.includes('building')) return state;
         const freshSelf = api.findBoardInstance(state, self.instanceId)?.instance;
@@ -571,16 +579,21 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         return { state: next, hpAfter: nextHp };
       },
       onBattleDestroyedTarget: ({ state, self, attackerOwner, target, targetOwner, api }) => {
+        if (state.phase !== 'C') return state;
         if (!api.findBoardInstance(state, self.instanceId)) return state;
-        const defP = state.players[targetOwner];
-        const discIdx = defP.discard.findIndex((c) => c.id === target.card.id);
+        const trueOwner = target.owner ?? target.card.originalOwner ?? targetOwner;
+        const expectedId = revertCardToOriginalFace(target.card).id;
+        const defP = state.players[trueOwner];
+        const discIdx = defP.discard.findIndex(
+          (c) => (c.originalFace ?? c).id === expectedId && c.faceState !== 'VOID'
+        );
         if (discIdx === -1) return state;
         const stolen = defP.discard[discIdx];
         let next = {
           ...state,
           players: {
             ...state.players,
-            [targetOwner]: {
+            [trueOwner]: {
               ...defP,
               discard: defP.discard.filter((_, idx) => idx !== discIdx),
             },
@@ -594,7 +607,44 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
           next,
           attackerOwner,
           'EFFECT',
-          `Starved Wraith (Auto): devoured ${stolen.name} and attached it as MP!`
+          `Starved Wraith C (Auto): devoured ${stolen.name} and attached it as MP!`
+        );
+      },
+      onAnyCardDestroyed: ({ state, self, owner, destroyedInst, destroyerInstanceId, reason, api }) => {
+        if (state.phase !== 'C' || reason.startsWith('Step 6:')) return state;
+        if (destroyerInstanceId !== self.instanceId || destroyedInst.instanceId === self.instanceId) {
+          return state;
+        }
+        const liveSelf = api.findBoardInstance(state, self.instanceId)?.instance;
+        if (!liveSelf || (liveSelf.currentHp !== null && liveSelf.currentHp <= 0)) return state;
+        const trueOwner =
+          destroyedInst.owner ?? destroyedInst.card.originalOwner ?? destroyedInst.controller;
+        const expectedId = revertCardToOriginalFace(destroyedInst.card).id;
+        const defP = state.players[trueOwner];
+        const discIdx = defP.discard.findIndex(
+          (c) => (c.originalFace ?? c).id === expectedId && c.faceState !== 'VOID'
+        );
+        if (discIdx === -1) return state;
+        const stolen = defP.discard[discIdx];
+        let next = {
+          ...state,
+          players: {
+            ...state.players,
+            [trueOwner]: {
+              ...defP,
+              discard: defP.discard.filter((_, idx) => idx !== discIdx),
+            },
+          },
+        };
+        next = api.updateBoardInstance(next, self.instanceId, (inst) => ({
+          ...inst,
+          attachedMp: [...inst.attachedMp, { ...stolen, isMpCard: true }],
+        }));
+        return api.pushEvent(
+          next,
+          owner,
+          'EFFECT',
+          `Starved Wraith C (Auto): devoured ${stolen.name} and attached it as MP!`
         );
       },
       onAttachedMpEmpty: ({ state, self, owner, api }) => {
@@ -762,9 +812,42 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
       onOwnerDestroyedCard: ({ state, self, owner, destroyerInstanceId, api }) => {
         if (destroyerInstanceId !== self.instanceId) return state;
         const cur = state.players[owner];
-        const mpIdx = cur.discard.findIndex((c) => Boolean(c.isMpCard));
-        if (mpIdx === -1) return state;
-        const mpCard = cur.discard[mpIdx];
+        const mpEntries = cur.discard
+          .map((c, idx) => ({ c, idx }))
+          .filter(({ c }) => Boolean(c.isMpCard));
+        if (mpEntries.length === 0) return state;
+        const distinctIds = new Set(mpEntries.map(({ c }) => (c.originalFace ?? c).id)).size;
+        if (distinctIds >= 2) {
+          if (!state.pendingPrompt) {
+            return api.runEffectOps(
+              state,
+              [{ op: 'RECOVER_MP_FROM_DISCARD', count: 1 }],
+              {
+                actor: owner,
+                sourceCard: self.card,
+                sourceInstanceId: self.instanceId,
+              }
+            );
+          }
+          const queuedRecover: StackItem = {
+            id: `sr016-recover-mp-${state.nextInstanceSeq}`,
+            kind: 'ACTIVATE_CARD_EFFECT',
+            actor: owner,
+            sourceCard: self.card,
+            sourceInstanceId: self.instanceId,
+            abilityId: 'sr016-auto-recover-mp',
+            label: `${self.card.name} (Auto) — Recover 1 MP from Discard`,
+            ops: [{ op: 'RECOVER_MP_FROM_DISCARD', count: 1 }],
+            spd: 0,
+          };
+          return {
+            ...state,
+            nextInstanceSeq: state.nextInstanceSeq + 1,
+            resolutionQueue: [...state.resolutionQueue, queuedRecover],
+          };
+        }
+        const mpIdx = mpEntries[0].idx;
+        const mpCard = mpEntries[0].c;
         const next = {
           ...state,
           players: {

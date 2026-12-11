@@ -2545,6 +2545,18 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
         }
         return next;
       },
+      onOwnerDeckEmptied: ({ state, self, owner, api }) => {
+        if (state.players[owner].deck.length > 0 || self.customFlags?.stoneTriggered) return state;
+        let next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
+          ...inst,
+          customFlags: { ...inst.customFlags, stoneTriggered: true },
+        }));
+        next = api.drawCards(next, owner, 2, `${self.card.name} (Auto: deck ran out)`);
+        if (next.stage !== 'GAME_OVER') {
+          next = buryBoardInstance(next, owner, self.instanceId, api).state;
+        }
+        return next;
+      },
       onCardBuried: ({ state, self, owner, fromZone, api }) => {
         if (self.instanceId.startsWith('buried-self:') || self.customFlags?.stoneTriggered) {
           return state;

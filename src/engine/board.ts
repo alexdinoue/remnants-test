@@ -11,7 +11,9 @@ import {
   cardMatchesName,
   computeCardAverageCost,
   doesInstanceIgnoreSlotLimit,
+  getEffectiveSpdInState,
   getRowSlotCapacity,
+  instHasFaction,
   isCardUnique,
   isMinionCard,
   normalizeLeadingOrder,
@@ -117,6 +119,7 @@ export function createPlayerState(
     extraDiscardCostUntilStartOf: null,
     blockCostReductionUntilStartOf: null,
     cannotAttackUntilStartOf: null,
+    cannotAttackTargetPlayerUntilStartOf: null,
     replyLockedForChain: false,
     suppressedFactionTiers: [],
     suppressAllLr0AndGrantedRules: false,
@@ -129,6 +132,7 @@ export function createPlayerState(
     extraCombatPhasesQueued: 0,
     gsStartChoiceDone: false,
     mulliganDone: false,
+    gsReanimatorsDiscardDone: false,
   };
 }
 
@@ -187,6 +191,22 @@ export function applyLivingOnHandEntry(
     isMinionCard(card) &&
     !cardHasFaction(card, 'Reanimators');
   if (script?.isLivingOnDraw || reanimatorL2Living) {
+    return { ...card, hasLiving: true };
+  }
+  return card;
+}
+
+export function applyLivingOnNonDrawHandEntry(
+  card: CardDefinition,
+  ownerPlayer: PlayerState
+): CardDefinition {
+  const ownedByPlayer = (card.originalOwner ?? ownerPlayer.id) === ownerPlayer.id;
+  const reanimatorL2Living =
+    ownedByPlayer &&
+    hasFactionAccess(ownerPlayer, 'Reanimators', 2) &&
+    isMinionCard(card) &&
+    !cardHasFaction(card, 'Reanimators');
+  if (reanimatorL2Living) {
     return { ...card, hasLiving: true };
   }
   return card;
@@ -520,12 +540,105 @@ export function getCardAverageCost(card: CardDefinition, zalTax = 1): number {
  * (for example, Immortal Construct while it has 0 attached cards).
  */
 export function isBoardCardInactive(inst: BoardCardInstance): boolean {
+  if (inst.card.isMpCard || inst.card.faceState === 'VOID') {
+    return true;
+  }
   for (const h of getEffectiveHooksForInstance(inst)) {
     if (h.isInactive && h.isInactive(inst)) {
       return true;
     }
   }
   return false;
+}
+
+export function parseInstanceAgeSeq(instanceId: string, fallbackOrder = Number.MAX_SAFE_INTEGER): number {
+  const m = /(\d+)/.exec(instanceId);
+  return m ? parseInt(m[1], 10) : fallbackOrder;
+}
+
+/**
+ * Collects all active board instances across both fields (including active attachedActiveCards)
+ * sorted in canonical GA #15 priority order:
+ * 1. Higher effective SPD first
+ * 2. Older instance first (lower numerical instanceId sequence, then scan placement order)
+ * 3. Active player's controlled cards before defending player's controlled cards
+ */
+export function collectSortedActiveBoardInstances(state: MatchState): BoardCardInstance[] {
+  const entries: Array<{ inst: BoardCardInstance; spd: number; ageSeq: number; order: number }> = [];
+  let order = 0;
+  const playerOrder: PlayerId[] = [state.activePlayer, otherPlayer(state.activePlayer)];
+  for (const pid of playerOrder) {
+    const p = state.players[pid];
+    for (const inst of [...p.frontSlots, ...p.backSlots]) {
+      if (!inst) continue;
+      if (!isBoardCardInactive(inst)) {
+        entries.push({
+          inst,
+          spd: getEffectiveSpdInState(state, inst.card, inst.controller, inst),
+          ageSeq: parseInstanceAgeSeq(inst.instanceId, order),
+          order,
+        });
+        order += 1;
+      }
+      for (const att of inst.attachedActiveCards ?? []) {
+        if (!isBoardCardInactive(att)) {
+          entries.push({
+            inst: att,
+            spd: getEffectiveSpdInState(state, att.card, att.controller, att),
+            ageSeq: parseInstanceAgeSeq(att.instanceId, order),
+            order,
+          });
+          order += 1;
+        }
+      }
+    }
+  }
+
+  entries.sort((a, b) => {
+    if (b.spd !== a.spd) return b.spd - a.spd;
+    if (a.ageSeq !== b.ageSeq) return a.ageSeq - b.ageSeq;
+    if (a.inst.controller !== b.inst.controller) {
+      return a.inst.controller === state.activePlayer ? -1 : 1;
+    }
+    return a.order - b.order;
+  });
+
+  return entries.map((e) => e.inst);
+}
+
+/**
+ * Invokes `onOwnerDeckEmptied` on active board cards controlled by `playerId` (sorted per GA #15)
+ * whenever `playerId`'s deck transitions from > 0 to 0 cards from any source.
+ */
+export function checkDeckEmptiedHooks(state: MatchState, playerId: PlayerId): MatchState {
+  if (
+    state.stage === 'GAME_OVER' ||
+    state.players[playerId].deck.length !== 0 ||
+    !registeredOpsApiProvider
+  ) {
+    return state;
+  }
+  let next = state;
+  const api = registeredOpsApiProvider();
+  const watchers = collectSortedActiveBoardInstances(next).filter((b) => b.controller === playerId);
+  for (const w of watchers) {
+    if (next.stage === 'GAME_OVER') break;
+    const fresh = findBoardInstance(next, w.instanceId);
+    if (!fresh || fresh.instance.controller !== playerId || isBoardCardInactive(fresh.instance)) {
+      continue;
+    }
+    for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+      if (h.onOwnerDeckEmptied) {
+        next = h.onOwnerDeckEmptied({
+          state: next,
+          self: fresh.instance,
+          owner: fresh.instance.controller,
+          api,
+        });
+      }
+    }
+  }
+  return next;
 }
 
 export function getShelterProvider(
@@ -754,6 +867,7 @@ export function sendCardToDiscard(
     forceRevert?: boolean;
     fromHand?: boolean;
     destinationOverride?: PlayerId;
+    destroyedBeforeDiscard?: boolean;
   }
 ): MatchState {
   const destinationOwner = options?.destinationOverride ?? card.originalOwner ?? actingController;
@@ -797,7 +911,7 @@ export function sendCardToDiscard(
     Boolean(options?.forceMp || card.isMpCard);
   const asMp =
     isVoidCard || options?.forceRevert ? false : Boolean(preserveMp || destSorcerersL3);
-  const wasDestroyed = Boolean(card.destroyedBeforeDiscard);
+  const wasDestroyed = Boolean(options?.destroyedBeforeDiscard || card.destroyedBeforeDiscard);
   const baseReverted = revertCardToOriginalFace(card, { preserveHusk });
   const storedCard: CardDefinition = {
     ...baseReverted,
@@ -819,16 +933,7 @@ export function sendCardToDiscard(
 
   if (options?.fromHand && registeredOpsApiProvider) {
     const api = registeredOpsApiProvider();
-    const watcherIds: string[] = [];
-    for (const pid of ['P1', 'P2'] as PlayerId[]) {
-      for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
-        if (!b || isBoardCardInactive(b)) continue;
-        watcherIds.push(b.instanceId);
-        for (const att of b.attachedActiveCards ?? []) {
-          if (!isBoardCardInactive(att)) watcherIds.push(att.instanceId);
-        }
-      }
-    }
+    const watcherIds = collectSortedActiveBoardInstances(next).map((b) => b.instanceId);
     for (const wId of watcherIds) {
       if (next.stage === 'GAME_OVER') break;
       const fresh = findBoardInstance(next, wId);
@@ -882,6 +987,30 @@ export function transferBoardCardControl(
     shelteredIds: [],
   };
   const isNonSlotCard = doesInstanceIgnoreSlotLimit(movedPreview, destRow);
+
+  if (
+    destRow === 'front' &&
+    !isNonSlotCard &&
+    !isBoardCardInactive(movedPreview) &&
+    instHasFaction(movedPreview, 'Arena')
+  ) {
+    const arenaCap = hasFactionAccess(destPlayer, 'Arena', 3, undefined, state) ? 3 : 1;
+    const activeArenaFrontCount = destPlayer.frontSlots.filter(
+      (s) =>
+        s !== null &&
+        s.instanceId !== instanceId &&
+        !isBoardCardInactive(s) &&
+        instHasFaction(s, 'Arena') &&
+        !doesInstanceIgnoreSlotLimit(s, 'front')
+    ).length;
+    if (activeArenaFrontCount >= arenaCap) {
+      return {
+        state,
+        transferred: false,
+        reason: `Arena Front limit reached on ${destPlayer.name}'s field (${arenaCap} active Arena card${arenaCap > 1 ? 's' : ''}).`,
+      };
+    }
+  }
 
   let regularDestIndex = -1;
   if (!isNonSlotCard) {
@@ -1018,13 +1147,14 @@ export function stealCardToHand(
   };
 
   const destP = next.players[toPlayer];
+  const stolenWithLiving = applyLivingOnNonDrawHandEntry(stolenCard, destP);
   next = {
     ...next,
     players: {
       ...next.players,
       [toPlayer]: {
         ...destP,
-        hand: [...destP.hand, stolenCard],
+        hand: [...destP.hand, stolenWithLiving],
       },
     },
   };
@@ -1074,7 +1204,7 @@ export function orphanCardsForPlayer(
       next,
       owner,
       'INFO',
-      `Orphaned ${label} (${options.reason}) — set aside until End phase.`
+      `Orphaned ${label} (${options.reason}) — set aside until destroyed at End phase.`
     );
   }
   return next;
@@ -1192,6 +1322,7 @@ export function drawCardsForPlayer(
     }
 
     const [rawTopCard, ...restDeck] = latest.deck;
+    const deckEmptiedOnThisDraw = restDeck.length === 0;
     const topCard = applyLivingOnHandEntry(revertCardToOriginalFace(rawTopCard), latest);
     next = {
       ...next,
@@ -1208,26 +1339,29 @@ export function drawCardsForPlayer(
 
     if (next.stage === 'ACTIVE' && registeredOpsApiProvider) {
       const api = registeredOpsApiProvider();
-      for (const pid of ['P1', 'P2'] as PlayerId[]) {
-        const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-          (b): b is BoardCardInstance =>
-            b !== null && b.controller === playerId && !isBoardCardInactive(b)
-        );
-        for (const w of watchers) {
-          const fresh = findBoardInstance(next, w.instanceId);
-          if (!fresh) continue;
-          for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-            if (h.onOwnerDrewCard) {
-              next = h.onOwnerDrewCard({
-                state: next,
-                self: fresh.instance,
-                owner: fresh.instance.controller,
-                drawnCard: topCard,
-                api,
-              });
-            }
+      const watchers = collectSortedActiveBoardInstances(next).filter(
+        (b) => b.controller === playerId
+      );
+      for (const w of watchers) {
+        if (next.stage === 'GAME_OVER') break;
+        const fresh = findBoardInstance(next, w.instanceId);
+        if (!fresh || fresh.instance.controller !== playerId || isBoardCardInactive(fresh.instance)) {
+          continue;
+        }
+        for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+          if (h.onOwnerDrewCard) {
+            next = h.onOwnerDrewCard({
+              state: next,
+              self: fresh.instance,
+              owner: fresh.instance.controller,
+              drawnCard: topCard,
+              api,
+            });
           }
         }
+      }
+      if (deckEmptiedOnThisDraw && next.players[playerId].deck.length === 0) {
+        next = checkDeckEmptiedHooks(next, playerId);
       }
     }
   }

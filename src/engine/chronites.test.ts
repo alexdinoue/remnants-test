@@ -354,9 +354,18 @@ test('Chronites L2: Future play from hand, Draw-phase 0-DUR flip, full-row (Play
       P1: { ...state.players.P1, frontSlots: filledFront },
     },
   };
+  // Paid-by-default Herald refuses placement when player has 0 CN and forFree is omitted
+  const unpaidFullRow = heraldCard(state, 'P1', cardById('CN043', 'P1'), 'FIELD', {
+    actor: 'P1',
+    targetRow: 'front',
+    cardCatalog: catalog,
+  });
+  assert.equal(unpaidFullRow.players.P1.life, p1LifeBefore, 'Unpaid Herald without CN does not enter field');
+
   state = heraldCard(state, 'P1', cardById('CN043', 'P1'), 'FIELD', {
     actor: 'P1',
     targetRow: 'front',
+    forFree: true,
     cardCatalog: catalog,
   });
   assert.equal(state.players.P1.life, p1LifeBefore + 1, 'Full-row L2 Herald triggered (Play) effect');
@@ -618,6 +627,7 @@ test('Chronites Key Cards: CN005, CN020, CN022, CN026, CN034, CN035, CN045, CN04
   s2 = passBoth(s2);
   s2 = heraldCard(s2, 'P1', cardById('CN015', 'P1'), 'FIELD', {
     actor: 'P1',
+    forFree: true,
     skipPlayEffects: true,
     cardCatalog: catalog,
   });

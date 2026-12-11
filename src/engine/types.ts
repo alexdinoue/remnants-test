@@ -44,7 +44,11 @@ export type FactionRuleActionId =
   | 'ARENA_D_HEADLINE'
   | 'ARENA_GR_BOOS_TO_CHEER'
   | 'ARENA_GR_CHEERS_TO_BOO'
+  | 'SORCERERS_GR_HAND_TO_MP'
+  | 'SORCERERS_GR_FIELD_TO_MP'
+  | 'SORCERERS_GR_ATTACH_MP'
   | 'SORCERERS_GR_DISCARD_3MP_DRAW_1'
+  | 'CHRONITES_C_PAST_ATTACK'
   | 'CHRONITES_L4_GS_SET_ASIDE'
   | 'GENE_GR_HAND_TO_HUSK'
   | 'GENE_GR_ABSORB_BOARD'
@@ -292,6 +296,10 @@ export interface PlayerState {
   extraDiscardCostUntilStartOf: PlayerId | null;
   blockCostReductionUntilStartOf: PlayerId | null;
   cannotAttackUntilStartOf: PlayerId | null;
+  cannotAttackTargetPlayerUntilStartOf?: {
+    blockedTargetPlayer: PlayerId;
+    expiresOnStartOf: PlayerId;
+  } | null;
   replyLockedForChain: boolean;
   suppressedFactionTiers: Array<{
     faction: NonZalFactionId;
@@ -314,6 +322,7 @@ export interface PlayerState {
   extraCombatPhasesQueued: number;
   gsStartChoiceDone: boolean;
   mulliganDone: boolean;
+  gsReanimatorsDiscardDone?: boolean;
   /** Machines Store rule: true only during Store enter/leave/Power-creation transfer windows */
   machineStoreWindowOpen?: boolean;
 }
@@ -606,6 +615,17 @@ export type EffectOp =
   | { op: 'PLAY_CROWD_MEMBERS_FROM_DISCARD'; count: number }
   | { op: 'GRANT_COMBAT_ATK_BUFF'; amount: number; filter: TargetFilter }
   | { op: 'RESOLVE_ZERO_DUR_ENTRY'; instanceId: string; targetPlayerId: PlayerId }
+  | { op: 'GS_REANIMATORS_DISCARD_HAND' }
+  | {
+      op: 'DESTROY_UNPLACED_CANDIDATE';
+      card: CardDefinition;
+      owner: PlayerId;
+      controller: PlayerId;
+      row: BoardRow;
+      reason: string;
+      flippedFromId?: string | null;
+      flippedFromStats?: BoardCardInstance['flippedFromStats'];
+    }
   | {
       op: 'FACTION_CUSTOM';
       handlerId: string;
@@ -689,7 +709,13 @@ export interface EngineOpsApi {
     state: MatchState,
     owner: PlayerId,
     card: CardDefinition,
-    options?: { forceMp?: boolean; forceRevert?: boolean; fromHand?: boolean; destinationOverride?: PlayerId }
+    options?: {
+      forceMp?: boolean;
+      forceRevert?: boolean;
+      fromHand?: boolean;
+      destinationOverride?: PlayerId;
+      destroyedBeforeDiscard?: boolean;
+    }
   ) => MatchState;
   drainAttachedMp: (
     state: MatchState,
@@ -725,7 +751,7 @@ export interface EngineOpsApi {
     state: MatchState,
     owner: PlayerId,
     instanceId: string,
-    options?: { fromEffect?: boolean }
+    options?: { fromEffect?: boolean; bypassLeaveReplacement?: boolean }
   ) => MatchState;
   gainArenaResource: (
     state: MatchState,
@@ -828,6 +854,7 @@ export interface EngineOpsApi {
     skipPlayTrigger: boolean,
     cardCatalog?: Map<string, CardDefinition>
   ) => MatchState;
+  checkDeckEmptiedHooks: (state: MatchState, playerId: PlayerId) => MatchState;
 }
 
 /**
@@ -878,6 +905,13 @@ export interface CardHooks {
     owner: PlayerId;
     context: EffectContext;
     isDamageEffect: boolean;
+    isSpell: boolean;
+    isActivatable: boolean;
+    sourceContext: {
+      sourceCard: CardDefinition;
+      isSpell: boolean;
+      isActivatable: boolean;
+    };
   }) => boolean;
   /** If true, minions sheltered by this building are immune to spells (e.g. Tower) */
   protectsShelteredFromSpells?: boolean;
@@ -1320,6 +1354,23 @@ export interface CardHooks {
     targetOwner?: PlayerId;
     api: EngineOpsApi;
   }) => MatchState;
+  /** Replacement hook right before an active board card leaves the field via a non-destroy off-field zone change */
+  onBeforeNonDestroyLeaveField?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    leaveKind: 'BOUNCE_HAND' | 'TUCK_DECK' | 'BANISH' | 'BURY' | 'CONVERT_TO_MP';
+    reason: string;
+    api: EngineOpsApi;
+  }) => { state: MatchState; preventLeave: boolean };
+  /** Fires on an absorbed Gene provider when that absorbed card is Consumed, orphaned, or its host is destroyed */
+  onAbsorbedCardOrphanedOrConsumed?: (args: {
+    state: MatchState;
+    hostController: PlayerId;
+    absorbedCard: CardDefinition;
+    cause: 'ORPHANED' | 'CONSUMED' | 'HOST_DESTROYED';
+    api: EngineOpsApi;
+  }) => MatchState;
   /** Fires right before this board card leaves the field */
   onBeforeLeaveField?: (args: {
     state: MatchState;
@@ -1464,6 +1515,13 @@ export interface CardHooks {
     drawnCard: CardDefinition;
     api: EngineOpsApi;
   }) => MatchState;
+  /** Fires on active board cards controlled by owner whenever owner's deck transitions from > 0 to 0 cards */
+  onOwnerDeckEmptied?: (args: {
+    state: MatchState;
+    self: BoardCardInstance;
+    owner: PlayerId;
+    api: EngineOpsApi;
+  }) => MatchState;
 }
 
 export interface CustomOpContext {
@@ -1519,6 +1577,7 @@ export interface EffectContext {
   sourceCard: CardDefinition;
   sourceInstanceId: string | null;
   excludedTargetInstanceIds?: string[];
+  isActivatable?: boolean;
 }
 
 export type TargetRef =
@@ -1594,6 +1653,7 @@ export interface CardEffectStackItem {
   label: string;
   spd: number;
   ops: EffectOp[];
+  isActivatable?: boolean;
 }
 
 export interface FinalizeBattleStackItem {

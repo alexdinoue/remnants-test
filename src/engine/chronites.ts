@@ -1,5 +1,5 @@
 import {
-  applyLivingOnHandEntry,
+  applyLivingOnNonDrawHandEntry,
   describeUniqueConflict,
   findAllControlledUniqueConflicts,
   findBoardInstance,
@@ -17,22 +17,48 @@ import {
   removeFromShelterLists,
   revertCardToOriginalFace,
   sendCardToDiscard,
-  updateBoardInstance,
 } from './board';
-import { getCardScript, getEffectiveHooksForInstance } from './cards';
-import { getEngineOpsApi, releaseBanishedUnder } from './damage';
+import { getCardHooks, getCardScript, getEffectiveHooksForInstance } from './cards';
+import {
+  applyNonHandMpSpend,
+  collectMpCostCandidates,
+  parseMpCostSourceIds,
+} from './costs';
+import {
+  checkBeforeNonDestroyLeaveField,
+  destroyUnplacedBoardCandidate,
+  getEngineOpsApi,
+  releaseBanishedUnder,
+  type NonDestroyLeaveKind,
+} from './damage';
 import { runEffectOps } from './effectRunner';
 import { hasFactionAccess } from './factionAccess';
 import {
   cardHasFaction,
   doesCardIgnoreSlotLimit,
+  doesCardMatchPayFilter,
   doesInstanceIgnoreSlotLimit,
+  getEffectivePlayCost,
   getEffectiveSpdInState,
   getRowSlotCapacity,
+  instHasFaction,
   isMinionCard,
+  parseKingdomLevelCost,
+  validateCardPlay,
 } from './factions';
-import { rescueOrphanedHusksL3 } from './geneHunters';
+import {
+  buildAbsorbedEntry,
+  detachOrphanedAbsorbedCardsFromHost,
+  fireOnCardAbsorbedHooks,
+} from './geneHunters';
+import {
+  getStoreCapacityForInstance,
+  openMachineStoreWindow,
+  spendAvailableMachinePower,
+} from './machines';
+import { buryCard } from './reanimators';
 import type {
+  AbsorbedCardEntry,
   BoardCardInstance,
   BoardRow,
   CardDefinition,
@@ -58,6 +84,9 @@ export interface HeraldCardOptions {
   targetSlotIndex?: number;
   exhausted?: boolean;
   free?: boolean;
+  forFree?: boolean;
+  cnDiscount?: number;
+  bypassLeaveReplacement?: boolean;
   skipPlayEffects?: boolean;
   effectsDisabled?: boolean;
   setAtk?: number;
@@ -67,6 +96,351 @@ export interface HeraldCardOptions {
   afterPlayOps?: EffectOp[];
   cardCatalog?: Map<string, CardDefinition>;
   allowOpponentDeck?: boolean;
+}
+
+export type HeraldOptions = HeraldCardOptions;
+
+export function detachAndPayBoardPlayCosts(
+  state: MatchState,
+  actorId: PlayerId,
+  card: CardDefinition,
+  options?: {
+    cnDiscount?: number;
+    excludeAbsorbInstanceId?: string;
+  }
+): { state: MatchState; absorbedEntries: AbsorbedCardEntry[] } {
+  const api = getEngineOpsApi();
+  const actor = state.players[actorId];
+  const effCost = getEffectivePlayCost(state, actor, card, {
+    cnDiscount: options?.cnDiscount,
+  });
+  let next = state;
+
+  // 1. Arena Cheers / Boos & Machine Material
+  let reqC = effCost.arenaCheers;
+  let reqB = effCost.arenaBoos;
+  if (effCost.arenaEitherCheerOrBoo > 0) {
+    if (
+      actor.resources.arenaCheers >= effCost.arenaEitherCheerOrBoo &&
+      actor.resources.arenaCheers >= actor.resources.arenaBoos
+    ) {
+      reqC += effCost.arenaEitherCheerOrBoo;
+    } else {
+      reqB += effCost.arenaEitherCheerOrBoo;
+    }
+  }
+  if (reqC > 0 || reqB > 0 || effCost.machineMaterial > 0) {
+    const pNow = next.players[actorId];
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [actorId]: {
+          ...pNow,
+          resources: {
+            ...pNow.resources,
+            arenaCheers: Math.max(0, pNow.resources.arenaCheers - reqC),
+            arenaBoos: Math.max(0, pNow.resources.arenaBoos - reqB),
+            machineMaterial: Math.max(0, pNow.resources.machineMaterial - effCost.machineMaterial),
+          },
+        },
+      },
+    };
+  }
+
+  // 2. Machine Power
+  if (effCost.machinePower > 0) {
+    next = spendAvailableMachinePower(next, actorId, effCost.machinePower).state;
+  }
+
+  // 3. Sorcerer MP (prefer pool/reserve first, then hand MP so faceup hand cards remain for discard/bury/obliterate)
+  if (effCost.sorcererMp > 0) {
+    const mpCands = collectMpCostCandidates(next.players[actorId]);
+    const sortedMpCands = [...mpCands].sort((a, b) => {
+      const rank = (id: string) => (id.startsWith('mp-pool:') ? 0 : id.startsWith('mp-hand:') ? 1 : 2);
+      return rank(a.id) - rank(b.id);
+    });
+    const chosenIds = sortedMpCands.slice(0, effCost.sorcererMp).map((c) => c.id);
+    const parsed = parseMpCostSourceIds(chosenIds, mpCands);
+    const pNow = next.players[actorId];
+    const handRm = new Set(parsed.handIndices);
+    const spentHand = parsed.handIndices.map((i) => pNow.hand[i]);
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [actorId]: { ...pNow, hand: pNow.hand.filter((_, i) => !handRm.has(i)) },
+      },
+    };
+    for (const mc of spentHand) {
+      next = sendCardToDiscard(next, actorId, mc, { forceMp: true, fromHand: true });
+    }
+    next = applyNonHandMpSpend(next, actorId, parsed.poolCount, parsed.reserveSpend, api).state;
+  }
+
+  // Helper to pick a hand index preferring non-MP cards first
+  const popPreferredHandCard = (s: MatchState): { state: MatchState; card: CardDefinition | null } => {
+    const curP = s.players[actorId];
+    if (curP.hand.length === 0) return { state: s, card: null };
+    const nonMpIdx = curP.hand.findIndex((c) => !c.isMpCard);
+    const pickIdx = nonMpIdx >= 0 ? nonMpIdx : 0;
+    const picked = curP.hand[pickIdx];
+    return {
+      state: {
+        ...s,
+        players: {
+          ...s.players,
+          [actorId]: {
+            ...curP,
+            hand: curP.hand.filter((_, i) => i !== pickIdx),
+          },
+        },
+      },
+      card: picked,
+    };
+  };
+
+  // 4. Chronite CN (pool -> set-aside moved to removedFromGame -> hand discard)
+  if (effCost.chroniteCn > 0) {
+    let remCn = effCost.chroniteCn;
+    const pNow = next.players[actorId];
+    const fromPool = Math.min(remCn, pNow.resources.chroniteCn);
+    remCn -= fromPool;
+    const setAside = [...(pNow.chroniteSetAsideCards ?? [])];
+    const fromSetAside = Math.min(remCn, setAside.length);
+    const usedSetAside = setAside
+      .splice(0, fromSetAside)
+      .map((sc) => revertCardToOriginalFace({ ...sc, originalOwner: sc.originalOwner ?? actorId }));
+    remCn -= fromSetAside;
+    next = {
+      ...next,
+      zoneTransitionCountThisTurn:
+        (next.zoneTransitionCountThisTurn ?? 0) + usedSetAside.length,
+      players: {
+        ...next.players,
+        [actorId]: {
+          ...pNow,
+          resources: { ...pNow.resources, chroniteCn: pNow.resources.chroniteCn - fromPool },
+          chroniteSetAsideCards: setAside,
+          removedFromGame: [...pNow.removedFromGame, ...usedSetAside],
+        },
+      },
+    };
+    for (let i = 0; i < remCn && next.players[actorId].hand.length > 0; i++) {
+      const popped = popPreferredHandCard(next);
+      next = popped.state;
+      if (popped.card) {
+        next = sendCardToDiscard(next, actorId, popped.card, { fromHand: true });
+      }
+    }
+  }
+
+  // 5. Sorcerers Obliterate hand cost
+  for (let i = 0; i < effCost.sorcererObliterate && next.players[actorId].hand.length > 0; i++) {
+    const popped = popPreferredHandCard(next);
+    next = popped.state;
+    if (popped.card) {
+      const obl = popped.card;
+      const trueOwner = obl.originalOwner ?? actorId;
+      const destP = next.players[trueOwner];
+      next = {
+        ...next,
+        zoneTransitionCountThisTurn: (next.zoneTransitionCountThisTurn ?? 0) + 1,
+        players: {
+          ...next.players,
+          [trueOwner]: {
+            ...destP,
+            oblivion: [
+              revertCardToOriginalFace({ ...obl, originalOwner: trueOwner }),
+              ...destP.oblivion,
+            ],
+          },
+        },
+      };
+    }
+  }
+
+  // 6. Reanimators Bury hand cost
+  for (let i = 0; i < effCost.reanimatorBury && next.players[actorId].hand.length > 0; i++) {
+    const popped = popPreferredHandCard(next);
+    next = popped.state;
+    if (popped.card) {
+      next = buryCard(next, actorId, popped.card, 'HAND', api);
+    }
+  }
+
+  // 7. Gene Hunters Absorb board cost (prefer Husks -> Drones/Crowd Members -> lowest stats)
+  const absorbedEntries: AbsorbedCardEntry[] = [];
+  if (effCost.geneAbsorb > 0) {
+    const candidates: Array<{
+      boardOwner: PlayerId;
+      row: BoardRow;
+      slotIndex: number;
+      inst: BoardCardInstance;
+      priority: number;
+    }> = [];
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const bp = next.players[pid];
+      for (const r of ['front', 'back'] as BoardRow[]) {
+        const slots = r === 'front' ? bp.frontSlots : bp.backSlots;
+        slots.forEach((s, idx) => {
+          if (
+            !s ||
+            s.instanceId === options?.excludeAbsorbInstanceId ||
+            s.controller !== actorId ||
+            isBoardCardInactive(s) ||
+            isSlotLocked(next, pid, r, idx)
+          ) {
+            return;
+          }
+          const faceRank =
+            s.card.faceState === 'HUSK'
+              ? 0
+              : s.card.faceState === 'DRONE' || s.card.faceState === 'CROWD_MEMBER'
+                ? 100
+                : 1000;
+          const statScore = Math.max(0, s.currentAtk ?? 0) + Math.max(0, s.currentHp ?? 0);
+          candidates.push({
+            boardOwner: pid,
+            row: r,
+            slotIndex: idx,
+            inst: s,
+            priority: faceRank + statScore,
+          });
+        });
+      }
+    }
+    candidates.sort((a, b) => a.priority - b.priority);
+
+    let unitsCollected = 0;
+    for (const cand of candidates) {
+      if (unitsCollected >= effCost.geneAbsorb) break;
+      let foundAbs = findBoardInstance(next, cand.inst.instanceId);
+      if (!foundAbs || isSlotLocked(next, foundAbs.playerId, foundAbs.row, foundAbs.slotIndex)) {
+        continue;
+      }
+      for (const h of getEffectiveHooksForInstance(foundAbs.instance)) {
+        if (h.onBeforeLeaveField) {
+          const latestSelf = findBoardInstance(next, cand.inst.instanceId)?.instance ?? foundAbs.instance;
+          next = h.onBeforeLeaveField({
+            state: next,
+            self: latestSelf,
+            owner: latestSelf.controller,
+            reason: `${card.name} Absorb cost`,
+            api,
+          });
+        }
+      }
+      foundAbs = findBoardInstance(next, cand.inst.instanceId);
+      if (!foundAbs) continue;
+      const absInst = foundAbs.instance;
+      const absBoardOwner = foundAbs.playerId;
+      const ownerP = next.players[absBoardOwner];
+      const nextFront =
+        foundAbs.row === 'front'
+          ? ownerP.frontSlots.map((s, idx) => (idx === foundAbs.slotIndex ? null : s))
+          : ownerP.frontSlots;
+      const nextBack =
+        foundAbs.row === 'back'
+          ? ownerP.backSlots.map((s, idx) => (idx === foundAbs.slotIndex ? null : s))
+          : ownerP.backSlots;
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [absBoardOwner]: {
+            ...ownerP,
+            frontSlots: nextFront,
+            backSlots: nextBack,
+          },
+        },
+      };
+      next = removeFromShelterLists(next, absBoardOwner, absInst.instanceId);
+      next = normalizePlayerBoardSlots(next, absBoardOwner);
+      if (absInst.attachedMp.length > 0) {
+        next = orphanCardsForPlayer(next, absInst.controller, absInst.attachedMp, {
+          forceMp: true,
+          reason: `${absInst.card.name} Absorbed`,
+        });
+      }
+      for (const att of absInst.attachedActiveCards ?? []) {
+        for (const h of getEffectiveHooksForInstance(att)) {
+          if (h.onBeforeLeaveField) {
+            next = h.onBeforeLeaveField({
+              state: next,
+              self: att,
+              owner: att.controller,
+              reason: `${absInst.card.name} Absorbed`,
+              api,
+            });
+          }
+        }
+        next = sendCardToDiscard(next, att.controller, {
+          ...att.card,
+          originalOwner: att.owner ?? att.controller,
+        });
+      }
+      if ((absInst.banishedUnder?.length ?? 0) > 0) {
+        next = releaseBanishedUnder(next, absInst, `${absInst.card.name} Absorbed`);
+      }
+      const rawAbsCard = absInst.mimicOriginalCard ?? absInst.card;
+      const isHusk = rawAbsCard.faceState === 'HUSK';
+      absorbedEntries.push(
+        buildAbsorbedEntry(rawAbsCard, absInst.owner, next.nextEventSeq, {
+          faceDownHusk: isHusk,
+        }),
+        ...(absInst.absorbedCards ?? [])
+      );
+      unitsCollected += 1 + (absInst.absorbedCards?.length ?? 0);
+    }
+  }
+
+  // 8. Zal Tax + Extra Discard
+  const discCount = (effCost.zalTax ?? 0) + effCost.extraDiscard;
+  for (let i = 0; i < discCount && next.players[actorId].hand.length > 0; i++) {
+    const popped = popPreferredHandCard(next);
+    next = popped.state;
+    if (popped.card) {
+      next = sendCardToDiscard(next, actorId, popped.card, { fromHand: true });
+    }
+  }
+
+  // 9. Track Kingdom LV played & consume activePayDiscount / pendingCostReduction only when applicable
+  const finalP = next.players[actorId];
+  const baseLv = parseKingdomLevelCost(card.cost);
+  const consumedActivePay =
+    !effCost.costReductionBlocked &&
+    finalP.activePayDiscount !== null &&
+    (cardHasFaction(card, 'Kingdom') ||
+      hasFactionAccess(finalP, 'Kingdom', 2, undefined, next)) &&
+    doesCardMatchPayFilter(card, finalP.activePayDiscount.filter);
+  const consumedPendingCostRed =
+    !effCost.costReductionBlocked &&
+    finalP.pendingCostReduction !== null &&
+    finalP.pendingCostReduction.remainingTurns === undefined &&
+    (finalP.pendingCostReduction.filter === 'ANY' ||
+      (finalP.pendingCostReduction.filter === 'CHRONITES' &&
+        cardHasFaction(card, 'Chronites')) ||
+      (finalP.pendingCostReduction.filter === 'NON_CHRONITES' &&
+        !cardHasFaction(card, 'Chronites')));
+
+  next = {
+    ...next,
+    players: {
+      ...next.players,
+      [actorId]: {
+        ...finalP,
+        playedMaxKingdomLvThisTurn:
+          baseLv !== null
+            ? Math.max(finalP.playedMaxKingdomLvThisTurn, baseLv)
+            : finalP.playedMaxKingdomLvThisTurn,
+        activePayDiscount: consumedActivePay ? null : finalP.activePayDiscount,
+        pendingCostReduction: consumedPendingCostRed ? null : finalP.pendingCostReduction,
+      },
+    },
+  };
+
+  return { state: next, absorbedEntries };
 }
 
 function findOpenSlotInRow(
@@ -190,23 +564,111 @@ function firePlayWatchers(
  * Fires `onCardHeralded`, enforces GA #17 ownership on deck entry, Sorcerers L3 on discard,
  * and Chronites L2+ full-row `(Play)`-then-destroy when Heralding to a full field.
  */
-export function heraldCard(
+export function heraldCardWithResult(
   state: MatchState,
   owner: PlayerId,
   card: CardDefinition,
   toZone: HeraldDestination,
   options?: HeraldCardOptions
-): MatchState {
+): { state: MatchState; heralded: boolean } {
   const actor = options?.actor ?? owner;
   const trueOwner = getCardOwner(card, owner);
   const reverted = revertCardToOriginalFace({ ...card, originalOwner: trueOwner });
+  const isFree = Boolean(options?.forFree ?? options?.free);
   let next = state;
+
+  let precomputedDestRow: BoardRow | null = null;
+  if (toZone === 'FIELD') {
+    const fieldPlayer = next.players[owner];
+    if (options?.targetRow) {
+      precomputedDestRow = options.targetRow;
+    } else if (reverted.region === 'Future' || reverted.region === 'Front') {
+      precomputedDestRow = 'front';
+    } else if (reverted.region === 'Past' || reverted.region === 'Back') {
+      precomputedDestRow = 'back';
+    } else {
+      precomputedDestRow = findOpenSlotInRow(next, owner, 'front') ? 'front' : 'back';
+    }
+
+    const cardIgnoresLimit = doesCardIgnoreSlotLimit(
+      reverted,
+      precomputedDestRow,
+      options?.customFlags
+    );
+    if (
+      precomputedDestRow === 'front' &&
+      !cardIgnoresLimit &&
+      !options?.effectsDisabled &&
+      cardHasFaction(reverted, 'Arena')
+    ) {
+      const arenaCap = hasFactionAccess(fieldPlayer, 'Arena', 3, undefined, next) ? 3 : 1;
+      const activeArenaFront = fieldPlayer.frontSlots.filter(
+        (s) =>
+          s !== null &&
+          s.instanceId !== options?.fromInstanceId &&
+          !isBoardCardInactive(s) &&
+          instHasFaction(s, 'Arena') &&
+          !doesInstanceIgnoreSlotLimit(s, 'front')
+      ).length;
+      if (activeArenaFront >= arenaCap) {
+        return {
+          state: pushEvent(
+            next,
+            owner,
+            'ERROR',
+            `Cannot Herald ${reverted.name} to Front: Arena Front limit (${arenaCap}) reached.`
+          ),
+          heralded: false,
+        };
+      }
+    }
+
+    if (!isFree) {
+      const check = validateCardPlay(reverted, fieldPlayer, precomputedDestRow, 0, {
+        state: next,
+        forHerald: true,
+        cnDiscount: options?.cnDiscount,
+        excludeAbsorbInstanceId: options?.fromInstanceId,
+        ignoreLoyaltyCheck: trueOwner !== owner,
+      });
+      if (!check.legal) {
+        return {
+          state: pushEvent(
+            next,
+            owner,
+            'ERROR',
+            `Cannot Herald ${reverted.name} to field: ${check.reason ?? 'unable to pay play cost.'}`
+          ),
+          heralded: false,
+        };
+      }
+    }
+  }
 
   if (options?.fromInstanceId) {
     const leaving = findBoardInstance(next, options.fromInstanceId);
     if (leaving) {
       const api = getEngineOpsApi();
       const leaveReason = options.reason ?? `Heralded ${reverted.name} to ${toZone}`;
+      if (toZone !== 'FIELD') {
+        const leaveKind: NonDestroyLeaveKind =
+          toZone === 'HAND'
+            ? 'BOUNCE_HAND'
+            : toZone === 'DECK_TOP' || toZone === 'DECK_BOTTOM'
+              ? 'TUCK_DECK'
+              : 'BANISH';
+        const leaveRep = checkBeforeNonDestroyLeaveField(
+          next,
+          leaving.instance.instanceId,
+          leaveKind,
+          leaveReason,
+          { bypassLeaveReplacement: options.bypassLeaveReplacement, api }
+        );
+        if (leaveRep.preventLeave) {
+          return { state: leaveRep.state, heralded: false };
+        }
+        next = leaveRep.state;
+      }
       for (const h of getEffectiveHooksForInstance(leaving.instance)) {
         if (h.onBeforeLeaveField) {
           const latestSelf = findBoardInstance(next, leaving.instance.instanceId)?.instance ?? leaving.instance;
@@ -247,15 +709,7 @@ export function heraldCard(
           });
         }
         if ((inst.absorbedCards ?? []).length > 0) {
-          for (const abs of inst.absorbedCards) {
-            const absCard = abs.faceDownHusk
-              ? { ...abs.card, faceState: 'HUSK' as const }
-              : abs.card;
-            next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
-              reason: leaveReason,
-              api,
-            });
-          }
+          next = detachOrphanedAbsorbedCardsFromHost(next, inst, leaveReason, 'ORPHANED', api);
         }
         if ((inst.attachedActiveCards ?? []).length > 0) {
           for (const att of inst.attachedActiveCards) {
@@ -283,7 +737,7 @@ export function heraldCard(
   switch (toZone) {
     case 'HAND': {
       const targetPlayer = next.players[owner];
-      const handCard = applyLivingOnHandEntry(
+      const handCard = applyLivingOnNonDrawHandEntry(
         { ...reverted, isMpCard: false, originalOwner: trueOwner },
         targetPlayer
       );
@@ -367,6 +821,16 @@ export function heraldCard(
     }
 
     case 'FIELD': {
+      let paidAbsorbedEntries: AbsorbedCardEntry[] = [];
+      if (!isFree) {
+        const paid = detachAndPayBoardPlayCosts(next, owner, reverted, {
+          cnDiscount: options?.cnDiscount,
+          excludeAbsorbInstanceId: options?.fromInstanceId,
+        });
+        next = paid.state;
+        paidAbsorbedEntries = paid.absorbedEntries;
+      }
+
       const fieldPlayer = next.players[owner];
       let destRow: BoardRow;
       if (options?.targetRow) {
@@ -376,7 +840,7 @@ export function heraldCard(
       } else if (reverted.region === 'Past' || reverted.region === 'Back') {
         destRow = 'back';
       } else {
-        destRow = findOpenSlotInRow(next, owner, 'front') ? 'front' : 'back';
+        destRow = findOpenSlotInRow(next, owner, 'front') ? 'front' : (precomputedDestRow ?? 'back');
       }
 
       const cardIgnoresLimit = doesCardIgnoreSlotLimit(reverted, destRow, options?.customFlags);
@@ -409,9 +873,27 @@ export function heraldCard(
         }
       }
 
-      // Full-row Herald handling (CNR01 L2: trigger (Play) effects, then destroy)
+      // Full-row Herald handling (Chronites L2: trigger (Play) effects, then destroy)
       if (!openSlot) {
-        if (hasFactionAccess(fieldPlayer, 'Chronites', 2)) {
+        if (paidAbsorbedEntries.length > 0) {
+          const syntheticHost = makeBoardInstance(
+            `inst-herald-host-${next.nextInstanceSeq}`,
+            reverted,
+            owner,
+            destRow,
+            0,
+            false,
+            { owner: trueOwner, controller: owner, absorbedCards: paidAbsorbedEntries }
+          );
+          next = detachOrphanedAbsorbedCardsFromHost(
+            next,
+            syntheticHost,
+            `${reverted.name} full-row Herald`,
+            'HOST_DESTROYED',
+            getEngineOpsApi()
+          );
+        }
+        if (hasFactionAccess(next.players[owner], 'Chronites', 2, undefined, next)) {
           next = pushEvent(
             next,
             owner,
@@ -425,10 +907,12 @@ export function heraldCard(
               ? script.onPlay
               : []),
             {
-              op: 'FACTION_CUSTOM',
-              handlerId: 'CN_FULL_ROW_DESTROY',
-              label: `Destroy ${reverted.name} (full row)`,
-              payload: { card: reverted, owner: trueOwner, controller: owner },
+              op: 'DESTROY_UNPLACED_CANDIDATE',
+              card: reverted,
+              owner: trueOwner,
+              controller: owner,
+              row: destRow,
+              reason: `Chronites L2: ${reverted.name} had no open slot after (Play)`,
             },
           ];
           next = runEffectOps(
@@ -437,20 +921,23 @@ export function heraldCard(
             { actor: owner, sourceCard: reverted, sourceInstanceId: null },
             options?.cardCatalog
           );
-          return next;
+          return { state: next, heralded: true };
         }
 
-        next = sendCardToDiscard(next, owner, reverted, { forceRevert: true });
-        return pushEvent(
+        next = destroyUnplacedBoardCandidate(
           next,
+          trueOwner,
           owner,
-          'ERROR',
-          `No open ${destRow === 'front' ? 'Future' : 'Past'} slot for Heralded ${reverted.name} → sent to Discard.`
+          reverted,
+          destRow,
+          `No open ${destRow === 'front' ? 'Future' : 'Past'} slot for Heralded ${reverted.name}`
         );
+        return { state: next, heralded: false };
       }
 
       const arenaL2Unexhausted =
-        cardHasFaction(reverted, 'Arena') && hasFactionAccess(fieldPlayer, 'Arena', 2);
+        cardHasFaction(reverted, 'Arena') &&
+        hasFactionAccess(next.players[owner], 'Arena', 2, undefined, next);
       const exhausted =
         options?.exhausted !== undefined
           ? options.exhausted
@@ -465,17 +952,22 @@ export function heraldCard(
           isSlotLocked(next, c.playerId, c.row, c.slotIndex)
         );
         if (lockedConflict) {
-          next = sendCardToDiscard(next, owner, {
-            ...reverted,
-            originalOwner: trueOwner,
-            destroyedBeforeDiscard: true,
-          });
-          return pushEvent(
+          next = destroyUnplacedBoardCandidate(
+            next,
+            trueOwner,
+            owner,
+            reverted,
+            destRow,
+            `Unique rule conflict (${reverted.name})`,
+            { absorbedCards: paidAbsorbedEntries }
+          );
+          next = pushEvent(
             next,
             owner,
             'RESOLVE',
             `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — newly Heralded ${reverted.name} was destroyed before (Play) effects.`
           );
+          return { state: next, heralded: false };
         }
         const copy = describeUniqueConflict(reverted, uniqueConflicts, 'Herald');
         const baseDirectOp = {
@@ -489,6 +981,7 @@ export function heraldCard(
           card: reverted,
           destRow,
           exhausted,
+          absorbedOnPlay: paidAbsorbedEntries.length > 0 ? paidAbsorbedEntries : undefined,
           setAtk: options?.setAtk,
           setHp: options?.setHp,
           effectsDisabled: options?.effectsDisabled,
@@ -499,29 +992,32 @@ export function heraldCard(
           reason: options?.reason,
         };
         return {
-          ...next,
-          pendingPrompt: {
-            kind: 'CHOOSE_OPTION',
-            player: owner,
-            title: copy.title,
-            description: copy.description,
-            options: [
-              {
-                label: copy.destroyExistingLabel,
-                ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+          state: {
+            ...next,
+            pendingPrompt: {
+              kind: 'CHOOSE_OPTION',
+              player: owner,
+              title: copy.title,
+              description: copy.description,
+              options: [
+                {
+                  label: copy.destroyExistingLabel,
+                  ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+                },
+                {
+                  label: copy.destroyNewLabel,
+                  ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
+                },
+              ],
+              remainingOps: [],
+              context: {
+                actor: owner,
+                sourceCard: reverted,
+                sourceInstanceId: null,
               },
-              {
-                label: copy.destroyNewLabel,
-                ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
-              },
-            ],
-            remainingOps: [],
-            context: {
-              actor: owner,
-              sourceCard: reverted,
-              sourceInstanceId: null,
             },
           },
+          heralded: true,
         };
       }
 
@@ -538,6 +1034,7 @@ export function heraldCard(
           currentAtk: options?.setAtk !== undefined ? options.setAtk : reverted.atk,
           currentHp: options?.setHp !== undefined ? options.setHp : reverted.hp,
           maxHp: options?.setHp !== undefined ? options.setHp : reverted.hp,
+          absorbedCards: paidAbsorbedEntries,
           effectsDisabled: Boolean(options?.effectsDisabled),
           customFlags: options?.customFlags ? { ...options.customFlags } : {},
           customCounters: options?.customCounters ? { ...options.customCounters } : {},
@@ -545,6 +1042,7 @@ export function heraldCard(
       );
 
       openSlot.slots[openSlot.slotIndex] = instance;
+      const latestFieldPlayer = next.players[owner];
 
       next = {
         ...next,
@@ -553,14 +1051,17 @@ export function heraldCard(
         players: {
           ...next.players,
           [owner]: {
-            ...fieldPlayer,
-            frontSlots: destRow === 'front' ? openSlot.slots : fieldPlayer.frontSlots,
-            backSlots: destRow === 'back' ? openSlot.slots : fieldPlayer.backSlots,
+            ...latestFieldPlayer,
+            frontSlots: destRow === 'front' ? openSlot.slots : latestFieldPlayer.frontSlots,
+            backSlots: destRow === 'back' ? openSlot.slots : latestFieldPlayer.backSlots,
           },
         },
       };
       next = normalizePlayerBoardSlots(next, owner);
       const livePlaced = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
+      if (!isBoardCardInactive(livePlaced) && getStoreCapacityForInstance(livePlaced) > 0) {
+        next = openMachineStoreWindow(next, livePlaced.controller);
+      }
 
       if (options?.reason) {
         next = pushEvent(
@@ -579,6 +1080,24 @@ export function heraldCard(
       }
 
       next = firePlayWatchers(next, owner, livePlaced);
+      if (paidAbsorbedEntries.length > 0) {
+        const api = getEngineOpsApi();
+        for (const absEntry of paidAbsorbedEntries) {
+          next = fireOnCardAbsorbedHooks(next, livePlaced.instanceId, absEntry.card, api);
+          const selfAbsHook = getCardHooks(absEntry.card)?.onCardAbsorbed;
+          const latestHost = findBoardInstance(next, livePlaced.instanceId)?.instance;
+          if (selfAbsHook && latestHost) {
+            next = selfAbsHook({
+              state: next,
+              self: latestHost,
+              owner: latestHost.controller,
+              absorberInst: latestHost,
+              absorbedCard: absEntry.card,
+              api,
+            });
+          }
+        }
+      }
       next = fireOnCardHeraldedHooks(next, actor, owner, reverted, 'FIELD');
 
       const script = getCardScript(reverted);
@@ -598,7 +1117,7 @@ export function heraldCard(
         );
       }
 
-      return next;
+      return { state: next, heralded: true };
     }
   }
 
@@ -612,7 +1131,17 @@ export function heraldCard(
   }
 
   next = fireOnCardHeraldedHooks(next, actor, owner, reverted, toZone);
-  return next;
+  return { state: next, heralded: true };
+}
+
+export function heraldCard(
+  state: MatchState,
+  owner: PlayerId,
+  card: CardDefinition,
+  toZone: HeraldDestination,
+  options?: HeraldCardOptions
+): MatchState {
+  return heraldCardWithResult(state, owner, card, toZone, options).state;
 }
 
 export function canSpendChroniteSetAside(state: MatchState, playerId: PlayerId): number {
@@ -902,15 +1431,13 @@ export function ageOrRevertBoardInstance(
     });
   }
   if ((current.absorbedCards ?? []).length > 0) {
-    for (const abs of current.absorbedCards) {
-      const absCard = abs.faceDownHusk
-        ? { ...abs.card, faceState: 'HUSK' as const }
-        : abs.card;
-      next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], {
-        reason: `${current.card.name} ${direction === 'AGE' ? 'Aged' : 'Reverted'} (absorbed)`,
-        api,
-      });
-    }
+    next = detachOrphanedAbsorbedCardsFromHost(
+      next,
+      current,
+      `${current.card.name} ${direction === 'AGE' ? 'Aged' : 'Reverted'} (absorbed)`,
+      'ORPHANED',
+      api
+    );
   }
   if ((current.attachedActiveCards ?? []).length > 0) {
     for (const att of current.attachedActiveCards) {
@@ -937,7 +1464,7 @@ export function ageOrRevertBoardInstance(
     : findOpenSlotInRow(next, controller, destRow);
 
   if (!openSlot) {
-    if (hasFactionAccess(destPlayer, 'Chronites', 2)) {
+    if (hasFactionAccess(destPlayer, 'Chronites', 2, undefined, next)) {
       next = pushEvent(
         next,
         controller,
@@ -953,15 +1480,14 @@ export function ageOrRevertBoardInstance(
       const ops: EffectOp[] = [
         ...taggedPlayOps,
         {
-          op: 'FACTION_CUSTOM',
-          handlerId: 'CN_FULL_ROW_DESTROY',
-          label: `Destroy ${preservedFlippedDef.name} (full row)`,
-          payload: {
-            card: preservedFlippedDef,
-            owner: trueOwner,
-            controller,
-            flippedFromStats,
-          },
+          op: 'DESTROY_UNPLACED_CANDIDATE',
+          card: preservedFlippedDef,
+          owner: trueOwner,
+          controller,
+          row: destRow,
+          reason: `Chronites L2: ${preservedFlippedDef.name} had no open slot after (Play)`,
+          flippedFromId: current.card.id,
+          flippedFromStats,
         },
       ];
       next = runEffectOps(
@@ -979,17 +1505,16 @@ export function ageOrRevertBoardInstance(
       );
     }
 
-    next = sendCardToDiscard(next, controller, {
-      ...current.card,
-      originalOwner: trueOwner,
-      destroyedBeforeDiscard: true,
-    });
-    return pushEvent(
+    next = destroyUnplacedBoardCandidate(
       next,
+      trueOwner,
       controller,
-      'DUR',
-      `${current.card.name} hit 0 DUR to flip into ${flippedDef.name}, but no open ${destRow === 'front' ? 'Future' : 'Past'} slot remained → destroyed.`
+      current.card,
+      row,
+      `${current.card.name} hit 0 DUR to flip into ${flippedDef.name}, but no open ${destRow === 'front' ? 'Future' : 'Past'} slot remained`,
+      { skipBeforeLeaveField: true }
     );
+    return next;
   }
 
   const arenaL2Unexhausted =
@@ -1003,11 +1528,18 @@ export function ageOrRevertBoardInstance(
       isSlotLocked(next, c.playerId, c.row, c.slotIndex)
     );
     if (lockedConflict) {
-      next = sendCardToDiscard(next, controller, {
-        ...preservedFlippedDef,
-        originalOwner: trueOwner,
-        destroyedBeforeDiscard: true,
-      });
+      next = destroyUnplacedBoardCandidate(
+        next,
+        trueOwner,
+        controller,
+        preservedFlippedDef,
+        destRow,
+        `Unique rule conflict (${preservedFlippedDef.name})`,
+        {
+          flippedFromId: current.card.id,
+          flippedFromStats,
+        }
+      );
       return pushEvent(
         next,
         controller,
@@ -1090,6 +1622,9 @@ export function ageOrRevertBoardInstance(
   };
   next = normalizePlayerBoardSlots(next, controller);
   const liveFlipped = findBoardInstance(next, flippedInstance.instanceId)?.instance ?? flippedInstance;
+  if (!isBoardCardInactive(liveFlipped) && getStoreCapacityForInstance(liveFlipped) > 0) {
+    next = openMachineStoreWindow(next, liveFlipped.controller);
+  }
 
   next = pushEvent(
     next,
@@ -1263,15 +1798,13 @@ export function completeHeraldUniquePlacement(
     : findOpenSlotInRow(state, owner, destRow);
 
   if (!openSlot) {
-    const discarded = sendCardToDiscard(state, owner, {
-      ...card,
-      originalOwner: trueOwner,
-    });
-    return pushEvent(
-      discarded,
+    return destroyUnplacedBoardCandidate(
+      state,
+      trueOwner,
       owner,
-      'ERROR',
-      `No open ${destRow === 'front' ? 'Future' : 'Past'} slot remained for Heralded ${card.name} → sent to Discard.`
+      card,
+      destRow,
+      `No open ${destRow === 'front' ? 'Future' : 'Past'} slot remained for Heralded ${card.name}`
     );
   }
 
@@ -1311,6 +1844,9 @@ export function completeHeraldUniquePlacement(
   };
   next = normalizePlayerBoardSlots(next, owner);
   const livePlaced = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
+  if (!isBoardCardInactive(livePlaced) && getStoreCapacityForInstance(livePlaced) > 0) {
+    next = openMachineStoreWindow(next, livePlaced.controller);
+  }
 
   next = pushEvent(
     next,
@@ -1366,16 +1902,17 @@ export function completeChroniteFlipUniquePlacement(
     : findOpenSlotInRow(state, owner, destRow);
 
   if (!openSlot) {
-    const discarded = sendCardToDiscard(state, owner, {
-      ...card,
-      originalOwner: trueOwner,
-      destroyedBeforeDiscard: true,
-    });
-    return pushEvent(
-      discarded,
+    return destroyUnplacedBoardCandidate(
+      state,
+      trueOwner,
       owner,
-      'DUR',
-      `No open ${destRow === 'front' ? 'Future' : 'Past'} slot remained for flipped ${card.name} → destroyed.`
+      card,
+      destRow,
+      `No open ${destRow === 'front' ? 'Future' : 'Past'} slot remained for flipped ${card.name}`,
+      {
+        flippedFromId: params.flippedFromId ?? null,
+        flippedFromStats: params.flippedFromStats ?? null,
+      }
     );
   }
 
@@ -1411,6 +1948,9 @@ export function completeChroniteFlipUniquePlacement(
   };
   next = normalizePlayerBoardSlots(next, owner);
   const liveFlipped = findBoardInstance(next, flippedInstance.instanceId)?.instance ?? flippedInstance;
+  if (!isBoardCardInactive(liveFlipped) && getStoreCapacityForInstance(liveFlipped) > 0) {
+    next = openMachineStoreWindow(next, liveFlipped.controller);
+  }
 
   const direction = params.flipDirection ?? (destRow === 'front' ? 'AGE' : 'REVERT');
   next = pushEvent(

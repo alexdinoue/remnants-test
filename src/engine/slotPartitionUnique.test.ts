@@ -570,15 +570,20 @@ test('Unique card safety: fizzles without Unique prompt on occupied/locked slot;
   assert.equal(fanState.lastError, null);
   fanState = passBoth(fanState);
   assert.equal(fanState.pendingPrompt?.kind, 'CHOOSE_OPTION');
-  // Choose option 0: UNIQUE_DESTROY_EXISTING
+  // Choose option 0: UNIQUE_DESTROY_EXISTING -> existing AR005 prompts optional 8-Cheer replay save
+  fanState = dispatchMatchAction(
+    fanState,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(fanState.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Existing AR005 prompts optional 8-Cheer save');
   fanState = dispatchMatchAction(
     fanState,
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
     catalog
   );
   const fanCountOnBoard = fanState.players.P1.frontSlots.filter((s) => s?.card.id === 'AR005').length;
-  assert.equal(fanCountOnBoard, 1, 'Never allow 2 identical Uniques when existing AR005 saves itself');
-  assert.equal(fanState.players.P1.frontSlots[0]?.instanceId, 'fan-1', 'Existing AR005 saved itself');
+  assert.equal(fanCountOnBoard, 1, 'Never allow 2 identical Uniques when existing AR005 saves itself via replay');
   assert.equal(fanState.players.P1.frontSlots[1], null, 'Incoming AR005 did not enter slot 1');
   assert.equal(fanState.players.P1.discard[0]?.id, 'AR005', 'Incoming AR005 sent to discard');
 });
@@ -655,6 +660,7 @@ test('Unique enforcement on Headlined Crowd Member, Heralded Chronite, and Flipp
     },
   };
   const heraldFull = heraldCard(hState, 'P1', cardById('CN038'), 'FIELD', {
+    forFree: true,
     cardCatalog: catalog,
   });
   assert.notEqual(heraldFull.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Herald onto full row does NOT prompt Unique conflict');
@@ -672,6 +678,7 @@ test('Unique enforcement on Headlined Crowd Member, Heralded Chronite, and Flipp
     },
   };
   let heraldOpen = heraldCard(openHState, 'P1', cardById('CN038'), 'FIELD', {
+    forFree: true,
     cardCatalog: catalog,
   });
   assert.equal(heraldOpen.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Herald into open slot prompts Unique conflict');

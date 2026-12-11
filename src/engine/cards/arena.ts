@@ -1,13 +1,252 @@
-import { findBoardInstance, getEffectiveBoardAtk, isSlotLocked, updateBoardInstance } from '../board';
+import { notifyCardExhausted } from '../arena';
+import {
+  applyLivingOnNonDrawHandEntry,
+  collectSortedActiveBoardInstances,
+  findBoardInstance,
+  getEffectiveBoardAtk,
+  isBoardCardInactive,
+  isSlotLocked,
+  makeBoardInstance,
+  normalizePlayerBoardSlots,
+  orphanCardsForPlayer,
+  otherPlayer,
+  removeFromShelterLists,
+  revertCardToOriginalFace,
+  updateBoardInstance,
+} from '../board';
+import { heraldCardWithResult } from '../chronites';
+import { releaseBanishedUnder } from '../damage';
 import { runEffectOps } from '../effectRunner';
-import { canPayHeadlineCrowdMemberCost } from '../factions';
+import { hasFactionAccess } from '../factionAccess';
+import {
+  canPayHeadlineCrowdMemberCost,
+  cardHasFaction,
+  isMinionCard,
+} from '../factions';
+import { detachOrphanedAbsorbedCardsFromHost } from '../geneHunters';
+import { buryBoardInstance } from '../reanimators';
 import { payHeadlineCrowdMemberCost } from '../targetedEffects';
 import type {
   AttackStackItem,
+  BoardCardInstance,
   CardScriptDefinition,
   CustomOpHandler,
+  EngineOpsApi,
+  MatchState,
+  PlayerId,
   PromptCandidate,
+  StackItem,
 } from '../types';
+import { removeBoardCardForNonDestroyLeave } from '../zal';
+import { getCardScript, getEffectiveHooksForInstance } from './index';
+
+type LeaveKindType = 'BOUNCE_HAND' | 'TUCK_DECK' | 'BANISH' | 'BURY' | 'CONVERT_TO_MP';
+
+function handleComebackChampLeave(
+  state: MatchState,
+  self: BoardCardInstance,
+  owner: PlayerId,
+  destroyer: PlayerId | 'SYSTEM',
+  reason: string,
+  api: EngineOpsApi
+): { state: MatchState; prevent: boolean } {
+  const found = api.findBoardInstance(state, self.instanceId);
+  if (!found) return { state, prevent: false };
+  const count = found.instance.customCounters?.comebackCount ?? 0;
+
+  if (count >= 1) {
+    const obliterated = api.obliterateBoardCard(
+      state,
+      found.playerId,
+      found.row,
+      found.slotIndex,
+      destroyer,
+      `${self.card.name} (Auto): Comeback #2 — obliterated instead of leaving (${reason})`,
+      { bypassSave: true }
+    );
+    return { state: obliterated, prevent: true };
+  }
+
+  let next = state;
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onBeforeLeaveField) {
+      const latestSelf = api.findBoardInstance(next, self.instanceId)?.instance ?? found.instance;
+      next = h.onBeforeLeaveField({
+        state: next,
+        self: latestSelf,
+        owner: latestSelf.controller,
+        reason: `${self.card.name} Comeback #1 replay`,
+        api,
+      });
+    }
+  }
+  const latestFound = api.findBoardInstance(next, self.instanceId);
+  if (!latestFound) return { state: next, prevent: true };
+
+  const boardOwner = latestFound.playerId;
+  const controller = latestFound.instance.controller;
+  const baseCard = latestFound.instance.mimicOriginalCard ?? latestFound.instance.card;
+  const trueOwner = baseCard.originalOwner ?? latestFound.instance.owner ?? controller;
+  const freshInst = makeBoardInstance(
+    latestFound.instance.instanceId,
+    baseCard,
+    controller,
+    latestFound.row,
+    latestFound.slotIndex,
+    true,
+    {
+      owner: trueOwner,
+      customFlags: { playedForFree: true },
+      customCounters: { comebackCount: 1 },
+    }
+  );
+
+  const p = next.players[boardOwner];
+  const slots = latestFound.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
+  slots[latestFound.slotIndex] = freshInst;
+  next = {
+    ...next,
+    cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
+    players: {
+      ...next.players,
+      [boardOwner]: {
+        ...p,
+        frontSlots: latestFound.row === 'front' ? slots : p.frontSlots,
+        backSlots: latestFound.row === 'back' ? slots : p.backSlots,
+      },
+    },
+  };
+  next = removeFromShelterLists(next, boardOwner, latestFound.instance.instanceId);
+  next = normalizePlayerBoardSlots(next, boardOwner);
+
+  if (latestFound.instance.attachedMp.length > 0) {
+    next = orphanCardsForPlayer(next, controller, latestFound.instance.attachedMp, {
+      forceMp: true,
+      reason: `${self.card.name} Comeback #1 replay`,
+    });
+  }
+  if ((latestFound.instance.absorbedCards ?? []).length > 0) {
+    next = detachOrphanedAbsorbedCardsFromHost(
+      next,
+      latestFound.instance,
+      `${self.card.name} Comeback #1 replay`,
+      'ORPHANED',
+      api
+    );
+  }
+  if ((latestFound.instance.attachedActiveCards ?? []).length > 0) {
+    for (const att of latestFound.instance.attachedActiveCards) {
+      for (const h of getEffectiveHooksForInstance(att)) {
+        if (h.onBeforeLeaveField) {
+          next = h.onBeforeLeaveField({
+            state: next,
+            self: att,
+            owner: att.controller,
+            reason: `host ${self.card.name} Comeback #1 replay`,
+            api,
+          });
+        }
+      }
+      const attOwner = att.owner ?? att.controller;
+      next = orphanCardsForPlayer(next, attOwner, [{ ...att.card, originalOwner: attOwner }], {
+        reason: `host ${self.card.name} Comeback #1 replay`,
+      });
+    }
+  }
+  if (latestFound.instance.banishedUnder.length > 0) {
+    next = releaseBanishedUnder(next, latestFound.instance, `${self.card.name} Comeback #1 replay`);
+  }
+
+  next = api.pushEvent(
+    next,
+    owner,
+    'EFFECT',
+    `${self.card.name} (Auto): Comeback #1 — replayed for free and exhausted!`
+  );
+  next = notifyCardExhausted(next, freshInst.instanceId, api);
+
+  const oppId = otherPlayer(controller);
+  const allWatchers = collectSortedActiveBoardInstances(next).filter(
+    (b) => b.instanceId !== freshInst.instanceId
+  );
+  for (const watcher of allWatchers) {
+    const latestWatcher = findBoardInstance(next, watcher.instanceId);
+    if (!latestWatcher) continue;
+    const latestPlayed = findBoardInstance(next, freshInst.instanceId)?.instance ?? freshInst;
+    for (const h of getEffectiveHooksForInstance(latestWatcher.instance)) {
+      if (latestWatcher.instance.controller === controller && h.onOwnerPlayedCard) {
+        next = h.onOwnerPlayedCard({
+          state: next,
+          self: latestWatcher.instance,
+          owner: controller,
+          playedInst: latestPlayed,
+          api,
+        });
+      }
+      if (latestWatcher.instance.controller === oppId && h.onOpponentPlayedCard) {
+        next = h.onOpponentPlayedCard({
+          state: next,
+          self: latestWatcher.instance,
+          owner: oppId,
+          playedInst: latestPlayed,
+          api,
+        });
+      }
+    }
+  }
+
+  return { state: next, prevent: true };
+}
+
+function openFanFavoriteLeavePrompt(
+  state: MatchState,
+  self: BoardCardInstance,
+  owner: PlayerId,
+  leavePayload: Record<string, unknown>
+): MatchState | null {
+  if (self.customFlags?.fanFavoriteSavedThisTurn) return null;
+  if (state.pendingPrompt) return null;
+  const p = state.players[owner];
+  if (p.resources.arenaCheers < 8) return null;
+
+  return {
+    ...state,
+    pendingPrompt: {
+      kind: 'CHOOSE_OPTION',
+      player: owner,
+      title: `${self.card.name} (Auto OPT) — Pay 8 Cheers to Replay?`,
+      description: `${self.card.name} would leave the field (${String(leavePayload.reason ?? 'leave field')}). You may pay 8 Cheers to replay it for free (current Cheers: ${p.resources.arenaCheers}).`,
+      options: [
+        {
+          label: `Pay 8 Cheers & Replay ${self.card.name} for free`,
+          ops: [
+            {
+              op: 'FACTION_CUSTOM',
+              handlerId: 'AR005_PAY_AND_REPLAY',
+              payload: { instanceId: self.instanceId },
+            },
+          ],
+        },
+        {
+          label: `Let ${self.card.name} leave normally`,
+          ops: [
+            {
+              op: 'FACTION_CUSTOM',
+              handlerId: 'AR005_LET_LEAVE',
+              payload: { instanceId: self.instanceId, ...leavePayload },
+            },
+          ],
+        },
+      ],
+      remainingOps: [],
+      context: {
+        actor: owner,
+        sourceCard: self.card,
+        sourceInstanceId: self.instanceId,
+      },
+    },
+  };
+}
 
 export const ARENA_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   AR004_TAG_PARTNER_SWAP: {
@@ -140,6 +379,289 @@ export const ARENA_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       };
     },
   },
+
+  AR005_PAY_AND_REPLAY: {
+    run: ({ state, op, context, api, cardCatalog }) => {
+      const instanceId = String(op.payload?.instanceId ?? context.sourceInstanceId ?? '');
+      if (!instanceId) return state;
+      const found = findBoardInstance(state, instanceId);
+      if (!found) return state;
+      const controller = found.instance.controller;
+      const p = state.players[controller];
+      if (p.resources.arenaCheers < 8) return state;
+
+      let next: MatchState = {
+        ...state,
+        players: {
+          ...state.players,
+          [controller]: {
+            ...p,
+            resources: { ...p.resources, arenaCheers: p.resources.arenaCheers - 8 },
+          },
+        },
+      };
+
+      for (const h of getEffectiveHooksForInstance(found.instance)) {
+        if (h.onBeforeLeaveField) {
+          const latestSelf = findBoardInstance(next, instanceId)?.instance ?? found.instance;
+          next = h.onBeforeLeaveField({
+            state: next,
+            self: latestSelf,
+            owner: latestSelf.controller,
+            reason: `${found.instance.card.name} paid 8 Cheers to replay`,
+            api,
+          });
+        }
+      }
+      const latestFound = findBoardInstance(next, instanceId);
+      if (!latestFound) return next;
+
+      const boardOwner = latestFound.playerId;
+      const bp = next.players[boardOwner];
+      const baseCard = latestFound.instance.mimicOriginalCard ?? latestFound.instance.card;
+      const trueOwner = baseCard.originalOwner ?? latestFound.instance.owner ?? controller;
+      const arenaL2Unexhausted =
+        cardHasFaction(baseCard, 'Arena') &&
+        hasFactionAccess(next.players[controller], 'Arena', 2, undefined, next);
+      const enterExhausted = isMinionCard(baseCard) && !arenaL2Unexhausted;
+
+      const freshInst = makeBoardInstance(
+        `inst-${next.nextInstanceSeq}`,
+        baseCard,
+        controller,
+        latestFound.row,
+        latestFound.slotIndex,
+        enterExhausted,
+        {
+          owner: trueOwner,
+          customFlags: { fanFavoriteSavedThisTurn: true, playedForFree: true },
+        }
+      );
+
+      const slots = latestFound.row === 'front' ? [...bp.frontSlots] : [...bp.backSlots];
+      slots[latestFound.slotIndex] = freshInst;
+      next = {
+        ...next,
+        nextInstanceSeq: next.nextInstanceSeq + 1,
+        cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
+        players: {
+          ...next.players,
+          [boardOwner]: {
+            ...bp,
+            frontSlots: latestFound.row === 'front' ? slots : bp.frontSlots,
+            backSlots: latestFound.row === 'back' ? slots : bp.backSlots,
+          },
+        },
+      };
+      next = removeFromShelterLists(next, boardOwner, latestFound.instance.instanceId);
+      next = normalizePlayerBoardSlots(next, boardOwner);
+
+      if (latestFound.instance.attachedMp.length > 0) {
+        next = orphanCardsForPlayer(next, controller, latestFound.instance.attachedMp, {
+          forceMp: true,
+          reason: `${baseCard.name} replayed`,
+        });
+      }
+      if ((latestFound.instance.absorbedCards ?? []).length > 0) {
+        next = detachOrphanedAbsorbedCardsFromHost(
+          next,
+          latestFound.instance,
+          `${baseCard.name} replayed`,
+          'ORPHANED',
+          api
+        );
+      }
+      if ((latestFound.instance.attachedActiveCards ?? []).length > 0) {
+        for (const att of latestFound.instance.attachedActiveCards) {
+          for (const h of getEffectiveHooksForInstance(att)) {
+            if (h.onBeforeLeaveField) {
+              next = h.onBeforeLeaveField({
+                state: next,
+                self: att,
+                owner: att.controller,
+                reason: `host ${baseCard.name} replayed`,
+                api,
+              });
+            }
+          }
+          const attOwner = att.owner ?? att.controller;
+          next = orphanCardsForPlayer(next, attOwner, [{ ...att.card, originalOwner: attOwner }], {
+            reason: `host ${baseCard.name} replayed`,
+          });
+        }
+      }
+      if (latestFound.instance.banishedUnder.length > 0) {
+        next = releaseBanishedUnder(next, latestFound.instance, `${baseCard.name} replayed`);
+      }
+
+      next = api.pushEvent(
+        next,
+        controller,
+        'EFFECT',
+        `${baseCard.name} (Auto OPT): paid 8 Cheers to replay itself fresh for free!`
+      );
+      if (enterExhausted) {
+        next = notifyCardExhausted(next, freshInst.instanceId, api);
+      }
+
+      const oppId = otherPlayer(controller);
+      const allWatchers = collectSortedActiveBoardInstances(next).filter(
+        (b) => b.instanceId !== freshInst.instanceId
+      );
+      for (const watcher of allWatchers) {
+        const latestWatcher = findBoardInstance(next, watcher.instanceId);
+        if (!latestWatcher) continue;
+        const latestPlayed = findBoardInstance(next, freshInst.instanceId)?.instance ?? freshInst;
+        for (const h of getEffectiveHooksForInstance(latestWatcher.instance)) {
+          if (latestWatcher.instance.controller === controller && h.onOwnerPlayedCard) {
+            next = h.onOwnerPlayedCard({
+              state: next,
+              self: latestWatcher.instance,
+              owner: controller,
+              playedInst: latestPlayed,
+              api,
+            });
+          }
+          if (latestWatcher.instance.controller === oppId && h.onOpponentPlayedCard) {
+            next = h.onOpponentPlayedCard({
+              state: next,
+              self: latestWatcher.instance,
+              owner: oppId,
+              playedInst: latestPlayed,
+              api,
+            });
+          }
+        }
+      }
+
+      const script = getCardScript(baseCard);
+      const liveFresh = findBoardInstance(next, freshInst.instanceId)?.instance ?? freshInst;
+      if (!isBoardCardInactive(liveFresh) && script?.onPlay && script.onPlay.length > 0) {
+        next = runEffectOps(
+          next,
+          script.onPlay,
+          {
+            actor: controller,
+            sourceCard: baseCard,
+            sourceInstanceId: liveFresh.instanceId,
+          },
+          cardCatalog
+        );
+      }
+      return next;
+    },
+  },
+
+  AR005_LET_LEAVE: {
+    run: ({ state, op, context, api }) => {
+      const instanceId = String(op.payload?.instanceId ?? context.sourceInstanceId ?? '');
+      if (!instanceId) return state;
+      const found = findBoardInstance(state, instanceId);
+      if (!found) return state;
+
+      const mode = String(op.payload?.mode ?? 'DESTROY');
+      const reason = String(op.payload?.reason ?? 'left field');
+      const destroyer = (op.payload?.destroyer as PlayerId | 'SYSTEM' | undefined) ?? 'SYSTEM';
+      const destroyerInstanceId = op.payload?.destroyerInstanceId as string | undefined;
+
+      if (mode === 'OBLITERATE') {
+        return api.obliterateBoardCard(
+          state,
+          found.playerId,
+          found.row,
+          found.slotIndex,
+          destroyer,
+          reason,
+          { bypassSave: true }
+        );
+      }
+      if (mode === 'DESTROY') {
+        return api.destroyBoardCard(
+          state,
+          found.playerId,
+          found.row,
+          found.slotIndex,
+          destroyer,
+          reason,
+          { bypassSave: true, destroyerInstanceId }
+        );
+      }
+
+      const leaveKind = (op.payload?.leaveKind as LeaveKindType | undefined) ?? 'BOUNCE_HAND';
+      const controller = found.instance.controller;
+      if (leaveKind === 'CONVERT_TO_MP') {
+        return api.convertBoardCardToMp(state, controller, instanceId, {
+          fromEffect: true,
+          bypassLeaveReplacement: true,
+        });
+      }
+      if (leaveKind === 'BURY') {
+        return buryBoardInstance(state, controller, instanceId, api, null, {
+          bypassLeaveReplacement: true,
+        }).state;
+      }
+      if (leaveKind === 'BANISH' && /herald/i.test(reason)) {
+        return heraldCardWithResult(state, controller, found.instance.card, 'FIELD', {
+          fromInstanceId: instanceId,
+          reason,
+          bypassLeaveReplacement: true,
+        }).state;
+      }
+
+      const removedRes = removeBoardCardForNonDestroyLeave(state, instanceId, reason, api, {
+        leaveKind,
+        bypassLeaveReplacement: true,
+      });
+      if (!removedRes.removed) return removedRes.state;
+      const next = removedRes.state;
+      const removedInst = removedRes.removed.instance;
+      const baseCard = removedInst.mimicOriginalCard ?? removedInst.card;
+      const trueOwner = baseCard.originalOwner ?? removedInst.owner ?? removedInst.controller;
+      const removedCard = revertCardToOriginalFace({ ...baseCard, originalOwner: trueOwner });
+      const ownerP = next.players[trueOwner];
+
+      if (leaveKind === 'BOUNCE_HAND') {
+        const handCard = applyLivingOnNonDrawHandEntry(removedCard, ownerP);
+        return {
+          ...next,
+          players: {
+            ...next.players,
+            [trueOwner]: {
+              ...ownerP,
+              hand: [...ownerP.hand, handCard],
+            },
+          },
+        };
+      }
+      if (leaveKind === 'TUCK_DECK') {
+        const toBottom = /bottom/i.test(reason);
+        return {
+          ...next,
+          players: {
+            ...next.players,
+            [trueOwner]: {
+              ...ownerP,
+              deck: toBottom
+                ? [...ownerP.deck, removedCard]
+                : [removedCard, ...ownerP.deck],
+            },
+          },
+        };
+      }
+
+      // BANISH fallback -> Oblivion zone
+      return {
+        ...next,
+        players: {
+          ...next.players,
+          [trueOwner]: {
+            ...ownerP,
+            oblivion: [removedCard, ...ownerP.oblivion],
+          },
+        },
+      };
+    },
+  },
 };
 
 /**
@@ -154,8 +676,8 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // C (Auto): Headline 1 from your field and 1 from an opponent's field
     phaseAuto: {
       C: [
-        { op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: false, minTargets: 0 },
-        { op: 'HEADLINE_TARGET', filter: 'OPPONENT_BACK_CARD', free: true, minTargets: 0 },
+        { op: 'HEADLINE_TARGET', filter: 'OWN_BACK_CARD', free: false, minTargets: 1 },
+        { op: 'HEADLINE_TARGET', filter: 'OPPONENT_BACK_CARD', free: true, minTargets: 1 },
       ],
     },
     hooks: {
@@ -290,37 +812,38 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // Fan Favorite:
     // (Play): Headline 1 for free
     // (Auto): When made to leave the field, you may pay 8 Cheers to replay this card for free. OPT
-    onPlay: [{ op: 'HEADLINE_TARGET', filter: 'ANY_BACK_CARD', free: true, minTargets: 0 }],
+    onPlay: [{ op: 'HEADLINE_TARGET', filter: 'ANY_BACK_CARD', free: true, minTargets: 1 }],
     hooks: {
-      onBeforeDestroy: ({ state, self, owner, bypassSave, api }) => {
-        if (bypassSave) return { state, preventDestroy: false };
-        if (self.customFlags?.fanFavoriteSavedThisTurn) return { state, preventDestroy: false };
-        const p = state.players[owner];
-        if (p.resources.arenaCheers < 8) return { state, preventDestroy: false };
-
-        let next = {
-          ...state,
-          players: {
-            ...state.players,
-            [owner]: {
-              ...p,
-              resources: { ...p.resources, arenaCheers: p.resources.arenaCheers - 8 },
-            },
-          },
-        };
-        next = api.updateBoardInstance(next, self.instanceId, (inst) => ({
-          ...inst,
-          currentHp: inst.maxHp ?? inst.card.hp,
-          exhausted: false,
-          customFlags: { ...inst.customFlags, fanFavoriteSavedThisTurn: true },
-        }));
-        next = api.pushEvent(
-          next,
-          owner,
-          'EFFECT',
-          `${self.card.name} (Auto OPT): paid 8 Cheers to replay itself for free!`
-        );
-        return { state: next, preventDestroy: true };
+      onBeforeDestroy: ({
+        state,
+        self,
+        owner,
+        destroyer,
+        destroyerInstanceId,
+        reason,
+        isObliterate,
+        bypassSave,
+      }) => {
+        if (bypassSave || reason === 'manually destroyed in harness') {
+          return { state, preventDestroy: false };
+        }
+        const prompted = openFanFavoriteLeavePrompt(state, self, owner, {
+          mode: isObliterate ? 'OBLITERATE' : 'DESTROY',
+          destroyer,
+          destroyerInstanceId,
+          reason,
+        });
+        if (!prompted) return { state, preventDestroy: false };
+        return { state: prompted, preventDestroy: true };
+      },
+      onBeforeNonDestroyLeaveField: ({ state, self, owner, leaveKind, reason }) => {
+        const prompted = openFanFavoriteLeavePrompt(state, self, owner, {
+          mode: 'NON_DESTROY',
+          leaveKind,
+          reason,
+        });
+        if (!prompted) return { state, preventLeave: false };
+        return { state: prompted, preventLeave: true };
       },
     },
   },
@@ -364,12 +887,31 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       onBattleDestroyedTarget: ({ state, self, attackerOwner, api }) => {
         let next = api.drawCards(state, attackerOwner, 1, `${self.card.name} destroyed a card`);
-        if (next.players[attackerOwner].hand.length > 0 && !next.pendingPrompt) {
-          next = runEffectOps(
-            next,
-            [{ op: 'SIDELINE_FROM_HAND', count: 1, optional: true }],
-            { actor: attackerOwner, sourceCard: self.card, sourceInstanceId: self.instanceId }
-          );
+        if (next.players[attackerOwner].hand.length > 0) {
+          if (!next.pendingPrompt) {
+            next = runEffectOps(
+              next,
+              [{ op: 'SIDELINE_FROM_HAND', count: 1, optional: false }],
+              { actor: attackerOwner, sourceCard: self.card, sourceInstanceId: self.instanceId }
+            );
+          } else {
+            const queuedItem: StackItem = {
+              id: `ar008-sideline-${next.nextInstanceSeq}`,
+              kind: 'ACTIVATE_CARD_EFFECT',
+              actor: attackerOwner,
+              sourceCard: self.card,
+              sourceInstanceId: self.instanceId,
+              abilityId: 'ar008-auto-sideline',
+              label: `${self.card.name} (Auto) — Play Crowd Member from Hand`,
+              ops: [{ op: 'SIDELINE_FROM_HAND', count: 1, optional: false }],
+              spd: 0,
+            };
+            next = {
+              ...next,
+              nextInstanceSeq: next.nextInstanceSeq + 1,
+              resolutionQueue: [...next.resolutionQueue, queuedItem],
+            };
+          }
         }
         return next;
       },
@@ -382,12 +924,30 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // C (Auto): After this card attacks, temporarily give an unexhausted minion 2 ATK this Combat phase
     hooks: {
       onBattleComplete: ({ state, self, selfOwner, isAttacker }) => {
-        if (!isAttacker || state.pendingPrompt) return state;
-        return runEffectOps(
-          state,
-          [{ op: 'GRANT_COMBAT_ATK_BUFF', amount: 2, filter: 'UNEXHAUSTED_MINION' }],
-          { actor: selfOwner, sourceCard: self.card, sourceInstanceId: self.instanceId }
-        );
+        if (state.phase !== 'C' || !isAttacker) return state;
+        if (!state.pendingPrompt) {
+          return runEffectOps(
+            state,
+            [{ op: 'GRANT_COMBAT_ATK_BUFF', amount: 2, filter: 'UNEXHAUSTED_MINION' }],
+            { actor: selfOwner, sourceCard: self.card, sourceInstanceId: self.instanceId }
+          );
+        }
+        const queuedItem: StackItem = {
+          id: `ar009-buff-${state.nextInstanceSeq}`,
+          kind: 'ACTIVATE_CARD_EFFECT',
+          actor: selfOwner,
+          sourceCard: self.card,
+          sourceInstanceId: self.instanceId,
+          abilityId: 'ar009-auto-combat-buff',
+          label: `${self.card.name} C (Auto) — +2 ATK This Combat`,
+          ops: [{ op: 'GRANT_COMBAT_ATK_BUFF', amount: 2, filter: 'UNEXHAUSTED_MINION' }],
+          spd: 0,
+        };
+        return {
+          ...state,
+          nextInstanceSeq: state.nextInstanceSeq + 1,
+          resolutionQueue: [...state.resolutionQueue, queuedItem],
+        };
       },
     },
   },
@@ -414,8 +974,12 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // C (Auto): Set the HP of any card this card attacks to 1 until the end of this Combat phase
     hooks: {
       onAttackBegins: ({ state, self, attackerOwner, target, api }) => {
-        if (target.currentHp === null || target.currentHp <= 1) return state;
-        const savedHp = target.currentHp;
+        if (state.phase !== 'C') return state;
+        if (target.currentHp === null || target.currentHp <= 0) return state;
+        const savedHp =
+          (target.customCounters?.cheapShotSavedHp ?? 0) > 0
+            ? target.customCounters!.cheapShotSavedHp
+            : target.currentHp;
         let next = api.updateBoardInstance(state, target.instanceId, (inst) => ({
           ...inst,
           currentHp: 1,
@@ -428,7 +992,7 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
           next,
           attackerOwner,
           'EFFECT',
-          `${self.card.name} C (Auto): set ${target.card.name}'s HP (${savedHp} → 1) until end of Combat!`
+          `${self.card.name} C (Auto): set ${target.card.name}'s HP (${target.currentHp} → 1) until end of Combat!`
         );
         return next;
       },
@@ -478,8 +1042,8 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // (Auto): Cannot attack players directly unless no other cards with HP on that player's field
     // C (Exh): Headline an opponent card and then attempt to attack it
     onPlay: [
-      { op: 'SIDELINE_TARGET', filter: 'OWN_OTHER_FRONT_CARD', minTargets: 0, maxTargets: 1 },
-      { op: 'SIDELINE_TARGET', filter: 'ENEMY_FRONT_CARD', minTargets: 0, maxTargets: 1 },
+      { op: 'SIDELINE_TARGET', filter: 'OWN_OTHER_FRONT_CARD', minTargets: 1, maxTargets: 1 },
+      { op: 'SIDELINE_TARGET', filter: 'ENEMY_FRONT_CARD', minTargets: 1, maxTargets: 1 },
     ],
     abilities: [
       {
@@ -514,61 +1078,16 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // (Auto): If this card would leave the field, replay it for free and exhaust it.
     // If this is the second time this effect has activated for this card, obliterate it instead
     hooks: {
-      onBeforeDestroy: ({ state, self, owner, bypassSave, isObliterate, api }) => {
-        if (bypassSave || isObliterate) return { state, preventDestroy: false };
-        const count = self.customCounters?.comebackCount ?? 0;
-        if (count === 0) {
-          let next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
-            ...inst,
-            currentHp: inst.maxHp ?? inst.card.hp,
-            exhausted: true,
-            customCounters: { ...inst.customCounters, comebackCount: 1 },
-          }));
-          next = api.pushEvent(
-            next,
-            owner,
-            'EFFECT',
-            `${self.card.name} (Auto): Comeback #1 — replayed for free and exhausted!`
-          );
-          return { state: next, preventDestroy: true };
+      onBeforeDestroy: ({ state, self, owner, destroyer, reason, bypassSave, api }) => {
+        if (bypassSave || reason === 'manually destroyed in harness') {
+          return { state, preventDestroy: false };
         }
-        // Second time: obliterate instead of normal discard!
-        const found = api.findBoardInstance(state, self.instanceId);
-        if (!found) return { state, preventDestroy: false };
-        const p = state.players[owner];
-        const nextSlots =
-          found.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
-        nextSlots[found.slotIndex] = null;
-        const trueOwner = self.card.originalOwner ?? self.owner ?? owner;
-        let next = {
-          ...state,
-          players: {
-            ...state.players,
-            [owner]: {
-              ...p,
-              frontSlots: found.row === 'front' ? nextSlots : p.frontSlots,
-              backSlots: found.row === 'back' ? nextSlots : p.backSlots,
-            },
-          },
-        };
-        const destP = next.players[trueOwner];
-        next = {
-          ...next,
-          players: {
-            ...next.players,
-            [trueOwner]: {
-              ...destP,
-              oblivion: [{ ...self.card, isMpCard: false, originalOwner: trueOwner }, ...destP.oblivion],
-            },
-          },
-        };
-        next = api.pushEvent(
-          next,
-          owner,
-          'EFFECT',
-          `${self.card.name} (Auto): Comeback #2 — obliterated instead of returning!`
-        );
-        return { state: next, preventDestroy: true };
+        const res = handleComebackChampLeave(state, self, owner, destroyer, reason, api);
+        return { state: res.state, preventDestroy: res.prevent };
+      },
+      onBeforeNonDestroyLeaveField: ({ state, self, owner, reason, api }) => {
+        const res = handleComebackChampLeave(state, self, owner, 'SYSTEM', reason, api);
+        return { state: res.state, preventLeave: res.prevent };
       },
     },
   },
@@ -603,7 +1122,7 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // Friendly Combatant:
     // (Play): Sideline 1
     // (Auto): If this card battles another card and they both survive, both cards gain 2 HP
-    onPlay: [{ op: 'SIDELINE_TARGET', filter: 'ANY_FRONT_CARD', minTargets: 0, maxTargets: 1 }],
+    onPlay: [{ op: 'SIDELINE_TARGET', filter: 'ANY_FRONT_CARD', minTargets: 1, maxTargets: 1 }],
     hooks: {
       onBattleComplete: ({ state, self, selfOwner, opponent, api }) => {
         const liveSelf = api.findBoardInstance(state, self.instanceId);
@@ -660,12 +1179,30 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       immuneToDestroyEffects: true,
       onBattleDamageDealt: ({ state, self, attackerOwner, dealt }) => {
-        if (dealt <= 0) return state;
-        return runEffectOps(
-          state,
-          [{ op: 'PLAY_CROWD_MEMBERS_FROM_DISCARD', count: dealt }],
-          { actor: attackerOwner, sourceCard: self.card, sourceInstanceId: self.instanceId }
-        );
+        if (state.phase !== 'C' || dealt <= 0) return state;
+        if (!state.pendingPrompt) {
+          return runEffectOps(
+            state,
+            [{ op: 'PLAY_CROWD_MEMBERS_FROM_DISCARD', count: dealt }],
+            { actor: attackerOwner, sourceCard: self.card, sourceInstanceId: self.instanceId }
+          );
+        }
+        const queuedItem: StackItem = {
+          id: `ar019-crowd-${state.nextInstanceSeq}`,
+          kind: 'ACTIVATE_CARD_EFFECT',
+          actor: attackerOwner,
+          sourceCard: self.card,
+          sourceInstanceId: self.instanceId,
+          abilityId: 'ar019-auto-crowd',
+          label: `${self.card.name} C (Auto) — Play Crowd Members from Discard`,
+          ops: [{ op: 'PLAY_CROWD_MEMBERS_FROM_DISCARD', count: dealt }],
+          spd: 0,
+        };
+        return {
+          ...state,
+          nextInstanceSeq: state.nextInstanceSeq + 1,
+          resolutionQueue: [...state.resolutionQueue, queuedItem],
+        };
       },
     },
   },
@@ -691,8 +1228,8 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     // (Auto): Gain 2 Cheers when a card with "tired" in its name on your field is Sidelined or unexhausted
     // D (Exh): Move this card to your Back
     onPlay: [
-      { op: 'SIDELINE_TARGET', filter: 'ANY_FRONT_CARD', minTargets: 0, maxTargets: 1 },
-      { op: 'UNEXHAUST_TARGET', filter: 'OWN_BOARD_CARD' },
+      { op: 'SIDELINE_TARGET', filter: 'ANY_FRONT_CARD', minTargets: 1, maxTargets: 1 },
+      { op: 'UNEXHAUST_TARGET', filter: 'ANY_BOARD_CARD' },
     ],
     abilities: [
       {

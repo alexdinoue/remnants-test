@@ -95,8 +95,30 @@ This document records confirmed canonical rulings and card-wording errata agreed
 17. **`ZL015` Zal Cell**
     - **Ruling:** Zal Cell is **not** capped at 1 banished minion — if it is unexhausted multiple times, it may banish multiple minions, and **all** banished cards underneath it return at the start of the Zal Cell controller's next turn.
 
+18. **Written Rules & Engine Cross-Audit Rulings (Dec 12)**
+    - **Reply Windows (`Reply and SPD` / `GTO`):** Only **card plays**, **battles**, and **card effect activations** open a Reply Window. Phase transitions, Faction `(Use)` rules, and Game `GS (Use)` rules resolve without opening a Reply Window.
+    - **Flash / `(Re, Play)` from Hand:** Only cards whose play tag carries `(Re, Play)` (or `(Play, Re)`) may be played onto the field during a Reply Window; cards where `Repliable` appears only on a `(Hand)`, `(Use)`, or `(Exh)` ability cannot be flash-played onto the board.
+    - **`"Set"` Stat Keyword (`Core Concepts #13`):** `"Set"` applies strictly to stats that **exist** (`!== null`, i.e. not `—`) on the card unless an effect explicitly grants a missing stat first (such as `CN035` Spell Hunter). Minions defaulting to `0 SPD` for timing do not have a `SPD` stat (`SPD: —`), so `"set all stats to X"` (`GH003`, `CN053`) never creates a `SPD` or `DUR` stat where none existed.
+    - **No-HP Front Cards Never Block Attacks (`Battle Order #1`):** Cards in `Front` without an `HP` stat (`HP: —`, e.g. `ZL016` Zal Monument, `ZL017` Zal Monolith) cannot be targeted in standard combat and never block attacks against Back cards or Players.
+    - **Paid-by-Default `Herald` to Field (`CNR02`):** Heralding a card to the field is a card play and **requires paying its full effective play cost** unless the effect explicitly specifies `"for free"` (or a specified discount such as `CN024` `S (Dis)` `-1 CN`).
+    - **Reanimators `[L2]` (`RAR01` / `RAR02`):**
+      - `[L2]` grants and retains `Living` on **all non-Reanimators minions** you own upon entering your hand (including Zal minions).
+      - `[L2] GS (Auto): Discard 1 from your hand` executes during `GS` **immediately after mulligans complete** (before `GS_USE` / Turn 1 `S`) as a normal discard (never a Bury, so `Living` does not draw).
+      - `Living` Bury draw follows standard `OPT` rules (once on your turn and once on an opponent's turn if a Living card you own is Buried on their turn).
+    - **Temporary HP Consumed First (`Clarifications #5`):** Temporary HP absorbs damage before real/permanent HP and never stacks or heals lost real HP upon expiring (`newCurrentHp = min(currentHp, newMaxHp)`).
+    - **Orphans at End Phase (`GTO #31`):** Orphaned cards are **destroyed** at End phase Step 31 (`destroyedBeforeDiscard: true`; inactive orphans still do not trigger active on-board self effects unless an ability explicitly watches orphaning, such as `GHR01` `[L3]` or `GH009` Failed Merge).
+    - **`Absorb` vs. `"Leave the Field"`:** Absorbing a board card makes it attached and inactive on the field rather than leaving the field (whereas true off-field zone moves — bounce to hand, tuck to deck, banish, bury, convert-to-MP in hand, destroy, obliterate — trigger leave-the-field hooks such as `CN023` Planar Hopper, `KG017` Mercenary, `AR005` Fan Favorite, `AR015` Comeback Champ, and `GH003` Latent Potential).
+    - **Card Updates Confirmed:**
+      - `GH010` Consumption Cube gains `(Play): Unexhaust this card` and checks live effective board stats.
+      - `SR011` Whirling Golem `G/R (Use)` attaches up to 5 cards **from your field** (other controlled board cards, including inactive non-orphaned cards, or attached sub-cards) and deals `X*2` damage **to that card** in `C (Auto)`.
+      - `SR020` Inhibitor updated to `"up to 3 different minions"`.
+      - `CN034` Chosen Chronite (`HP = DUR`) is immediately destroyed by `0 HP` whenever its `DUR` is `0` on the field.
+      - `KG022` Mage triggers 2 damage **to the card it battles** upon entering battle (before simultaneous ATK exchange).
+
 ---
 
-## Planned Reworks / Balance Backlog
+## Planned Reworks / Open Design Discussions
 
 - **`SR015` Lockdown:** Flagged for future rework (underpowered card + moving away from exact slot-number targeting like `#1` vs `#3`).
+- **`CN019` Accelerate & `CN020` Decelerate:** Flagged for future mini-rework (`0 DUR` timing vs. post-flip granted `(Use)` abilities).
+- **Open Designer Discussions:** `SR007` Immortal Construct dormant in-slot targetability & Battle Steps overkill/bite damage; Orphaned MP immediate destruction vs. Step 31 window; in-place token conversion (`Husk`/`Clown`) leave/conversion trigger rules.

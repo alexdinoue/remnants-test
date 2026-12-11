@@ -1,10 +1,77 @@
 import {
   findOrExpandOverflowSlot,
+  isBoardCardInactive,
   isSlotLocked,
   normalizePlayerBoardSlots,
 } from '../board';
-import { doesInstanceIgnoreSlotLimit, getRowSlotCapacity } from '../factions';
-import type { CardScriptDefinition } from '../types';
+import {
+  doesInstanceIgnoreSlotLimit,
+  getRowSlotCapacity,
+  instIsBuilding,
+  instIsMinion,
+} from '../factions';
+import type { BoardCardInstance, CardScriptDefinition, MatchState } from '../types';
+import { areInstanceGeneEffectsSuppressed, getCardScript } from './index';
+
+function boardAllyHasEffectTextForKeep(state: MatchState, ally: BoardCardInstance): boolean {
+  if (ally.effectsDisabled) return false;
+  if (ally.card.effects.trim().length > 0) return true;
+  if ((ally.mergedCards ?? []).some((m) => m.effects.trim().length > 0)) return true;
+  if (ally.copiedEffectCard && ally.copiedEffectCard.effects.trim().length > 0) return true;
+  if (
+    ally.customStringFlags?.copiedCardId &&
+    Boolean(getCardScript(ally.customStringFlags.copiedCardId))
+  ) {
+    return true;
+  }
+  if (
+    !areInstanceGeneEffectsSuppressed(ally) &&
+    (ally.absorbedCards ?? []).some(
+      (entry) =>
+        !entry.faceDownHusk &&
+        (Boolean(getCardScript(entry.card)?.gene) ||
+          (Boolean(entry.allEffectsAsGene) && entry.card.effects.trim().length > 0))
+    )
+  ) {
+    return true;
+  }
+
+  // Dynamic granted effect text from active MC006 Firewall on controller's field (0 or - ATK Minions/Buildings)
+  if (instIsMinion(ally) || instIsBuilding(ally)) {
+    const preKeepAtk =
+      ally.currentAtk === null
+        ? null
+        : Math.max(
+            0,
+            ally.currentAtk +
+              ally.tempAtkDeltaUntilEot +
+              ally.tempAtkDeltaUntilCombatEnd +
+              (ally.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0)
+          );
+    if (preKeepAtk === null || preKeepAtk === 0) {
+      const controllerHasActiveFirewall = (['P1', 'P2'] as const).some((pid) =>
+        [...state.players[pid].frontSlots, ...state.players[pid].backSlots].some(
+          (b) =>
+            b !== null &&
+            b.controller === ally.controller &&
+            !isBoardCardInactive(b) &&
+            !b.effectsDisabled &&
+            (b.card.id === 'MC006' ||
+              (b.mergedCards ?? []).some((m) => m.id === 'MC006') ||
+              b.copiedEffectCard?.id === 'MC006' ||
+              b.customStringFlags?.copiedCardId === 'MC006' ||
+              (!areInstanceGeneEffectsSuppressed(b) &&
+                (b.absorbedCards ?? []).some(
+                  (a) => !a.faceDownHusk && Boolean(a.allEffectsAsGene) && a.card.id === 'MC006'
+                )))
+        )
+      );
+      if (controllerHasActiveFirewall) return true;
+    }
+  }
+
+  return false;
+}
 
 /**
  * Self-contained Kingdom card definitions (all 25 non-textless Kingdom cards).
@@ -28,8 +95,15 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
         handCost: 'NONE',
         preValidate: ({ state, playerId, payDiscount }) => {
           const actor = state.players[playerId];
-          if (actor.backSlots.findIndex((s) => s === null) === -1) {
-            return 'Firestorm (Hand) Pay 2 requires an open Back slot.';
+          if (actor.blockCostReductionUntilStartOf !== null) {
+            return 'Firestorm (Hand) Pay 2 is blocked while cost reductions are prevented.';
+          }
+          const backCap = getRowSlotCapacity(state, actor, 'back');
+          const openBack = actor.backSlots.findIndex(
+            (s, idx) => idx < backCap && s === null && !isSlotLocked(state, playerId, 'back', idx)
+          );
+          if (openBack === -1) {
+            return 'Firestorm (Hand) Pay 2 requires an open unlocked Back slot.';
           }
           const effLv = Math.max(0, 9 - (2 + payDiscount));
           if (effLv > actor.resources.kingdomLv) {
@@ -352,7 +426,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
       },
     ],
     hooks: {
-      isImmuneToEffects: () => true,
+      isImmuneToEffects: ({ isSpell, isActivatable }) => Boolean(isSpell || isActivatable),
       protectsShelteredFromSpells: true,
       shelteredCannotAttack: true,
     },
@@ -362,7 +436,8 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
     cardId: 'KG011',
     // Keep: Front cards without effect text gain +2 ATK; Draw 1 when you play a textless card
     hooks: {
-      modifyAllyAtk: ({ ally }) => (ally.row === 'front' && !ally.card.effects.trim() ? 2 : 0),
+      modifyAllyAtk: ({ state, ally }) =>
+        ally.row === 'front' && !boardAllyHasEffectTextForKeep(state, ally) ? 2 : 0,
       onOwnerPlayedCard: ({ state, self, owner, playedInst, api }) => {
         if (playedInst.instanceId === self.instanceId || playedInst.card.effects.trim()) {
           return state;
@@ -710,15 +785,28 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
       },
     ],
     hooks: {
-      onBattleComplete: ({ state, selfOwner, opponent, api }) => {
-        if (!api.findBoardInstance(state, opponent.instanceId)) return state;
+      onBeforeJoinBattle: ({ state, self, attacker, target, api }) => {
+        if (!target) return state;
+        const opponentId =
+          attacker.instanceId === self.instanceId
+            ? target.instanceId
+            : target.instanceId === self.instanceId
+              ? attacker.instanceId
+              : null;
+        if (!opponentId || !api.findBoardInstance(state, opponentId)) return state;
+        const latestSelf = api.findBoardInstance(state, self.instanceId);
+        if (!latestSelf) return state;
         return api.dealDamageToBoardCard(
           state,
-          opponent.instanceId,
+          opponentId,
           2,
           'Mage (Battle Auto)',
-          selfOwner,
-          { deferZeroHpDestroy: true, isBattleDamage: true }
+          latestSelf.instance.controller,
+          {
+            isFrontSource: latestSelf.row === 'front',
+            isBackSource: latestSelf.row === 'back',
+            sourceInstanceId: self.instanceId,
+          }
         ).state;
       },
     },
@@ -730,6 +818,18 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
     onPlay: [{ op: 'CHARGER_PLAY_ATTACK', bonusDamage: 2 }],
     hooks: {
       getIncomingDamageReduction: ({ options }) => (options?.isFrontSource ? 1 : 0),
+      getAttackDamageBonus: ({ self, target }) =>
+        target && (self.customCounters?.tempBattleDamageBonus ?? 0) > 0
+          ? self.customCounters.tempBattleDamageBonus
+          : 0,
+      onBattleComplete: ({ state, self, isAttacker, api }) => {
+        if (!isAttacker || (self.customCounters?.tempBattleDamageBonus ?? 0) === 0) return state;
+        return api.updateBoardInstance(state, self.instanceId, (inst) => {
+          const nextCounters = { ...inst.customCounters };
+          delete nextCounters.tempBattleDamageBonus;
+          return { ...inst, customCounters: nextCounters };
+        });
+      },
     },
   },
 

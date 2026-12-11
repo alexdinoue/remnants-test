@@ -1,5 +1,6 @@
 import { gainArenaResource } from './arena';
 import {
+  collectSortedActiveBoardInstances,
   describeUniqueConflict,
   drawCardsForPlayer,
   findAllControlledUniqueConflicts,
@@ -9,7 +10,6 @@ import {
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
-  orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
   sendCardToDiscard,
@@ -29,7 +29,10 @@ import {
   isMinionCard,
   parseKingdomLevelCost,
 } from './factions';
-import { resolveGeneHuntersFactionRule } from './geneHunters';
+import {
+  rescueOrphanedHusksL3,
+  resolveGeneHuntersFactionRule,
+} from './geneHunters';
 import {
   getStoreCapacityForInstance,
   grantMachinePower,
@@ -109,29 +112,26 @@ export function resolveSingleStackItem(
         actor: item.actor,
         sourceCard: item.sourceCard,
         sourceInstanceId: item.sourceInstanceId,
+        isActivatable: Boolean(item.isActivatable),
       },
       cardCatalog
     );
     if (!next.pendingPrompt && next.stage !== 'GAME_OVER') {
       const api = getEngineOpsApi();
-      for (const pid of ['P1', 'P2'] as PlayerId[]) {
-        const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-          (b) => b !== null && !isBoardCardInactive(b)
-        );
-        for (const w of watchers) {
-          const fresh = findBoardInstance(next, w!.instanceId);
-          if (!fresh) continue;
-          for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-            if (h.onCardActivatedEffect) {
-              next = h.onCardActivatedEffect({
-                state: next,
-                self: fresh.instance,
-                owner: fresh.instance.controller,
-                sourceInstanceId: item.sourceInstanceId,
-                actor: item.actor,
-                api,
-              });
-            }
+      const watchers = collectSortedActiveBoardInstances(next);
+      for (const w of watchers) {
+        const fresh = findBoardInstance(next, w.instanceId);
+        if (!fresh) continue;
+        for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+          if (h.onCardActivatedEffect) {
+            next = h.onCardActivatedEffect({
+              state: next,
+              self: fresh.instance,
+              owner: fresh.instance.controller,
+              sourceInstanceId: item.sourceInstanceId,
+              actor: item.actor,
+              api,
+            });
           }
         }
       }
@@ -366,6 +366,12 @@ export function resolveSingleStackItem(
       case 'GENE_L3_MOVE_ANY': {
         return resolveGeneHuntersFactionRule(state, item, cardCatalog);
       }
+      case 'SORCERERS_GR_HAND_TO_MP':
+      case 'SORCERERS_GR_FIELD_TO_MP':
+      case 'SORCERERS_GR_ATTACH_MP':
+      case 'CHRONITES_C_PAST_ATTACK': {
+        return state;
+      }
     }
   }
 
@@ -426,12 +432,14 @@ export function resolveSingleStackItem(
         const orphanCard = abs.faceDownHusk
           ? {
               ...abs.card,
+              originalOwner: abs.originalOwner,
               originalFace: abs.card.originalFace ?? abs.card,
               faceState: 'HUSK' as const,
             }
-          : abs.card;
-        fizzled = orphanCardsForPlayer(fizzled, abs.originalOwner, [orphanCard], {
+          : { ...abs.card, originalOwner: abs.originalOwner };
+        fizzled = rescueOrphanedHusksL3(fizzled, item.actor, [orphanCard], {
           reason: `${item.card.name} fizzled`,
+          api: getEngineOpsApi(),
         });
       }
       return pushEvent(
@@ -587,12 +595,9 @@ export function resolveSingleStackItem(
     // Invoke active board hooks for onOwnerPlayedCard and onOpponentPlayedCard
     const api = getEngineOpsApi();
     const oppId = otherPlayer(item.actor);
-    const allWatchers = [
-      ...next.players.P1.frontSlots,
-      ...next.players.P1.backSlots,
-      ...next.players.P2.frontSlots,
-      ...next.players.P2.backSlots,
-    ].filter((b) => b !== null && b.instanceId !== instance.instanceId && !isBoardCardInactive(b));
+    const allWatchers = collectSortedActiveBoardInstances(next).filter(
+      (b) => b.instanceId !== instance.instanceId
+    );
 
     for (const watcher of allWatchers) {
       const latestWatcher = findBoardInstance(next, watcher!.instanceId);

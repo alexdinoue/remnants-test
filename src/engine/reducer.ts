@@ -6,6 +6,8 @@ import {
 import {
   OPENING_HAND_SIZE,
   STARTING_PLAYER_LIFE,
+  applyLivingOnNonDrawHandEntry,
+  checkDeckEmptiedHooks,
   createPlayerState,
   drawCardsForPlayer,
   findBoardInstance,
@@ -96,6 +98,8 @@ import { buryCard } from './reanimators';
 import {
   advanceGsOpeningSetup,
   advancePhase,
+  advancePostMulliganGs,
+  enqueueOrRunReanimatorsGsDiscard,
   enterStartPhase,
   finalizeEndPhaseAndStartNextTurn,
   registerForcedRuleRunner,
@@ -149,7 +153,9 @@ export { getOblivionAbilitiesForCard } from './cards';
 export { getAttackLegality } from './combat';
 export { checkBeforeBecomeInactive, convertBoardCardToMp } from './damage';
 export {
+  advancePostMulliganGs,
   decrementDurForPlayer,
+  enqueueOrRunReanimatorsGsDiscard,
   resolveZeroDurForPlayer,
   tickDurationForPlayer,
 } from './phases';
@@ -504,22 +510,7 @@ export function dispatchMatchAction(
         );
       }
 
-      const pendingGsUsePlayer = hasPendingChronitesGsUse(next);
-      if (pendingGsUsePlayer !== null) {
-        next = {
-          ...next,
-          stage: 'GS_USE',
-          priorityPlayer: pendingGsUsePlayer,
-        };
-        return pushEvent(
-          next,
-          pendingGsUsePlayer,
-          'INFO',
-          `GS (Use): ${next.players[pendingGsUsePlayer].name} may activate Game Start (Use) faction rules or pass into Turn 1.`
-        );
-      }
-
-      return enterStartPhase({ ...next, stage: 'ACTIVE' }, next.firstPlayer, 1, cardCatalog);
+      return advancePostMulliganGs(next, cardCatalog);
     }
 
     case 'PASS_GS_USE': {
@@ -550,11 +541,7 @@ export function dispatchMatchAction(
         },
       };
       next = pushEvent(next, action.player, 'INFO', `${p.name} passed GS (Use).`);
-      const remainingGsUse = hasPendingChronitesGsUse(next);
-      if (remainingGsUse !== null) {
-        return { ...next, priorityPlayer: remainingGsUse };
-      }
-      return enterStartPhase({ ...next, stage: 'ACTIVE' }, next.firstPlayer, 1, cardCatalog);
+      return advancePostMulliganGs(next, cardCatalog);
     }
 
     case 'SET_PRIORITY_PLAYER':
@@ -1593,7 +1580,7 @@ export function dispatchMatchAction(
         );
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, 'SORCERERS_GR_HAND_TO_MP', state)) {
         return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to convert cards into MP.');
       }
       if (
@@ -1645,7 +1632,7 @@ export function dispatchMatchAction(
         );
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, 'SORCERERS_GR_FIELD_TO_MP', state)) {
         return failAction(
           state,
           action.player,
@@ -1688,7 +1675,7 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, 'SORCERERS_GR_ATTACH_MP', state)) {
         return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
@@ -1756,7 +1743,7 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, 'SORCERERS_GR_ATTACH_MP', state)) {
         return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
@@ -1811,7 +1798,7 @@ export function dispatchMatchAction(
         return failAction(state, action.player, 'Attaching MP requires an open Group/Regroup window.');
       }
       const actor = state.players[action.player];
-      if (!hasFactionAccess(actor, 'Sorcerers', 0, undefined, state)) {
+      if (!hasFactionAccess(actor, 'Sorcerers', 0, 'SORCERERS_GR_ATTACH_MP', state)) {
         return failAction(state, action.player, 'Requires Sorcerers access (LR0+) to attach MP cards.');
       }
       if (
@@ -2036,6 +2023,7 @@ export function dispatchMatchAction(
         label: ability.label,
         spd,
         ops: ability.ops,
+        isActivatable: true,
       };
       next = pushStackItem(next, action.player, stackItem, newFloor);
       return pushEvent(
@@ -2199,6 +2187,7 @@ export function dispatchMatchAction(
         resolvedOps = [{ op: 'OBLITERATE_HAND_CARD', targetPlayer: 'actor' }, ...ability.ops];
       }
 
+      const deckEmptiedByHandCost = actor.deck.length > 0 && nextDeck.length === 0;
       const newFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
       const stackItem: StackItem = {
         kind: 'ACTIVATE_CARD_EFFECT',
@@ -2210,6 +2199,7 @@ export function dispatchMatchAction(
         label: ability.label,
         spd,
         ops: resolvedOps,
+        isActivatable: true,
       };
 
       let withCostPaid: MatchState = {
@@ -2228,6 +2218,9 @@ export function dispatchMatchAction(
       };
       if (discardCardOnCost) {
         withCostPaid = sendCardToDiscard(withCostPaid, action.player, card, { fromHand: true });
+      }
+      if (deckEmptiedByHandCost) {
+        withCostPaid = checkDeckEmptiedHooks(withCostPaid, action.player);
       }
 
       const next = pushStackItem(withCostPaid, action.player, stackItem, newFloor);
@@ -2374,6 +2367,7 @@ export function dispatchMatchAction(
         label: ability.label,
         spd,
         ops: boundOps,
+        isActivatable: true,
       };
 
       let workingState: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
@@ -2527,6 +2521,7 @@ export function dispatchMatchAction(
         label: ability.label,
         spd,
         ops: ability.ops,
+        isActivatable: true,
       };
 
       let workingState: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
@@ -2690,7 +2685,10 @@ export function dispatchMatchAction(
         if (deckIdx < 0 || deckIdx >= p.deck.length) {
           return failAction(state, action.player, 'Selected deck card is no longer available.');
         }
-        const chosenCard = { ...p.deck[deckIdx], isMpCard: false };
+        const chosenCard = applyLivingOnNonDrawHandEntry(
+          { ...p.deck[deckIdx], isMpCard: false },
+          p
+        );
         const remainingDeck = p.deck.filter((_, i) => i !== deckIdx);
         const { shuffled, nextSeed } = shuffleCards(remainingDeck, state.rngSeed);
 
@@ -2732,6 +2730,11 @@ export function dispatchMatchAction(
         }
         return advanceGsOpeningSetup(next);
       }
+
+      const finalizeDrainedPrompt = (st: MatchState): MatchState =>
+        st.stage === 'GS_USE' && !st.pendingPrompt && !st.replyChain.active
+          ? advancePostMulliganGs(st, cardCatalog)
+          : st;
 
       if (prompt.kind === 'CHOOSE_COST_CARDS') {
         const ids = Array.from(new Set(action.selectedTargetIds ?? []));
@@ -2837,11 +2840,13 @@ export function dispatchMatchAction(
               api: getEngineOpsApi(),
               cardCatalog,
             });
-            return afterCustom.pendingPrompt
-              ? afterCustom
-              : drainResolutionQueue(afterCustom, cardCatalog);
+            return finalizeDrainedPrompt(
+              afterCustom.pendingPrompt
+                ? afterCustom
+                : drainResolutionQueue(afterCustom, cardCatalog)
+            );
           }
-          return cleared;
+          return finalizeDrainedPrompt(cleared);
         }
         if (cont.kind === 'DRAIN_SOURCES') {
           const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
@@ -2852,9 +2857,11 @@ export function dispatchMatchAction(
             prompt.candidates,
             cardCatalog
           );
-          return afterDrain.pendingPrompt
-            ? afterDrain
-            : drainResolutionQueue(afterDrain, cardCatalog);
+          return finalizeDrainedPrompt(
+            afterDrain.pendingPrompt
+              ? afterDrain
+              : drainResolutionQueue(afterDrain, cardCatalog)
+          );
         }
         if (cont.kind === 'ATTACH_MP_BATCH') {
           const indices = selectedCands
@@ -2940,7 +2947,9 @@ export function dispatchMatchAction(
           prompt.context,
           cardCatalog
         );
-        return afterOps.pendingPrompt ? afterOps : drainResolutionQueue(afterOps, cardCatalog);
+        return finalizeDrainedPrompt(
+          afterOps.pendingPrompt ? afterOps : drainResolutionQueue(afterOps, cardCatalog)
+        );
       }
 
       // CHOOSE_TARGETS
@@ -2993,7 +3002,9 @@ export function dispatchMatchAction(
           `${prompt.context.sourceCard.name}: skipped optional target.`
         );
         const afterSkip = runEffectOps(skippedState, nextRemainingOps, prompt.context, cardCatalog);
-        return afterSkip.pendingPrompt ? afterSkip : drainResolutionQueue(afterSkip, cardCatalog);
+        return finalizeDrainedPrompt(
+          afterSkip.pendingPrompt ? afterSkip : drainResolutionQueue(afterSkip, cardCatalog)
+        );
       }
 
       // Check onTargetedByEffect intercept hooks (e.g. Noble -1 LV redirect)
@@ -3037,6 +3048,7 @@ export function dispatchMatchAction(
             label: `${nextContext.sourceCard.name} (continued)`,
             spd: 0,
             ops: prompt.remainingOps,
+            isActivatable: nextContext.isActivatable,
           };
           return {
             ...applied,
@@ -3047,14 +3059,7 @@ export function dispatchMatchAction(
       }
       const afterOps = runEffectOps(applied, prompt.remainingOps, nextContext, cardCatalog);
       const drained = afterOps.pendingPrompt ? afterOps : drainResolutionQueue(afterOps, cardCatalog);
-      if (drained.stage === 'GS_USE' && !drained.pendingPrompt && !drained.replyChain.active) {
-        const remainingGsUse = hasPendingChronitesGsUse(drained);
-        if (remainingGsUse !== null) {
-          return { ...drained, priorityPlayer: remainingGsUse };
-        }
-        return enterStartPhase({ ...drained, stage: 'ACTIVE' }, drained.firstPlayer, 1, cardCatalog);
-      }
-      return drained;
+      return finalizeDrainedPrompt(drained);
     }
 
     case 'DECLARE_ATTACK': {
@@ -3613,6 +3618,16 @@ export function dispatchMatchAction(
           label = res.label;
           break;
         }
+        case 'SORCERERS_GR_HAND_TO_MP':
+        case 'SORCERERS_GR_FIELD_TO_MP':
+        case 'SORCERERS_GR_ATTACH_MP':
+        case 'CHRONITES_C_PAST_ATTACK': {
+          return failAction(
+            state,
+            action.player,
+            `Use the dedicated board/hand/combat action to activate ${action.ruleId}.`
+          );
+        }
       }
 
       const stackItem: StackItem = {
@@ -3623,13 +3638,20 @@ export function dispatchMatchAction(
         label,
         spd: 0,
       };
-      const next = pushStackItem(workingState, action.player, stackItem, 0);
-      return pushEvent(
-        next,
+      let next = pushEvent(
+        { ...workingState, lastError: null },
         action.player,
         'PLAY',
-        `${actor.name} activated ${label} (SPD 0). ${actor.name} may Reply first or Pass.`
+        `${actor.name} activated ${label}.`
       );
+      next = resolveSingleStackItem(next, stackItem, cardCatalog);
+      if (!next.pendingPrompt) {
+        next = drainResolutionQueue(next, cardCatalog);
+      }
+      if (next.stage === 'GS_USE' && !next.pendingPrompt && !next.replyChain.active) {
+        return advancePostMulliganGs(next, cardCatalog);
+      }
+      return next;
     }
 
     case 'RESOLVE_HAND_LIMIT_DISCARD': {
@@ -3715,11 +3737,7 @@ export function dispatchMatchAction(
       if (passedSet.size >= 2) {
         const resolved = resolveReplyChain(withHistory, cardCatalog);
         if (resolved.stage === 'GS_USE' && !resolved.pendingPrompt && !resolved.replyChain.active) {
-          const remainingGsUse = hasPendingChronitesGsUse(resolved);
-          if (remainingGsUse !== null) {
-            return { ...resolved, priorityPlayer: remainingGsUse };
-          }
-          return enterStartPhase({ ...resolved, stage: 'ACTIVE' }, resolved.firstPlayer, 1, cardCatalog);
+          return advancePostMulliganGs(resolved, cardCatalog);
         }
         return resolved;
       }

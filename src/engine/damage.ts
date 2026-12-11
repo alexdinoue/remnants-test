@@ -6,6 +6,8 @@ import {
   sidelineFromHand as sidelineFromHandImpl,
 } from './arena';
 import {
+  checkDeckEmptiedHooks,
+  collectSortedActiveBoardInstances,
   drawCardsForPlayer,
   findBoardInstance,
   findOrExpandOverflowSlot,
@@ -43,10 +45,13 @@ import {
   instIsSpell,
   isMinionCard,
 } from './factions';
-import { rescueOrphanedHusksL3 } from './geneHunters';
+import { detachOrphanedAbsorbedCardsFromHost } from './geneHunters';
+import { getStoreCapacityForInstance, openMachineStoreWindow } from './machines';
 import type {
+  AbsorbedCardEntry,
   BoardCardInstance,
   BoardRow,
+  CardDefinition,
   DamageOptions,
   EngineOpsApi,
   MatchState,
@@ -107,12 +112,56 @@ export function getEngineOpsApi(): EngineOpsApi {
       orphanCardsForPlayer,
       enqueueAttackOnChain,
       replayBoardCardInstance,
+      checkDeckEmptiedHooks,
     };
   }
   return cachedOpsApi;
 }
 
 registerEngineOpsApiProvider(getEngineOpsApi);
+
+export type NonDestroyLeaveKind =
+  | 'BOUNCE_HAND'
+  | 'TUCK_DECK'
+  | 'BANISH'
+  | 'BURY'
+  | 'CONVERT_TO_MP';
+
+export function checkBeforeNonDestroyLeaveField(
+  state: MatchState,
+  instanceId: string,
+  leaveKind: NonDestroyLeaveKind,
+  reason: string,
+  options?: { bypassLeaveReplacement?: boolean; api?: EngineOpsApi }
+): { state: MatchState; preventLeave: boolean } {
+  if (options?.bypassLeaveReplacement) {
+    return { state, preventLeave: false };
+  }
+  const found = findBoardInstance(state, instanceId);
+  if (!found || isBoardCardInactive(found.instance)) {
+    return { state, preventLeave: false };
+  }
+  let next = state;
+  const api = options?.api ?? getEngineOpsApi();
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onBeforeNonDestroyLeaveField) {
+      const latest = findBoardInstance(next, instanceId)?.instance ?? found.instance;
+      const res = h.onBeforeNonDestroyLeaveField({
+        state: next,
+        self: latest,
+        owner: latest.controller,
+        leaveKind,
+        reason,
+        api,
+      });
+      next = res.state;
+      if (res.preventLeave) {
+        return { state: next, preventLeave: true };
+      }
+    }
+  }
+  return { state: next, preventLeave: false };
+}
 
 export function awardArenaCrowdOnDestruction(
   state: MatchState,
@@ -681,6 +730,9 @@ export function returnBanishedEntryToBoard(
     };
     next = normalizePlayerBoardSlots(next, entry.originalOwner);
     const liveReturned = findBoardInstance(next, returned.instanceId)?.instance ?? returned;
+    if (!isBoardCardInactive(liveReturned) && getStoreCapacityForInstance(liveReturned) > 0) {
+      next = openMachineStoreWindow(next, liveReturned.controller);
+    }
     next = pushEvent(
       next,
       entry.originalOwner,
@@ -748,6 +800,7 @@ export function destroyBoardCard(
     bypassSave?: boolean;
     destroyerInstanceId?: string;
     fromCardOrFactionEffect?: boolean;
+    skipBeforeLeaveField?: boolean;
   }
 ): MatchState {
   const player = state.players[owner];
@@ -821,18 +874,20 @@ export function destroyBoardCard(
   }
 
   // Pre-leave-field hook (e.g. Machines Store Power release, Infiltrator leave damage, Chronites banishment)
-  for (const h of instEffectiveHooks) {
-    if (h.onBeforeLeaveField) {
-      const latestSelf = findBoardInstance(state, inst.instanceId)?.instance ?? inst;
-      state = h.onBeforeLeaveField({
-        state,
-        self: latestSelf,
-        owner: latestSelf.controller,
-        destroyerInstanceId: options?.destroyerInstanceId,
-        reason,
-        isDestroy: true,
-        api,
-      });
+  if (!options?.skipBeforeLeaveField) {
+    for (const h of instEffectiveHooks) {
+      if (h.onBeforeLeaveField) {
+        const latestSelf = findBoardInstance(state, inst.instanceId)?.instance ?? inst;
+        state = h.onBeforeLeaveField({
+          state,
+          self: latestSelf,
+          owner: latestSelf.controller,
+          destroyerInstanceId: options?.destroyerInstanceId,
+          reason,
+          isDestroy: true,
+          api,
+        });
+      }
     }
   }
 
@@ -879,15 +934,13 @@ export function destroyBoardCard(
     });
   }
   if ((latestInst.absorbedCards ?? []).length > 0) {
-    for (const abs of latestInst.absorbedCards) {
-      const absCard = abs.faceDownHusk
-        ? { ...abs.card, originalOwner: abs.originalOwner, faceState: 'HUSK' as const }
-        : { ...abs.card, originalOwner: abs.originalOwner };
-      next = rescueOrphanedHusksL3(next, latestInst.controller, [absCard], {
-        reason: `${latestInst.card.name} destroyed (absorbed)`,
-        api,
-      });
-    }
+    next = detachOrphanedAbsorbedCardsFromHost(
+      next,
+      latestInst,
+      `${latestInst.card.name} destroyed (absorbed)`,
+      'HOST_DESTROYED',
+      api
+    );
   }
   if ((latestInst.attachedActiveCards ?? []).length > 0) {
     for (const att of latestInst.attachedActiveCards) {
@@ -961,17 +1014,8 @@ export function destroyBoardCard(
     }
   }
 
-  // Controlled/any card destroyed watchers across both boards
-  const destroyWatcherIds: string[] = [];
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
-      if (!b || isBoardCardInactive(b)) continue;
-      destroyWatcherIds.push(b.instanceId);
-      for (const att of b.attachedActiveCards ?? []) {
-        if (!isBoardCardInactive(att)) destroyWatcherIds.push(att.instanceId);
-      }
-    }
-  }
+  // Controlled/any card destroyed watchers across both boards (sorted in GA #15 priority order)
+  const destroyWatcherIds = collectSortedActiveBoardInstances(next).map((b) => b.instanceId);
   for (const wId of destroyWatcherIds) {
     if (next.stage === 'GAME_OVER') break;
     const freshW = findBoardInstance(next, wId);
@@ -1021,20 +1065,9 @@ export function destroyBoardCard(
 
   // Destroyer's active board hooks for destroying a card (e.g. Efficient Scholar recovers 1 MP)
   if (destroyer !== 'SYSTEM') {
-    const killerWatcherIds: string[] = [];
-    for (const pid of ['P1', 'P2'] as PlayerId[]) {
-      for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
-        if (!b) continue;
-        if (b.controller === destroyer && !isBoardCardInactive(b)) {
-          killerWatcherIds.push(b.instanceId);
-        }
-        for (const att of b.attachedActiveCards ?? []) {
-          if (att.controller === destroyer && !isBoardCardInactive(att)) {
-            killerWatcherIds.push(att.instanceId);
-          }
-        }
-      }
-    }
+    const killerWatcherIds = collectSortedActiveBoardInstances(next)
+      .filter((b) => b.controller === destroyer)
+      .map((b) => b.instanceId);
     for (const wId of killerWatcherIds) {
       const stillActive = findBoardInstance(next, wId);
       if (!stillActive) continue;
@@ -1054,6 +1087,94 @@ export function destroyBoardCard(
 
   next = awardArenaCrowdOnDestruction(next, owner, destroyer, inst);
   return next;
+}
+
+/**
+ * Destroys an unplaced board candidate (e.g. Chronites full-row Herald/Age/Revert or Unique-conflict
+ * DESTROY_NEW) by routing a temporary board instance through `destroyBoardCard` so all destruction
+ * hooks (`onBeforeDestroy`, `onDestroyed`, `onControlledCardDestroyed`, `onAnyCardDestroyed`,
+ * `awardArenaCrowdOnDestruction` +1 Boo, `destroyedBeforeDiscard: true`, and orphaned MP/Husk cleanup)
+ * fire consistently without triggering `(Play)` effects or permitting illegal in-place slot survival.
+ */
+export function destroyUnplacedBoardCandidate(
+  state: MatchState,
+  owner: PlayerId,
+  controller: PlayerId,
+  card: CardDefinition,
+  row: BoardRow,
+  reason: string,
+  options?: {
+    destroyer?: PlayerId | 'SYSTEM';
+    destroyerInstanceId?: string;
+    attachedMp?: CardDefinition[];
+    absorbedCards?: AbsorbedCardEntry[];
+    effectsDisabled?: boolean;
+    flippedFromId?: string | null;
+    flippedFromStats?: BoardCardInstance['flippedFromStats'];
+    customFlags?: Record<string, boolean>;
+    customCounters?: Record<string, number>;
+    bypassSave?: boolean;
+    skipBeforeLeaveField?: boolean;
+  }
+): MatchState {
+  const controllerState = state.players[controller];
+  const baseSlots = row === 'front' ? [...controllerState.frontSlots] : [...controllerState.backSlots];
+  const tempSlotIndex = baseSlots.length;
+  const tempInstId = `inst-${state.nextInstanceSeq}`;
+  const candidateInst = makeBoardInstance(
+    tempInstId,
+    { ...card, originalOwner: owner },
+    controller,
+    row,
+    tempSlotIndex,
+    isMinionCard(card),
+    {
+      owner,
+      controller,
+      attachedMp: options?.attachedMp ? [...options.attachedMp] : [],
+      absorbedCards: options?.absorbedCards ? [...options.absorbedCards] : [],
+      effectsDisabled: Boolean(options?.effectsDisabled),
+      flippedFromId: options?.flippedFromId ?? null,
+      flippedFromStats: options?.flippedFromStats ?? null,
+      customFlags: options?.customFlags ? { ...options.customFlags } : {},
+      customCounters: options?.customCounters ? { ...options.customCounters } : {},
+    }
+  );
+  baseSlots.push(candidateInst);
+
+  const withTemp: MatchState = {
+    ...state,
+    nextInstanceSeq: state.nextInstanceSeq + 1,
+    players: {
+      ...state.players,
+      [controller]: {
+        ...controllerState,
+        frontSlots: row === 'front' ? baseSlots : controllerState.frontSlots,
+        backSlots: row === 'back' ? baseSlots : controllerState.backSlots,
+      },
+    },
+  };
+
+  const destroyer = options?.destroyer ?? 'SYSTEM';
+  if (!options?.bypassSave) {
+    const attempted = destroyBoardCard(withTemp, controller, row, tempSlotIndex, destroyer, reason, {
+      destroyerInstanceId: options?.destroyerInstanceId,
+      skipBeforeLeaveField: options?.skipBeforeLeaveField,
+    });
+    const stillAtTemp = findBoardInstance(attempted, tempInstId);
+    if (!stillAtTemp && !attempted.pendingPrompt) {
+      return attempted;
+    }
+    if (!stillAtTemp && attempted.pendingPrompt) {
+      return attempted;
+    }
+  }
+
+  return destroyBoardCard(withTemp, controller, row, tempSlotIndex, destroyer, reason, {
+    bypassSave: true,
+    destroyerInstanceId: options?.destroyerInstanceId,
+    skipBeforeLeaveField: options?.skipBeforeLeaveField,
+  });
 }
 
 export function obliterateBoardCard(
@@ -1153,15 +1274,13 @@ export function obliterateBoardCard(
     });
   }
   if ((latestOblInst.absorbedCards ?? []).length > 0) {
-    for (const abs of latestOblInst.absorbedCards) {
-      const absCard = abs.faceDownHusk
-        ? { ...abs.card, originalOwner: abs.originalOwner, faceState: 'HUSK' as const }
-        : { ...abs.card, originalOwner: abs.originalOwner };
-      next = rescueOrphanedHusksL3(next, latestOblInst.controller, [absCard], {
-        reason: `${latestOblInst.card.name} obliterated (absorbed)`,
-        api: getEngineOpsApi(),
-      });
-    }
+    next = detachOrphanedAbsorbedCardsFromHost(
+      next,
+      latestOblInst,
+      `${latestOblInst.card.name} obliterated (absorbed)`,
+      'ORPHANED',
+      getEngineOpsApi()
+    );
   }
   if ((latestOblInst.attachedActiveCards ?? []).length > 0) {
     for (const att of latestOblInst.attachedActiveCards) {
@@ -1292,16 +1411,7 @@ export function destroyBoardCardByInstanceId(
       });
     }
   }
-  const attWatcherIds: string[] = [];
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
-      if (!b || isBoardCardInactive(b)) continue;
-      attWatcherIds.push(b.instanceId);
-      for (const sub of b.attachedActiveCards ?? []) {
-        if (!isBoardCardInactive(sub)) attWatcherIds.push(sub.instanceId);
-      }
-    }
-  }
+  const attWatcherIds = collectSortedActiveBoardInstances(next).map((b) => b.instanceId);
   for (const wId of attWatcherIds) {
     if (next.stage === 'GAME_OVER') break;
     const freshW = findBoardInstance(next, wId);
@@ -1404,7 +1514,7 @@ export function convertBoardCardToMp(
   state: MatchState,
   owner: PlayerId,
   instanceId: string,
-  options?: { fromEffect?: boolean }
+  options?: { fromEffect?: boolean; bypassLeaveReplacement?: boolean }
 ): MatchState {
   const found = findBoardInstance(state, instanceId);
   if (!found || found.instance.controller !== owner) return state;
@@ -1428,8 +1538,19 @@ export function convertBoardCardToMp(
     );
   }
 
-  let next = state;
   const api = getEngineOpsApi();
+  const leaveRep = checkBeforeNonDestroyLeaveField(
+    state,
+    instanceId,
+    'CONVERT_TO_MP',
+    `${found.instance.card.name} converted to MP`,
+    { bypassLeaveReplacement: options?.bypassLeaveReplacement, api }
+  );
+  if (leaveRep.preventLeave) {
+    return leaveRep.state;
+  }
+
+  let next = leaveRep.state;
   for (const h of getEffectiveHooksForInstance(found.instance)) {
     if (h.onBeforeLeaveField) {
       const latestSelf = findBoardInstance(next, instanceId)?.instance ?? found.instance;
@@ -1495,20 +1616,13 @@ export function convertBoardCardToMp(
     });
   }
   if ((latestFound.instance.absorbedCards ?? []).length > 0) {
-    for (const abs of latestFound.instance.absorbedCards) {
-      const absCard = abs.faceDownHusk
-        ? {
-            ...abs.card,
-            originalOwner: abs.originalOwner,
-            originalFace: abs.card.originalFace ?? abs.card,
-            faceState: 'HUSK' as const,
-          }
-        : { ...abs.card, originalOwner: abs.originalOwner };
-      next = rescueOrphanedHusksL3(next, latestFound.instance.controller, [absCard], {
-        reason: `${latestFound.instance.card.name} turned into MP (absorbed)`,
-        api,
-      });
-    }
+    next = detachOrphanedAbsorbedCardsFromHost(
+      next,
+      latestFound.instance,
+      `${latestFound.instance.card.name} turned into MP (absorbed)`,
+      'ORPHANED',
+      api
+    );
   }
   if ((latestFound.instance.attachedActiveCards ?? []).length > 0) {
     for (const att of latestFound.instance.attachedActiveCards) {

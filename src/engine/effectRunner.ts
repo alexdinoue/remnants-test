@@ -8,6 +8,9 @@ import {
 } from './arena';
 import {
   PHASE_LABELS,
+  applyLivingOnNonDrawHandEntry,
+  checkDeckEmptiedHooks,
+  collectSortedActiveBoardInstances,
   drawCardsForPlayer,
   findBoardInstance,
   findControlledUniqueConflict,
@@ -45,6 +48,7 @@ import {
   checkAttachedMpEmptyHook,
   convertBoardCardToMp,
   destroyBoardCard,
+  destroyUnplacedBoardCandidate,
   getEngineOpsApi,
   obliterateBoardCard,
   releaseBanishedUnder,
@@ -70,8 +74,13 @@ import {
   absorbTargetOntoHost,
   fireOnCardAbsorbedHooks,
   notifyBoardCardPlayed,
+  rescueOrphanedHusksL3,
 } from './geneHunters';
-import { allocatePowerToStores } from './machines';
+import {
+  allocatePowerToStores,
+  getStoreCapacityForInstance,
+  openMachineStoreWindow,
+} from './machines';
 import { completeReanimateUniquePlacement } from './reanimators';
 import type {
   BoardCardInstance,
@@ -407,16 +416,18 @@ export function runEffectOps(
 
       case 'CREATE_MP_FROM_DECK_TOP': {
         const actor = next.players[context.actor];
+        const deckWasNonEmpty = actor.deck.length > 0;
         const take = Math.min(op.count, actor.deck.length);
         if (take > 0) {
           const drawnMp = actor.deck.slice(0, take).map((c) => ({ ...c, isMpCard: true }));
+          const remDeck = actor.deck.slice(take);
           next = {
             ...next,
             players: {
               ...next.players,
               [context.actor]: {
                 ...actor,
-                deck: actor.deck.slice(take),
+                deck: remDeck,
                 hand: [...actor.hand, ...drawnMp],
               },
             },
@@ -427,6 +438,9 @@ export function runEffectOps(
             'EFFECT',
             `${context.sourceCard.name}: turned top ${take} Deck card(s) into MP in Hand.`
           );
+          if (deckWasNonEmpty && remDeck.length === 0) {
+            next = checkDeckEmptiedHooks(next, context.actor);
+          }
         }
         break;
       }
@@ -451,11 +465,13 @@ export function runEffectOps(
         const pid =
           op.targetPlayer === 'opponent' ? otherPlayer(context.actor) : context.actor;
         const targetP = next.players[pid];
+        const deckWasNonEmpty = targetP.deck.length > 0;
         const take = Math.min(op.count, targetP.deck.length);
         if (take > 0) {
           const milled = targetP.deck
             .slice(0, take)
             .map((c) => revertCardToOriginalFace(c));
+          const remDeck = targetP.deck.slice(take);
           next = {
             ...next,
             zoneTransitionCountThisTurn: (next.zoneTransitionCountThisTurn ?? 0) + take,
@@ -463,7 +479,7 @@ export function runEffectOps(
               ...next.players,
               [pid]: {
                 ...targetP,
-                deck: targetP.deck.slice(take),
+                deck: remDeck,
                 oblivion: [...milled.reverse(), ...targetP.oblivion],
               },
             },
@@ -474,6 +490,9 @@ export function runEffectOps(
             'EFFECT',
             `${context.sourceCard.name}: obliterated top ${take} card(s) of ${targetP.name}'s Deck.`
           );
+          if (deckWasNonEmpty && remDeck.length === 0) {
+            next = checkDeckEmptiedHooks(next, pid);
+          }
         }
         break;
       }
@@ -504,7 +523,10 @@ export function runEffectOps(
       case 'RETURN_BOTTOM_DISCARD_TO_HAND': {
         const actor = next.players[context.actor];
         if (actor.discard.length > 0) {
-          const bottomCard = actor.discard[actor.discard.length - 1];
+          const bottomCard = applyLivingOnNonDrawHandEntry(
+            actor.discard[actor.discard.length - 1],
+            actor
+          );
           next = {
             ...next,
             players: {
@@ -758,16 +780,27 @@ export function runEffectOps(
 
       case 'PLAY_FIRESTORM_DISCOUNTED': {
         const actor = next.players[context.actor];
+        if (actor.blockCostReductionUntilStartOf !== null) {
+          next = sendCardToDiscard(next, context.actor, context.sourceCard);
+          next = pushEvent(
+            next,
+            context.actor,
+            'ERROR',
+            `${context.sourceCard.name} (Hand) Pay 2 failed: cost reductions are currently blocked → sent to Discard.`
+          );
+          break;
+        }
         const backCap = getRowSlotCapacity(next, actor, 'back');
         const openBack = actor.backSlots.findIndex(
           (s, idx) => idx < backCap && s === null && !isSlotLocked(next, context.actor, 'back', idx)
         );
         if (openBack === -1) {
+          next = sendCardToDiscard(next, context.actor, context.sourceCard);
           next = pushEvent(
             next,
             context.actor,
             'ERROR',
-            `${context.sourceCard.name} (Hand) Pay 2 failed: no open unlocked Back slot.`
+            `${context.sourceCard.name} (Hand) Pay 2 failed: no open unlocked Back slot → sent to Discard.`
           );
           break;
         }
@@ -775,11 +808,12 @@ export function runEffectOps(
         const extraPay = computePayDiscountForCard(actor, context.sourceCard);
         const effLv = Math.max(0, baseLv - (2 + extraPay));
         if (effLv > actor.resources.kingdomLv) {
+          next = sendCardToDiscard(next, context.actor, context.sourceCard);
           next = pushEvent(
             next,
             context.actor,
             'ERROR',
-            `${context.sourceCard.name} (Hand) Pay 2 requires Kingdom LV ${effLv} (current LV: ${actor.resources.kingdomLv}).`
+            `${context.sourceCard.name} (Hand) Pay 2 requires Kingdom LV ${effLv} (current LV: ${actor.resources.kingdomLv}) → sent to Discard.`
           );
           break;
         }
@@ -797,6 +831,7 @@ export function runEffectOps(
         next = {
           ...next,
           nextInstanceSeq: next.nextInstanceSeq + 1,
+          cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
           players: {
             ...next.players,
             [context.actor]: {
@@ -811,12 +846,46 @@ export function runEffectOps(
             },
           },
         };
+        next = normalizePlayerBoardSlots(next, context.actor);
+        const liveInst = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
+        if (!isBoardCardInactive(liveInst) && getStoreCapacityForInstance(liveInst) > 0) {
+          next = openMachineStoreWindow(next, liveInst.controller);
+        }
         next = pushEvent(
           next,
           context.actor,
           'RESOLVE',
-          `${context.sourceCard.name} entered Back Slot ${openBack + 1} via (Hand) Pay 2 (final barrage hit targets ${actor.name} & destroys self)!`
+          `${context.sourceCard.name} entered Back Slot ${liveInst.slotIndex + 1} via (Hand) Pay 2 (final barrage hit targets ${actor.name} & destroys self)!`
         );
+        const oppId = otherPlayer(context.actor);
+        const allWatchers = collectSortedActiveBoardInstances(next).filter(
+          (b) => b.instanceId !== inst.instanceId
+        );
+        for (const watcher of allWatchers) {
+          const latestWatcher = findBoardInstance(next, watcher.instanceId);
+          if (!latestWatcher) continue;
+          const latestPlayed = findBoardInstance(next, inst.instanceId)?.instance ?? liveInst;
+          for (const h of getEffectiveHooksForInstance(latestWatcher.instance)) {
+            if (latestWatcher.instance.controller === context.actor && h.onOwnerPlayedCard) {
+              next = h.onOwnerPlayedCard({
+                state: next,
+                self: latestWatcher.instance,
+                owner: context.actor,
+                playedInst: latestPlayed,
+                api,
+              });
+            }
+            if (latestWatcher.instance.controller === oppId && h.onOpponentPlayedCard) {
+              next = h.onOpponentPlayedCard({
+                state: next,
+                self: latestWatcher.instance,
+                owner: oppId,
+                playedInst: latestPlayed,
+                api,
+              });
+            }
+          }
+        }
         break;
       }
 
@@ -1098,9 +1167,66 @@ export function runEffectOps(
       }
 
       case 'ATTACH_OWN_BOARD_CARDS_TO_SELF': {
-        const candidates = collectTargetCandidates(next, 'OWN_OTHER_BOARD_CARD', context, {
+        const boardCandidates = collectTargetCandidates(next, 'OWN_OTHER_BOARD_CARD', context, {
           bypassProtection: true,
+        }).filter((c) => {
+          if (c.ref.kind !== 'BOARD_CARD') return false;
+          const f = findBoardInstance(next, c.ref.instanceId);
+          if (!f) return false;
+          if (isSlotLocked(next, f.playerId, f.row, f.slotIndex)) return false;
+          return f.instance.card.faceState !== 'VOID';
         });
+
+        const attachedSubCandidates: PromptCandidate[] = [];
+        for (const pid of ['P1', 'P2'] as PlayerId[]) {
+          const bp = next.players[pid];
+          for (const b of [...bp.frontSlots, ...bp.backSlots]) {
+            if (!b || b.instanceId === context.sourceInstanceId || b.controller !== context.actor) {
+              continue;
+            }
+            b.attachedMp.forEach((mp, idx) => {
+              if (mp.faceState === 'VOID') return;
+              const encId = `field-att-mp:${b.instanceId}:${idx}`;
+              attachedSubCandidates.push({
+                id: encId,
+                label: `${(mp.originalFace ?? mp).name} (Attached MP on ${b.card.name})`,
+                sublabel: 'Attached MP on your field',
+                ref: { kind: 'BOARD_CARD', instanceId: encId },
+              });
+            });
+            (b.absorbedCards ?? []).forEach((abs, idx) => {
+              if (abs.card.faceState === 'VOID') return;
+              const encId = `field-att-abs:${b.instanceId}:${idx}`;
+              const cardLabel = abs.faceDownHusk
+                ? `Husk (${(abs.card.originalFace ?? abs.card).name})`
+                : abs.card.name;
+              attachedSubCandidates.push({
+                id: encId,
+                label: `${cardLabel} (Attached on ${b.card.name})`,
+                sublabel: 'Attached card on your field',
+                ref: { kind: 'BOARD_CARD', instanceId: encId },
+              });
+            });
+            (b.attachedActiveCards ?? []).forEach((att) => {
+              if (
+                att.instanceId === context.sourceInstanceId ||
+                att.controller !== context.actor ||
+                att.card.faceState === 'VOID'
+              ) {
+                return;
+              }
+              const encId = `field-att-act:${b.instanceId}:${att.instanceId}`;
+              attachedSubCandidates.push({
+                id: encId,
+                label: `${att.card.name} (Attached on ${b.card.name})`,
+                sublabel: 'Attached active card on your field',
+                ref: { kind: 'BOARD_CARD', instanceId: encId },
+              });
+            });
+          }
+        }
+
+        const candidates = [...boardCandidates, ...attachedSubCandidates];
         const res = promptZoneSelection(
           next,
           op,
@@ -1375,7 +1501,11 @@ export function runEffectOps(
             ? op.oblivionIndex
             : actor.oblivion.findIndex((c) => c.id === context.sourceCard.id);
         if (obIdx === -1) break;
-        const returnedCard = { ...actor.oblivion[obIdx], isMpCard: false };
+        const deckWasNonEmpty = actor.deck.length > 0;
+        const returnedCard = applyLivingOnNonDrawHandEntry(
+          { ...actor.oblivion[obIdx], isMpCard: false },
+          actor
+        );
         const [topDeck, ...restDeck] = actor.deck;
         const [topDiscard, ...restDiscard] = actor.discard;
         const remOb = actor.oblivion.filter((_, idx) => idx !== obIdx);
@@ -1402,6 +1532,9 @@ export function runEffectOps(
           'EFFECT',
           `${returnedCard.name} E (Obl): obliterated ${topDeck.name} (Deck) and ${topDiscard.name} (Discard), returning ${returnedCard.name} to Hand!`
         );
+        if (deckWasNonEmpty && restDeck.length === 0) {
+          next = checkDeckEmptiedHooks(next, context.actor);
+        }
         break;
       }
 
@@ -1616,6 +1749,12 @@ export function runEffectOps(
           'filter' in op.activeOp && op.activeOp.op !== 'GRANT_PAY'
             ? op.activeOp.filter
             : 'ANY_BOARD_CARD';
+        const exclSet =
+          'excludePreviouslyTargeted' in op.activeOp &&
+          op.activeOp.excludePreviouslyTargeted &&
+          op.originalContext.excludedTargetInstanceIds
+            ? new Set(op.originalContext.excludedTargetInstanceIds)
+            : null;
         const allCands = collectTargetCandidates(next, origFilter, op.originalContext, {
           maxHp: op.activeOp.op === 'DESTROY_TARGET' ? op.activeOp.maxHp : undefined,
           requireDurStat: op.activeOp.op === 'MODIFY_DUR',
@@ -1628,7 +1767,11 @@ export function runEffectOps(
           isDamageEffect:
             op.activeOp.op === 'DEAL_DAMAGE' || op.activeOp.op === 'CHARGER_PLAY_ATTACK',
         }).filter(
-          (c) => !(c.ref.kind === 'BOARD_CARD' && c.ref.instanceId === op.nobleInstanceId)
+          (c) =>
+            !(
+              c.ref.kind === 'BOARD_CARD' &&
+              (c.ref.instanceId === op.nobleInstanceId || Boolean(exclSet?.has(c.ref.instanceId)))
+            )
         );
         const res = promptZoneSelection(
           next,
@@ -1657,7 +1800,17 @@ export function runEffectOps(
           cardCatalog
         );
         if (applied.pendingPrompt) return applied;
-        return runEffectOps(applied, op.remainingOps, op.originalContext, cardCatalog);
+        const nextContext: EffectContext =
+          'excludePreviouslyTargeted' in op.activeOp && op.activeOp.excludePreviouslyTargeted
+            ? {
+                ...op.originalContext,
+                excludedTargetInstanceIds: [
+                  ...(op.originalContext.excludedTargetInstanceIds ?? []),
+                  op.nobleInstanceId,
+                ],
+              }
+            : op.originalContext;
+        return runEffectOps(applied, op.remainingOps, nextContext, cardCatalog);
       }
 
       case 'NOBLE_REDIRECT_ATTACK': {
@@ -1807,33 +1960,42 @@ export function runEffectOps(
         const item = op.stackItem;
         const asPurity = Boolean(item.playModeFlags?.asPurityToken);
         const discardIncomingForUnique = (reasonMsg: string) => {
-          next = sendCardToDiscard(next, item.actor, {
-            ...item.card,
-            destroyedBeforeDiscard: true,
-          });
-          for (const mp of item.attachedMpOnPlay ?? []) {
-            next = sendCardToDiscard(next, item.actor, mp, { forceMp: true });
-          }
-          for (const abs of item.absorbedOnPlay ?? []) {
-            const orphanCard = abs.faceDownHusk
-              ? {
-                  ...abs.card,
-                  originalFace: abs.card.originalFace ?? abs.card,
-                  faceState: 'HUSK' as const,
-                }
-              : abs.card;
-            next = orphanCardsForPlayer(next, abs.originalOwner, [orphanCard], {
-              reason: `${item.card.name} Unique conflict`,
-            });
-          }
+          const candCard: CardDefinition = asPurity
+            ? {
+                ...item.card,
+                originalFace: item.card.originalFace ?? item.card,
+                faceState: 'NORMAL',
+                type: 'Minion',
+                region: 'Front',
+                cost: '0',
+                atk: 1,
+                hp: 1,
+                dur: null,
+                effects: '',
+              }
+            : item.card;
+          next = destroyUnplacedBoardCandidate(
+            next,
+            item.card.originalOwner ?? item.actor,
+            item.actor,
+            candCard,
+            item.targetRow,
+            reasonMsg,
+            {
+              attachedMp: item.attachedMpOnPlay,
+              absorbedCards: item.absorbedOnPlay,
+              effectsDisabled: asPurity,
+            }
+          );
           next = pushEvent(next, item.actor, 'RESOLVE', reasonMsg);
         };
 
         const idsToDestroy =
-          op.existingInstanceIds && op.existingInstanceIds.length > 0
+          op.existingInstanceIds !== undefined
             ? op.existingInstanceIds
             : [op.existingInstanceId];
-        for (const existingId of idsToDestroy) {
+        for (let dIdx = 0; dIdx < idsToDestroy.length; dIdx++) {
+          const existingId = idsToDestroy[dIdx];
           const existingFound = findBoardInstance(next, existingId);
           if (
             existingFound &&
@@ -1847,6 +2009,31 @@ export function runEffectOps(
               'SYSTEM',
               `Unique rule conflict (${item.card.name})`
             );
+            if (next.pendingPrompt) {
+              const remainingExisting = idsToDestroy.slice(dIdx + 1);
+              const resumeOp: EffectOp = {
+                op: 'UNIQUE_DESTROY_EXISTING',
+                existingInstanceId: remainingExisting[0] ?? '__POST_UNIQUE_PROMPT__',
+                existingInstanceIds: remainingExisting,
+                stackItem: item,
+              };
+              const resumeStackItem: StackItem = {
+                id: `unique-resume-${next.nextInstanceSeq}`,
+                kind: 'ACTIVATE_CARD_EFFECT',
+                actor: item.actor,
+                sourceCard: item.card,
+                sourceInstanceId: null,
+                abilityId: 'unique-conflict-resume',
+                label: `${item.card.name} — Unique Rule Placement`,
+                ops: [resumeOp, ...remainingOps],
+                spd: 0,
+              };
+              return {
+                ...next,
+                nextInstanceSeq: next.nextInstanceSeq + 1,
+                resolutionQueue: [resumeStackItem, ...next.resolutionQueue],
+              };
+            }
           }
         }
 
@@ -1914,12 +2101,14 @@ export function runEffectOps(
             const orphanCard = abs.faceDownHusk
               ? {
                   ...abs.card,
+                  originalOwner: abs.originalOwner,
                   originalFace: abs.card.originalFace ?? abs.card,
                   faceState: 'HUSK' as const,
                 }
-              : abs.card;
-            next = orphanCardsForPlayer(next, abs.originalOwner, [orphanCard], {
+              : { ...abs.card, originalOwner: abs.originalOwner };
+            next = rescueOrphanedHusksL3(next, item.actor, [orphanCard], {
               reason: `${item.card.name} fizzled`,
+              api,
             });
           }
           next = pushEvent(
@@ -1988,6 +2177,9 @@ export function runEffectOps(
         };
         next = normalizePlayerBoardSlots(next, item.actor);
         const liveInst = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
+        if (!isBoardCardInactive(liveInst) && getStoreCapacityForInstance(liveInst) > 0) {
+          next = openMachineStoreWindow(next, liveInst.controller);
+        }
         next = pushEvent(
           next,
           item.actor,
@@ -1996,12 +2188,9 @@ export function runEffectOps(
         );
 
         const oppId = otherPlayer(item.actor);
-        const allWatchers = [
-          ...next.players.P1.frontSlots,
-          ...next.players.P1.backSlots,
-          ...next.players.P2.frontSlots,
-          ...next.players.P2.backSlots,
-        ].filter((b) => b !== null && b.instanceId !== inst.instanceId && !isBoardCardInactive(b));
+        const allWatchers = collectSortedActiveBoardInstances(next).filter(
+          (b) => b.instanceId !== inst.instanceId
+        );
 
         for (const watcher of allWatchers) {
           const latestWatcher = findBoardInstance(next, watcher!.instanceId);
@@ -2077,57 +2266,58 @@ export function runEffectOps(
 
       case 'UNIQUE_DESTROY_NEW': {
         const item = op.stackItem;
-        next = sendCardToDiscard(next, item.actor, item.card);
-        if (item.attachedMpOnPlay) {
-          for (const mp of item.attachedMpOnPlay) {
-            next = sendCardToDiscard(next, item.actor, mp, { forceMp: true });
-          }
-        }
-        if (item.absorbedOnPlay) {
-          for (const abs of item.absorbedOnPlay) {
-            const orphanCard = abs.faceDownHusk
-              ? {
-                  ...abs.card,
-                  originalFace: abs.card.originalFace ?? abs.card,
-                  faceState: 'HUSK' as const,
-                }
-              : abs.card;
-            next = orphanCardsForPlayer(next, abs.originalOwner, [orphanCard], {
-              reason: `${item.card.name} Unique conflict`,
-            });
-          }
-        }
-        next = pushEvent(
+        const asPurity = Boolean(item.playModeFlags?.asPurityToken);
+        const candCard: CardDefinition = asPurity
+          ? {
+              ...item.card,
+              originalFace: item.card.originalFace ?? item.card,
+              faceState: 'NORMAL',
+              type: 'Minion',
+              region: 'Front',
+              cost: '0',
+              atk: 1,
+              hp: 1,
+              dur: null,
+              effects: '',
+            }
+          : item.card;
+        const reasonMsg = `Unique rule: newly played ${item.card.name} was destroyed before (Play) effects.`;
+        next = destroyUnplacedBoardCandidate(
           next,
+          item.card.originalOwner ?? item.actor,
           item.actor,
-          'RESOLVE',
-          `Unique rule: newly played ${item.card.name} was destroyed before (Play) effects.`
+          candCard,
+          item.targetRow,
+          reasonMsg,
+          {
+            attachedMp: item.attachedMpOnPlay,
+            absorbedCards: item.absorbedOnPlay,
+            effectsDisabled: asPurity,
+          }
         );
+        next = pushEvent(next, item.actor, 'RESOLVE', reasonMsg);
         break;
       }
 
       case 'UNIQUE_RESOLVE_DIRECT': {
         const discardIncomingDirect = (reasonMsg: string) => {
-          next = sendCardToDiscard(next, op.owner, {
-            ...op.card,
-            originalOwner: op.trueOwner,
-            destroyedBeforeDiscard: true,
-          });
-          for (const mp of op.attachedMp ?? []) {
-            next = sendCardToDiscard(next, op.owner, mp, { forceMp: true });
-          }
-          for (const abs of op.absorbedOnPlay ?? []) {
-            const orphanCard = abs.faceDownHusk
-              ? {
-                  ...abs.card,
-                  originalFace: abs.card.originalFace ?? abs.card,
-                  faceState: 'HUSK' as const,
-                }
-              : abs.card;
-            next = orphanCardsForPlayer(next, abs.originalOwner, [orphanCard], {
-              reason: `${op.card.name} Unique conflict`,
-            });
-          }
+          next = destroyUnplacedBoardCandidate(
+            next,
+            op.trueOwner,
+            op.owner,
+            op.card,
+            op.destRow,
+            reasonMsg,
+            {
+              attachedMp: op.attachedMp,
+              absorbedCards: op.absorbedOnPlay,
+              effectsDisabled: op.effectsDisabled,
+              customFlags: op.customFlags,
+              customCounters: op.customCounters,
+              flippedFromId: op.flippedFromId,
+              flippedFromStats: op.flippedFromStats,
+            }
+          );
           next = pushEvent(next, op.owner, 'RESOLVE', reasonMsg);
         };
 
@@ -2188,6 +2378,8 @@ export function runEffectOps(
             {
               exhausted: op.exhausted,
               wasExhausted: op.wasExhausted,
+              attachedMp: op.attachedMp,
+              absorbedOnPlay: op.absorbedOnPlay,
               setAtk: op.setAtk,
               setHp: op.setHp,
               customFlags: op.customFlags,
@@ -2304,6 +2496,9 @@ export function runEffectOps(
             ).state;
           }
           const liveInst = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
+          if (!isBoardCardInactive(liveInst) && getStoreCapacityForInstance(liveInst) > 0) {
+            next = openMachineStoreWindow(next, liveInst.controller);
+          }
           next = pushEvent(
             next,
             op.owner,
@@ -2480,20 +2675,11 @@ export function runEffectOps(
       }
 
       case 'ENCORE_CHANT_SEQUENCE': {
-        const anyFront = ['P1', 'P2'].some((pid) =>
-          next.players[pid as PlayerId].frontSlots.some(Boolean)
-        );
-        const anyBack = ['P1', 'P2'].some((pid) =>
-          next.players[pid as PlayerId].backSlots.some(Boolean)
-        );
-        const opsSeq: EffectOp[] = [];
-        if (anyFront) {
-          opsSeq.push({ op: 'SIDELINE_TARGET', filter: 'ANY_FRONT_CARD', minTargets: 0, maxTargets: 1 });
-        }
-        if (anyBack) {
-          opsSeq.push({ op: 'HEADLINE_TARGET', filter: 'ANY_BACK_CARD', free: false, minTargets: 0 });
-        }
-        opsSeq.push({ op: 'ENCORE_CHANT_FINISH' });
+        const opsSeq: EffectOp[] = [
+          { op: 'SIDELINE_TARGET', filter: 'ANY_FRONT_CARD', minTargets: 1, maxTargets: 1 },
+          { op: 'HEADLINE_TARGET', filter: 'ANY_BACK_CARD', free: false, minTargets: 1 },
+          { op: 'ENCORE_CHANT_FINISH' },
+        ];
         return runEffectOps(next, [...opsSeq, ...remainingOps], context, cardCatalog);
       }
 
@@ -2739,20 +2925,52 @@ export function runEffectOps(
           { fromEffect: true }
         ).filter((c) => c.ref.kind === 'BOARD_CARD');
         if (cardTargets.length === 0) {
-          const myAtk = getEffectiveBoardAtk(next, context.actor, selfFound.instance) ?? 1;
-          next = applyDamageToPlayer(
+          const battleView: MatchState = { ...next, inActiveBattle: true };
+          const myAtk = getEffectiveBoardAtk(battleView, context.actor, selfFound.instance) ?? 1;
+          const dmgRes = applyDamageToPlayer(
             next,
             context.actor,
             myAtk,
             `${context.sourceCard.name} (no legal target card)`,
             context.actor,
             { isBattleDamage: true }
-          ).state;
+          );
+          next = dmgRes.state;
           next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
             ...inst,
             exhausted: true,
           }));
           next = notifyCardExhausted(next, context.sourceInstanceId, api);
+          if (dmgRes.dealt > 0 && next.stage !== 'GAME_OVER') {
+            const latestSelf = findBoardInstance(next, context.sourceInstanceId)?.instance;
+            if (latestSelf) {
+              for (const h of getEffectiveHooksForInstance(latestSelf)) {
+                if (h.onBattleDamageToPlayer) {
+                  next = h.onBattleDamageToPlayer({
+                    state: next,
+                    self: latestSelf,
+                    attackerOwner: context.actor,
+                    targetPlayer: context.actor,
+                    dealt: dmgRes.dealt,
+                    api,
+                  });
+                }
+                if (h.onBattleDamageDealt) {
+                  const curSelf =
+                    findBoardInstance(next, context.sourceInstanceId)?.instance ?? latestSelf;
+                  next = h.onBattleDamageDealt({
+                    state: next,
+                    self: curSelf,
+                    attackerOwner: context.actor,
+                    target: curSelf,
+                    targetOwner: context.actor,
+                    dealt: dmgRes.dealt,
+                    api,
+                  });
+                }
+              }
+            }
+          }
           break;
         }
         const res = promptZoneSelection(
@@ -2870,10 +3088,10 @@ export function runEffectOps(
           candidates,
           'discard pile is empty.',
           {
-            minTargets: 0,
+            minTargets: maxPick,
             maxTargets: maxPick,
             title: `${context.sourceCard.name} — Play Crowd Members from Discard`,
-            description: `Play up to ${maxPick} Crowd Member(s) from your discard.`,
+            description: `Play ${maxPick} Crowd Member(s) from your discard.`,
           }
         );
         if (res.paused) return res.state;
@@ -2968,10 +3186,49 @@ export function runEffectOps(
           candidates,
           'no unexhausted minion available.',
           {
-            minTargets: 0,
+            minTargets: 1,
             maxTargets: 1,
             title: `${context.sourceCard.name} — +${op.amount} ATK This Combat`,
             description: `Choose an unexhausted minion to gain +${op.amount} ATK for this Combat phase.`,
+          }
+        );
+        if (res.paused) return res.state;
+        next = res.state;
+        break;
+      }
+
+      case 'DESTROY_UNPLACED_CANDIDATE': {
+        next = destroyUnplacedBoardCandidate(
+          next,
+          op.owner,
+          op.controller,
+          op.card,
+          op.row,
+          op.reason,
+          {
+            flippedFromId: op.flippedFromId,
+            flippedFromStats: op.flippedFromStats,
+          }
+        );
+        break;
+      }
+
+      case 'GS_REANIMATORS_DISCARD_HAND': {
+        const actorP = next.players[context.actor];
+        const allHandIndices = actorP.hand.map((_, idx) => idx);
+        const candidates = buildHandCostCandidates(actorP, allHandIndices, 'ra-l2-gs-disc');
+        const res = promptZoneSelection(
+          next,
+          op,
+          remainingOps,
+          context,
+          candidates,
+          'hand is empty.',
+          {
+            minTargets: 1,
+            maxTargets: 1,
+            title: `${actorP.name} — Reanimators [L2] GS (Auto): Discard 1 Card`,
+            description: 'Choose 1 card from your post-mulligan hand to discard to your Discard pile.',
           }
         );
         if (res.paused) return res.state;
@@ -3035,12 +3292,17 @@ export function runEffectOps(
             : op.op === 'SHELTER_TARGETS'
               ? 'OWN_MINION'
               : op.op === 'CHARGER_PLAY_ATTACK'
-                ? 'ENEMY_FRONT_CARD'
+                ? hasFactionAccess(next.players[context.actor], 'Arena', 4, undefined, next)
+                  ? 'ANY_FRONT_WITH_HP'
+                  : 'ENEMY_FRONT_CARD'
                 : op.op === 'REPLAY_OWN_BOARD_CARD'
                   ? 'OWN_BOARD_CARD'
                   : op.filter;
 
         if (op.op === 'CHARGER_PLAY_ATTACK') {
+          if (!context.sourceInstanceId || !findBoardInstance(next, context.sourceInstanceId)) {
+            break;
+          }
           const battlesBlocked =
             next.players[context.actor].kingdomSkippedBattleAndDraw ||
             next.players[context.actor].cannotAttackUntilStartOf !== null ||
@@ -3073,7 +3335,10 @@ export function runEffectOps(
             op.op === 'CHARGER_PLAY_ATTACK',
           requireAtkStat: op.op === 'MODIFY_TARGET_ATK',
           isDamageEffect: op.op === 'DEAL_DAMAGE' || op.op === 'CHARGER_PLAY_ATTACK',
-          bypassProtection: op.op === 'SHELTER_TARGETS' || op.op === 'LINK_PROTECT_TARGET',
+          bypassProtection:
+            op.op === 'SHELTER_TARGETS' ||
+            op.op === 'LINK_PROTECT_TARGET' ||
+            op.op === 'CHARGER_PLAY_ATTACK',
         });
 
         if (
@@ -3090,17 +3355,28 @@ export function runEffectOps(
 
         if (op.op === 'CHARGER_PLAY_ATTACK') {
           candidates = candidates.filter((c) => {
-            if (c.ref.kind !== 'BOARD_CARD') return false;
+            if (c.ref.kind !== 'BOARD_CARD' || !context.sourceInstanceId) return false;
+            if (c.ref.instanceId === context.sourceInstanceId) return false;
             const tf = findBoardInstance(next, c.ref.instanceId);
-            if (!tf) return false;
-            if (getEffectiveHooksForInstance(tf.instance).some((h) => Boolean(h.cannotBeAttacked))) {
+            if (!tf || tf.row !== 'front' || getEffectiveBoardHp(tf.instance) === null) {
               return false;
             }
-            const oppP = next.players[tf.playerId];
-            const isSheltered = [...oppP.frontSlots, ...oppP.backSlots].some(
-              (b) => b !== null && !isBoardCardInactive(b) && b.shelteredIds.includes(tf.instance.instanceId)
-            );
-            return !isSheltered;
+            return getAttackLegality(
+              next,
+              context.actor,
+              context.sourceInstanceId,
+              tf.playerId,
+              tf.instance.instanceId,
+              { fromEffect: true }
+            ).legal;
+          });
+        }
+
+        if (op.op === 'UNEXHAUST_TARGET') {
+          candidates = candidates.filter((c) => {
+            if (c.ref.kind !== 'BOARD_CARD') return false;
+            const tf = findBoardInstance(next, c.ref.instanceId);
+            return Boolean(tf && tf.instance.exhausted);
           });
         }
 

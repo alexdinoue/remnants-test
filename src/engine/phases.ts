@@ -3,6 +3,7 @@ import {
   OPENING_HAND_SIZE,
   PHASE_LABELS,
   PHASE_SEQUENCE,
+  collectSortedActiveBoardInstances,
   drawCardsForPlayer,
   findBoardInstance,
   isBoardCardInactive,
@@ -14,12 +15,11 @@ import {
   updateBoardInstance,
 } from './board';
 import {
-  getCardHooks,
   getCardScript,
   getEffectiveHooksForInstance,
   getEffectivePhaseAutoForInstance,
 } from './cards';
-import { resolveChroniteZeroDurFlip } from './chronites';
+import { hasPendingChronitesGsUse, resolveChroniteZeroDurFlip } from './chronites';
 import {
   checkAttachedMpEmptyHook,
   destroyBoardCard,
@@ -611,23 +611,17 @@ export function runBoardPhaseAutoEffects(
     };
   }
 
+  // Collect active board instances controlled by playerId sorted in GA #15 priority order
   const boardEntries: Array<{ instanceId: string; sourceCard: CardDefinition; ops: EffectOp[] }> = [];
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const p = state.players[pid];
-    for (const inst of [...p.frontSlots, ...p.backSlots]) {
-      if (!inst) continue;
-      const checkList = [inst, ...(inst.attachedActiveCards ?? [])];
-      for (const item of checkList) {
-        if (item.controller !== playerId || isBoardCardInactive(item)) continue;
-        const autoList = getEffectivePhaseAutoForInstance(item, phase);
-        for (const entry of autoList) {
-          boardEntries.push({
-            instanceId: item.instanceId,
-            sourceCard: entry.sourceCard,
-            ops: entry.ops,
-          });
-        }
-      }
+  for (const item of collectSortedActiveBoardInstances(state)) {
+    if (item.controller !== playerId) continue;
+    const autoList = getEffectivePhaseAutoForInstance(item, phase);
+    for (const entry of autoList) {
+      boardEntries.push({
+        instanceId: item.instanceId,
+        sourceCard: entry.sourceCard,
+        ops: entry.ops,
+      });
     }
   }
 
@@ -725,17 +719,30 @@ export function enterStartPhase(
   };
 
   const expireTempHpAtStart = (s: BoardCardInstance): BoardCardInstance => {
-    const bonus = s.customCounters?.tempHpUntilStartAmount ?? 0;
-    if (bonus > 0 && s.customStringFlags?.tempHpUntilStartPlayer === nextActive) {
-      const printedHp = s.card.hp !== null ? s.card.hp + (s.card.permHpBonus ?? 0) : 1;
-      return {
-        ...s,
-        currentHp: Math.max(printedHp, (s.currentHp ?? printedHp) - bonus),
-        maxHp: Math.max(printedHp, (s.maxHp ?? printedHp) - bonus),
-        customCounters: { ...s.customCounters, tempHpUntilStartAmount: 0 },
+    let updated = s;
+    if ((updated.attachedActiveCards ?? []).length > 0) {
+      updated = {
+        ...updated,
+        attachedActiveCards: updated.attachedActiveCards.map(expireTempHpAtStart),
       };
     }
-    return s;
+    const bonus = updated.customCounters?.tempHpUntilStartAmount ?? 0;
+    if (bonus > 0 && updated.customStringFlags?.tempHpUntilStartPlayer === nextActive) {
+      const baseFloor =
+        updated.card.hp !== null
+          ? Math.max(1, updated.card.hp + (updated.card.permHpBonus ?? 0))
+          : 1;
+      const newMaxHp = updated.maxHp !== null ? Math.max(1, updated.maxHp - bonus) : baseFloor;
+      const newCurrentHp =
+        updated.currentHp !== null ? Math.min(updated.currentHp, newMaxHp) : newMaxHp;
+      return {
+        ...updated,
+        currentHp: newCurrentHp,
+        maxHp: newMaxHp,
+        customCounters: { ...updated.customCounters, tempHpUntilStartAmount: 0 },
+      };
+    }
+    return updated;
   };
 
   const unexhaust = (slots: Array<BoardCardInstance | null>) =>
@@ -795,6 +802,10 @@ export function enterStartPhase(
           prevState.cannotAttackUntilStartOf === nextActive
             ? null
             : prevState.cannotAttackUntilStartOf,
+        cannotAttackTargetPlayerUntilStartOf:
+          prevState.cannotAttackTargetPlayerUntilStartOf?.expiresOnStartOf === nextActive
+            ? null
+            : prevState.cannotAttackTargetPlayerUntilStartOf,
         buildingCostReductionUntilStartOf:
           prevState.buildingCostReductionUntilStartOf?.expiresOnStartOf === nextActive
             ? null
@@ -830,6 +841,10 @@ export function enterStartPhase(
           incoming.cannotAttackUntilStartOf === nextActive
             ? null
             : incoming.cannotAttackUntilStartOf,
+        cannotAttackTargetPlayerUntilStartOf:
+          incoming.cannotAttackTargetPlayerUntilStartOf?.expiresOnStartOf === nextActive
+            ? null
+            : incoming.cannotAttackTargetPlayerUntilStartOf,
         buildingCostReductionUntilStartOf:
           incoming.buildingCostReductionUntilStartOf?.expiresOnStartOf === nextActive
             ? null
@@ -918,58 +933,6 @@ export function enterStartPhase(
     if (hasFactionAccess(next.players[nextActive], 'Kingdom', 4, undefined, next)) {
       next = drawCardsForPlayer(next, nextActive, 1, 'Kingdom L4 S (Auto)');
     }
-    if (
-      nextTurn === 1 &&
-      hasFactionAccess(next.players[nextActive], 'Reanimators', 2, undefined, next) &&
-      next.players[nextActive].hand.length > 0
-    ) {
-      const p = next.players[nextActive];
-      if (p.hand.length === 1) {
-        const discarded = p.hand[0];
-        next = {
-          ...next,
-          players: {
-            ...next.players,
-            [nextActive]: {
-              ...p,
-              hand: [],
-            },
-          },
-        };
-        next = sendCardToDiscard(next, nextActive, discarded, { fromHand: true });
-        next = pushEvent(
-          next,
-          nextActive,
-          'INFO',
-          `Reanimators L2 Turn 1 (Auto): ${p.name} discarded ${discarded.name} to Discard.`
-        );
-      } else {
-        const reanimRuleCard: CardDefinition = {
-          num: '',
-          id: 'REANIMATORS_RULE',
-          linkedCardId: null,
-          layout: 'Rules',
-          name: 'Reanimators [L2] GS (Auto)',
-          faction: 'Reanimators',
-          region: 'None',
-          type: 'Rules',
-          loyaltyLevel: 2,
-          cost: '0',
-          atk: null,
-          hp: null,
-          spd: null,
-          dur: null,
-          effects: '',
-          source: 'seed',
-        };
-        next = runEffectOps(
-          next,
-          [{ op: 'FACTION_CUSTOM', handlerId: 'RA_L2_TURN1_DISCARD', label: 'Discard 1 from hand' }],
-          { actor: nextActive, sourceCard: reanimRuleCard, sourceInstanceId: null },
-          cardCatalog
-        );
-      }
-    }
     next = runBoardPhaseAutoEffects(next, nextActive, 'S', cardCatalog);
   }
 
@@ -1018,6 +981,129 @@ export function enterStartPhase(
   return tryTriggerForcedOpponentRule(next, next.activePlayer, cardCatalog);
 }
 
+/**
+ * Runs Reanimators [L2] GS (Auto): "Discard 1 from your hand" in turn order [firstPlayer, secondPlayer]
+ * immediately after both players complete Mulligan and before GS_USE / Turn 1 Start.
+ * Always performs a normal discard via `sendCardToDiscard` (never Bury, so Living does not draw).
+ */
+export function enqueueOrRunReanimatorsGsDiscard(
+  state: MatchState,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  let next = state;
+  const order: PlayerId[] = [next.firstPlayer, otherPlayer(next.firstPlayer)];
+
+  for (const pid of order) {
+    const p = next.players[pid];
+    if (p.gsReanimatorsDiscardDone) continue;
+
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [pid]: {
+          ...p,
+          gsReanimatorsDiscardDone: true,
+        },
+      },
+    };
+
+    const latestP = next.players[pid];
+    if (
+      !hasFactionAccess(latestP, 'Reanimators', 2, undefined, next) ||
+      latestP.hand.length === 0
+    ) {
+      continue;
+    }
+
+    if (latestP.hand.length === 1) {
+      const discarded = latestP.hand[0];
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [pid]: {
+            ...latestP,
+            hand: [],
+          },
+        },
+      };
+      next = sendCardToDiscard(next, pid, discarded, { fromHand: true });
+      next = pushEvent(
+        next,
+        pid,
+        'INFO',
+        `Reanimators [L2] GS (Auto): ${latestP.name} discarded ${discarded.name} to Discard.`
+      );
+      continue;
+    }
+
+    const reanimRuleCard: CardDefinition = {
+      num: '',
+      id: 'REANIMATORS_RULE',
+      linkedCardId: null,
+      layout: 'Rules',
+      name: 'Reanimators [L2] GS (Auto)',
+      faction: 'Reanimators',
+      region: 'None',
+      type: 'Rules',
+      loyaltyLevel: 2,
+      cost: '0',
+      atk: null,
+      hp: null,
+      spd: null,
+      dur: null,
+      effects: '',
+      source: 'seed',
+    };
+    const staged: MatchState = {
+      ...next,
+      stage: 'GS_USE',
+      priorityPlayer: pid,
+    };
+    return runEffectOps(
+      staged,
+      [{ op: 'GS_REANIMATORS_DISCARD_HAND' }],
+      { actor: pid, sourceCard: reanimRuleCard, sourceInstanceId: null },
+      cardCatalog
+    );
+  }
+
+  return next;
+}
+
+/**
+ * Transitions out of post-Mulligan GS: runs any pending Reanimators [L2] GS (Auto) discard(s),
+ * then enters GS_USE if any player has a post-Mulligan GS (Use) rule, else starts Turn 1 S.
+ */
+export function advancePostMulliganGs(
+  state: MatchState,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  let next = enqueueOrRunReanimatorsGsDiscard(state, cardCatalog);
+  if (next.pendingPrompt || next.stage === 'GAME_OVER') {
+    return next;
+  }
+  const pendingGsUsePlayer = hasPendingChronitesGsUse(next);
+  if (pendingGsUsePlayer !== null) {
+    const wasGsUse = state.stage === 'GS_USE';
+    next = {
+      ...next,
+      stage: 'GS_USE',
+      priorityPlayer: pendingGsUsePlayer,
+    };
+    return wasGsUse
+      ? next
+      : pushEvent(
+          next,
+          pendingGsUsePlayer,
+          'INFO',
+          `GS (Use): ${next.players[pendingGsUsePlayer].name} may activate Game Start (Use) faction rules or pass into Turn 1.`
+        );
+  }
+  return enterStartPhase({ ...next, stage: 'ACTIVE' }, next.firstPlayer, 1, cardCatalog);
+}
+
 export function resolveOrphansForPlayer(state: MatchState, playerId: PlayerId): MatchState {
   const player = state.players[playerId];
   if (player.orphans.length === 0) return state;
@@ -1034,13 +1120,18 @@ export function resolveOrphansForPlayer(state: MatchState, playerId: PlayerId): 
     },
   };
   for (const card of orphaned) {
-    next = sendCardToDiscard(next, playerId, card, { forceMp: Boolean(card.isMpCard) });
+    next = sendCardToDiscard(
+      next,
+      playerId,
+      { ...card, destroyedBeforeDiscard: true },
+      { forceMp: Boolean(card.isMpCard), destroyedBeforeDiscard: true }
+    );
   }
   return pushEvent(
     next,
     playerId,
     'DUR',
-    `End phase Step 31: Discarded ${orphaned.length} orphaned card${orphaned.length === 1 ? '' : 's'} for ${player.name}.`
+    `End phase Step 31: Destroyed ${orphaned.length} orphaned card${orphaned.length === 1 ? '' : 's'} for ${player.name}.`
   );
 }
 
@@ -1100,9 +1191,19 @@ export function finalizeEndPhaseAndStartNextTurn(
     }
   }
 
-  // End phase Step 31: Discard all orphaned cards set aside this turn (including any orphaned by 0-DUR cleanup)
+  // End phase Step 31: Destroy all orphaned cards set aside this turn (including any orphaned by 0-DUR cleanup)
   next = resolveOrphansForPlayer(next, active);
   next = resolveOrphansForPlayer(next, opp);
+
+  // Reset per-turn Living Bury draw OPT counters on both players at turn transition
+  next = {
+    ...next,
+    players: {
+      ...next.players,
+      [active]: { ...next.players[active], livingBuryDrawsThisTurn: 0 },
+      [opp]: { ...next.players[opp], livingBuryDrawsThisTurn: 0 },
+    },
+  };
 
   const nextActive = opp;
   const nextTurn = nextActive === next.firstPlayer ? next.turnNumber + 1 : next.turnNumber;
@@ -1146,7 +1247,17 @@ export function advancePhase(
     );
 
     if (nextPhase === 'D') {
-      next = runMachinesDrawPhaseAuto(next, state.activePlayer);
+      const preDrawAp = next.players[state.activePlayer];
+      const deferMachinesDroneUntilAfterReshuffle =
+        next.mode === 'MATCH' &&
+        preDrawAp.deck.length === 0 &&
+        preDrawAp.discard.length > 0 &&
+        !preDrawAp.kingdomSkippedBattleAndDraw &&
+        !hasFactionAccess(preDrawAp, 'Sorcerers', 3, undefined, next);
+
+      if (!deferMachinesDroneUntilAfterReshuffle) {
+        next = runMachinesDrawPhaseAuto(next, state.activePlayer);
+      }
       const ap = next.players[state.activePlayer];
       if (next.mode === 'MATCH') {
         if (ap.kingdomSkippedBattleAndDraw) {
@@ -1173,6 +1284,9 @@ export function advancePhase(
             );
           }
         }
+      }
+      if (deferMachinesDroneUntilAfterReshuffle && next.stage !== 'GAME_OVER') {
+        next = runMachinesDrawPhaseAuto(next, state.activePlayer);
       }
 
       // Sorcerers [L1] D (Auto): return ALL MP cards from Discard to Hand!

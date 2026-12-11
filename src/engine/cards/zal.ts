@@ -10,7 +10,7 @@ import {
 } from '../board';
 import { applyNonHandMpSpend, collectMpCostCandidates, parseMpCostSourceIds } from '../costs';
 import { returnBanishedEntryToBoard } from '../damage';
-import { shuffleCards } from '../decks';
+import { nextRandomFloat, shuffleCards } from '../decks';
 import {
   grantTemporaryFactionRule,
 } from '../factionAccess';
@@ -41,6 +41,7 @@ import {
   clearSuppressedFactionTiersBySource,
   getDeclaredFactionCount,
   getOpponentActivatableFactionRules,
+  getOpponentPassiveOrAutoFactionTiers,
   moveBoardCardToEmptySlot,
   recomputeChimeraRuleSuppression,
   removeBoardCardForNonDestroyLeave,
@@ -51,6 +52,8 @@ import type {
   CardDefinition,
   CardScriptDefinition,
   CustomOpHandler,
+  EffectContext,
+  EngineOpsApi,
   FactionRuleActionId,
   MatchState,
   NonZalFactionId,
@@ -130,20 +133,20 @@ function performDiscardFromCandidates(
 
 function findOpenSlotForCard(
   state: MatchState,
-  playerId: PlayerId,
+  owner: PlayerId,
   card: CardDefinition
 ): { row: BoardRow; slotIndex: number } | null {
-  const p = state.players[playerId];
-  const rows: BoardRow[] =
+  const p = state.players[owner];
+  const allowedRows: BoardRow[] =
     card.region === 'Front' || card.region === 'Future'
       ? ['front']
       : card.region === 'Back' || card.region === 'Past'
         ? ['back']
         : ['front', 'back'];
-  for (const row of rows) {
+  for (const row of allowedRows) {
     if (doesCardIgnoreSlotLimit(card, row)) {
-      const ov = findOrExpandOverflowSlot(state, playerId, row);
-      return { row, slotIndex: ov.slotIndex };
+      const { slotIndex } = findOrExpandOverflowSlot(state, owner, row);
+      return { row, slotIndex };
     }
     const slots = row === 'front' ? p.frontSlots : p.backSlots;
     const cap = getRowSlotCapacity(state, p, row);
@@ -151,13 +154,479 @@ function findOpenSlotForCard(
       (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
     ).length;
     if (nonIgnoredOccupied >= cap) continue;
-    for (let i = 0; i < cap; i++) {
-      if ((slots[i] ?? null) === null && !isSlotLocked(state, playerId, row, i)) {
+    for (let i = 0; i < Math.max(slots.length, cap); i++) {
+      if ((slots[i] ?? null) === null && !isSlotLocked(state, owner, row, i)) {
         return { row, slotIndex: i };
       }
     }
   }
   return null;
+}
+
+function executeZalMerchantPlay(
+  state: MatchState,
+  handOwner: PlayerId,
+  handIndex: number,
+  chosenAbsorbIds: string[] | null,
+  context: EffectContext,
+  api: EngineOpsApi
+): MatchState {
+  const ownerP = state.players[handOwner];
+  if (handIndex < 0 || handIndex >= ownerP.hand.length) return state;
+  const chosen = ownerP.hand[handIndex];
+  const slot = findOpenSlotForCard(state, handOwner, chosen);
+  if (!slot) {
+    return api.pushEvent(
+      state,
+      context.actor,
+      'EFFECT',
+      `${context.sourceCard.name}: revealed ${chosen.name}, but ${ownerP.name} has no open legal slot.`
+    );
+  }
+
+  let next = state;
+  const actorP = next.players[context.actor];
+  const effCost = getEffectivePlayCost(next, actorP, chosen);
+  const avgReduction = effCost.costReductionBlocked ? 0 : 1;
+  const reducedAvg = Math.max(
+    0,
+    computeCardAverageCost(chosen, getDeclaredFactionCount(actorP)) - avgReduction
+  );
+  const needLv =
+    effCost.kingdomLv !== null ? Math.max(0, effCost.kingdomLv - avgReduction) : null;
+  const needMat =
+    effCost.machineMaterial > 0 ? Math.max(0, effCost.machineMaterial - avgReduction) : 0;
+  const needPow =
+    effCost.machinePower > 0 ? Math.max(0, effCost.machinePower - avgReduction) : 0;
+  const needCheers =
+    effCost.arenaCheers > 0 ? Math.max(0, effCost.arenaCheers - avgReduction) : 0;
+  const needBoos =
+    effCost.arenaBoos > 0 ? Math.max(0, effCost.arenaBoos - avgReduction) : 0;
+  const needEither =
+    effCost.arenaEitherCheerOrBoo > 0
+      ? Math.max(0, effCost.arenaEitherCheerOrBoo - avgReduction)
+      : 0;
+  const needMp =
+    effCost.sorcererMp > 0 ? Math.max(0, effCost.sorcererMp - avgReduction) : 0;
+  const needObl =
+    effCost.sorcererObliterate > 0
+      ? Math.max(0, effCost.sorcererObliterate - avgReduction)
+      : 0;
+  const needCn =
+    effCost.chroniteCn > 0 ? Math.max(0, effCost.chroniteCn - avgReduction) : 0;
+  const needBury =
+    effCost.reanimatorBury > 0 ? Math.max(0, effCost.reanimatorBury - avgReduction) : 0;
+  const needAbsorb =
+    effCost.geneAbsorb > 0 ? Math.max(0, effCost.geneAbsorb - avgReduction) : 0;
+  const needTax =
+    effCost.zalTax !== null ? Math.max(0, effCost.zalTax - avgReduction) : 0;
+  const needExtraDiscard = effCost.extraDiscard;
+
+  const storedPow = [...actorP.frontSlots, ...actorP.backSlots].reduce(
+    (sum, s) => sum + (s ? Math.max(0, s.customCounters?.storedPower ?? 0) : 0),
+    0
+  );
+  const totalPow = actorP.resources.machinePower + storedPow;
+  const canPayEither =
+    needEither === 0 ||
+    actorP.resources.arenaCheers >= needEither ||
+    actorP.resources.arenaBoos >= needEither;
+
+  if (
+    actorP.resources.machineMaterial < needMat ||
+    totalPow < needPow ||
+    (needLv !== null && actorP.resources.kingdomLv < needLv) ||
+    actorP.resources.arenaCheers < needCheers ||
+    actorP.resources.arenaBoos < needBoos ||
+    !canPayEither
+  ) {
+    return api.pushEvent(
+      next,
+      context.actor,
+      'EFFECT',
+      `${context.sourceCard.name}: revealed ${chosen.name} (avg cost reduced to ${reducedAvg}), but ${actorP.name} cannot pay remaining cost.`
+    );
+  }
+
+  // Validate MP payment sources (preferring pool & reserve MP so hand cards stay available for discards)
+  let mpHandIndices: number[] = [];
+  let mpPoolCount = 0;
+  let mpReserveSpend = new Map<string, number>();
+  if (needMp > 0) {
+    const excludePlayed =
+      handOwner === context.actor ? new Set<number>([handIndex]) : undefined;
+    const mpCandidates = collectMpCostCandidates(actorP, excludePlayed);
+    if (mpCandidates.length < needMp) {
+      return api.pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: revealed ${chosen.name} (avg cost reduced to ${reducedAvg}), but ${actorP.name} lacks ${needMp} MP.`
+      );
+    }
+    const sortedMp = [...mpCandidates].sort((a, b) => {
+      const rank = (id: string) => (id.startsWith('mp-hand:') ? 1 : 0);
+      return rank(a.id) - rank(b.id);
+    });
+    const parsedMp = parseMpCostSourceIds(
+      sortedMp.slice(0, needMp).map((c) => c.id),
+      mpCandidates
+    );
+    if (!parsedMp.valid) {
+      return api.pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} cannot pay remaining MP cost.`
+      );
+    }
+    mpHandIndices = parsedMp.handIndices;
+    mpPoolCount = parsedMp.poolCount;
+    mpReserveSpend = parsedMp.reserveSpend;
+  }
+
+  // Validate Chronite CN (set-aside + pool + remaining hand discards)
+  let setAsideUsed = 0;
+  let cnFromPool = 0;
+  let cnUnpaid = 0;
+  if (needCn > 0) {
+    setAsideUsed = Math.min(actorP.chroniteSetAsideCards.length, needCn);
+    const remCn = needCn - setAsideUsed;
+    cnFromPool = Math.min(actorP.resources.chroniteCn, remCn);
+    cnUnpaid = remCn - cnFromPool;
+  }
+
+  // Validate Gene Absorb units
+  const controlledUnits: Array<{
+    instanceId: string;
+    units: number;
+    boardOwner: PlayerId;
+    row: BoardRow;
+    slotIndex: number;
+    name: string;
+  }> = [];
+  if (needAbsorb > 0) {
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const bp = next.players[pid];
+      for (const b of [...bp.frontSlots, ...bp.backSlots]) {
+        if (!b || b.controller !== context.actor || isBoardCardInactive(b)) continue;
+        if (isSlotLocked(next, pid, b.row, b.slotIndex)) continue;
+        controlledUnits.push({
+          instanceId: b.instanceId,
+          units: getAbsorbableUnitCountForInstance(b),
+          boardOwner: pid,
+          row: b.row,
+          slotIndex: b.slotIndex,
+          name: b.card.name,
+        });
+      }
+    }
+    controlledUnits.sort((a, b) =>
+      a.instanceId === context.sourceInstanceId
+        ? 1
+        : b.instanceId === context.sourceInstanceId
+          ? -1
+          : 0
+    );
+    const totalUnits = controlledUnits.reduce((acc, u) => acc + u.units, 0);
+    if (totalUnits < needAbsorb) {
+      return api.pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} lacks ${needAbsorb} Absorb unit(s).`
+      );
+    }
+  }
+
+  // Validate remaining hand-card costs (CN remainder + Tax + Subjugate extraDiscard + Bury + Obliterate)
+  const handDiscardCount = cnUnpaid + needTax + needExtraDiscard;
+  const totalHandCostCount = handDiscardCount + needBury + needObl;
+  const reservedHandSet = new Set<number>(mpHandIndices);
+  if (handOwner === context.actor) reservedHandSet.add(handIndex);
+  const availableCostHandIndices = actorP.hand
+    .map((_, idx) => idx)
+    .filter((idx) => !reservedHandSet.has(idx));
+  if (availableCostHandIndices.length < totalHandCostCount) {
+    return api.pushEvent(
+      next,
+      context.actor,
+      'EFFECT',
+      `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} lacks hand cards for remaining cost.`
+    );
+  }
+
+  // Prompt controller to choose which board cards to Absorb when > X eligible controlled cards exist
+  const absorbPool: string[] = [];
+  if (needAbsorb > 0) {
+    if (chosenAbsorbIds === null && controlledUnits.length > needAbsorb) {
+      const absorbCands: PromptCandidate[] = controlledUnits.map((u) => ({
+        id: `board:${u.instanceId}`,
+        label: `${u.name} (${u.boardOwner} ${u.row === 'front' ? 'Front' : 'Back'} #${u.slotIndex + 1})`,
+        sublabel: u.units > 1 ? `Provides ${u.units} Absorb units` : 'Provides 1 Absorb unit',
+        ref: { kind: 'BOARD_CARD', instanceId: u.instanceId },
+      }));
+      const minPick = controlledUnits.some((u) => u.units > 1) ? 1 : needAbsorb;
+      return api.promptZoneSelection(
+        next,
+        {
+          op: 'FACTION_CUSTOM',
+          handlerId: 'ZL005_MERCHANT_ABSORB_PICK',
+          payload: { handOwner, handIndex, needAbsorb },
+        },
+        [],
+        context,
+        absorbCands,
+        'no controlled cards available to Absorb.',
+        {
+          minTargets: minPick,
+          maxTargets: needAbsorb,
+          title: `${context.sourceCard.name} — Choose ${needAbsorb} Card(s) to Absorb`,
+          description: `Choose ${minPick === needAbsorb ? needAbsorb : `up to ${needAbsorb}`} controlled board card(s) to Absorb for ${chosen.name}.`,
+        }
+      ).state;
+    }
+
+    const chosenSet = chosenAbsorbIds ? new Set(chosenAbsorbIds) : null;
+    const orderedUnits = chosenSet
+      ? [
+          ...controlledUnits.filter((u) => chosenSet.has(u.instanceId)),
+          ...controlledUnits.filter((u) => !chosenSet.has(u.instanceId)),
+        ]
+      : controlledUnits;
+    let accUnits = 0;
+    for (const u of orderedUnits) {
+      if (accUnits >= needAbsorb) break;
+      absorbPool.push(u.instanceId);
+      accUnits += u.units;
+    }
+  }
+
+  const discardIndices = availableCostHandIndices.slice(0, handDiscardCount);
+  const buryIndices = availableCostHandIndices.slice(
+    handDiscardCount,
+    handDiscardCount + needBury
+  );
+  const oblIndices = availableCostHandIndices.slice(
+    handDiscardCount + needBury,
+    totalHandCostCount
+  );
+
+  let reqArenaC = needCheers;
+  let reqArenaB = needBoos;
+  if (needEither > 0) {
+    if (
+      actorP.resources.arenaCheers >= needEither &&
+      actorP.resources.arenaCheers >= actorP.resources.arenaBoos
+    ) {
+      reqArenaC += needEither;
+    } else {
+      reqArenaB += needEither;
+    }
+  }
+
+  const freshActor = next.players[context.actor];
+  const discardCards = discardIndices.map((i) => freshActor.hand[i]);
+  const buryCards = buryIndices.map((i) => freshActor.hand[i]);
+  const oblCards = oblIndices.map((i) => ({ ...freshActor.hand[i], isMpCard: false }));
+  const mpHandCards = mpHandIndices.map((i) => freshActor.hand[i]);
+
+  const allSpentIndices = new Set<number>([
+    ...discardIndices,
+    ...buryIndices,
+    ...oblIndices,
+    ...mpHandIndices,
+    ...(handOwner === context.actor ? [handIndex] : []),
+  ]);
+  const actorHandAfter = freshActor.hand.filter((_, i) => !allSpentIndices.has(i));
+  const usedSetAside =
+    setAsideUsed > 0 ? freshActor.chroniteSetAsideCards.slice(0, setAsideUsed) : [];
+  const remSetAside =
+    setAsideUsed > 0
+      ? freshActor.chroniteSetAsideCards.slice(setAsideUsed)
+      : freshActor.chroniteSetAsideCards;
+
+  const consumedActivePay =
+    !effCost.costReductionBlocked &&
+    freshActor.activePayDiscount !== null &&
+    doesCardMatchPayFilter(chosen, freshActor.activePayDiscount.filter);
+  const consumedPendingCostRed =
+    !effCost.costReductionBlocked &&
+    freshActor.pendingCostReduction !== null &&
+    freshActor.pendingCostReduction.remainingTurns === undefined &&
+    (freshActor.pendingCostReduction.filter === 'ANY' ||
+      (freshActor.pendingCostReduction.filter === 'CHRONITES' &&
+        cardHasFaction(chosen, 'Chronites')) ||
+      (freshActor.pendingCostReduction.filter === 'NON_CHRONITES' &&
+        !cardHasFaction(chosen, 'Chronites')));
+
+  next = {
+    ...next,
+    players: {
+      ...next.players,
+      [context.actor]: {
+        ...freshActor,
+        hand: actorHandAfter,
+        oblivion: [...oblCards.reverse(), ...freshActor.oblivion],
+        chroniteSetAsideCards: remSetAside,
+        removedFromGame: [...freshActor.removedFromGame, ...usedSetAside],
+        activePayDiscount: consumedActivePay ? null : freshActor.activePayDiscount,
+        pendingCostReduction: consumedPendingCostRed
+          ? null
+          : freshActor.pendingCostReduction,
+        resources: {
+          ...freshActor.resources,
+          machineMaterial: Math.max(0, freshActor.resources.machineMaterial - needMat),
+          arenaCheers: Math.max(0, freshActor.resources.arenaCheers - reqArenaC),
+          arenaBoos: Math.max(0, freshActor.resources.arenaBoos - reqArenaB),
+          chroniteCn: Math.max(0, freshActor.resources.chroniteCn - cnFromPool),
+        },
+      },
+    },
+  };
+
+  if (needPow > 0) {
+    next = spendAvailableMachinePower(next, context.actor, needPow).state;
+  }
+  for (const dc of discardCards) {
+    next = api.sendCardToDiscard(next, context.actor, dc, { fromHand: true });
+  }
+  for (const bc of buryCards) {
+    next = buryCard(next, context.actor, bc, 'HAND', api);
+  }
+  for (const mpCard of mpHandCards) {
+    next = api.sendCardToDiscard(next, context.actor, mpCard, {
+      forceMp: true,
+      fromHand: true,
+    });
+  }
+  if (mpPoolCount > 0 || mpReserveSpend.size > 0) {
+    next = applyNonHandMpSpend(next, context.actor, mpPoolCount, mpReserveSpend, api).state;
+  }
+
+  // Remove chosen from handOwner's hand (if not actor) and play onto handOwner's field without (Play) effects
+  const freshOwner = next.players[handOwner];
+  const remHand =
+    handOwner === context.actor
+      ? freshOwner.hand
+      : freshOwner.hand.filter((_, i) => i !== handIndex);
+
+  const uniqueConflicts = isCardUnique(chosen)
+    ? findAllControlledUniqueConflicts(next, handOwner, chosen)
+    : [];
+  if (uniqueConflicts.length > 0) {
+    next = {
+      ...next,
+      players: {
+        ...next.players,
+        [handOwner]: { ...freshOwner, hand: remHand },
+      },
+    };
+    const lockedConflict = uniqueConflicts.find((c) =>
+      isSlotLocked(next, c.playerId, c.row, c.slotIndex)
+    );
+    if (lockedConflict) {
+      next = api.sendCardToDiscard(next, handOwner, {
+        ...chosen,
+        originalOwner: chosen.originalOwner ?? handOwner,
+        destroyedBeforeDiscard: true,
+      }, { fromHand: true });
+      return api.pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: Unique conflict destroyed incoming ${chosen.name} because existing ${lockedConflict.instance.card.name} is in a locked slot.`
+      );
+    }
+    const playSlot = findOpenSlotForCard(next, handOwner, chosen) ?? slot;
+    const copy = describeUniqueConflict(chosen, uniqueConflicts, 'play');
+    const baseDirectOp = {
+      op: 'UNIQUE_RESOLVE_DIRECT' as const,
+      existingInstanceId: uniqueConflicts[0].instance.instanceId,
+      existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
+      placementKind: 'FREE_PLAY' as const,
+      owner: handOwner,
+      trueOwner: chosen.originalOwner ?? handOwner,
+      actor: context.actor,
+      card: chosen,
+      destRow: playSlot.row,
+      exhausted: isMinionCard(chosen),
+      skipPlayEffects: true,
+      absorbSourceInstanceIds: absorbPool,
+      reason: context.sourceCard.name,
+    };
+    return {
+      ...next,
+      pendingPrompt: {
+        kind: 'CHOOSE_OPTION',
+        player: handOwner,
+        title: copy.title,
+        description: copy.description,
+        options: [
+          {
+            label: copy.destroyExistingLabel,
+            ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
+          },
+          {
+            label: copy.destroyNewLabel,
+            ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
+          },
+        ],
+        remainingOps: [],
+        context,
+      },
+    };
+  }
+
+  const playSlot =
+    findOpenSlotForCard(next, handOwner, chosen) ?? slot;
+  const exhausted = isMinionCard(chosen);
+  const inst = api.makeBoardInstance(
+    `inst-${next.nextInstanceSeq}`,
+    chosen,
+    handOwner,
+    playSlot.row,
+    playSlot.slotIndex,
+    exhausted,
+    { owner: chosen.originalOwner ?? handOwner, controller: handOwner }
+  );
+  const nextSlots =
+    playSlot.row === 'front' ? [...freshOwner.frontSlots] : [...freshOwner.backSlots];
+  while (nextSlots.length <= playSlot.slotIndex) {
+    nextSlots.push(null);
+  }
+  nextSlots[playSlot.slotIndex] = inst;
+  next = {
+    ...next,
+    nextInstanceSeq: next.nextInstanceSeq + 1,
+    cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
+    players: {
+      ...next.players,
+      [handOwner]: {
+        ...freshOwner,
+        hand: remHand,
+        frontSlots: playSlot.row === 'front' ? nextSlots : freshOwner.frontSlots,
+        backSlots: playSlot.row === 'back' ? nextSlots : freshOwner.backSlots,
+      },
+    },
+  };
+  next = normalizePlayerBoardSlots(next, handOwner);
+  for (const absId of absorbPool) {
+    next = absorbTargetOntoHost(
+      next,
+      absId,
+      inst.instanceId,
+      { reason: `${context.sourceCard.name} Absorb cost` },
+      api
+    ).state;
+  }
+  next = api.pushEvent(
+    next,
+    context.actor,
+    'RESOLVE',
+    `${context.sourceCard.name}: ${freshOwner.name} played ${chosen.name} without (Play) effects into ${playSlot.row} #${playSlot.slotIndex + 1}!`
+  );
+  return notifyBoardCardPlayed(next, handOwner, inst, api);
 }
 
 export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
@@ -290,9 +759,8 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const handOwner = ref.owner;
       const ownerP = state.players[handOwner];
       if (ref.index < 0 || ref.index >= ownerP.hand.length) return state;
-      const chosen = ownerP.hand[ref.index];
       // Reveal it in hand
-      let next: MatchState = {
+      const next: MatchState = {
         ...state,
         players: {
           ...state.players,
@@ -302,408 +770,20 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           },
         },
       };
-      const slot = findOpenSlotForCard(next, handOwner, chosen);
-      if (!slot) {
-        return api.pushEvent(
-          next,
-          context.actor,
-          'EFFECT',
-          `${context.sourceCard.name}: revealed ${chosen.name}, but ${ownerP.name} has no open legal slot.`
-        );
-      }
+      return executeZalMerchantPlay(next, handOwner, ref.index, null, context, api);
+    },
+  },
 
-      const actorP = next.players[context.actor];
-      const effCost = getEffectivePlayCost(next, actorP, chosen);
-      const avgReduction = effCost.costReductionBlocked ? 0 : 1;
-      const reducedAvg = Math.max(
-        0,
-        computeCardAverageCost(chosen, getDeclaredFactionCount(actorP)) - avgReduction
-      );
-      const needLv =
-        effCost.kingdomLv !== null ? Math.max(0, effCost.kingdomLv - avgReduction) : null;
-      const needMat =
-        effCost.machineMaterial > 0 ? Math.max(0, effCost.machineMaterial - avgReduction) : 0;
-      const needPow =
-        effCost.machinePower > 0 ? Math.max(0, effCost.machinePower - avgReduction) : 0;
-      const needCheers =
-        effCost.arenaCheers > 0 ? Math.max(0, effCost.arenaCheers - avgReduction) : 0;
-      const needBoos =
-        effCost.arenaBoos > 0 ? Math.max(0, effCost.arenaBoos - avgReduction) : 0;
-      const needEither =
-        effCost.arenaEitherCheerOrBoo > 0
-          ? Math.max(0, effCost.arenaEitherCheerOrBoo - avgReduction)
-          : 0;
-      const needMp =
-        effCost.sorcererMp > 0 ? Math.max(0, effCost.sorcererMp - avgReduction) : 0;
-      const needObl =
-        effCost.sorcererObliterate > 0
-          ? Math.max(0, effCost.sorcererObliterate - avgReduction)
-          : 0;
-      const needCn =
-        effCost.chroniteCn > 0 ? Math.max(0, effCost.chroniteCn - avgReduction) : 0;
-      const needBury =
-        effCost.reanimatorBury > 0 ? Math.max(0, effCost.reanimatorBury - avgReduction) : 0;
-      const needAbsorb =
-        effCost.geneAbsorb > 0 ? Math.max(0, effCost.geneAbsorb - avgReduction) : 0;
-      const needTax =
-        effCost.zalTax !== null ? Math.max(0, effCost.zalTax - avgReduction) : 0;
-      const needExtraDiscard = effCost.extraDiscard;
-
-      const storedPow = [...actorP.frontSlots, ...actorP.backSlots].reduce(
-        (sum, s) => sum + (s ? Math.max(0, s.customCounters?.storedPower ?? 0) : 0),
-        0
-      );
-      const totalPow = actorP.resources.machinePower + storedPow;
-      const canPayEither =
-        needEither === 0 ||
-        actorP.resources.arenaCheers >= needEither ||
-        actorP.resources.arenaBoos >= needEither;
-
-      if (
-        actorP.resources.machineMaterial < needMat ||
-        totalPow < needPow ||
-        (needLv !== null && actorP.resources.kingdomLv < needLv) ||
-        actorP.resources.arenaCheers < needCheers ||
-        actorP.resources.arenaBoos < needBoos ||
-        !canPayEither
-      ) {
-        return api.pushEvent(
-          next,
-          context.actor,
-          'EFFECT',
-          `${context.sourceCard.name}: revealed ${chosen.name} (avg cost reduced to ${reducedAvg}), but ${actorP.name} cannot pay remaining cost.`
-        );
-      }
-
-      // Validate MP payment sources (preferring pool & reserve MP so hand cards stay available for discards)
-      let mpHandIndices: number[] = [];
-      let mpPoolCount = 0;
-      let mpReserveSpend = new Map<string, number>();
-      if (needMp > 0) {
-        const excludePlayed =
-          handOwner === context.actor ? new Set<number>([ref.index]) : undefined;
-        const mpCandidates = collectMpCostCandidates(actorP, excludePlayed);
-        if (mpCandidates.length < needMp) {
-          return api.pushEvent(
-            next,
-            context.actor,
-            'EFFECT',
-            `${context.sourceCard.name}: revealed ${chosen.name} (avg cost reduced to ${reducedAvg}), but ${actorP.name} lacks ${needMp} MP.`
-          );
-        }
-        const sortedMp = [...mpCandidates].sort((a, b) => {
-          const rank = (id: string) => (id.startsWith('mp-hand:') ? 1 : 0);
-          return rank(a.id) - rank(b.id);
-        });
-        const parsedMp = parseMpCostSourceIds(
-          sortedMp.slice(0, needMp).map((c) => c.id),
-          mpCandidates
-        );
-        if (!parsedMp.valid) {
-          return api.pushEvent(
-            next,
-            context.actor,
-            'EFFECT',
-            `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} cannot pay remaining MP cost.`
-          );
-        }
-        mpHandIndices = parsedMp.handIndices;
-        mpPoolCount = parsedMp.poolCount;
-        mpReserveSpend = parsedMp.reserveSpend;
-      }
-
-      // Validate Chronite CN (set-aside + pool + remaining hand discards)
-      let setAsideUsed = 0;
-      let cnFromPool = 0;
-      let cnUnpaid = 0;
-      if (needCn > 0) {
-        setAsideUsed = Math.min(actorP.chroniteSetAsideCards.length, needCn);
-        const remCn = needCn - setAsideUsed;
-        cnFromPool = Math.min(actorP.resources.chroniteCn, remCn);
-        cnUnpaid = remCn - cnFromPool;
-      }
-
-      // Validate Gene Absorb units
-      const absorbPool: string[] = [];
-      if (needAbsorb > 0) {
-        const controlledUnits: Array<{ instanceId: string; units: number }> = [];
-        for (const pid of ['P1', 'P2'] as PlayerId[]) {
-          const bp = next.players[pid];
-          for (const b of [...bp.frontSlots, ...bp.backSlots]) {
-            if (!b || b.controller !== context.actor) continue;
-            if (isSlotLocked(next, pid, b.row, b.slotIndex)) continue;
-            controlledUnits.push({
-              instanceId: b.instanceId,
-              units: getAbsorbableUnitCountForInstance(b),
-            });
-          }
-        }
-        controlledUnits.sort((a, b) =>
-          a.instanceId === context.sourceInstanceId
-            ? 1
-            : b.instanceId === context.sourceInstanceId
-              ? -1
-              : 0
-        );
-        const totalUnits = controlledUnits.reduce((acc, u) => acc + u.units, 0);
-        if (totalUnits < needAbsorb) {
-          return api.pushEvent(
-            next,
-            context.actor,
-            'EFFECT',
-            `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} lacks ${needAbsorb} Absorb unit(s).`
-          );
-        }
-        let accUnits = 0;
-        for (const u of controlledUnits) {
-          if (accUnits >= needAbsorb) break;
-          absorbPool.push(u.instanceId);
-          accUnits += u.units;
-        }
-      }
-
-      // Validate remaining hand-card costs (CN remainder + Tax + Subjugate extraDiscard + Bury + Obliterate)
-      const handDiscardCount = cnUnpaid + needTax + needExtraDiscard;
-      const totalHandCostCount = handDiscardCount + needBury + needObl;
-      const reservedHandSet = new Set<number>(mpHandIndices);
-      if (handOwner === context.actor) reservedHandSet.add(ref.index);
-      const availableCostHandIndices = actorP.hand
-        .map((_, idx) => idx)
-        .filter((idx) => !reservedHandSet.has(idx));
-      if (availableCostHandIndices.length < totalHandCostCount) {
-        return api.pushEvent(
-          next,
-          context.actor,
-          'EFFECT',
-          `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} lacks hand cards for remaining cost.`
-        );
-      }
-
-      const discardIndices = availableCostHandIndices.slice(0, handDiscardCount);
-      const buryIndices = availableCostHandIndices.slice(
-        handDiscardCount,
-        handDiscardCount + needBury
-      );
-      const oblIndices = availableCostHandIndices.slice(
-        handDiscardCount + needBury,
-        totalHandCostCount
-      );
-
-      let reqArenaC = needCheers;
-      let reqArenaB = needBoos;
-      if (needEither > 0) {
-        if (
-          actorP.resources.arenaCheers >= needEither &&
-          actorP.resources.arenaCheers >= actorP.resources.arenaBoos
-        ) {
-          reqArenaC += needEither;
-        } else {
-          reqArenaB += needEither;
-        }
-      }
-
-      const freshActor = next.players[context.actor];
-      const discardCards = discardIndices.map((i) => freshActor.hand[i]);
-      const buryCards = buryIndices.map((i) => freshActor.hand[i]);
-      const oblCards = oblIndices.map((i) => ({ ...freshActor.hand[i], isMpCard: false }));
-      const mpHandCards = mpHandIndices.map((i) => freshActor.hand[i]);
-
-      const allSpentIndices = new Set<number>([
-        ...discardIndices,
-        ...buryIndices,
-        ...oblIndices,
-        ...mpHandIndices,
-        ...(handOwner === context.actor ? [ref.index] : []),
-      ]);
-      const actorHandAfter = freshActor.hand.filter((_, i) => !allSpentIndices.has(i));
-      const usedSetAside =
-        setAsideUsed > 0 ? freshActor.chroniteSetAsideCards.slice(0, setAsideUsed) : [];
-      const remSetAside =
-        setAsideUsed > 0
-          ? freshActor.chroniteSetAsideCards.slice(setAsideUsed)
-          : freshActor.chroniteSetAsideCards;
-
-      const consumedActivePay =
-        !effCost.costReductionBlocked &&
-        freshActor.activePayDiscount !== null &&
-        doesCardMatchPayFilter(chosen, freshActor.activePayDiscount.filter);
-      const consumedPendingCostRed =
-        !effCost.costReductionBlocked &&
-        freshActor.pendingCostReduction !== null &&
-        freshActor.pendingCostReduction.remainingTurns === undefined &&
-        (freshActor.pendingCostReduction.filter === 'ANY' ||
-          (freshActor.pendingCostReduction.filter === 'CHRONITES' &&
-            cardHasFaction(chosen, 'Chronites')) ||
-          (freshActor.pendingCostReduction.filter === 'NON_CHRONITES' &&
-            !cardHasFaction(chosen, 'Chronites')));
-
-      next = {
-        ...next,
-        players: {
-          ...next.players,
-          [context.actor]: {
-            ...freshActor,
-            hand: actorHandAfter,
-            oblivion: [...oblCards.reverse(), ...freshActor.oblivion],
-            chroniteSetAsideCards: remSetAside,
-            removedFromGame: [...freshActor.removedFromGame, ...usedSetAside],
-            activePayDiscount: consumedActivePay ? null : freshActor.activePayDiscount,
-            pendingCostReduction: consumedPendingCostRed
-              ? null
-              : freshActor.pendingCostReduction,
-            resources: {
-              ...freshActor.resources,
-              machineMaterial: Math.max(0, freshActor.resources.machineMaterial - needMat),
-              arenaCheers: Math.max(0, freshActor.resources.arenaCheers - reqArenaC),
-              arenaBoos: Math.max(0, freshActor.resources.arenaBoos - reqArenaB),
-              chroniteCn: Math.max(0, freshActor.resources.chroniteCn - cnFromPool),
-            },
-          },
-        },
-      };
-
-      if (needPow > 0) {
-        next = spendAvailableMachinePower(next, context.actor, needPow).state;
-      }
-      for (const dc of discardCards) {
-        next = api.sendCardToDiscard(next, context.actor, dc, { fromHand: true });
-      }
-      for (const bc of buryCards) {
-        next = buryCard(next, context.actor, bc, 'HAND', api);
-      }
-      for (const mpCard of mpHandCards) {
-        next = api.sendCardToDiscard(next, context.actor, mpCard, {
-          forceMp: true,
-          fromHand: true,
-        });
-      }
-      if (mpPoolCount > 0 || mpReserveSpend.size > 0) {
-        next = applyNonHandMpSpend(next, context.actor, mpPoolCount, mpReserveSpend, api).state;
-      }
-
-      // Remove chosen from handOwner's hand (if not actor) and play onto handOwner's field without (Play) effects
-      const freshOwner = next.players[handOwner];
-      const remHand =
-        handOwner === context.actor
-          ? freshOwner.hand
-          : freshOwner.hand.filter((_, i) => i !== ref.index);
-
-      const uniqueConflicts = isCardUnique(chosen)
-        ? findAllControlledUniqueConflicts(next, handOwner, chosen)
-        : [];
-      if (uniqueConflicts.length > 0) {
-        next = {
-          ...next,
-          players: {
-            ...next.players,
-            [handOwner]: { ...freshOwner, hand: remHand },
-          },
-        };
-        const lockedConflict = uniqueConflicts.find((c) =>
-          isSlotLocked(next, c.playerId, c.row, c.slotIndex)
-        );
-        if (lockedConflict) {
-          next = api.sendCardToDiscard(next, handOwner, {
-            ...chosen,
-            originalOwner: chosen.originalOwner ?? handOwner,
-            destroyedBeforeDiscard: true,
-          }, { fromHand: true });
-          return api.pushEvent(
-            next,
-            context.actor,
-            'EFFECT',
-            `${context.sourceCard.name}: Unique conflict destroyed incoming ${chosen.name} because existing ${lockedConflict.instance.card.name} is in a locked slot.`
-          );
-        }
-        const playSlot = findOpenSlotForCard(next, handOwner, chosen) ?? slot;
-        const copy = describeUniqueConflict(chosen, uniqueConflicts, 'play');
-        const baseDirectOp = {
-          op: 'UNIQUE_RESOLVE_DIRECT' as const,
-          existingInstanceId: uniqueConflicts[0].instance.instanceId,
-          existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
-          placementKind: 'FREE_PLAY' as const,
-          owner: handOwner,
-          trueOwner: chosen.originalOwner ?? handOwner,
-          actor: context.actor,
-          card: chosen,
-          destRow: playSlot.row,
-          exhausted: isMinionCard(chosen),
-          skipPlayEffects: true,
-          absorbSourceInstanceIds: absorbPool,
-          reason: context.sourceCard.name,
-        };
-        return {
-          ...next,
-          pendingPrompt: {
-            kind: 'CHOOSE_OPTION',
-            player: handOwner,
-            title: copy.title,
-            description: copy.description,
-            options: [
-              {
-                label: copy.destroyExistingLabel,
-                ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
-              },
-              {
-                label: copy.destroyNewLabel,
-                ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
-              },
-            ],
-            remainingOps: [],
-            context,
-          },
-        };
-      }
-
-      const playSlot =
-        findOpenSlotForCard(next, handOwner, chosen) ?? slot;
-      const exhausted = isMinionCard(chosen);
-      const inst = api.makeBoardInstance(
-        `inst-${next.nextInstanceSeq}`,
-        chosen,
-        handOwner,
-        playSlot.row,
-        playSlot.slotIndex,
-        exhausted,
-        { owner: chosen.originalOwner ?? handOwner, controller: handOwner }
-      );
-      const nextSlots =
-        playSlot.row === 'front' ? [...freshOwner.frontSlots] : [...freshOwner.backSlots];
-      while (nextSlots.length <= playSlot.slotIndex) {
-        nextSlots.push(null);
-      }
-      nextSlots[playSlot.slotIndex] = inst;
-      next = {
-        ...next,
-        nextInstanceSeq: next.nextInstanceSeq + 1,
-        cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
-        players: {
-          ...next.players,
-          [handOwner]: {
-            ...freshOwner,
-            hand: remHand,
-            frontSlots: playSlot.row === 'front' ? nextSlots : freshOwner.frontSlots,
-            backSlots: playSlot.row === 'back' ? nextSlots : freshOwner.backSlots,
-          },
-        },
-      };
-      next = normalizePlayerBoardSlots(next, handOwner);
-      for (const absId of absorbPool) {
-        next = absorbTargetOntoHost(
-          next,
-          absId,
-          inst.instanceId,
-          { reason: `${context.sourceCard.name} Absorb cost` },
-          api
-        ).state;
-      }
-      next = api.pushEvent(
-        next,
-        context.actor,
-        'RESOLVE',
-        `${context.sourceCard.name}: ${freshOwner.name} played ${chosen.name} without (Play) effects into ${playSlot.row} #${playSlot.slotIndex + 1}!`
-      );
-      return notifyBoardCardPlayed(next, handOwner, inst, api);
+  ZL005_MERCHANT_ABSORB_PICK: {
+    run: ({ state }) => state,
+    applyTargets: ({ state, op, refs, context, api }) => {
+      const handOwner = op.payload?.handOwner as PlayerId | undefined;
+      const handIndex = Number(op.payload?.handIndex ?? -1);
+      if (!handOwner || handIndex < 0) return state;
+      const chosenIds = refs
+        .filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD')
+        .map((r) => r.instanceId);
+      return executeZalMerchantPlay(state, handOwner, handIndex, chosenIds, context, api);
     },
   },
 
@@ -762,7 +842,11 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         const f = api.findBoardInstance(state, c.ref.instanceId);
         return Boolean(
           f &&
-            (f.instance.card.loyaltyLevel ?? 0) <= 1 &&
+            f.instance.card.faceState !== 'VOID' &&
+            (Boolean(f.instance.card.l0Override) ||
+              (f.instance.card.faction !== 'Zal' &&
+                f.instance.card.loyaltyLevel !== null &&
+                f.instance.card.loyaltyLevel <= 1)) &&
             !isSlotLocked(state, f.playerId, f.row, f.slotIndex)
         );
       });
@@ -946,17 +1030,22 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   ZL011_ERASER_E_AUTO: {
     run: ({ state, op, remainingOps, context, api }) => {
       if (!context.sourceInstanceId) return state;
-      const cands = api.collectTargetCandidates(state, 'OWN_OTHER_BOARD_CARD', context, {
-        bypassProtection: true,
-      }).filter((c) => {
-        if (c.ref.kind !== 'BOARD_CARD') return false;
-        const f = api.findBoardInstance(state, c.ref.instanceId);
-        return Boolean(
-          f &&
-            !isSlotLocked(state, f.playerId, f.row, f.slotIndex) &&
-            (!cardHasFaction(f.instance.card, 'Zal') || f.instance.card.l0Override)
-        );
-      });
+      const cands: PromptCandidate[] = [];
+      for (const pid of ['P1', 'P2'] as PlayerId[]) {
+        const p = state.players[pid];
+        for (const inst of [...p.frontSlots, ...p.backSlots]) {
+          if (!inst || inst.controller !== context.actor) continue;
+          if (inst.instanceId === context.sourceInstanceId) continue;
+          if (isSlotLocked(state, pid, inst.row, inst.slotIndex)) continue;
+          if (cardHasFaction(inst.card, 'Zal') && !inst.card.l0Override) continue;
+          cands.push({
+            id: `board:${inst.instanceId}`,
+            label: `${inst.card.name} (${pid} ${inst.row} #${inst.slotIndex + 1})`,
+            sublabel: inst.card.faction,
+            ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
+          });
+        }
+      }
       return api.promptZoneSelection(
         state,
         op,
@@ -1358,23 +1447,37 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const opp = state.players[oppId];
       const x = getDeclaredFactionCount(opp);
       if (x <= 0 || opp.hand.length === 0) return state;
-      let revealedCount = 0;
-      const nextHand = opp.hand.map((c) => {
-        if (revealedCount < x && !c.revealedInHand) {
-          revealedCount += 1;
-          return { ...c, revealedInHand: true };
-        }
-        return c;
+      const unrevealedIndices: number[] = [];
+      opp.hand.forEach((c, idx) => {
+        if (!c.revealedInHand) unrevealedIndices.push(idx);
       });
+      if (unrevealedIndices.length === 0) return state;
+      const take = Math.min(x, unrevealedIndices.length);
+      let currentSeed = state.rngSeed;
+      const pool = [...unrevealedIndices];
+      for (let i = 0; i < take; i++) {
+        const { value, nextSeed } = nextRandomFloat(currentSeed);
+        currentSeed = nextSeed;
+        const pickOffset = Math.floor(value * (pool.length - i));
+        const swapIdx = i + pickOffset;
+        const tmp = pool[i];
+        pool[i] = pool[swapIdx];
+        pool[swapIdx] = tmp;
+      }
+      const chosenIndices = new Set(pool.slice(0, take));
+      const nextHand = opp.hand.map((c, idx) =>
+        chosenIndices.has(idx) ? { ...c, revealedInHand: true } : c
+      );
       const next: MatchState = {
         ...state,
+        rngSeed: currentSeed,
         players: { ...state.players, [oppId]: { ...opp, hand: nextHand } },
       };
       return api.pushEvent(
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name} S (Exh): revealed ${revealedCount} card(s) in ${opp.name}'s hand until EOT.`
+        `${context.sourceCard.name} S (Exh): revealed ${take} card(s) in ${opp.name}'s hand until EOT.`
       );
     },
   },
@@ -1717,14 +1820,20 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         ...state,
         players: {
           ...state.players,
-          [oppId]: { ...opp, cannotAttackUntilStartOf: context.actor },
+          [oppId]: {
+            ...opp,
+            cannotAttackTargetPlayerUntilStartOf: {
+              blockedTargetPlayer: context.actor,
+              expiresOnStartOf: context.actor,
+            },
+          },
         },
       };
       return api.pushEvent(
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name}: ${opp.name} cannot attack until ${state.players[context.actor].name}'s next Start phase.`
+        `${context.sourceCard.name}: ${opp.name} cannot attack ${state.players[context.actor].name} or their cards until ${state.players[context.actor].name}'s next Start phase.`
       );
     },
   },
@@ -1784,7 +1893,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     run: ({ state, remainingOps, context, api }) => {
       const oppId = api.otherPlayer(context.actor);
       const opp = state.players[oppId];
-      if (opp.cannotAttackUntilStartOf === null || opp.hand.length < 2) return state;
+      if (!opp.cannotAttackTargetPlayerUntilStartOf || opp.hand.length < 2) return state;
       return {
         ...state,
         pendingPrompt: {
@@ -1829,7 +1938,10 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const opp = afterDiscard.players[oppId];
       const next: MatchState = {
         ...afterDiscard,
-        players: { ...afterDiscard.players, [oppId]: { ...opp, cannotAttackUntilStartOf: null } },
+        players: {
+          ...afterDiscard.players,
+          [oppId]: { ...opp, cannotAttackTargetPlayerUntilStartOf: null },
+        },
       };
       return api.pushEvent(
         next,
@@ -2033,8 +2145,54 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   ZL030_MANIPULATE_S_EXH: {
     run: ({ state, remainingOps, context, api }) => {
       const oppId = api.otherPlayer(context.actor);
-      const rules = getOpponentActivatableFactionRules(state.players[oppId]);
-      if (rules.length === 0) return state;
+      const activatable = getOpponentActivatableFactionRules(state.players[oppId], state);
+      const tiers = getOpponentPassiveOrAutoFactionTiers(state, oppId);
+      const seen = new Set<string>();
+      const options: Array<{ label: string; ops: Array<{ op: 'FACTION_CUSTOM'; handlerId: string; payload: Record<string, unknown> }> }> = [];
+
+      for (const r of activatable) {
+        const key = `${r.faction}:${r.minTier}:${r.ruleId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        options.push({
+          label: r.label,
+          ops: [
+            {
+              op: 'FACTION_CUSTOM',
+              handlerId: 'ZL030_APPLY_GAIN',
+              payload: {
+                ruleId: r.ruleId,
+                faction: r.faction,
+                minTier: r.minTier,
+                label: r.label,
+              },
+            },
+          ],
+        });
+      }
+
+      for (const t of tiers) {
+        const key = `${t.faction}:${t.tier}:TIER`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        options.push({
+          label: t.label,
+          ops: [
+            {
+              op: 'FACTION_CUSTOM',
+              handlerId: 'ZL030_APPLY_GAIN',
+              payload: {
+                faction: t.faction,
+                minTier: t.tier,
+                ruleIds: t.ruleIds,
+                label: t.label,
+              },
+            },
+          ],
+        });
+      }
+
+      if (options.length === 0) return state;
       return {
         ...state,
         pendingPrompt: {
@@ -2042,16 +2200,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           player: context.actor,
           title: `${context.sourceCard.name} S (Exh) — Gain Opponent Faction Rule`,
           description: `Choose an opponent faction rule effect to gain until ${state.players[context.actor].name}'s next Start phase.`,
-          options: rules.map((r) => ({
-            label: r.label,
-            ops: [
-              {
-                op: 'FACTION_CUSTOM',
-                handlerId: 'ZL030_APPLY_GAIN',
-                payload: { ruleId: r.ruleId, faction: r.faction, minTier: r.minTier, label: r.label },
-              },
-            ],
-          })),
+          options,
           remainingOps,
           context,
         },
@@ -2064,18 +2213,39 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const ruleId = op.payload?.ruleId as FactionRuleActionId | undefined;
       const faction = op.payload?.faction as NonZalFactionId | undefined;
       const minTier = Number(op.payload?.minTier ?? 0);
-      if (!ruleId || !faction) return state;
-      const next = grantTemporaryFactionRule(state, context.actor, {
-        ruleId,
-        faction,
-        minTier,
-        expiresOnStartOf: context.actor,
-      });
+      const ruleIds = Array.isArray(op.payload?.ruleIds)
+        ? (op.payload.ruleIds as FactionRuleActionId[])
+        : [];
+      if (!faction) return state;
+      let next = state;
+      if (ruleId) {
+        next = grantTemporaryFactionRule(next, context.actor, {
+          ruleId,
+          faction,
+          minTier,
+          expiresOnStartOf: context.actor,
+        });
+      } else {
+        next = grantTemporaryFactionRule(next, context.actor, {
+          ruleId: `TIER:${faction}:${minTier}`,
+          faction,
+          minTier,
+          expiresOnStartOf: context.actor,
+        });
+        for (const rid of ruleIds) {
+          next = grantTemporaryFactionRule(next, context.actor, {
+            ruleId: rid,
+            faction,
+            minTier,
+            expiresOnStartOf: context.actor,
+          });
+        }
+      }
       return api.pushEvent(
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name} S (Exh): gained ${String(op.payload?.label ?? ruleId)} until next Start phase!`
+        `${context.sourceCard.name} S (Exh): gained ${String(op.payload?.label ?? ruleId ?? `${faction} [L${minTier}]`)} until next Start phase!`
       );
     },
   },
@@ -2083,7 +2253,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   ZL030_MANIPULATE_E_EXH: {
     run: ({ state, remainingOps, context, api }) => {
       const oppId = api.otherPlayer(context.actor);
-      const rules = getOpponentActivatableFactionRules(state.players[oppId]);
+      const rules = getOpponentActivatableFactionRules(state.players[oppId], state);
       if (rules.length === 0) return state;
       return {
         ...state,

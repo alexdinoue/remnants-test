@@ -40,6 +40,7 @@ import {
 import { shuffleCards } from './decks';
 import { collectTargetCandidates, describeEffectOp } from './effects';
 import { hasFactionAccess } from './factionAccess';
+import { getStoreCapacityForInstance, openMachineStoreWindow } from './machines';
 import {
   computePayDiscountForCard,
   doesCardIgnoreSlotLimit,
@@ -602,6 +603,9 @@ export function replayBoardCardInstance(
   };
   next = normalizePlayerBoardSlots(next, boardOwner);
   const liveFresh = findBoardInstance(next, freshInst.instanceId)?.instance ?? freshInst;
+  if (!isBoardCardInactive(liveFresh) && getStoreCapacityForInstance(liveFresh) > 0) {
+    next = openMachineStoreWindow(next, liveFresh.controller);
+  }
   if (latestFound.instance.attachedMp.length > 0) {
     next = orphanCardsForPlayer(next, controller, latestFound.instance.attachedMp, {
       forceMp: true,

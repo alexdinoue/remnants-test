@@ -1515,28 +1515,60 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const virusFound = findBoardInstance(state, virusId);
       const hostFound = findBoardInstance(state, hostId);
       if (!virusFound || !hostFound) return state;
+      if (isBoardCardInactive(virusFound.instance)) return state;
+      const currentHostId = virusFound.instance.customStringFlags?.attachedHostInstanceId ?? null;
+      if (currentHostId === hostId) return state;
       const turnKey = `${state.turnNumber}:${state.activePlayer}`;
-      if (virusFound.instance.customStringFlags?.attachedHostInstanceId) return state;
       if (virusFound.instance.customStringFlags?.oblivionVirusUsedTurnKey === turnKey) return state;
 
       const vOwnerP = state.players[virusFound.playerId];
-      const nextFront =
-        virusFound.row === 'front'
-          ? vOwnerP.frontSlots.map((s, idx) => (idx === virusFound.slotIndex ? null : s))
-          : vOwnerP.frontSlots;
-      const nextBack =
-        virusFound.row === 'back'
-          ? vOwnerP.backSlots.map((s, idx) => (idx === virusFound.slotIndex ? null : s))
-          : vOwnerP.backSlots;
+      const slotCard =
+        (virusFound.row === 'front' ? vOwnerP.frontSlots : vOwnerP.backSlots)[
+          virusFound.slotIndex
+        ] ?? null;
 
-      let next: MatchState = {
-        ...state,
-        players: {
-          ...state.players,
-          [virusFound.playerId]: { ...vOwnerP, frontSlots: nextFront, backSlots: nextBack },
-        },
-      };
+      let next: MatchState = state;
+      if (slotCard && slotCard.instanceId === virusId) {
+        if (isSlotLocked(state, virusFound.playerId, virusFound.row, virusFound.slotIndex)) {
+          return state;
+        }
+        const nextFront =
+          virusFound.row === 'front'
+            ? vOwnerP.frontSlots.map((s, idx) => (idx === virusFound.slotIndex ? null : s))
+            : vOwnerP.frontSlots;
+        const nextBack =
+          virusFound.row === 'back'
+            ? vOwnerP.backSlots.map((s, idx) => (idx === virusFound.slotIndex ? null : s))
+            : vOwnerP.backSlots;
+        next = {
+          ...state,
+          players: {
+            ...state.players,
+            [virusFound.playerId]: { ...vOwnerP, frontSlots: nextFront, backSlots: nextBack },
+          },
+        };
+        next = removeFromShelterLists(next, virusFound.playerId, virusId);
+        next = normalizePlayerBoardSlots(next, virusFound.playerId);
+      } else {
+        if (slotCard) {
+          next = updateBoardInstance(next, slotCard.instanceId, (oldHost) => ({
+            ...oldHost,
+            attachedActiveCards: (oldHost.attachedActiveCards ?? []).filter(
+              (a) => a.instanceId !== virusId
+            ),
+          }));
+        }
+        if (currentHostId && currentHostId !== slotCard?.instanceId && findBoardInstance(next, currentHostId)) {
+          next = updateBoardInstance(next, currentHostId, (oldHost) => ({
+            ...oldHost,
+            attachedActiveCards: (oldHost.attachedActiveCards ?? []).filter(
+              (a) => a.instanceId !== virusId
+            ),
+          }));
+        }
+      }
 
+      if (!findBoardInstance(next, hostId)) return state;
       const attachedInst: BoardCardInstance = {
         ...virusFound.instance,
         customStringFlags: {
@@ -2297,7 +2329,13 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
         attackerInstanceId,
         attackerOwner,
       }) => {
+        if (state.pendingPrompt !== null) return null;
         if (self.instanceId === targetInst.instanceId) return null;
+        const selfFound = findBoardInstance(state, self.instanceId);
+        const slotOwner = selfFound?.playerId ?? owner;
+        const slotRow = selfFound?.row ?? self.row;
+        const slotIdx = selfFound?.slotIndex ?? self.slotIndex;
+        if (isSlotLocked(state, slotOwner, slotRow, slotIdx)) return null;
         if (getTotalAvailableMachinePowerInState(state, owner) < 2) return null;
         return {
           ...state,
@@ -2538,7 +2576,7 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
     // Overdrive Booster: (Auto): Your minions deal 1 more damage in battle with their ATK stat
     hooks: {
       modifyAllyAtk: ({ state, ally }) => {
-        if (state.phase !== 'C') return 0;
+        if (!state.inActiveBattle) return 0;
         if (!instIsMinion(ally)) return 0;
         const hasBaseAtkStat =
           ally.currentAtk !== null ||
@@ -2615,17 +2653,36 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       onBeforeJoinBattle: (args) => {
         const { state, self, owner, attacker, attackerOwner } = args;
+        if (state.phase !== 'C') return state;
+        if (isBoardCardInactive(self)) return state;
         const target = (args as { target?: BoardCardInstance; targetOwner?: PlayerId }).target;
         const turnKey = `${state.turnNumber}:${state.activePlayer}`;
-        if (self.customStringFlags?.attachedHostInstanceId) return state;
         if (self.customStringFlags?.oblivionVirusUsedTurnKey === turnKey) return state;
+        const currentHostId = self.customStringFlags?.attachedHostInstanceId ?? null;
+        if (!currentHostId) {
+          const selfFound = findBoardInstance(state, self.instanceId);
+          if (
+            selfFound &&
+            isSlotLocked(state, selfFound.playerId, selfFound.row, selfFound.slotIndex)
+          ) {
+            return state;
+          }
+        }
         const involvesOwnCard =
           attackerOwner === owner || (target !== undefined && target.controller === owner);
         if (!involvesOwnCard) return state;
 
         const candidates: BoardCardInstance[] = [];
-        if (attacker.instanceId !== self.instanceId) candidates.push(attacker);
-        if (target && target.instanceId !== self.instanceId) candidates.push(target);
+        if (attacker.instanceId !== self.instanceId && attacker.instanceId !== currentHostId) {
+          candidates.push(attacker);
+        }
+        if (
+          target &&
+          target.instanceId !== self.instanceId &&
+          target.instanceId !== currentHostId
+        ) {
+          candidates.push(target);
+        }
         if (candidates.length === 0) return state;
 
         const options: Array<{ label: string; ops: EffectOp[] }> = candidates.map((host) => ({

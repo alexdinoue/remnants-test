@@ -9,18 +9,20 @@ import {
   normalizePlayerBoardSlots,
   pushEvent,
   removeFromShelterLists,
-  sendCardToDiscard,
   updateBoardInstance,
 } from './board';
-import { getCardHooks, getCardScript } from './cards';
+import { getCardScript, getEffectiveHooksForInstance } from './cards';
+import { destroyUnplacedBoardCandidate } from './damage';
 import { hasFactionAccess } from './factionAccess';
 import {
   doesCardIgnoreSlotLimit,
   doesInstanceIgnoreSlotLimit,
-  getEffectiveLoyalty,
   getRowSlotCapacity,
+  instHasFaction,
 } from './factions';
+import { getStoreCapacityForInstance, openMachineStoreWindow } from './machines';
 import type {
+  AbsorbedCardEntry,
   BoardCardInstance,
   BoardRow,
   CardDefinition,
@@ -65,15 +67,20 @@ export function notifyCardExhausted(
   api: EngineOpsApi
 ): MatchState {
   const found = findBoardInstance(state, instanceId);
-  if (!found || isCrowdMember(found.instance)) return state;
-  const hook = getCardHooks(found.instance.card)?.onSelfExhausted;
-  if (!hook) return state;
-  return hook({
-    state,
-    self: found.instance,
-    owner: found.playerId,
-    api,
-  });
+  if (!found || isCrowdMember(found.instance) || isBoardCardInactive(found.instance)) return state;
+  let next = state;
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onSelfExhausted) {
+      const latest = findBoardInstance(next, instanceId)?.instance ?? found.instance;
+      next = h.onSelfExhausted({
+        state: next,
+        self: latest,
+        owner: latest.controller,
+        api,
+      });
+    }
+  }
+  return next;
 }
 
 export function notifyCardUnexhausted(
@@ -83,22 +90,33 @@ export function notifyCardUnexhausted(
   api: EngineOpsApi
 ): MatchState {
   let next = state;
-  const p = next.players[owner];
-  const watchers = [...p.frontSlots, ...p.backSlots].filter(
-    (b) => b !== null && !isCrowdMember(b) && Boolean(getCardHooks(b.card)?.onCardUnexhausted)
-  );
+  const watchers: BoardCardInstance[] = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
+      if (
+        b !== null &&
+        b.controller === owner &&
+        !isCrowdMember(b) &&
+        !isBoardCardInactive(b) &&
+        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardUnexhausted))
+      ) {
+        watchers.push(b);
+      }
+    }
+  }
   for (const w of watchers) {
-    const fresh = findBoardInstance(next, w!.instanceId);
-    if (!fresh) continue;
-    const hook = getCardHooks(fresh.instance.card)?.onCardUnexhausted;
-    if (hook) {
-      next = hook({
-        state: next,
-        self: fresh.instance,
-        owner,
-        targetCard,
-        api,
-      });
+    const fresh = findBoardInstance(next, w.instanceId);
+    if (!fresh || isBoardCardInactive(fresh.instance)) continue;
+    for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+      if (h.onCardUnexhausted) {
+        next = h.onCardUnexhausted({
+          state: next,
+          self: fresh.instance,
+          owner: fresh.instance.controller,
+          targetCard,
+          api,
+        });
+      }
     }
   }
   return next;
@@ -122,41 +140,48 @@ export function gainArenaResource(
   let curKind = kind;
   let curAmount = amount;
 
-  const p0 = next.players[playerId];
-  const interceptors = [...p0.frontSlots, ...p0.backSlots].filter(
-    (b) =>
-      b !== null &&
-      !isCrowdMember(b) &&
-      !isBoardCardInactive(b) &&
-      Boolean(getCardHooks(b.card)?.interceptArenaResourceGain)
-  );
+  const interceptors: BoardCardInstance[] = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
+      if (
+        b !== null &&
+        b.controller === playerId &&
+        !isCrowdMember(b) &&
+        !isBoardCardInactive(b) &&
+        getEffectiveHooksForInstance(b).some((h) => Boolean(h.interceptArenaResourceGain))
+      ) {
+        interceptors.push(b);
+      }
+    }
+  }
 
   // Run conversion hooks first (Excite/Rile Crowd), then consumption hooks (Crowd-Fueled Fighter)
   // Using two passes ensures converted Cheers/Boos feed into Crowd-Fueled Fighter accurately!
   const sortedInterceptors = [...interceptors].sort((a, b) => {
-    const aIsSpell = a!.card.type.toLowerCase().includes('spell') ? 0 : 1;
-    const bIsSpell = b!.card.type.toLowerCase().includes('spell') ? 0 : 1;
+    const aIsSpell = a.card.type.toLowerCase().includes('spell') ? 0 : 1;
+    const bIsSpell = b.card.type.toLowerCase().includes('spell') ? 0 : 1;
     return aIsSpell - bIsSpell;
   });
 
   for (const b of sortedInterceptors) {
     if (curAmount <= 0) break;
-    const fresh = findBoardInstance(next, b!.instanceId);
-    if (!fresh) continue;
-    const hook = getCardHooks(fresh.instance.card)?.interceptArenaResourceGain;
-    if (!hook) continue;
-    const res = hook({
-      state: next,
-      self: fresh.instance,
-      owner: playerId,
-      kind: curKind,
-      amount: curAmount,
-      api,
-    });
-    if (res) {
-      next = res.state;
-      curKind = res.kind;
-      curAmount = res.amount;
+    const fresh = findBoardInstance(next, b.instanceId);
+    if (!fresh || isBoardCardInactive(fresh.instance)) continue;
+    for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+      if (!h.interceptArenaResourceGain || curAmount <= 0) continue;
+      const res = h.interceptArenaResourceGain({
+        state: next,
+        self: fresh.instance,
+        owner: playerId,
+        kind: curKind,
+        amount: curAmount,
+        api,
+      });
+      if (res) {
+        next = res.state;
+        curKind = res.kind;
+        curAmount = res.amount;
+      }
     }
   }
 
@@ -269,22 +294,27 @@ function fireOnCardSidelinedHooks(
   let next = state;
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-      (b) => b !== null && !isCrowdMember(b) && Boolean(getCardHooks(b.card)?.onCardSidelined)
+      (b): b is BoardCardInstance =>
+        b !== null &&
+        !isCrowdMember(b) &&
+        !isBoardCardInactive(b) &&
+        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardSidelined))
     );
     for (const w of watchers) {
-      const fresh = findBoardInstance(next, w!.instanceId);
-      if (!fresh) continue;
-      const hook = getCardHooks(fresh.instance.card)?.onCardSidelined;
-      if (hook) {
-        next = hook({
-          state: next,
-          self: fresh.instance,
-          owner: pid,
-          sidelinedInstanceId,
-          sidelinedCard,
-          sidelinedOwner,
-          api,
-        });
+      const fresh = findBoardInstance(next, w.instanceId);
+      if (!fresh || isBoardCardInactive(fresh.instance)) continue;
+      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+        if (h.onCardSidelined) {
+          next = h.onCardSidelined({
+            state: next,
+            self: fresh.instance,
+            owner: fresh.instance.controller,
+            sidelinedInstanceId,
+            sidelinedCard,
+            sidelinedOwner,
+            api,
+          });
+        }
       }
     }
   }
@@ -484,11 +514,19 @@ export function headlineBoardCard(
         isSlotLocked(afterBackRemoved, c.playerId, c.row, c.slotIndex)
       );
       if (lockedConflict) {
-        const destroyedIncoming = sendCardToDiscard(afterBackRemoved, owner, {
-          ...restoredCard,
-          originalOwner: trueOwner,
-          destroyedBeforeDiscard: true,
-        });
+        const destroyedIncoming = destroyUnplacedBoardCandidate(
+          afterBackRemoved,
+          trueOwner,
+          owner,
+          restoredCard,
+          'front',
+          `Unique rule conflict (${restoredCard.name})`,
+          {
+            attachedMp: found.instance.attachedMp,
+            absorbedCards: found.instance.absorbedCards,
+            customFlags: resolvedCustomFlags,
+          }
+        );
         return pushEvent(
           destroyedIncoming,
           owner,
@@ -509,6 +547,8 @@ export function headlineBoardCard(
         destRow: 'front' as const,
         exhausted: resolvedExhausted,
         wasExhausted,
+        attachedMp: found.instance.attachedMp,
+        absorbedOnPlay: found.instance.absorbedCards,
         setAtk: baseAtk ?? undefined,
         setHp: needsTempHp ? 1 : (baseHp ?? undefined),
         customFlags: resolvedCustomFlags,
@@ -573,6 +613,12 @@ export function headlineBoardCard(
     },
   };
   next = normalizePlayerBoardSlots(next, owner);
+  if (wasCrowdMember) {
+    const liveMoved = findBoardInstance(next, movedInst.instanceId)?.instance ?? movedInst;
+    if (!isBoardCardInactive(liveMoved) && getStoreCapacityForInstance(liveMoved) > 0) {
+      next = openMachineStoreWindow(next, liveMoved.controller);
+    }
+  }
 
   next = pushEvent(
     next,
@@ -588,25 +634,27 @@ export function headlineBoardCard(
   // Trigger onCardHeadlined hooks across both boards (e.g. Taunting Combatant +1 ATK, Solo Champion auto-Sideline)
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-      (b) =>
+      (b): b is BoardCardInstance =>
         b !== null &&
         b.instanceId !== movedInst.instanceId &&
         !isCrowdMember(b) &&
-        Boolean(getCardHooks(b.card)?.onCardHeadlined)
+        !isBoardCardInactive(b) &&
+        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardHeadlined))
     );
     for (const w of watchers) {
-      const fresh = findBoardInstance(next, w!.instanceId);
-      if (!fresh) continue;
-      const hook = getCardHooks(fresh.instance.card)?.onCardHeadlined;
-      if (hook) {
-        next = hook({
-          state: next,
-          self: fresh.instance,
-          owner: pid,
-          headlinedInstanceId: movedInst.instanceId,
-          headlinedOwner: owner,
-          api,
-        });
+      const fresh = findBoardInstance(next, w.instanceId);
+      if (!fresh || isBoardCardInactive(fresh.instance)) continue;
+      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+        if (h.onCardHeadlined) {
+          next = h.onCardHeadlined({
+            state: next,
+            self: fresh.instance,
+            owner: fresh.instance.controller,
+            headlinedInstanceId: movedInst.instanceId,
+            headlinedOwner: owner,
+            api,
+          });
+        }
       }
     }
   }
@@ -637,6 +685,8 @@ export function completeHeadlinedUniquePlacement(
   options: {
     exhausted: boolean;
     wasExhausted?: boolean;
+    attachedMp?: CardDefinition[];
+    absorbedOnPlay?: AbsorbedCardEntry[];
     setAtk?: number;
     setHp?: number;
     customFlags?: Record<string, boolean>;
@@ -661,6 +711,8 @@ export function completeHeadlinedUniquePlacement(
     {
       owner: trueOwner,
       controller: owner,
+      attachedMp: options.attachedMp ? [...options.attachedMp] : [],
+      absorbedCards: options.absorbedOnPlay ? [...options.absorbedOnPlay] : [],
       currentAtk: options.setAtk !== undefined ? options.setAtk : restoredCard.atk,
       currentHp: options.setHp !== undefined ? options.setHp : (restoredCard.hp ?? 1),
       maxHp: options.setHp !== undefined ? options.setHp : (restoredCard.hp ?? 1),
@@ -682,6 +734,10 @@ export function completeHeadlinedUniquePlacement(
     },
   };
   next = normalizePlayerBoardSlots(next, owner);
+  const liveMoved = findBoardInstance(next, movedInst.instanceId)?.instance ?? movedInst;
+  if (!isBoardCardInactive(liveMoved) && getStoreCapacityForInstance(liveMoved) > 0) {
+    next = openMachineStoreWindow(next, liveMoved.controller);
+  }
   next = pushEvent(
     next,
     owner,
@@ -695,25 +751,27 @@ export function completeHeadlinedUniquePlacement(
 
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-      (b) =>
+      (b): b is BoardCardInstance =>
         b !== null &&
         b.instanceId !== movedInst.instanceId &&
         !isCrowdMember(b) &&
-        Boolean(getCardHooks(b.card)?.onCardHeadlined)
+        !isBoardCardInactive(b) &&
+        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardHeadlined))
     );
     for (const w of watchers) {
-      const fresh = findBoardInstance(next, w!.instanceId);
-      if (!fresh) continue;
-      const hook = getCardHooks(fresh.instance.card)?.onCardHeadlined;
-      if (hook) {
-        next = hook({
-          state: next,
-          self: fresh.instance,
-          owner: pid,
-          headlinedInstanceId: movedInst.instanceId,
-          headlinedOwner: owner,
-          api,
-        });
+      const fresh = findBoardInstance(next, w.instanceId);
+      if (!fresh || isBoardCardInactive(fresh.instance)) continue;
+      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
+        if (h.onCardHeadlined) {
+          next = h.onCardHeadlined({
+            state: next,
+            self: fresh.instance,
+            owner: fresh.instance.controller,
+            headlinedInstanceId: movedInst.instanceId,
+            headlinedOwner: owner,
+            api,
+          });
+        }
       }
     }
   }
@@ -936,7 +994,7 @@ export function cleanupArenaEndPhase(
 
   // 1. Clear unused Cheers & Boos
   if (
-    hasFactionAccess(p, 'Arena', 0) &&
+    hasFactionAccess(p, 'Arena', 0, undefined, next) &&
     (p.resources.arenaCheers > 0 || p.resources.arenaBoos > 0)
   ) {
     next = {
@@ -963,12 +1021,16 @@ export function cleanupArenaEndPhase(
 
   // 2. Enforce Arena Front cap (1 at LR0-L2, 3 at L3-L4) for excess Headlined Arena Front cards
   const latestP = next.players[playerId];
-  if (hasFactionAccess(latestP, 'Arena', 0)) {
-    const arenaLv = getEffectiveLoyalty(latestP, 'Arena');
-    const arenaCap = arenaLv >= 3 ? 3 : 1;
+  if (hasFactionAccess(latestP, 'Arena', 0, undefined, next)) {
+    const arenaCap = hasFactionAccess(latestP, 'Arena', 3, undefined, next) ? 3 : 1;
     const arenaFrontIndices: number[] = [];
     latestP.frontSlots.forEach((slot, idx) => {
-      if (slot && slot.card.faction === 'Arena' && !doesInstanceIgnoreSlotLimit(slot, 'front')) {
+      if (
+        slot &&
+        !isBoardCardInactive(slot) &&
+        instHasFaction(slot, 'Arena') &&
+        !doesInstanceIgnoreSlotLimit(slot, 'front')
+      ) {
         arenaFrontIndices.push(idx);
       }
     });

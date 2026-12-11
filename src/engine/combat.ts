@@ -1,5 +1,7 @@
 import {
   PHASE_LABELS,
+  applyLivingOnNonDrawHandEntry,
+  collectSortedActiveBoardInstances,
   findBoardInstance,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
@@ -66,6 +68,13 @@ export function getAttackLegality(
       reason: `${state.players[actor].name} cannot declare attacks until their next Start phase.`,
     };
   }
+  const blockedTarget = state.players[actor].cannotAttackTargetPlayerUntilStartOf;
+  if (blockedTarget && blockedTarget.blockedTargetPlayer === targetPlayer) {
+    return {
+      legal: false,
+      reason: `${state.players[actor].name} cannot attack ${state.players[targetPlayer].name} or their cards until ${state.players[blockedTarget.expiresOnStartOf].name}'s next Start phase.`,
+    };
+  }
 
   // Check controller-wide natural attack blocker (e.g. Zal Arena)
   if (!fromEffect) {
@@ -129,7 +138,7 @@ export function getAttackLegality(
       state.players[actor],
       'Chronites',
       2,
-      undefined,
+      'CHRONITES_C_PAST_ATTACK',
       state
     );
     if (!chroniteL2PastAttack) {
@@ -190,10 +199,11 @@ export function getAttackLegality(
   }
 
   const defender = state.players[targetPlayer];
-  // Ruling #3 & Keyword #36: Inactive Front cards, Back-sheltered Front cards, and doesNotBlockFront cards do NOT block Back/Player
+  // Ruling #3 & Keyword #36: Inactive Front cards, Back-sheltered Front cards, — HP Front cards, and doesNotBlockFront cards do NOT block Back/Player
   const hasBlockingFront = defender.frontSlots.some((slot) => {
     if (!slot) return false;
     if (isBoardCardInactive(slot)) return false;
+    if (getEffectiveBoardHp(slot) === null) return false;
     if (getEffectiveHooksForInstance(slot).some((h) => h.doesNotBlockFront)) return false;
     const shelter = getShelterProvider(state, targetPlayer, slot.instanceId);
     if (shelter && shelter.row === 'back') return false;
@@ -221,7 +231,12 @@ export function getAttackLegality(
         };
       }
     }
-    if (state.mode === 'MATCH' && state.turnNumber === 1 && actor === state.firstPlayer) {
+    if (
+      state.mode === 'MATCH' &&
+      state.turnNumber === 1 &&
+      state.activePlayer === state.firstPlayer &&
+      actor === state.firstPlayer
+    ) {
       return {
         legal: false,
         reason: 'First-turn rule: the player who goes first cannot battle opponent players on Turn 1.',
@@ -344,11 +359,14 @@ export function resolveFinalizeBattleItem(
               if (matchIdx !== -1) {
                 const picked = ownerP.discard[matchIdx];
                 const restDiscard = ownerP.discard.filter((_, i) => i !== matchIdx);
-                const retCard = {
-                  ...revertCardToOriginalFace(picked),
-                  isMpCard: false,
-                  originalOwner: tOwner,
-                };
+                const retCard = applyLivingOnNonDrawHandEntry(
+                  {
+                    ...revertCardToOriginalFace(picked),
+                    isMpCard: false,
+                    originalOwner: tOwner,
+                  },
+                  ownerP
+                );
                 next = {
                   ...next,
                   players: {
@@ -411,11 +429,14 @@ export function resolveFinalizeBattleItem(
               if (matchIdx !== -1) {
                 const picked = ownerP.discard[matchIdx];
                 const restDiscard = ownerP.discard.filter((_, i) => i !== matchIdx);
-                const retCard = {
-                  ...revertCardToOriginalFace(picked),
-                  isMpCard: false,
-                  originalOwner: aOwner,
-                };
+                const retCard = applyLivingOnNonDrawHandEntry(
+                  {
+                    ...revertCardToOriginalFace(picked),
+                    isMpCard: false,
+                    originalOwner: aOwner,
+                  },
+                  ownerP
+                );
                 next = {
                   ...next,
                   players: {
@@ -850,16 +871,9 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     );
   }
 
-  // onBeforeJoinBattle hooks (e.g. Firewall, Oblivion Virus)
+  // onBeforeJoinBattle hooks (sorted per GA #15 and including active attachments)
   const doneWatcherIds = new Set(item.completedJoinBattleWatcherIds ?? []);
-  const watcherIds: string[] = [];
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
-      if (b !== null && !isBoardCardInactive(b)) {
-        watcherIds.push(b.instanceId);
-      }
-    }
-  }
+  const watcherIds = collectSortedActiveBoardInstances(next).map((b) => b.instanceId);
   for (const wId of watcherIds) {
     if (doneWatcherIds.has(wId)) continue;
     const fresh = findBoardInstance(next, wId);

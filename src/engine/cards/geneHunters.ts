@@ -17,11 +17,13 @@ import {
 import { areInstanceGeneEffectsSuppressed, getCardScript, getEffectiveHooksForInstance } from './index';
 import { releaseBanishedUnder } from '../damage';
 import { shuffleCards } from '../decks';
+import { hasFactionAccess } from '../factionAccess';
 import {
   cardHasFaction,
   cardMatchesName,
   doesCardIgnoreSlotLimit,
   doesInstanceIgnoreSlotLimit,
+  getEffectiveSpdInState,
   getRowSlotCapacity,
   instIsBuilding,
   instIsMinion,
@@ -49,7 +51,9 @@ import type {
   CardDefinition,
   CardScriptDefinition,
   CustomOpHandler,
+  EffectContext,
   EffectOp,
+  EngineOpsApi,
   MatchState,
   PlayerId,
   PromptCandidate,
@@ -58,6 +62,120 @@ import type {
 function highestCardStat(card: CardDefinition): number {
   return Math.max(card.atk ?? 0, card.hp ?? 0, card.spd ?? 0, card.dur ?? 0);
 }
+
+function highestBoardInstanceStat(state: MatchState, inst: BoardCardInstance): number {
+  const atk =
+    inst.currentAtk !== null
+      ? Math.max(0, getEffectiveBoardAtk(state, inst.controller, inst) ?? 0)
+      : 0;
+  const hp = inst.currentHp !== null ? Math.max(0, getEffectiveBoardHp(inst) ?? 0) : 0;
+  const dur = inst.currentDur !== null ? Math.max(0, inst.currentDur) : 0;
+  const spd =
+    inst.card.spd !== null
+      ? Math.max(0, getEffectiveSpdInState(state, inst.card, inst.controller, inst))
+      : 0;
+  return Math.max(atk, hp, dur, spd);
+}
+
+function tryTriggerGh003LeaveTransfer(
+  state: MatchState,
+  self: BoardCardInstance,
+  owner: PlayerId,
+  api: EngineOpsApi
+): { state: MatchState; triggered: boolean } {
+  if (self.customFlags?.latentObliteratingSelf || state.pendingPrompt) {
+    return { state, triggered: false };
+  }
+  const optKey = `gh003:leave:${self.instanceId}`;
+  if ((state.players[owner].optUsed[optKey] ?? 0) >= 1) {
+    return { state, triggered: false };
+  }
+  const hasOtherOwn = getAllControlledInstances(state, owner).some(
+    (b) => b.instanceId !== self.instanceId && !isBoardCardInactive(b)
+  );
+  if (!hasOtherOwn) return { state, triggered: false };
+  const nextState: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [owner]: {
+        ...state.players[owner],
+        optUsed: { ...state.players[owner].optUsed, [optKey]: 1 },
+      },
+    },
+  };
+  const prompted = api.runEffectOps(
+    nextState,
+    [{ op: 'FACTION_CUSTOM', handlerId: 'GH003_LEAVE_TRANSFER', label: 'Transfer stats & obliterate' }],
+    { actor: owner, sourceCard: self.card, sourceInstanceId: self.instanceId }
+  );
+  return {
+    state: prompted,
+    triggered: Boolean(prompted.pendingPrompt || !api.findBoardInstance(prompted, self.instanceId)),
+  };
+}
+
+function promptGh006OrderNext(
+  state: MatchState,
+  remainingCards: CardDefinition[],
+  orderedTopSoFar: CardDefinition[],
+  context: EffectContext,
+  api: EngineOpsApi
+): MatchState {
+  const pos = orderedTopSoFar.length + 1;
+  const candidates: PromptCandidate[] = remainingCards.map((c, index) => ({
+    id: `deck:${index}`,
+    label: c.name,
+    sublabel: `${c.type} · Cost ${c.cost || '0'} (place #${pos} from top)`,
+    ref: { kind: 'DECK_INDEX', index },
+  }));
+  return api.promptZoneSelection(
+    state,
+    {
+      op: 'FACTION_CUSTOM',
+      handlerId: 'GH006_ORDER_REMAINING',
+      payload: { remainingCards, orderedTopSoFar },
+    },
+    [],
+    context,
+    candidates,
+    'no remaining cards to order.',
+    {
+      minTargets: 1,
+      maxTargets: 1,
+      title: `${context.sourceCard.name} — Order Top of Deck (#${pos} from top)`,
+      description: `Choose which remaining card to place #${pos} from the top of your deck.`,
+    }
+  ).state;
+}
+
+const gh009OnAbsorbedOrphanedOrConsumed: NonNullable<
+  CardScriptDefinition['hooks']
+>['onAbsorbedCardOrphanedOrConsumed'] = ({ state, hostController, absorbedCard, api }) => {
+  let next = state;
+  for (let i = 0; i < 2; i++) {
+    const p = next.players[hostController];
+    if (p.deck.length === 0) break;
+    const [top, ...rest] = p.deck;
+    if (top.faceState === 'VOID') break;
+    const open = findOpenUnlockedSlot(next, hostController, ['front', 'back']);
+    if (!open) break;
+    next = {
+      ...next,
+      players: { ...next.players, [hostController]: { ...p, deck: rest } },
+    };
+    if (rest.length === 0) {
+      next = api.checkDeckEmptiedHooks(next, hostController);
+    }
+    next = playCardAsHusk(next, hostController, top, {
+      row: open.row,
+      slotIndex: open.slotIndex,
+      reason: `${absorbedCard.name} (Failed Merge Gene)`,
+      api,
+    }).state;
+  }
+  return next;
+};
 
 function getAllControlledInstances(state: MatchState, controller: PlayerId): BoardCardInstance[] {
   const res: BoardCardInstance[] = [];
@@ -745,10 +863,10 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const addDur = Math.max(0, s.currentDur ?? 0);
       let next = api.updateBoardInstance(state, ref.instanceId, (inst) => ({
         ...inst,
-        currentAtk: inst.currentAtk !== null ? inst.currentAtk + addAtk : addAtk > 0 ? addAtk : null,
-        currentHp: inst.currentHp !== null ? inst.currentHp + addHp : addHp > 0 ? addHp : null,
-        maxHp: inst.maxHp !== null ? inst.maxHp + addHp : addHp > 0 ? addHp : null,
-        currentDur: inst.currentDur !== null ? inst.currentDur + addDur : addDur > 0 ? addDur : null,
+        currentAtk: inst.currentAtk !== null ? inst.currentAtk + addAtk : null,
+        currentHp: inst.currentHp !== null ? inst.currentHp + addHp : null,
+        maxHp: inst.maxHp !== null ? inst.maxHp + addHp : null,
+        currentDur: inst.currentDur !== null ? inst.currentDur + addDur : null,
       }));
       next = api.updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
         ...inst,
@@ -772,6 +890,118 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     },
   },
 
+  GH001_GENE_SAVE_ACCEPT: {
+    run: ({ state, context, api }) => {
+      if (!context.sourceInstanceId) return state;
+      const found = api.findBoardInstance(state, context.sourceInstanceId);
+      if (!found || (found.instance.currentHp ?? 0) < 4) return state;
+      const optKey = `gh001:gene:${found.instance.instanceId}`;
+      let next = api.updateBoardInstance(state, found.instance.instanceId, (inst) => ({
+        ...inst,
+        currentHp: (inst.currentHp ?? 0) - 3,
+      }));
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [context.actor]: {
+            ...next.players[context.actor],
+            optUsed: { ...next.players[context.actor].optUsed, [optKey]: 1 },
+          },
+        },
+      };
+      return api.pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${found.instance.card.name} (Infuseal Gene OPT): lowered HP by 3 to prevent destruction!`
+      );
+    },
+  },
+
+  GH001_GENE_SAVE_DECLINE: {
+    run: ({ state, op, context, api }) => {
+      if (!context.sourceInstanceId) return state;
+      const found = api.findBoardInstance(state, context.sourceInstanceId);
+      if (!found) return state;
+      const destroyer = (op.payload?.destroyer as PlayerId | 'SYSTEM' | undefined) ?? 'SYSTEM';
+      const destroyerInstanceId = op.payload?.destroyerInstanceId as string | undefined;
+      const reason = String(op.payload?.reason ?? 'Spell destruction');
+      let next = api.updateBoardInstance(state, found.instance.instanceId, (inst) => ({
+        ...inst,
+        customFlags: { ...inst.customFlags, gh001SaveDeclined: true },
+      }));
+      next = api.destroyBoardCard(
+        next,
+        found.playerId,
+        found.row,
+        found.slotIndex,
+        destroyer,
+        reason,
+        { destroyerInstanceId }
+      );
+      if (api.findBoardInstance(next, found.instance.instanceId)) {
+        next = api.updateBoardInstance(next, found.instance.instanceId, (inst) => {
+          const nextFlags = { ...inst.customFlags };
+          delete nextFlags.gh001SaveDeclined;
+          return { ...inst, customFlags: nextFlags };
+        });
+      }
+      return next;
+    },
+  },
+
+  GH018_GENE_SAVE_ACCEPT: {
+    run: ({ state, context, api }) => {
+      if (!context.sourceInstanceId) return state;
+      const found = api.findBoardInstance(state, context.sourceInstanceId);
+      if (!found || found.instance.absorbedCards.length < 2) return state;
+      const cons = consumeAttachedCards(state, found.instance.instanceId, 2, {
+        reason: 'Raptortoise Gene',
+        api,
+      });
+      if (!cons.success) return cons.state;
+      return api.pushEvent(
+        cons.state,
+        context.actor,
+        'EFFECT',
+        `${found.instance.card.name} (Raptortoise Gene): Consumed 2 to prevent opponent effect destruction!`
+      );
+    },
+  },
+
+  GH018_GENE_SAVE_DECLINE: {
+    run: ({ state, op, context, api }) => {
+      if (!context.sourceInstanceId) return state;
+      const found = api.findBoardInstance(state, context.sourceInstanceId);
+      if (!found) return state;
+      const destroyer = (op.payload?.destroyer as PlayerId | 'SYSTEM' | undefined) ?? 'SYSTEM';
+      const destroyerInstanceId = op.payload?.destroyerInstanceId as string | undefined;
+      const reason = String(op.payload?.reason ?? 'Opponent effect destruction');
+      let next = api.updateBoardInstance(state, found.instance.instanceId, (inst) => ({
+        ...inst,
+        customFlags: { ...inst.customFlags, gh018SaveDeclined: true },
+      }));
+      next = api.destroyBoardCard(
+        next,
+        found.playerId,
+        found.row,
+        found.slotIndex,
+        destroyer,
+        reason,
+        { destroyerInstanceId }
+      );
+      if (api.findBoardInstance(next, found.instance.instanceId)) {
+        next = api.updateBoardInstance(next, found.instance.instanceId, (inst) => {
+          const nextFlags = { ...inst.customFlags };
+          delete nextFlags.gh018SaveDeclined;
+          return { ...inst, customFlags: nextFlags };
+        });
+      }
+      return next;
+    },
+  },
+
   GH003_GENE_SET_STATS: {
     run: ({ state, remainingOps, context, api }) => {
       if (!context.sourceInstanceId) return state;
@@ -779,7 +1009,7 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (!found || found.instance.exhausted || found.instance.absorbedCards.length < 1) return state;
       const maxConsume = found.instance.absorbedCards.length;
       const options: Array<{ label: string; ops: EffectOp[] }> = [];
-      for (let x = 1; x <= Math.min(maxConsume, 6); x++) {
+      for (let x = 1; x <= maxConsume; x++) {
         options.push({
           label: `Exhaust & Consume ${x} → Set stats to ${x} until next Start`,
           ops: [{ op: 'FACTION_CUSTOM', handlerId: 'GH003_APPLY_SET_STATS', payload: { x } }],
@@ -791,7 +1021,7 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           kind: 'CHOOSE_OPTION',
           player: context.actor,
           title: `${found.instance.card.name} — Gene S (Use)`,
-          description: 'Exhaust this card and Consume X to set all stats to X until your next Start phase.',
+          description: 'Exhaust this card and Consume X to set existing stats to X until your next Start phase.',
           options,
           remainingOps,
           context,
@@ -810,38 +1040,59 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         ...inst,
         exhausted: true,
       }));
+      const preferredIndices = foundBefore.instance.absorbedCards
+        .map((e, i) => ({ e, i }))
+        .sort((a, b) => {
+          const rank = (entry: AbsorbedCardEntry) =>
+            entry.faceDownHusk ? 0 : entry.card.id === 'GH003' ? 2 : 1;
+          return rank(a.e) - rank(b.e);
+        })
+        .slice(0, x)
+        .map((o) => o.i);
       const res = consumeAttachedCards(next, context.sourceInstanceId, x, {
+        indices: preferredIndices,
         reason: 'Gene S (Use)',
         api,
       });
       if (!res.success) return res.state;
-      next = api.updateBoardInstance(res.state, context.sourceInstanceId, (inst) => ({
-        ...inst,
-        tempStatsUntilStartOf: {
-          expiresOnStartOf: foundBefore.instance.controller,
-          prevAtk: inst.currentAtk,
-          prevHp: inst.currentHp,
-          prevMaxHp: inst.maxHp,
-          prevDur: inst.currentDur,
-        },
-        customCounters: {
+      next = api.updateBoardInstance(res.state, context.sourceInstanceId, (inst) => {
+        const hasAtk = inst.card.atk !== null && inst.currentAtk !== null;
+        const hasHp = inst.card.hp !== null && inst.currentHp !== null;
+        const hasDur = inst.card.dur !== null && inst.currentDur !== null;
+        const hasSpd = inst.card.spd !== null;
+        const nextCounters: Record<string, number> = {
           ...inst.customCounters,
           gh003PrevAtk: inst.currentAtk ?? -999,
           gh003PrevHp: inst.currentHp ?? -999,
           gh003PrevMaxHp: inst.maxHp ?? -999,
           gh003PrevDur: inst.currentDur ?? -999,
           gh003SetActive: 1,
-        },
-        currentAtk: inst.currentAtk !== null ? x : null,
-        currentHp: inst.currentHp !== null ? x : null,
-        maxHp: inst.maxHp !== null ? Math.max(x, inst.maxHp) : null,
-        currentDur: inst.currentDur !== null ? x : null,
-      }));
+        };
+        if (hasSpd) {
+          nextCounters.gh003PrevSpdOverride = inst.customCounters?.forcedSpdOverride ?? -999;
+          nextCounters.forcedSpdOverride = x;
+        }
+        return {
+          ...inst,
+          tempStatsUntilStartOf: {
+            expiresOnStartOf: foundBefore.instance.controller,
+            prevAtk: inst.currentAtk,
+            prevHp: inst.currentHp,
+            prevMaxHp: inst.maxHp,
+            prevDur: inst.currentDur,
+          },
+          customCounters: nextCounters,
+          currentAtk: hasAtk ? x : inst.currentAtk,
+          currentHp: hasHp ? x : inst.currentHp,
+          maxHp: hasHp ? Math.max(x, inst.maxHp ?? x) : inst.maxHp,
+          currentDur: hasDur ? x : inst.currentDur,
+        };
+      });
       return api.pushEvent(
         next,
         context.actor,
         'EFFECT',
-        `${foundBefore.instance.card.name}: Consumed ${x} → set stats to ${x} until next Start phase.`
+        `${foundBefore.instance.card.name}: Consumed ${x} → set existing stats to ${x} until next Start phase.`
       );
     },
   },
@@ -863,6 +1114,14 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         delete nextCc.gh003PrevHp;
         delete nextCc.gh003PrevMaxHp;
         delete nextCc.gh003PrevDur;
+        if (cc.gh003PrevSpdOverride !== undefined) {
+          if (cc.gh003PrevSpdOverride === -999) {
+            delete nextCc.forcedSpdOverride;
+          } else {
+            nextCc.forcedSpdOverride = cc.gh003PrevSpdOverride;
+          }
+          delete nextCc.gh003PrevSpdOverride;
+        }
         if (!inst.tempStatsUntilStartOf) {
           return {
             ...inst,
@@ -1132,22 +1391,83 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const ref = refs[0];
       if (!ref || ref.kind !== 'DECK_INDEX') return state;
       const p = state.players[context.actor];
-      if (ref.index < 0 || ref.index >= Math.min(5, p.deck.length)) return state;
+      const topN = Math.min(5, p.deck.length);
+      if (ref.index < 0 || ref.index >= topN) return state;
       const chosen = { ...p.deck[ref.index], isMpCard: false };
-      const nextDeck = p.deck.filter((_, i) => i !== ref.index);
-      const next: MatchState = {
+      const remaining = p.deck.slice(0, topN).filter((_, i) => i !== ref.index);
+      const restOfDeck = p.deck.slice(topN);
+      if (remaining.length <= 1) {
+        const nextDeck = [...remaining, ...restOfDeck];
+        let next: MatchState = {
+          ...state,
+          players: {
+            ...state.players,
+            [context.actor]: { ...p, deck: nextDeck, hand: [...p.hand, chosen] },
+          },
+        };
+        next = api.pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} (Gene G Exh): looked at top ${topN} and drew ${chosen.name}.`
+        );
+        if (nextDeck.length === 0) {
+          next = api.checkDeckEmptiedHooks(next, context.actor);
+        }
+        return next;
+      }
+      let next: MatchState = {
         ...state,
         players: {
           ...state.players,
-          [context.actor]: { ...p, deck: nextDeck, hand: [...p.hand, chosen] },
+          [context.actor]: { ...p, deck: restOfDeck, hand: [...p.hand, chosen] },
         },
       };
-      return api.pushEvent(
+      next = api.pushEvent(
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name} (Gene G Exh): looked at top 5 and drew ${chosen.name}.`
+        `${context.sourceCard.name} (Gene G Exh): looked at top ${topN} and drew ${chosen.name}.`
       );
+      return promptGh006OrderNext(next, remaining, [], context, api);
+    },
+  },
+
+  GH006_ORDER_REMAINING: {
+    run: ({ state }) => state,
+    applyTargets: ({ state, op, refs, context, api }) => {
+      const ref = refs[0];
+      const remainingCards = (op.payload?.remainingCards as CardDefinition[] | undefined) ?? [];
+      const orderedTopSoFar = (op.payload?.orderedTopSoFar as CardDefinition[] | undefined) ?? [];
+      if (
+        !ref ||
+        ref.kind !== 'DECK_INDEX' ||
+        ref.index < 0 ||
+        ref.index >= remainingCards.length
+      ) {
+        return state;
+      }
+      const picked = remainingCards[ref.index];
+      const leftAfter = remainingCards.filter((_, i) => i !== ref.index);
+      const nextOrdered = [...orderedTopSoFar, picked];
+      if (leftAfter.length <= 1) {
+        const finalTop = [...nextOrdered, ...leftAfter];
+        const actorP = state.players[context.actor];
+        const next: MatchState = {
+          ...state,
+          players: {
+            ...state.players,
+            [context.actor]: { ...actorP, deck: [...finalTop, ...actorP.deck] },
+          },
+        };
+        return api.pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name}: ordered ${finalTop.length} remaining card(s) onto top of deck.`
+        );
+      }
+      return promptGh006OrderNext(state, leftAfter, nextOrdered, context, api);
     },
   },
 
@@ -1216,31 +1536,117 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         'no other cards with HP for overkill damage.',
         {
           minTargets: 0,
-          maxTargets: 2,
+          maxTargets: Math.min(2, excess),
           title: `${context.sourceCard.name} — Divide ${excess} Overkill Damage`,
-          description: `Choose up to 2 other cards to take ${excess} remaining battle damage.`,
+          description: `Choose up to ${Math.min(2, excess)} other card(s) to take ${excess} remaining battle damage.`,
         }
       ).state;
     },
     applyTargets: ({ state, op, refs, context, api }) => {
       const excess = Number(op.payload?.excess ?? 0);
-      const boardRefs = refs.filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD');
+      const boardRefs = refs.filter(
+        (r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD'
+      );
       if (boardRefs.length === 0 || excess <= 0) return state;
-      const firstAmt = boardRefs.length === 1 ? excess : Math.ceil(excess / 2);
-      const secondAmt = boardRefs.length === 2 ? excess - firstAmt : 0;
-      let next = api.dealDamageToBoardCard(
+      if (boardRefs.length === 1) {
+        return api.dealDamageToBoardCard(
+          state,
+          boardRefs[0].instanceId,
+          excess,
+          `${context.sourceCard.name} C (Auto)`,
+          context.actor,
+          { isFrontSource: true, sourceInstanceId: context.sourceInstanceId ?? undefined }
+        ).state;
+      }
+      const t1 = api.findBoardInstance(state, boardRefs[0].instanceId);
+      const t2 = api.findBoardInstance(state, boardRefs[1].instanceId);
+      if (!t1 && !t2) return state;
+      if (!t2) {
+        return api.dealDamageToBoardCard(
+          state,
+          boardRefs[0].instanceId,
+          excess,
+          `${context.sourceCard.name} C (Auto)`,
+          context.actor,
+          { isFrontSource: true, sourceInstanceId: context.sourceInstanceId ?? undefined }
+        ).state;
+      }
+      if (!t1) {
+        return api.dealDamageToBoardCard(
+          state,
+          boardRefs[1].instanceId,
+          excess,
+          `${context.sourceCard.name} C (Auto)`,
+          context.actor,
+          { isFrontSource: true, sourceInstanceId: context.sourceInstanceId ?? undefined }
+        ).state;
+      }
+      if (excess >= 2) {
+        const options: Array<{ label: string; ops: EffectOp[] }> = [];
+        for (let firstAmt = excess - 1; firstAmt >= 1; firstAmt--) {
+          const secondAmt = excess - firstAmt;
+          options.push({
+            label: `${firstAmt} DMG to ${t1.instance.card.name} & ${secondAmt} DMG to ${t2.instance.card.name}`,
+            ops: [
+              {
+                op: 'FACTION_CUSTOM',
+                handlerId: 'GH007_APPLY_OVERKILL_SPLIT',
+                payload: {
+                  id1: boardRefs[0].instanceId,
+                  dmg1: firstAmt,
+                  id2: boardRefs[1].instanceId,
+                  dmg2: secondAmt,
+                },
+              },
+            ],
+          });
+        }
+        return {
+          ...state,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: context.actor,
+            title: `${context.sourceCard.name} — Split ${excess} Overkill Damage`,
+            description: `Choose how to divide ${excess} overkill damage between ${t1.instance.card.name} and ${t2.instance.card.name}.`,
+            options,
+            remainingOps: [],
+            context,
+          },
+        };
+      }
+      return api.dealDamageToBoardCard(
         state,
         boardRefs[0].instanceId,
-        firstAmt,
+        excess,
         `${context.sourceCard.name} C (Auto)`,
         context.actor,
         { isFrontSource: true, sourceInstanceId: context.sourceInstanceId ?? undefined }
       ).state;
-      if (boardRefs[1] && secondAmt > 0) {
+    },
+  },
+
+  GH007_APPLY_OVERKILL_SPLIT: {
+    run: ({ state, op, context, api }) => {
+      const id1 = op.payload?.id1 as string | undefined;
+      const dmg1 = Number(op.payload?.dmg1 ?? 0);
+      const id2 = op.payload?.id2 as string | undefined;
+      const dmg2 = Number(op.payload?.dmg2 ?? 0);
+      let next = state;
+      if (id1 && dmg1 > 0) {
         next = api.dealDamageToBoardCard(
           next,
-          boardRefs[1].instanceId,
-          secondAmt,
+          id1,
+          dmg1,
+          `${context.sourceCard.name} C (Auto)`,
+          context.actor,
+          { isFrontSource: true, sourceInstanceId: context.sourceInstanceId ?? undefined }
+        ).state;
+      }
+      if (id2 && dmg2 > 0) {
+        next = api.dealDamageToBoardCard(
+          next,
+          id2,
+          dmg2,
           `${context.sourceCard.name} C (Auto)`,
           context.actor,
           { isFrontSource: true, sourceInstanceId: context.sourceInstanceId ?? undefined }
@@ -1426,7 +1832,7 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         if (c.ref.kind !== 'BOARD_CARD') return false;
         const f = api.findBoardInstance(state, c.ref.instanceId);
         if (!f) return false;
-        const x = highestCardStat(f.instance.card);
+        const x = highestBoardInstanceStat(state, f.instance);
         return Math.max(0, x - 1) <= attachedCount;
       });
       return api.promptZoneSelection(
@@ -1447,7 +1853,7 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (!ref || ref.kind !== 'BOARD_CARD' || !context.sourceInstanceId) return state;
       const targetFound = api.findBoardInstance(state, ref.instanceId);
       if (!targetFound) return state;
-      const needConsume = Math.max(0, highestCardStat(targetFound.instance.card) - 1);
+      const needConsume = Math.max(0, highestBoardInstanceStat(state, targetFound.instance) - 1);
       const cons = consumeAttachedCards(state, context.sourceInstanceId, needConsume, {
         reason: `${context.sourceCard.name} R (Exh)`,
         api,
@@ -1871,9 +2277,17 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     run: ({ state, op, remainingOps, context, api }) => {
       if (!context.sourceInstanceId) return state;
       const found = api.findBoardInstance(state, context.sourceInstanceId);
-      if (!found || found.instance.exhausted || found.instance.absorbedCards.length < 3) return state;
+      if (!found || found.instance.absorbedCards.length < 3) return state;
+      const canSelfAttack = hasFactionAccess(
+        state.players[context.actor],
+        'Arena',
+        4,
+        undefined,
+        state
+      );
+      const targetFilter = canSelfAttack ? 'OTHER_BOARD_CARD' : 'OPPONENT_BOARD_CARD';
       const cands = api
-        .collectTargetCandidates(state, 'OPPONENT_BOARD_CARD', context, {
+        .collectTargetCandidates(state, targetFilter, context, {
           requireHpStat: true,
           bypassProtection: true,
         })
@@ -1884,8 +2298,8 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           if (getEffectiveHooksForInstance(tf.instance).some((h) => Boolean(h.cannotBeAttacked))) {
             return false;
           }
-          const oppP = state.players[tf.playerId];
-          const isSheltered = [...oppP.frontSlots, ...oppP.backSlots].some(
+          const ownerBoard = state.players[tf.playerId];
+          const isSheltered = [...ownerBoard.frontSlots, ...ownerBoard.backSlots].some(
             (b) => b !== null && !isBoardCardInactive(b) && b.shelteredIds.includes(tf.instance.instanceId)
           );
           return !isSheltered;
@@ -1896,10 +2310,12 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         remainingOps,
         context,
         cands,
-        'no opponent card with HP to attack.',
+        canSelfAttack ? 'no legal card with HP to attack.' : 'no opponent card with HP to attack.',
         {
           title: `${found.instance.card.name} — Consume 3 & Attack Anywhere`,
-          description: 'Choose any opponent card with HP (Front or Back) to attack.',
+          description: canSelfAttack
+            ? 'Choose any card with HP (Front or Back) to attack.'
+            : 'Choose any opponent card with HP (Front or Back) to attack.',
         }
       ).state;
     },
@@ -1987,13 +2403,26 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (!context.sourceInstanceId) return state;
       const found = api.findBoardInstance(state, context.sourceInstanceId);
       if (!found) return state;
-      const controlled = getAllControlledInstances(state, context.actor);
-      const totalUnits = controlled.reduce((acc, b) => acc + getAbsorbableUnitCountForInstance(b), 0);
+      const eligibleControlled = getAllControlledInstances(state, context.actor).filter((b) => {
+        if (isBoardCardInactive(b)) return false;
+        const bf = api.findBoardInstance(state, b.instanceId);
+        return Boolean(bf && !isSlotLocked(state, bf.playerId, bf.row, bf.slotIndex));
+      });
+      const totalUnitsAfterDetach = eligibleControlled.reduce(
+        (acc, b) =>
+          acc +
+          Math.max(
+            0,
+            getAbsorbableUnitCountForInstance(b) -
+              (b.instanceId === context.sourceInstanceId ? 1 : 0)
+          ),
+        0
+      );
       const options: Array<{ label: string; ops: EffectOp[] }> = [];
       found.instance.absorbedCards.forEach((entry, idx) => {
         if (entry.faceDownHusk || entry.card.faceState === 'VOID') return;
         const need = Math.max(entry.card.hp ?? 0, entry.card.dur ?? 0);
-        if (need > totalUnits) return;
+        if (need > totalUnitsAfterDetach) return;
         if (!pickBestRowForCard(state, context.actor, entry.card)) return;
         options.push({
           label: `Play ${entry.card.name} (Absorb ${need})`,
@@ -2024,10 +2453,69 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (!found) return state;
       const idx = Number(op.payload?.idx ?? -1);
       const need = Number(op.payload?.need ?? 0);
+      const chosenIds = Array.isArray(op.payload?.chosenIds)
+        ? (op.payload.chosenIds as string[])
+        : null;
       const entry = found.instance.absorbedCards[idx];
       if (!entry) return state;
       const openSlot = pickBestRowForCard(state, context.actor, entry.card);
       if (!openSlot) return state;
+
+      const eligibleBefore = getAllControlledInstances(state, context.actor)
+        .filter((b) => {
+          if (isBoardCardInactive(b)) return false;
+          const bf = api.findBoardInstance(state, b.instanceId);
+          return Boolean(bf && !isSlotLocked(state, bf.playerId, bf.row, bf.slotIndex));
+        })
+        .sort((a, b) =>
+          a.instanceId === context.sourceInstanceId
+            ? 1
+            : b.instanceId === context.sourceInstanceId
+              ? -1
+              : 0
+        );
+
+      if (need > 0 && chosenIds === null && eligibleBefore.length >= 2 && eligibleBefore.length > need) {
+        const cands: PromptCandidate[] = eligibleBefore.map((b) => {
+          const bf = api.findBoardInstance(state, b.instanceId)!;
+          const effUnits = Math.max(
+            1,
+            getAbsorbableUnitCountForInstance(b) -
+              (b.instanceId === context.sourceInstanceId ? 1 : 0)
+          );
+          return {
+            id: `board:${b.instanceId}`,
+            label: `${b.card.name} (${bf.playerId} ${bf.row === 'front' ? 'Front' : 'Back'} #${bf.slotIndex + 1})`,
+            sublabel: effUnits > 1 ? `Provides ${effUnits} Absorb units` : 'Provides 1 Absorb unit',
+            ref: { kind: 'BOARD_CARD', instanceId: b.instanceId },
+          };
+        });
+        const anyMulti = eligibleBefore.some(
+          (b) =>
+            getAbsorbableUnitCountForInstance(b) -
+              (b.instanceId === context.sourceInstanceId ? 1 : 0) >
+            1
+        );
+        const minPick = anyMulti ? 1 : need;
+        return api.promptZoneSelection(
+          state,
+          {
+            op: 'FACTION_CUSTOM',
+            handlerId: 'GH017_PICK_ABSORB',
+            payload: { idx, need },
+          },
+          remainingOps,
+          context,
+          cands,
+          'no controlled cards available to Absorb.',
+          {
+            minTargets: minPick,
+            maxTargets: Math.min(need, eligibleBefore.length),
+            title: `${found.instance.card.name} — Choose Card(s) to Absorb (${need})`,
+            description: `Choose controlled board card(s) to Absorb (${need} unit(s)) to play ${entry.card.name}.`,
+          }
+        ).state;
+      }
 
       // Remove entry from host's absorbedCards first
       let next = api.updateBoardInstance(state, context.sourceInstanceId, (inst) => ({
@@ -2035,19 +2523,37 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         absorbedCards: inst.absorbedCards.filter((_, i) => i !== idx),
       }));
 
-      // Collect Absorb cost from controlled board units (excluding host if need > 0? No, host itself can even be absorbed if needed, or other cards first)
-      const controlled = getAllControlledInstances(next, context.actor).sort((a, b) =>
-        a.instanceId === context.sourceInstanceId ? 1 : b.instanceId === context.sourceInstanceId ? -1 : 0
+      const chosenSet = chosenIds ? new Set(chosenIds) : null;
+      const defaultSorted = getAllControlledInstances(next, context.actor).sort((a, b) =>
+        a.instanceId === context.sourceInstanceId
+          ? 1
+          : b.instanceId === context.sourceInstanceId
+            ? -1
+            : 0
       );
+      const controlled = chosenSet
+        ? [
+            ...defaultSorted.filter((b) => chosenSet.has(b.instanceId)),
+            ...defaultSorted.filter((b) => !chosenSet.has(b.instanceId)),
+          ]
+        : defaultSorted;
+
       const absorbedForPlay: AbsorbedCardEntry[] = [];
       let unitsPaid = 0;
       for (const b of controlled) {
         if (unitsPaid >= need) break;
         const fInitial = api.findBoardInstance(next, b.instanceId);
-        if (!fInitial || isSlotLocked(next, fInitial.playerId, fInitial.row, fInitial.slotIndex)) continue;
+        if (
+          !fInitial ||
+          isBoardCardInactive(fInitial.instance) ||
+          isSlotLocked(next, fInitial.playerId, fInitial.row, fInitial.slotIndex)
+        ) {
+          continue;
+        }
         for (const h of getEffectiveHooksForInstance(fInitial.instance)) {
           if (h.onBeforeLeaveField) {
-            const latestSelf = api.findBoardInstance(next, b.instanceId)?.instance ?? fInitial.instance;
+            const latestSelf =
+              api.findBoardInstance(next, b.instanceId)?.instance ?? fInitial.instance;
             next = h.onBeforeLeaveField({
               state: next,
               self: latestSelf,
@@ -2060,11 +2566,20 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         const f = api.findBoardInstance(next, b.instanceId);
         if (!f || isSlotLocked(next, f.playerId, f.row, f.slotIndex)) continue;
         const pBoard = next.players[f.playerId];
-        const nextFront = f.row === 'front' ? pBoard.frontSlots.map((s, i) => (i === f.slotIndex ? null : s)) : pBoard.frontSlots;
-        const nextBack = f.row === 'back' ? pBoard.backSlots.map((s, i) => (i === f.slotIndex ? null : s)) : pBoard.backSlots;
+        const nextFront =
+          f.row === 'front'
+            ? pBoard.frontSlots.map((s, i) => (i === f.slotIndex ? null : s))
+            : pBoard.frontSlots;
+        const nextBack =
+          f.row === 'back'
+            ? pBoard.backSlots.map((s, i) => (i === f.slotIndex ? null : s))
+            : pBoard.backSlots;
         next = {
           ...next,
-          players: { ...next.players, [f.playerId]: { ...pBoard, frontSlots: nextFront, backSlots: nextBack } },
+          players: {
+            ...next.players,
+            [f.playerId]: { ...pBoard, frontSlots: nextFront, backSlots: nextBack },
+          },
         };
         next = removeFromShelterLists(next, f.playerId, f.instance.instanceId);
         if (f.instance.attachedMp.length > 0) {
@@ -2106,6 +2621,64 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         next = api.runEffectOps(next, remainingOps, context, cardCatalog);
       }
       return next;
+    },
+  },
+
+  GH017_PICK_ABSORB: {
+    run: ({ state }) => state,
+    applyTargets: ({ state, op, refs, remainingOps, context, api, cardCatalog }) => {
+      const idx = Number(op.payload?.idx ?? -1);
+      const need = Number(op.payload?.need ?? 0);
+      const chosenIds = refs
+        .filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD')
+        .map((r) => r.instanceId);
+      return GENE_HUNTERS_CUSTOM_OPS.GH017_EXEC_PLAY.run({
+        state,
+        op: {
+          op: 'FACTION_CUSTOM',
+          handlerId: 'GH017_EXEC_PLAY',
+          payload: { idx, need, chosenIds },
+        },
+        remainingOps,
+        context,
+        api,
+        cardCatalog,
+      });
+    },
+  },
+
+  GH025_RECOVER_ORPHAN: {
+    run: ({ state }) => state,
+    applyTargets: ({ state, refs, context, api }) => {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'DISCARD_INDEX') return state;
+      const origP = state.players[ref.owner];
+      if (ref.index < 0 || ref.index >= origP.orphans.length) return state;
+      const taken = origP.orphans[ref.index];
+      let next: MatchState = {
+        ...state,
+        players: {
+          ...state.players,
+          [ref.owner]: {
+            ...origP,
+            orphans: origP.orphans.filter((_, i) => i !== ref.index),
+          },
+        },
+      };
+      const destP = next.players[context.actor];
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [context.actor]: { ...destP, hand: [...destP.hand, taken] },
+        },
+      };
+      return api.pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name} (Repurposer Gene): put Absorbed ${taken.name} into hand on destroy!`
+      );
     },
   },
 
@@ -2597,8 +3170,20 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
         },
       ],
       hooks: {
-        onBeforeDestroy: ({ state, self, owner, destroyerInstanceId, reason, bypassSave, isObliterate, api }) => {
-          if (bypassSave || isObliterate) return { state, preventDestroy: false };
+        onBeforeDestroy: ({
+          state,
+          self,
+          owner,
+          destroyer,
+          destroyerInstanceId,
+          reason,
+          bypassSave,
+          isObliterate,
+          api,
+        }) => {
+          if (bypassSave || isObliterate || self.customFlags?.gh001SaveDeclined) {
+            return { state, preventDestroy: false };
+          }
           if (reason.includes('battle') || reason.includes('DUR reached 0')) {
             return { state, preventDestroy: false };
           }
@@ -2629,6 +3214,42 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
           }
           const curHp = self.currentHp ?? 0;
           if (curHp < 4) return { state, preventDestroy: false };
+          if (!state.pendingPrompt) {
+            return {
+              state: {
+                ...state,
+                pendingPrompt: {
+                  kind: 'CHOOSE_OPTION',
+                  player: owner,
+                  title: `${self.card.name} — Prevent Spell Destruction?`,
+                  description: `Lower ${self.card.name}'s HP by 3 to prevent destruction (${reason})?`,
+                  options: [
+                    {
+                      label: 'Lower HP by 3 → Prevent destruction',
+                      ops: [{ op: 'FACTION_CUSTOM', handlerId: 'GH001_GENE_SAVE_ACCEPT' }],
+                    },
+                    {
+                      label: 'Decline (Allow destruction)',
+                      ops: [
+                        {
+                          op: 'FACTION_CUSTOM',
+                          handlerId: 'GH001_GENE_SAVE_DECLINE',
+                          payload: { destroyer, destroyerInstanceId, reason },
+                        },
+                      ],
+                    },
+                  ],
+                  remainingOps: [],
+                  context: {
+                    actor: owner,
+                    sourceCard: self.card,
+                    sourceInstanceId: self.instanceId,
+                  },
+                },
+              },
+              preventDestroy: true,
+            };
+          }
           let next = api.updateBoardInstance(state, self.instanceId, (inst) => ({
             ...inst,
             currentHp: (inst.currentHp ?? 0) - 3,
@@ -2701,33 +3322,13 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       suppressesGeneEffects: (inst) => !inst.customFlags?.geneSuppressionDisabled,
       onBeforeDestroy: ({ state, self, owner, bypassSave, api }) => {
-        if (bypassSave || self.customFlags?.latentObliteratingSelf) {
-          return { state, preventDestroy: false };
-        }
-        const optKey = `gh003:leave:${self.instanceId}`;
-        if ((state.players[owner].optUsed[optKey] ?? 0) >= 1) {
-          return { state, preventDestroy: false };
-        }
-        const hasOtherOwn = getAllControlledInstances(state, owner).some(
-          (b) => b.instanceId !== self.instanceId
-        );
-        if (!hasOtherOwn) return { state, preventDestroy: false };
-        const nextState: MatchState = {
-          ...state,
-          players: {
-            ...state.players,
-            [owner]: {
-              ...state.players[owner],
-              optUsed: { ...state.players[owner].optUsed, [optKey]: 1 },
-            },
-          },
-        };
-        const prompted = api.runEffectOps(
-          nextState,
-          [{ op: 'FACTION_CUSTOM', handlerId: 'GH003_LEAVE_TRANSFER', label: 'Transfer stats & obliterate' }],
-          { actor: owner, sourceCard: self.card, sourceInstanceId: self.instanceId }
-        );
-        return { state: prompted, preventDestroy: Boolean(prompted.pendingPrompt || !api.findBoardInstance(prompted, self.instanceId)) };
+        if (bypassSave) return { state, preventDestroy: false };
+        const res = tryTriggerGh003LeaveTransfer(state, self, owner, api);
+        return { state: res.state, preventDestroy: res.triggered };
+      },
+      onBeforeNonDestroyLeaveField: ({ state, self, owner, api }) => {
+        const res = tryTriggerGh003LeaveTransfer(state, self, owner, api);
+        return { state: res.state, preventLeave: res.triggered };
       },
     },
     gene: {
@@ -2835,6 +3436,7 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
         );
       },
       onBattleDestroyedTarget: ({ state, self, attackerOwner, target, api }) => {
+        if (state.phase !== 'C') return state;
         const excess = target.currentHp !== null && target.currentHp < 0 ? -target.currentHp : 0;
         if (excess <= 0) return state;
         return api.runEffectOps(
@@ -2875,36 +3477,19 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
 
   GH009: {
     cardId: 'GH009',
+    hooks: {
+      onAbsorbedCardOrphanedOrConsumed: gh009OnAbsorbedOrphanedOrConsumed,
+    },
     gene: {
       hooks: {
-        onDestroyed: ({ state, self, owner, api }) => {
-          let next = state;
-          for (let i = 0; i < 2; i++) {
-            const p = next.players[owner];
-            if (p.deck.length === 0) break;
-            const [top, ...rest] = p.deck;
-            if (top.faceState === 'VOID') break;
-            const open = findOpenUnlockedSlot(next, owner, ['front', 'back']);
-            if (!open) break;
-            next = {
-              ...next,
-              players: { ...next.players, [owner]: { ...p, deck: rest } },
-            };
-            next = playCardAsHusk(next, owner, top, {
-              row: open.row,
-              slotIndex: open.slotIndex,
-              reason: `${self.card.name} (Failed Merge Gene)`,
-              api,
-            }).state;
-          }
-          return next;
-        },
+        onAbsorbedCardOrphanedOrConsumed: gh009OnAbsorbedOrphanedOrConsumed,
       },
     },
   },
 
   GH010: {
     cardId: 'GH010',
+    onPlay: [{ op: 'UNEXHAUST_SELF' }],
     abilities: [
       {
         abilityId: 'gh010-r-exh',
@@ -3103,17 +3688,39 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
               b.copiedEffectCard?.id === card.id ||
               b.absorbedCards.some((a) => a.allEffectsAsGene && a.card.id === card.id)
           );
-          const ready = ownMatches.some(
-            (b) => !b.exhausted && !isBoardCardInactive(b) && b.absorbedCards.length >= 3
+          const readyInstances = ownMatches.filter(
+            (b) => !isBoardCardInactive(b) && b.absorbedCards.length >= 3
           );
-          if (!ready) {
-            return 'Requires an active unexhausted instance with at least 3 Absorbed cards.';
+          if (readyInstances.length === 0) {
+            return 'Requires an active instance with at least 3 Absorbed cards.';
           }
           const opp = otherPlayer(playerId);
-          const hasTarget = [...state.players.P1.frontSlots, ...state.players.P1.backSlots, ...state.players.P2.frontSlots, ...state.players.P2.backSlots].some(
-            (b) => b !== null && b.controller === opp && !isBoardCardInactive(b) && getEffectiveBoardHp(b) !== null
+          const canSelfAttack = hasFactionAccess(
+            state.players[playerId],
+            'Arena',
+            4,
+            undefined,
+            state
           );
-          return hasTarget ? null : 'Requires an opponent card with an HP stat to attack.';
+          const hasTarget = (['P1', 'P2'] as PlayerId[]).some((pid) => {
+            const pBoard = state.players[pid];
+            return [...pBoard.frontSlots, ...pBoard.backSlots].some((b) => {
+              if (!b || isBoardCardInactive(b) || getEffectiveBoardHp(b) === null) return false;
+              if (getEffectiveHooksForInstance(b).some((h) => Boolean(h.cannotBeAttacked))) {
+                return false;
+              }
+              const isSheltered = [...pBoard.frontSlots, ...pBoard.backSlots].some(
+                (s) => s !== null && !isBoardCardInactive(s) && s.shelteredIds.includes(b.instanceId)
+              );
+              if (isSheltered) return false;
+              if (b.controller === opp) return true;
+              if (canSelfAttack && b.controller === playerId) {
+                return readyInstances.some((r) => r.instanceId !== b.instanceId);
+              }
+              return false;
+            });
+          });
+          return hasTarget ? null : 'Requires an attackable card with an HP stat.';
         },
         ops: [{ op: 'FACTION_CUSTOM', handlerId: 'GH016_GR_ATTACK' }],
       },
@@ -3160,8 +3767,22 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
     },
     gene: {
       hooks: {
-        onBeforeDestroy: ({ state, self, owner, destroyer, reason, bypassSave, api }) => {
-          if (bypassSave || destroyer === 'SYSTEM' || destroyer === owner) {
+        onBeforeDestroy: ({
+          state,
+          self,
+          owner,
+          destroyer,
+          destroyerInstanceId,
+          reason,
+          bypassSave,
+          api,
+        }) => {
+          if (
+            bypassSave ||
+            destroyer === 'SYSTEM' ||
+            destroyer === owner ||
+            self.customFlags?.gh018SaveDeclined
+          ) {
             return { state, preventDestroy: false };
           }
           if (reason.includes('battle') || reason.includes('DUR reached 0')) {
@@ -3169,6 +3790,42 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
           }
           if (self.absorbedCards.length < 2 || (self.currentHp ?? 1) <= 0) {
             return { state, preventDestroy: false };
+          }
+          if (!state.pendingPrompt) {
+            return {
+              state: {
+                ...state,
+                pendingPrompt: {
+                  kind: 'CHOOSE_OPTION',
+                  player: owner,
+                  title: `${self.card.name} — Prevent Destruction?`,
+                  description: `Consume 2 Absorbed cards to prevent opponent effect destruction (${reason})?`,
+                  options: [
+                    {
+                      label: 'Consume 2 → Prevent destruction',
+                      ops: [{ op: 'FACTION_CUSTOM', handlerId: 'GH018_GENE_SAVE_ACCEPT' }],
+                    },
+                    {
+                      label: 'Decline (Allow destruction)',
+                      ops: [
+                        {
+                          op: 'FACTION_CUSTOM',
+                          handlerId: 'GH018_GENE_SAVE_DECLINE',
+                          payload: { destroyer, destroyerInstanceId, reason },
+                        },
+                      ],
+                    },
+                  ],
+                  remainingOps: [],
+                  context: {
+                    actor: owner,
+                    sourceCard: self.card,
+                    sourceInstanceId: self.instanceId,
+                  },
+                },
+              },
+              preventDestroy: true,
+            };
           }
           const cons = consumeAttachedCards(state, self.instanceId, 2, {
             reason: 'Raptortoise Gene',
@@ -3388,24 +4045,65 @@ export const GENE_HUNTERS_CARDS: Record<string, CardScriptDefinition> = {
       hooks: {
         onDestroyed: ({ state, self, owner, api }) => {
           // Zal is not a faction (ZLR01/ZLR02), so Zal cards do not qualify as "a different faction"
-          const diffEntry = self.absorbedCards.find(
-            (e) =>
-              !e.faceDownHusk &&
-              e.card.faction !== 'Zal' &&
-              !cardHasFaction(e.card, self.card.faction)
-          );
-          if (!diffEntry) return state;
-          const origP = state.players[diffEntry.originalOwner];
-          const orphanIdx = origP.orphans.findIndex((o) => o.id === diffEntry.card.id);
-          if (orphanIdx === -1) return state;
-          const taken = origP.orphans[orphanIdx];
+          const usedByOwner: Record<PlayerId, Set<number>> = {
+            P1: new Set<number>(),
+            P2: new Set<number>(),
+          };
+          const matches: Array<{
+            card: CardDefinition;
+            originalOwner: PlayerId;
+            orphanIdx: number;
+          }> = [];
+          for (const e of self.absorbedCards) {
+            if (e.faceDownHusk || e.card.faction === 'Zal' || cardHasFaction(e.card, self.card.faction)) {
+              continue;
+            }
+            const origP = state.players[e.originalOwner];
+            const orphanIdx = origP.orphans.findIndex(
+              (o, idx) => o.id === e.card.id && !usedByOwner[e.originalOwner].has(idx)
+            );
+            if (orphanIdx !== -1) {
+              usedByOwner[e.originalOwner].add(orphanIdx);
+              matches.push({
+                card: origP.orphans[orphanIdx],
+                originalOwner: e.originalOwner,
+                orphanIdx,
+              });
+            }
+          }
+          if (matches.length === 0) return state;
+          if (matches.length >= 2 && !state.pendingPrompt) {
+            const cands: PromptCandidate[] = matches.map((m) => ({
+              id: `orphan:${m.originalOwner}:${m.orphanIdx}`,
+              label: m.card.name,
+              sublabel: `${m.card.faction} · ${m.card.type}`,
+              ref: { kind: 'DISCARD_INDEX', owner: m.originalOwner, index: m.orphanIdx },
+            }));
+            return api.promptZoneSelection(
+              state,
+              { op: 'FACTION_CUSTOM', handlerId: 'GH025_RECOVER_ORPHAN' },
+              [],
+              { actor: owner, sourceCard: self.card, sourceInstanceId: self.instanceId },
+              cands,
+              'no different-faction Absorbed card available.',
+              {
+                minTargets: 1,
+                maxTargets: 1,
+                title: `${self.card.name} — Recover Absorbed Card`,
+                description: 'Choose an Absorbed card of a different faction to put into your hand.',
+              }
+            ).state;
+          }
+          const chosen = matches[0];
+          const origP = state.players[chosen.originalOwner];
+          const taken = origP.orphans[chosen.orphanIdx];
           let next: MatchState = {
             ...state,
             players: {
               ...state.players,
-              [diffEntry.originalOwner]: {
+              [chosen.originalOwner]: {
                 ...origP,
-                orphans: origP.orphans.filter((_, i) => i !== orphanIdx),
+                orphans: origP.orphans.filter((_, i) => i !== chosen.orphanIdx),
               },
             },
           };

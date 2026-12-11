@@ -289,8 +289,10 @@ export function getLegalCardsForDeck(
 ): CardDefinition[] {
   return getDeckEligibleCards(playableCards).filter((card) => {
     if (card.faction === 'Zal') return deck.usesZal;
+    const req = card.loyaltyLevel ?? 0;
+    if (req === 0) return true;
     const declared = deck.loyalty[card.faction] ?? 0;
-    return declared > 0 && (card.loyaltyLevel ?? 0) <= declared;
+    return declared > 0 && req <= declared;
   });
 }
 
@@ -303,7 +305,9 @@ export function autoFillDeckCards(
   playableCards: CardDefinition[],
   targetSize: number = DEFAULT_DECK_SIZE
 ): string[] {
-  const legalPool = getLegalCardsForDeck(deck, playableCards);
+  const legalPool = getLegalCardsForDeck(deck, playableCards).filter((card) =>
+    card.faction === 'Zal' ? deck.usesZal : (deck.loyalty[card.faction] ?? 0) > 0
+  );
   const nextIds = [...deck.cardIds];
   if (nextIds.length >= targetSize || legalPool.length === 0) {
     return nextIds.slice(0, targetSize);

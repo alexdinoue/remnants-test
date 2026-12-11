@@ -50,6 +50,7 @@ import {
   applyZalGsDeckSetup,
   isForcedRuleActiveFor,
   makeVoidCardDefinition,
+  removeBoardCardForNonDestroyLeave,
   suppressFactionTierForBothPlayers,
 } from './zal';
 import type { CardDefinition, DeckList, MatchState } from './types';
@@ -1460,8 +1461,28 @@ test('Repair: ZL015 cannotBeAttacked, ZL028 Outlaw non-destroy leave cleanup, an
   );
   assert.ok(sealPre.lastError, 'ZL024 D (Use) preValidate must reject when no banished spell exists');
 
-  // ZL008 Officer banishes ZL028 Outlaw (L0) -> fires onBeforeLeaveField -> clears Kingdom L4 suppression!
-  state = { ...state, phase: 'G', activePlayer: 'P2', priorityPlayer: 'P2' };
+  // ZL008 Officer only banishes non-Zal L0/L1 faction cards (excluding non-faction ZL028 Outlaw!)
+  const p1L0Target = makeBoardInstance(
+    'p1-l0',
+    { ...cardById('KG030'), originalOwner: 'P1' },
+    'P1',
+    'front',
+    1,
+    false
+  );
+  state = {
+    ...state,
+    phase: 'G',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        frontSlots: [cell, p1L0Target, null, null, null],
+      },
+    },
+  };
   state = dispatchMatchAction(
     state,
     { type: 'ACTIVATE_BOARD_ABILITY', player: 'P2', instanceId: 'zl-officer', abilityId: 'zl008-gr-use' },
@@ -1469,15 +1490,29 @@ test('Repair: ZL015 cannotBeAttacked, ZL028 Outlaw non-destroy leave cleanup, an
   );
   state = passBoth(state);
   assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.ok(
+    !state.pendingPrompt!.candidates.some((c) => c.id === 'board:zl-outlaw'),
+    'ZL008 Officer must exclude non-faction Zal cards (loyaltyLevel: null)'
+  );
   state = dispatchMatchAction(
     state,
-    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['board:zl-outlaw'] },
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['board:p1-l0'] },
     catalog
   );
+  assert.equal(state.players.P1.frontSlots[1], null, 'ZL008 banished L0 faction target');
+
+  // Non-destroy leave of ZL028 Outlaw fires onBeforeLeaveField -> clears Kingdom L4 suppression!
+  const remOutlaw = removeBoardCardForNonDestroyLeave(
+    state,
+    'zl-outlaw',
+    'Test non-destroy leave',
+    getEngineOpsApi()
+  );
+  state = remOutlaw.state;
   assert.equal(
     hasFactionAccess(state.players.P1, 'Kingdom', 4),
     true,
-    'Banishing ZL028 Outlaw via ZL008 must invoke onBeforeLeaveField and clear L4 suppression'
+    'Non-destroy leave of ZL028 Outlaw must invoke onBeforeLeaveField and clear L4 suppression'
   );
 });
 

@@ -1,4 +1,4 @@
-import { isBoardCardInactive } from './board';
+import { isBoardCardInactive, isSlotLocked } from './board';
 import { getReserveMpForPlayer } from './costs';
 import {
   getEffectiveFactionTier,
@@ -839,17 +839,17 @@ export function getPlayerFactionEffects(
       statusLabel: `${played}/${cap} Played`,
     });
 
+    const gsDiscDone = Boolean(player.gsReanimatorsDiscardDone || state.stage === 'ACTIVE');
     entries.push({
       id: 'ra-l2-gs',
       faction: 'Reanimators',
       minLoyalty: 2,
-      timing: 'L2 Turn 1 (Auto)',
-      title: 'Turn 1 Start Discard 1',
-      description: 'Automatically discard 1 card from hand at the start of your first turn.',
+      timing: 'L2 GS (Auto)',
+      title: 'Game Start Discard 1',
+      description: 'Automatically discard 1 card from hand at Game Start (after Mulligan).',
       category: 'AUTO',
-      status: raLv < 2 ? 'LOCKED' : state.turnNumber > 1 || isMyTurn ? 'USED' : 'INACTIVE',
-      statusLabel:
-        raLv < 2 ? 'Locked (L2)' : state.turnNumber > 1 || isMyTurn ? 'Triggered (T1)' : 'Turn 1 Start',
+      status: raLv < 2 ? 'LOCKED' : gsDiscDone ? 'USED' : 'INACTIVE',
+      statusLabel: raLv < 2 ? 'Locked (L2)' : gsDiscDone ? 'Done (GS)' : 'Post-Mulligan GS',
     });
   }
 
@@ -976,7 +976,30 @@ export function getPlayerFactionEffects(
       actionLabel: 'Create Husk',
     });
 
-    const boardCount = [...player.frontSlots, ...player.backSlots].filter((s) => s !== null).length;
+    let boardCount = 0;
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const bp = state.players[pid];
+      bp.frontSlots.forEach((s, idx) => {
+        if (
+          s !== null &&
+          s.controller === player.id &&
+          !isBoardCardInactive(s) &&
+          !isSlotLocked(state, pid, 'front', idx)
+        ) {
+          boardCount += 1;
+        }
+      });
+      bp.backSlots.forEach((s, idx) => {
+        if (
+          s !== null &&
+          s.controller === player.id &&
+          !isBoardCardInactive(s) &&
+          !isSlotLocked(state, pid, 'back', idx)
+        ) {
+          boardCount += 1;
+        }
+      });
+    }
     const absorbUsedCount = player.optUsed['GENE_GR_ABSORB_BOARD'] ?? 0;
     const absorbUsed = !ghL1Repeatable && absorbUsedCount >= 1;
     const absorbReady = ghHasGrantedAbsorb && isGrWindow && !absorbUsed && boardCount >= 2;
@@ -1003,7 +1026,9 @@ export function getPlayerFactionEffects(
     const hasMovableAny = [...player.frontSlots, ...player.backSlots].some(
       (b) =>
         b !== null &&
+        !isBoardCardInactive(b) &&
         b.card.region === 'Any' &&
+        !isSlotLocked(state, playerId, b.row, b.slotIndex) &&
         (player.optUsed[`GENE_L3_MOVE:${b.instanceId}`] ?? 0) < 1
     );
     const moveReady = ghHasGrantedMove && isGrWindow && hasMovableAny && hasOpenSlot;

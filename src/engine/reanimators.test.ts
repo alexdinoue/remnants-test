@@ -16,7 +16,7 @@ import {
   getReanimatorHandPlayLimit,
   parseCardCost,
 } from './factions';
-import { enterStartPhase, tickDurationForPlayer } from './phases';
+import { enqueueOrRunReanimatorsGsDiscard, enterStartPhase, tickDurationForPlayer } from './phases';
 import {
   buryCard,
   canReanimateCard,
@@ -241,8 +241,8 @@ test('Reanimators L2 non-Reanimator minion Living on draw & Turn 1 Start auto-di
     },
   };
 
-  // Turn 1 Start auto-discards 1 card from hand
-  state = enterStartPhase(state, 'P1', 1, catalog);
+  // Post-Mulligan GS (Auto) auto-discards 1 card from hand
+  state = enqueueOrRunReanimatorsGsDiscard(state, catalog);
   assert.equal(state.players.P1.hand.length, 0);
   assert.equal(state.players.P1.discard.length, 1);
 
@@ -1183,9 +1183,9 @@ test('Regression: RAR01 L2 Turn 1 Start prompts discard choice when hand > 1 & R
   const check11 = canReanimateCard(state, 'P1', cardById('RA011'));
   assert.equal(check11.legal, false, 'RA011 cannot be Reanimated with 10+ cards in Discard');
 
-  // RAR01 L2 Turn 1 Start with 2 cards in hand prompts choice instead of silently discarding last card
-  const t1 = enterStartPhase(state, 'P1', 1, catalog);
-  assert.equal(t1.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Reanimators L2 Turn 1 prompts player to choose which card to discard');
+  // RAR01 L2 GS (Auto) with 2 cards in hand prompts choice instead of silently discarding last card
+  const t1 = enqueueOrRunReanimatorsGsDiscard(state, catalog);
+  assert.equal(t1.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Reanimators L2 GS (Auto) prompts player to choose which card to discard');
   assert.equal(t1.pendingPrompt?.player, 'P1');
   const afterPick = dispatchMatchAction(
     t1,
@@ -1220,26 +1220,39 @@ test('Regression: Reanimators starts with 7 cards (non-Zal) then discards 1 at S
   assert.equal(state.players.P1.hand.length, 7, 'Pure Reanimators L4 starts with full 7-card opening hand');
   assert.equal(state.players.P2.hand.length, 6, 'Reanimators L4 + Zal starts with 6 cards due to ZLR01');
 
-  // Both players keep opening hands -> P1 Turn 1 Start triggers RAR01 L2 discard prompt
+  // Both players keep opening hands -> GS (Auto) prompts RAR01 L2 discard for P1 then P2 before Turn 1 Start!
   state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P1', handIndices: [] }, catalog);
   state = dispatchMatchAction(state, { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] }, catalog);
-  assert.equal(state.stage, 'ACTIVE');
-  assert.equal(state.turnNumber, 1);
-  assert.equal(state.activePlayer, 'P1');
-  assert.equal(state.phase, 'S');
-  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'P1 Turn 1 Start prompts RAR01 L2 discard');
-  assert.equal(state.players.P1.hand.length, 7, 'P1 still has 7 cards before resolving Turn 1 discard');
+  assert.equal(state.stage, 'GS_USE');
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'P1 GS (Auto) prompts RAR01 L2 post-mulligan discard');
+  assert.equal(state.pendingPrompt?.player, 'P1');
+  assert.equal(state.players.P1.hand.length, 7, 'P1 still has 7 cards before resolving GS discard');
 
   state = dispatchMatchAction(
     state,
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [state.pendingPrompt!.candidates[0].id] },
     catalog
   );
-  assert.equal(state.pendingPrompt, null);
-  assert.equal(state.players.P1.hand.length, 6, 'P1 discarded 1 at Start of Turn 1 (7 -> 6)');
+  assert.equal(state.players.P1.hand.length, 6, 'P1 discarded 1 during GS (7 -> 6) with no Living draw');
   assert.equal(state.players.P1.discard.length, 1);
 
-  // Advance P1 Turn 1 through End -> P2 Turn 1 Start prompts RAR01 L2 discard for P2
+  // Immediately prompts P2's GS (Auto) discard next before Turn 1 Start begins!
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'P2 GS (Auto) prompts RAR01 L2 post-mulligan discard');
+  assert.equal(state.pendingPrompt?.player, 'P2');
+  assert.equal(state.players.P2.hand.length, 6);
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [state.pendingPrompt!.candidates[0].id] },
+    catalog
+  );
+  assert.equal(state.pendingPrompt, null);
+  assert.equal(state.players.P2.hand.length, 5, 'P2 (Zal+L4) discarded 1 during GS (6 -> 5)');
+  assert.equal(state.stage, 'ACTIVE');
+  assert.equal(state.turnNumber, 1);
+  assert.equal(state.activePlayer, 'P1');
+  assert.equal(state.phase, 'S');
+
+  // Advance P1 Turn 1 through End -> P2 Turn 1 Start does NOT re-discard
   while (state.activePlayer === 'P1') {
     if (state.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
       state = dispatchMatchAction(
@@ -1254,14 +1267,7 @@ test('Regression: Reanimators starts with 7 cards (non-Zal) then discards 1 at S
   assert.equal(state.activePlayer, 'P2');
   assert.equal(state.turnNumber, 1);
   assert.equal(state.phase, 'S');
-  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'P2 Turn 1 Start prompts RAR01 L2 discard');
-  assert.equal(state.players.P2.hand.length, 6);
-  state = dispatchMatchAction(
-    state,
-    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: [state.pendingPrompt!.candidates[0].id] },
-    catalog
-  );
-  assert.equal(state.players.P2.hand.length, 5, 'P2 (Zal+L4) discarded 1 at Start of Turn 1 (6 -> 5)');
+  assert.equal(state.players.P2.hand.length, 5, 'P2 does not discard a second time at Turn 1 Start');
 
   // Advance to P1 Turn 2 Start -> RAR01 Turn 1 discard must NOT trigger again
   while (state.activePlayer === 'P2') {

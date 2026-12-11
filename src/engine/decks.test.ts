@@ -148,9 +148,16 @@ test('getLegalCardsForDeck, autoFillDeckCards, and deck JSON serialization work 
   assert.ok(legal.length > 0);
   assert.ok(
     legal.every(
-      (c) => (c.faction === 'Kingdom' || c.faction === 'Sorcerers') && (c.loyaltyLevel ?? 0) <= 2
+      (c) =>
+        c.faction !== 'Zal' &&
+        (((c.faction === 'Kingdom' || c.faction === 'Sorcerers') && (c.loyaltyLevel ?? 0) <= 2) ||
+          (c.loyaltyLevel ?? 0) === 0)
     ),
-    'All legal cards match declared Kingdom L2 / Sorcerers L2'
+    'All legal cards match declared Kingdom L2 / Sorcerers L2 or off-faction LR0'
+  );
+  assert.ok(
+    legal.some((c) => c.faction !== 'Kingdom' && c.faction !== 'Sorcerers' && (c.loyaltyLevel ?? 0) === 0),
+    'Includes off-faction LR0 cards per Loyalty #2'
   );
   assert.ok(!legal.some((c) => c.id === 'SR003'), 'SR003 is LR3 so excluded from Sorcerers L2');
 

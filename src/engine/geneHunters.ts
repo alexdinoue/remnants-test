@@ -12,7 +12,12 @@ import {
   sendCardToDiscard,
   updateBoardInstance,
 } from './board';
-import { getCardHooks, getEffectiveHooksForInstance } from './cards';
+import {
+  areInstanceGeneEffectsSuppressed,
+  getCardHooks,
+  getCardScript,
+  getEffectiveHooksForInstance,
+} from './cards';
 import { getEngineOpsApi, releaseBanishedUnder } from './damage';
 import { hasFactionAccess } from './factionAccess';
 import { doesInstanceIgnoreSlotLimit, getRowSlotCapacity } from './factions';
@@ -510,7 +515,7 @@ export function rescueOrphanedHusksL3(
 ): MatchState {
   if (cards.length === 0) return state;
   const p = state.players[playerId];
-  if (!hasFactionAccess(p, 'Gene Hunters', 3)) {
+  if (!hasFactionAccess(p, 'Gene Hunters', 3, undefined, state)) {
     return orphanCardsForPlayer(state, playerId, cards, { reason: options?.reason });
   }
 
@@ -533,6 +538,82 @@ export function rescueOrphanedHusksL3(
     next = orphanCardsForPlayer(next, playerId, remainingOrphans, {
       reason: options?.reason,
     });
+  }
+  return next;
+}
+
+export function fireAbsorbedCardOrphanedOrConsumedHook(
+  state: MatchState,
+  hostController: PlayerId,
+  entry: AbsorbedCardEntry,
+  cause: 'ORPHANED' | 'CONSUMED' | 'HOST_DESTROYED',
+  api?: EngineOpsApi
+): MatchState {
+  if (entry.faceDownHusk || entry.card.faceState === 'VOID' || state.stage === 'GAME_OVER') {
+    return state;
+  }
+  const sc = getCardScript(entry.card);
+  if (!sc) return state;
+  const opsApi = api ?? getEngineOpsApi();
+  let next = state;
+  const geneHook = sc.gene?.hooks?.onAbsorbedCardOrphanedOrConsumed;
+  if (geneHook) {
+    next = geneHook({
+      state: next,
+      hostController,
+      absorbedCard: entry.card,
+      cause,
+      api: opsApi,
+    });
+  }
+  const baseHook = sc.hooks?.onAbsorbedCardOrphanedOrConsumed;
+  if (baseHook && baseHook !== geneHook && (entry.allEffectsAsGene || !geneHook)) {
+    next = baseHook({
+      state: next,
+      hostController,
+      absorbedCard: entry.card,
+      cause,
+      api: opsApi,
+    });
+  }
+  return next;
+}
+
+export function detachOrphanedAbsorbedCardsFromHost(
+  state: MatchState,
+  hostInst: BoardCardInstance,
+  reason: string,
+  cause: 'ORPHANED' | 'HOST_DESTROYED',
+  api?: EngineOpsApi
+): MatchState {
+  const absorbed = hostInst.absorbedCards ?? [];
+  if (absorbed.length === 0) return state;
+  const opsApi = api ?? getEngineOpsApi();
+  const hostGeneLive =
+    !isBoardCardInactive(hostInst) && !areInstanceGeneEffectsSuppressed(hostInst);
+  let next = state;
+  for (const abs of absorbed) {
+    const absCard: CardDefinition = abs.faceDownHusk
+      ? {
+          ...abs.card,
+          originalOwner: abs.originalOwner,
+          originalFace: abs.card.originalFace ?? abs.card,
+          faceState: 'HUSK' as const,
+        }
+      : { ...abs.card, originalOwner: abs.originalOwner };
+    next = rescueOrphanedHusksL3(next, hostInst.controller, [absCard], {
+      reason,
+      api: opsApi,
+    });
+    if (hostGeneLive && !abs.faceDownHusk) {
+      next = fireAbsorbedCardOrphanedOrConsumedHook(
+        next,
+        hostInst.controller,
+        abs,
+        cause,
+        opsApi
+      );
+    }
   }
   return next;
 }
@@ -579,6 +660,7 @@ export function consumeAttachedCards(
   const consumed = chosenIndices.map((idx) => attached[idx]);
   const remaining = attached.filter((_, idx) => !removeSet.has(idx));
 
+  const hostGeneLive = !isBoardCardInactive(host) && !areInstanceGeneEffectsSuppressed(host);
   let next = updateBoardInstance(state, hostInstanceId, (inst) => ({
     ...inst,
     absorbedCards: remaining,
@@ -586,6 +668,7 @@ export function consumeAttachedCards(
 
   const rfgMode = hostHasRfgConsumedFlag(host);
   const controller = host.controller;
+  const opsApi = options?.api ?? getEngineOpsApi();
 
   for (const entry of consumed) {
     if (rfgMode) {
@@ -610,16 +693,22 @@ export function consumeAttachedCards(
         'EFFECT',
         `${host.card.name} Consumed ${entry.card.name} → removed from the game!`
       );
+      if (hostGeneLive && !entry.faceDownHusk) {
+        next = fireAbsorbedCardOrphanedOrConsumedHook(next, controller, entry, 'CONSUMED', opsApi);
+      }
       continue;
     }
 
     if (!entry.faceDownHusk && options?.playNonHusksAsHusk !== false && entry.card.faceState !== 'VOID') {
       const playedHusk = playCardAsHusk(next, controller, entry.card, {
         reason: `Consumed non-Husk by ${host.card.name}`,
-        api: options?.api,
+        api: opsApi,
       });
       if (playedHusk.placed) {
         next = playedHusk.state;
+        if (hostGeneLive) {
+          next = fireAbsorbedCardOrphanedOrConsumedHook(next, controller, entry, 'CONSUMED', opsApi);
+        }
         continue;
       }
     }
@@ -628,6 +717,9 @@ export function consumeAttachedCards(
       ...entry.card,
       originalOwner: entry.originalOwner,
     });
+    if (hostGeneLive && !entry.faceDownHusk) {
+      next = fireAbsorbedCardOrphanedOrConsumedHook(next, controller, entry, 'CONSUMED', opsApi);
+    }
   }
 
   next = pushEvent(
@@ -638,6 +730,33 @@ export function consumeAttachedCards(
   );
 
   return { state: next, consumed, success: true };
+}
+
+export function consumeSpecificAttachedCard(
+  state: MatchState,
+  hostInstanceId: string,
+  indexOrPredicate: number | ((entry: AbsorbedCardEntry, idx: number) => boolean),
+  options?: {
+    playNonHusksAsHusk?: boolean;
+    reason?: string;
+    api?: EngineOpsApi;
+  }
+): { state: MatchState; consumed: AbsorbedCardEntry | null; success: boolean } {
+  const hostFound = findBoardInstance(state, hostInstanceId);
+  if (!hostFound) return { state, consumed: null, success: false };
+  const attached = hostFound.instance.absorbedCards ?? [];
+  const idx =
+    typeof indexOrPredicate === 'number'
+      ? indexOrPredicate
+      : attached.findIndex(indexOrPredicate);
+  if (idx < 0 || idx >= attached.length) {
+    return { state, consumed: null, success: false };
+  }
+  const res = consumeAttachedCards(state, hostInstanceId, 1, {
+    ...options,
+    indices: [idx],
+  });
+  return { state: res.state, consumed: res.consumed[0] ?? null, success: res.success };
 }
 
 export function validateGeneHuntersFactionRule(
@@ -702,17 +821,35 @@ export function validateGeneHuntersFactionRule(
           error: 'Gene Hunters G/R (Use) Absorb is OPT (Repeatable at L1+).',
         };
       }
-      const controlled = [
-        ...state.players.P1.frontSlots,
-        ...state.players.P1.backSlots,
-        ...state.players.P2.frontSlots,
-        ...state.players.P2.backSlots,
-      ].filter((b) => b !== null && b.controller === action.player);
-      if (controlled.length < 2) {
+      const eligibleControlled: BoardCardInstance[] = [];
+      for (const pid of ['P1', 'P2'] as PlayerId[]) {
+        const p = state.players[pid];
+        p.frontSlots.forEach((b, idx) => {
+          if (
+            b !== null &&
+            b.controller === action.player &&
+            !isBoardCardInactive(b) &&
+            !isSlotLocked(state, pid, 'front', idx)
+          ) {
+            eligibleControlled.push(b);
+          }
+        });
+        p.backSlots.forEach((b, idx) => {
+          if (
+            b !== null &&
+            b.controller === action.player &&
+            !isBoardCardInactive(b) &&
+            !isSlotLocked(state, pid, 'back', idx)
+          ) {
+            eligibleControlled.push(b);
+          }
+        });
+      }
+      if (eligibleControlled.length < 2) {
         return {
           state,
           label: '',
-          error: 'Requires at least 2 controlled cards on the field to Absorb.',
+          error: 'Requires at least 2 active unlocked controlled cards on the field to Absorb.',
         };
       }
       return {
@@ -815,13 +952,23 @@ export function resolveGeneHuntersFactionRule(
       const candidates: PromptCandidate[] = [];
       for (const pid of ['P1', 'P2'] as PlayerId[]) {
         const p = state.players[pid];
-        for (const inst of [...p.frontSlots, ...p.backSlots]) {
-          if (!inst || inst.controller !== item.actor) continue;
-          candidates.push({
-            id: `board:${inst.instanceId}`,
-            label: `${inst.card.name} (${inst.row} #${inst.slotIndex + 1})`,
-            sublabel: `${inst.absorbedCards.length} absorbed`,
-            ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
+        for (const row of ['front', 'back'] as BoardRow[]) {
+          const slots = row === 'front' ? p.frontSlots : p.backSlots;
+          slots.forEach((inst, idx) => {
+            if (
+              !inst ||
+              inst.controller !== item.actor ||
+              isBoardCardInactive(inst) ||
+              isSlotLocked(state, pid, row, idx)
+            ) {
+              return;
+            }
+            candidates.push({
+              id: `board:${inst.instanceId}`,
+              label: `${inst.card.name} (${inst.row} #${inst.slotIndex + 1})`,
+              sublabel: `${inst.absorbedCards.length} absorbed`,
+              ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
+            });
           });
         }
       }

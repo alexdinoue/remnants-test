@@ -1,4 +1,6 @@
 import {
+  applyLivingOnNonDrawHandEntry,
+  checkDeckEmptiedHooks,
   describeUniqueConflict,
   drawCardsForPlayer,
   findAllControlledUniqueConflicts,
@@ -15,6 +17,7 @@ import {
   revertCardToOriginalFace,
   sendCardToDiscard,
 } from './board';
+export { applyLivingOnNonDrawHandEntry };
 import { getCardHooks, getCardScript, getEffectiveHooksForInstance } from './cards';
 import {
   applyNonHandMpSpend,
@@ -24,7 +27,12 @@ import {
   parseMpCostSourceIds,
   shouldPromptMpPayment,
 } from './costs';
-import { checkAttachedMpEmptyHook, releaseBanishedUnder } from './damage';
+import {
+  checkAttachedMpEmptyHook,
+  checkBeforeNonDestroyLeaveField,
+  destroyUnplacedBoardCandidate,
+  releaseBanishedUnder,
+} from './damage';
 import { runEffectOps } from './effectRunner';
 import { hasFactionAccess } from './factionAccess';
 import {
@@ -40,8 +48,16 @@ import {
   isCardUnique,
   isMinionCard,
 } from './factions';
-import { buildAbsorbedEntry, getAbsorbableUnitCountForInstance } from './geneHunters';
-import { spendAvailableMachinePower } from './machines';
+import {
+  buildAbsorbedEntry,
+  detachOrphanedAbsorbedCardsFromHost,
+  getAbsorbableUnitCountForInstance,
+} from './geneHunters';
+import {
+  getStoreCapacityForInstance,
+  openMachineStoreWindow,
+  spendAvailableMachinePower,
+} from './machines';
 import type {
   AbsorbedCardEntry,
   BoardCardInstance,
@@ -63,22 +79,6 @@ import type {
 export function clearLivingStatus(card: CardDefinition): CardDefinition {
   if (!card.hasLiving) return card;
   return { ...card, hasLiving: false };
-}
-
-export function applyLivingOnNonDrawHandEntry(
-  card: CardDefinition,
-  ownerPlayer: PlayerState
-): CardDefinition {
-  const ownedByPlayer = (card.originalOwner ?? ownerPlayer.id) === ownerPlayer.id;
-  const reanimatorL2Living =
-    ownedByPlayer &&
-    hasFactionAccess(ownerPlayer, 'Reanimators', 2) &&
-    isMinionCard(card) &&
-    !cardHasFaction(card, 'Reanimators');
-  if (reanimatorL2Living) {
-    return { ...card, hasLiving: true };
-  }
-  return card;
 }
 
 /**
@@ -165,26 +165,24 @@ export function buryCard(
     }
   }
 
-  // Living draw trigger: first time one of your Living cards is Buried on your turn (L4: Repeatable 1 -> 2x)
+  // Living draw trigger: first time one of your Living cards is Buried each turn, including opponent turns (L4: Repeatable 1 -> 2x)
   if (hadLiving && next.stage !== 'GAME_OVER') {
     const livingOwner = origOwner;
-    if (next.activePlayer === livingOwner) {
-      const ownerP = next.players[livingOwner];
-      const maxDraws = hasFactionAccess(ownerP, 'Reanimators', 4) ? 2 : 1;
-      const usedDraws = ownerP.livingBuryDrawsThisTurn ?? 0;
-      if (usedDraws < maxDraws) {
-        next = {
-          ...next,
-          players: {
-            ...next.players,
-            [livingOwner]: {
-              ...ownerP,
-              livingBuryDrawsThisTurn: usedDraws + 1,
-            },
+    const ownerP = next.players[livingOwner];
+    const maxDraws = hasFactionAccess(ownerP, 'Reanimators', 4, undefined, next) ? 2 : 1;
+    const usedDraws = ownerP.livingBuryDrawsThisTurn ?? 0;
+    if (usedDraws < maxDraws) {
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [livingOwner]: {
+            ...ownerP,
+            livingBuryDrawsThisTurn: usedDraws + 1,
           },
-        };
-        next = drawCardsForPlayer(next, livingOwner, 1, `Living Buried (${card.name})`);
-      }
+        },
+      };
+      next = drawCardsForPlayer(next, livingOwner, 1, `Living Buried (${card.name})`);
     }
   }
 
@@ -242,13 +240,14 @@ export function buryDeckTop(
   if (take <= 0) return state;
 
   const milled = p.deck.slice(0, take);
+  const remainingDeck = p.deck.slice(take);
   let next: MatchState = {
     ...state,
     players: {
       ...state.players,
       [targetDeckPlayer]: {
         ...p,
-        deck: p.deck.slice(take),
+        deck: remainingDeck,
       },
     },
   };
@@ -256,6 +255,9 @@ export function buryDeckTop(
   for (const c of milled) {
     if (next.stage === 'GAME_OVER') break;
     next = buryCard(next, actingPlayer, c, 'DECK', api, sourceInstanceId);
+  }
+  if (remainingDeck.length === 0 && next.players[targetDeckPlayer].deck.length === 0) {
+    next = checkDeckEmptiedHooks(next, targetDeckPlayer);
   }
   return next;
 }
@@ -265,7 +267,8 @@ export function buryBoardInstance(
   actingPlayer: PlayerId,
   instanceId: string,
   api?: EngineOpsApi,
-  sourceInstanceId?: string | null
+  sourceInstanceId?: string | null,
+  options?: { bypassLeaveReplacement?: boolean }
 ): { state: MatchState; buried: boolean } {
   const found = findBoardInstance(state, instanceId);
   if (!found) return { state, buried: false };
@@ -279,7 +282,18 @@ export function buryBoardInstance(
     return { state: lockedState, buried: false };
   }
 
-  let next = state;
+  const leaveRep = checkBeforeNonDestroyLeaveField(
+    state,
+    instanceId,
+    'BURY',
+    'Buried from field',
+    { bypassLeaveReplacement: options?.bypassLeaveReplacement, api }
+  );
+  if (leaveRep.preventLeave) {
+    return { state: leaveRep.state, buried: false };
+  }
+
+  let next = leaveRep.state;
   const inst = found.instance;
   if (api) {
     for (const h of getEffectiveHooksForInstance(inst)) {
@@ -328,11 +342,13 @@ export function buryBoardInstance(
       });
     }
     if ((slotInst.absorbedCards ?? []).length > 0) {
-      for (const abs of slotInst.absorbedCards) {
-        next = orphanCardsForPlayer(next, abs.originalOwner, [abs.card], {
-          reason: `${slotInst.card.name} buried (absorbed)`,
-        });
-      }
+      next = detachOrphanedAbsorbedCardsFromHost(
+        next,
+        slotInst,
+        `${slotInst.card.name} buried (absorbed)`,
+        'ORPHANED',
+        api
+      );
     }
     if ((slotInst.attachedActiveCards ?? []).length > 0) {
       for (const att of slotInst.attachedActiveCards) {
@@ -764,11 +780,27 @@ export function canReanimateCard(
     if (effCost.geneAbsorb > 0) {
       let totalAbs = 0;
       for (const pid of ['P1', 'P2'] as PlayerId[]) {
-        for (const inst of [...state.players[pid].frontSlots, ...state.players[pid].backSlots]) {
-          if (inst && inst.controller === playerId) {
+        const bp = state.players[pid];
+        bp.frontSlots.forEach((inst, idx) => {
+          if (
+            inst &&
+            inst.controller === playerId &&
+            !isBoardCardInactive(inst) &&
+            !isSlotLocked(state, pid, 'front', idx)
+          ) {
             totalAbs += getAbsorbableUnitCountForInstance(inst);
           }
-        }
+        });
+        bp.backSlots.forEach((inst, idx) => {
+          if (
+            inst &&
+            inst.controller === playerId &&
+            !isBoardCardInactive(inst) &&
+            !isSlotLocked(state, pid, 'back', idx)
+          ) {
+            totalAbs += getAbsorbableUnitCountForInstance(inst);
+          }
+        });
       }
       if (effCost.geneAbsorb > totalAbs) {
         if (canPayAltBury) return { legal: true, reason: null, slot };
@@ -921,6 +953,9 @@ export function completeReanimateUniquePlacement(
 
   next = normalizePlayerBoardSlots(next, actingPlayer);
   const liveReanimated = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
+  if (!isBoardCardInactive(liveReanimated) && getStoreCapacityForInstance(liveReanimated) > 0) {
+    next = openMachineStoreWindow(next, liveReanimated.controller);
+  }
   next = pushEvent(
     next,
     actingPlayer,
@@ -1069,26 +1104,18 @@ function finalizeReanimatePlacement(
       isSlotLocked(stateWithoutDiscard, c.playerId, c.row, c.slotIndex)
     );
     if (lockedConflict) {
-      let destroyedIncoming = sendCardToDiscard(stateWithoutDiscard, actingPlayer, {
-        ...resolvedCard,
-        originalOwner: trueOwner,
-        destroyedBeforeDiscard: true,
-      });
-      for (const mp of options.attachedMp ?? []) {
-        destroyedIncoming = sendCardToDiscard(destroyedIncoming, actingPlayer, mp, { forceMp: true });
-      }
-      for (const abs of options.absorbedOnPlay ?? []) {
-        const orphanCard = abs.faceDownHusk
-          ? {
-              ...abs.card,
-              originalFace: abs.card.originalFace ?? abs.card,
-              faceState: 'HUSK' as const,
-            }
-          : abs.card;
-        destroyedIncoming = orphanCardsForPlayer(destroyedIncoming, abs.originalOwner, [orphanCard], {
-          reason: `${resolvedCard.name} Unique conflict`,
-        });
-      }
+      let destroyedIncoming = destroyUnplacedBoardCandidate(
+        stateWithoutDiscard,
+        trueOwner,
+        actingPlayer,
+        resolvedCard,
+        slot.row,
+        `Unique rule conflict (${resolvedCard.name})`,
+        {
+          attachedMp: options.attachedMp,
+          absorbedCards: options.absorbedOnPlay,
+        }
+      );
       destroyedIncoming = pushEvent(
         destroyedIncoming,
         actingPlayer,

@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { createPlaytestDecks } from '../data/playtestDecks';
 import { createSeedDataset } from '../data/tabs';
 import { createStarterDecks } from '../engine/decks';
-import { isCardRepliable } from '../engine/factions';
+import { isCardRepliable, parseKingdomLevelCost } from '../engine/factions';
 import { HIDDEN_CARD_ID, isHiddenCard } from '../engine/projection';
 import type { CardDefinition, DeckList, MatchAction } from '../engine/types';
 import { getLegalActions } from '../sim/legalActions';
@@ -514,6 +514,8 @@ describe('roomEngine match flow, projection, anti-cheat & smart auto-pass', () =
     assert.ok(repliableCard, 'Expected at least one Repliable Kingdom card in seed dataset');
     assert.ok(room.matchState);
 
+    const reqLv = Math.max(4, parseKingdomLevelCost(repliableCard.cost) ?? 6);
+
     room = {
       ...room,
       matchState: {
@@ -524,7 +526,7 @@ describe('roomEngine match flow, projection, anti-cheat & smart auto-pass', () =
             ...room.matchState.players.P2,
             resources: {
               ...room.matchState.players.P2.resources,
-              kingdomLv: 4,
+              kingdomLv: reqLv,
             },
             hand: [
               { ...repliableCard, originalOwner: 'P2' },

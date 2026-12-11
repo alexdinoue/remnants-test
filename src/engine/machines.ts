@@ -1,4 +1,5 @@
 import {
+  checkDeckEmptiedHooks,
   findBoardInstance,
   findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
@@ -472,17 +473,24 @@ export function playTopDeckAsDrone(
       },
     },
   };
-  return deployDroneFromCard(popped, playerId, topCard, options);
+  const deployed = deployDroneFromCard(popped, playerId, topCard, options);
+  if (restDeck.length === 0 && deployed.state.players[playerId].deck.length === 0) {
+    return {
+      state: checkDeckEmptiedHooks(deployed.state, playerId),
+      instance: deployed.instance,
+    };
+  }
+  return deployed;
 }
 
 /**
  * Machines L3 D (Auto): Play the top card of your deck as a Drone.
- * Invoked at the start of Draw (D) phase before Draw-phase draws.
+ * Invoked at the start of Draw (D) phase before Draw-phase draws (or right after reshuffle if deck was empty with non-empty discard).
  */
 export function runMachinesDrawPhaseAuto(state: MatchState, playerId: PlayerId): MatchState {
   if (state.mode !== 'MATCH' || state.stage !== 'ACTIVE') return state;
   const p = state.players[playerId];
-  if (!hasFactionAccess(p, 'Machines', 3)) return state;
+  if (!hasFactionAccess(p, 'Machines', 3, undefined, state)) return state;
   if (p.deck.length === 0) return state;
   return playTopDeckAsDrone(state, playerId, { reason: 'Machines L3 D (Auto)' }).state;
 }

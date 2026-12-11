@@ -20,12 +20,14 @@ import {
   applyChronitesGsSetAsideIndices,
   hasPendingChronitesGsUse,
   heraldCard,
+  heraldCardWithResult,
   type HeraldDestination,
 } from '../chronites';
 import { buildHandCostCandidates } from '../costs';
 import {
   applyDamageToBoardCard,
   applyDamageToPlayer,
+  checkBeforeNonDestroyLeaveField,
   destroyBoardCard,
   destroyBoardCardByInstanceId,
   getEngineOpsApi,
@@ -39,15 +41,18 @@ import { hasFactionAccess } from '../factionAccess';
 import {
   cardHasFaction,
   computeCardAverageCost,
+  doesCardIgnoreSlotLimit,
   doesInstanceIgnoreSlotLimit,
+  getEffectivePlayCost,
   getEffectiveSpdInState,
   getRowSlotCapacity,
   instHasFaction,
   instIsMinion,
   instIsSpell,
+  validateCardPlay,
   validateLoyalty,
 } from '../factions';
-import { rescueOrphanedHusksL3 } from '../geneHunters';
+import { detachOrphanedAbsorbedCardsFromHost } from '../geneHunters';
 import { enterStartPhase } from '../phases';
 import { getEffectiveHooksForInstance } from './index';
 import type {
@@ -57,6 +62,7 @@ import type {
   CardScriptDefinition,
   CustomOpHandler,
   EffectOp,
+  EngineOpsApi,
   MatchState,
   PlayerId,
   PromptCandidate,
@@ -260,12 +266,7 @@ function removeFromFieldForHerald(
     });
   }
   if ((inst.absorbedCards ?? []).length > 0) {
-    for (const abs of inst.absorbedCards) {
-      const absCard = abs.faceDownHusk
-        ? { ...abs.card, faceState: 'HUSK' as const }
-        : abs.card;
-      next = rescueOrphanedHusksL3(next, abs.originalOwner, [absCard], { reason, api });
-    }
+    next = detachOrphanedAbsorbedCardsFromHost(next, inst, reason, 'ORPHANED', api);
   }
   if ((inst.attachedActiveCards ?? []).length > 0) {
     for (const att of inst.attachedActiveCards) {
@@ -286,6 +287,100 @@ function removeFromFieldForHerald(
   return releaseBanishedUnder(next, inst, reason);
 }
 
+function enforceZeroDurOverride(state: MatchState, instanceId: string): MatchState {
+  const found = findBoardInstance(state, instanceId);
+  if (!found || found.instance.currentDur === null || found.instance.currentDur > 0) return state;
+  let next = state;
+  const api = getEngineOpsApi();
+  for (const h of getEffectiveHooksForInstance(found.instance)) {
+    if (h.onZeroDurOverride) {
+      next = h.onZeroDurOverride({
+        state: next,
+        self: found.instance,
+        owner: found.instance.controller,
+        api,
+      }).state;
+    }
+  }
+  return next;
+}
+
+function promptPlanarHopperLeaveChoice(
+  state: MatchState,
+  self: BoardCardInstance,
+  owner: PlayerId
+): MatchState {
+  return {
+    ...state,
+    pendingPrompt: {
+      kind: 'CHOOSE_OPTION',
+      player: owner,
+      title: `${self.card.name} — Replace Leaving Field`,
+      description: 'Planar Hopper would leave the field not by destruction. Choose where to send it:',
+      options: [
+        {
+          label: 'Herald to Hand',
+          ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN023_REDIRECT_LEAVE', payload: { choice: 'HAND' } }],
+        },
+        {
+          label: 'Herald to Top of Deck',
+          ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN023_REDIRECT_LEAVE', payload: { choice: 'DECK_TOP' } }],
+        },
+        {
+          label: 'Herald to Bottom of Deck',
+          ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN023_REDIRECT_LEAVE', payload: { choice: 'DECK_BOTTOM' } }],
+        },
+        {
+          label: 'Obliterate normally',
+          ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN023_REDIRECT_LEAVE', payload: { choice: 'OBLITERATE' } }],
+        },
+      ],
+      remainingOps: [],
+      context: { actor: owner, sourceCard: self.card, sourceInstanceId: self.instanceId },
+    },
+  };
+}
+
+function applySpellHunterBattleEffect(
+  state: MatchState,
+  self: BoardCardInstance,
+  other: BoardCardInstance,
+  api: EngineOpsApi
+): MatchState {
+  const latestOther = api.findBoardInstance(state, other.instanceId);
+  if (!latestOther) return state;
+  const tInst = latestOther.instance;
+  const isSpellTarget =
+    instIsSpell(tInst) || tInst.card.type.toLowerCase().includes('spell');
+  if (!isSpellTarget) return state;
+  const hpVal = tInst.currentDur !== null ? tInst.currentDur : 3;
+  const gaveTempHpStat = tInst.card.hp === null && tInst.currentHp === null;
+  let next = api.updateBoardInstance(state, tInst.instanceId, (inst) => ({
+    ...inst,
+    currentHp: hpVal,
+    maxHp: gaveTempHpStat ? hpVal : Math.max(inst.maxHp ?? hpVal, hpVal),
+    customFlags: gaveTempHpStat
+      ? { ...inst.customFlags, tempSpellHpUntilEot: true }
+      : inst.customFlags,
+  }));
+  next = api.pushEvent(
+    next,
+    self.controller,
+    'EFFECT',
+    `${self.card.name} (Auto): set ${tInst.card.name}'s HP to ${hpVal} (from DUR) before battle damage.`
+  );
+  if (hpVal <= 0) {
+    next = destroyBoardCardByInstanceId(
+      next,
+      tInst.instanceId,
+      self.controller,
+      `${self.card.name} (Auto): spell had 0 DUR (0 HP)`,
+      { destroyerInstanceId: self.instanceId }
+    );
+  }
+  return next;
+}
+
 function checkTimeThiefSelfHerald(
   state: MatchState,
   instanceId: string,
@@ -298,12 +393,11 @@ function checkTimeThiefSelfHerald(
   const lowDur = inst.currentDur !== null && inst.currentDur <= 1;
   if (!lowHp && !lowDur) return state;
 
-  let next = removeFromFieldForHerald(state, found, reason);
-  next = heraldCard(next, inst.controller, inst.card, 'HAND', {
+  return heraldCard(state, inst.controller, inst.card, 'HAND', {
     actor: inst.controller,
+    fromInstanceId: inst.instanceId,
     reason,
   });
-  return next;
 }
 
 function checkDimensionWeaverBuff(state: MatchState, instanceId: string): MatchState {
@@ -462,12 +556,16 @@ function applyStatDeltaToTarget(
       },
     }));
   }
-  return pushEvent(
+  next = pushEvent(
     next,
     actor,
     'EFFECT',
     `${sourceName}: changed ${found.instance.card.name}'s ${stat} by ${delta >= 0 ? `+${delta}` : delta}.`
   );
+  if (stat === 'DUR') {
+    next = enforceZeroDurOverride(next, targetId);
+  }
+  return next;
 }
 
 function chooseZoneForHeraldField(
@@ -603,9 +701,10 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const found = findBoardInstance(state, context.sourceInstanceId);
       if (!found) return state;
       const toZone = (op.payload?.toZone as HeraldDestination) ?? 'DECK_BOTTOM';
-      let next = removeFromFieldForHerald(state, found, `${context.sourceCard.name} Herald`);
-      return heraldCard(next, found.instance.owner, found.instance.card, toZone, {
+      return heraldCard(state, found.instance.owner, found.instance.card, toZone, {
         actor: context.actor,
+        fromInstanceId: found.instance.instanceId,
+        allowOpponentDeck: true,
         reason: context.sourceCard.name,
         cardCatalog,
       });
@@ -643,12 +742,13 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         ...inst,
         currentDur: after,
       }));
-      return pushEvent(
+      next = pushEvent(
         next,
         context.actor,
         'EFFECT',
         `${context.sourceCard.name}: reduced DUR by ${amount} (now ${after} DUR).`
       );
+      return enforceZeroDurOverride(next, context.sourceInstanceId);
     },
   },
 
@@ -1608,14 +1708,16 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           { bypassSave: true }
         );
       }
-      const next = removeFromFieldForHerald(state, found, `${found.instance.card.name} leave-field Herald`);
       return heraldCard(
-        next,
+        state,
         found.instance.owner,
         found.instance.card,
         choice as HeraldDestination,
         {
           actor: found.instance.controller,
+          fromInstanceId: found.instance.instanceId,
+          bypassLeaveReplacement: true,
+          allowOpponentDeck: true,
           reason: found.instance.card.name,
           cardCatalog,
         }
@@ -1778,13 +1880,42 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const futureCard = getChronitesCardCatalog(cardCatalog).get('CN024');
       if (!futureCard) return state;
 
+      const effCost = getEffectivePlayCost(state, actorP, futureCard, { cnDiscount: 1 });
+      if (effCost.convertedToAbsorb || effCost.extraDiscard > 0) {
+        const orig = actorP.discard[discIdx];
+        const next: MatchState = {
+          ...state,
+          players: {
+            ...state.players,
+            [context.actor]: {
+              ...actorP,
+              discard: actorP.discard.filter((_, i) => i !== discIdx),
+            },
+          },
+        };
+        return heraldCard(
+          next,
+          context.actor,
+          { ...futureCard, originalOwner: orig.originalOwner ?? context.actor },
+          'FIELD',
+          {
+            actor: context.actor,
+            forFree: false,
+            cnDiscount: 1,
+            reason: 'Planar Wraith S (Dis)',
+            cardCatalog,
+          }
+        );
+      }
+
       const discount =
+        !effCost.costReductionBlocked &&
         actorP.pendingCostReduction &&
         (actorP.pendingCostReduction.filter === 'ANY' ||
           actorP.pendingCostReduction.filter === 'CHRONITES')
           ? actorP.pendingCostReduction.amount
           : 0;
-      const reqCn = Math.max(0, 1 - discount);
+      const reqCn = effCost.chroniteCn;
 
       const consumeDiscardAndHerald = (s: MatchState): MatchState => {
         const pLatest = s.players[context.actor];
@@ -1800,7 +1931,10 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             [context.actor]: {
               ...pLatest,
               discard: pLatest.discard.filter((_, i) => i !== idxLatest),
-              pendingCostReduction: discount > 0 ? null : pLatest.pendingCostReduction,
+              pendingCostReduction:
+                discount > 0 && pLatest.pendingCostReduction?.remainingTurns === undefined
+                  ? null
+                  : pLatest.pendingCostReduction,
             },
           },
         };
@@ -1811,6 +1945,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           'FIELD',
           {
             actor: context.actor,
+            forFree: true,
             reason: 'Planar Wraith S (Dis)',
             cardCatalog,
           }
@@ -1853,8 +1988,8 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         return consumeDiscardAndHerald(paidState);
       }
       if (actorP.hand.length < reqCn) return state;
-      if (actorP.hand.length === 1 && reqCn === 1) {
-        const dc = actorP.hand[0];
+      if (actorP.hand.length === reqCn) {
+        const discarded = [...actorP.hand];
         let paidState: MatchState = {
           ...state,
           players: {
@@ -1862,7 +1997,9 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             [context.actor]: { ...actorP, hand: [] },
           },
         };
-        paidState = sendCardToDiscard(paidState, context.actor, dc, { fromHand: true });
+        for (const dc of discarded) {
+          paidState = sendCardToDiscard(paidState, context.actor, dc, { fromHand: true });
+        }
         return consumeDiscardAndHerald(paidState);
       }
       return {
@@ -1871,7 +2008,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           kind: 'CHOOSE_COST_CARDS',
           player: context.actor,
           title: `${futureCard.name} S (Dis) — Pay ${reqCn} CN`,
-          description: `Select ${reqCn} card from your hand to discard as 1 CN.`,
+          description: `Select ${reqCn} card(s) from your hand to discard as ${reqCn} CN.`,
           minTargets: reqCn,
           maxTargets: reqCn,
           candidates: buildHandCostCandidates(
@@ -1891,19 +2028,26 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const actor = continuation.context.actor;
       const p = state.players[actor];
       const candMap = new Map(candidates.map((c) => [c.id, c]));
-      const chosen = candMap.get(selectedIds[0]);
-      if (!chosen || chosen.ref.kind !== 'HAND_INDEX') return state;
-      const idx = chosen.ref.index;
-      if (idx < 0 || idx >= p.hand.length) return state;
-      const dc = p.hand[idx];
+      const chosenIndices = selectedIds
+        .map((id) => {
+          const c = candMap.get(id);
+          return c && c.ref.kind === 'HAND_INDEX' ? c.ref.index : -1;
+        })
+        .filter((i) => i >= 0 && i < p.hand.length)
+        .sort((a, b) => b - a);
+      if (chosenIndices.length === 0) return state;
+      const removeSet = new Set(chosenIndices);
+      const discarded = chosenIndices.map((i) => p.hand[i]);
       let next: MatchState = {
         ...state,
         players: {
           ...state.players,
-          [actor]: { ...p, hand: p.hand.filter((_, i) => i !== idx) },
+          [actor]: { ...p, hand: p.hand.filter((_, i) => !removeSet.has(i)) },
         },
       };
-      next = sendCardToDiscard(next, actor, dc, { fromHand: true });
+      for (const dc of discarded) {
+        next = sendCardToDiscard(next, actor, dc, { fromHand: true });
+      }
 
       const discIdx = next.players[actor].discard.findIndex(
         (c) => !c.isMpCard && (c.id === 'CN024' || c.linkedCardId === 'CN024')
@@ -1928,6 +2072,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         'FIELD',
         {
           actor,
+          forFree: true,
           reason: 'Planar Wraith S (Dis)',
           cardCatalog,
         }
@@ -1947,7 +2092,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         'FIELD',
         {
           actor: context.actor,
-          free: true,
+          forFree: true,
           reason: 'Planar Wraith G/R (Hand)',
           customFlags: { rfgAfterPlayAndBattle: true },
           cardCatalog,
@@ -1984,7 +2129,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         'FIELD',
         {
           actor: context.actor,
-          free: true,
+          forFree: true,
           reason: 'Planar Wraith G/R (Obl)',
           customFlags: { rfgAfterPlayAndBattle: true },
           cardCatalog,
@@ -2003,7 +2148,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         const predictedId = `inst-${s.nextInstanceSeq}`;
         return heraldCard(s, context.actor, chosenFace, 'FIELD', {
           actor: context.actor,
-          free: true,
+          forFree: true,
           reason: context.sourceCard.name,
           afterPlayOps: [
             {
@@ -2545,15 +2690,20 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     run: ({ state, context }) => {
       let lostTotal = 0;
       let next = state;
+      const drainedIds: string[] = [];
       for (const entry of getAllControlledInstances(state, context.actor)) {
         if (entry.inst.instanceId === context.sourceInstanceId) continue;
         if (entry.inst.currentDur !== null && entry.inst.currentDur > 0) {
           lostTotal += 1;
+          drainedIds.push(entry.inst.instanceId);
           next = updateBoardInstance(next, entry.inst.instanceId, (inst) => ({
             ...inst,
             currentDur: Math.max(0, (inst.currentDur ?? 0) - 1),
           }));
         }
+      }
+      for (const id of drainedIds) {
+        next = enforceZeroDurOverride(next, id);
       }
       if (context.sourceInstanceId && findBoardInstance(next, context.sourceInstanceId)) {
         next = updateBoardInstance(next, context.sourceInstanceId, (inst) => {
@@ -2577,12 +2727,25 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             next,
             context.sourceInstanceId,
             'SYSTEM',
-            `${latest.instance.card.name} 0 DUR (0 HP)`,
-            { bypassSave: true }
+            `${latest.instance.card.name} 0 DUR (0 HP)`
           );
         }
       }
       return next;
+    },
+  },
+
+  CN034_CHECK_ZERO_DUR: {
+    run: ({ state, context }) => {
+      if (!context.sourceInstanceId) return state;
+      const found = findBoardInstance(state, context.sourceInstanceId);
+      if (!found || (found.instance.currentDur ?? 0) > 0) return state;
+      return destroyBoardCardByInstanceId(
+        state,
+        context.sourceInstanceId,
+        'SYSTEM',
+        `${found.instance.card.name} 0 DUR (0 HP)`
+      );
     },
   },
 
@@ -2870,7 +3033,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       };
       return heraldCard(next, context.actor, chosen, 'FIELD', {
         actor: context.actor,
-        free: true,
+        forFree: true,
         setAtk: 1,
         setHp: 1,
         reason: `${context.sourceCard.name} R (Use) as 1/1`,
@@ -3393,18 +3556,23 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (!ref || ref.kind !== 'BOARD_CARD') return state;
       const found = findBoardInstance(state, ref.instanceId);
       if (!found) return state;
-      let next = removeFromFieldForHerald(state, found, `${context.sourceCard.name} E (Use)`);
-      next = heraldCard(next, context.actor, found.instance.card, 'HAND', {
+      const next = heraldCard(state, found.instance.owner, found.instance.card, 'HAND', {
         actor: context.actor,
+        fromInstanceId: found.instance.instanceId,
         reason: context.sourceCard.name,
         cardCatalog,
       });
-      return api.runEffectOps(
-        next,
-        [{ op: 'MODIFY_DUR', delta: -1, filter: 'OWN_BOARD_CARD' }],
-        context,
-        cardCatalog
-      );
+      const durOp: EffectOp = { op: 'MODIFY_DUR', delta: -1, filter: 'OWN_BOARD_CARD' };
+      if (next.pendingPrompt && 'remainingOps' in next.pendingPrompt) {
+        return {
+          ...next,
+          pendingPrompt: {
+            ...next.pendingPrompt,
+            remainingOps: [...next.pendingPrompt.remainingOps, durOp],
+          },
+        };
+      }
+      return api.runEffectOps(next, [durOp], context, cardCatalog);
     },
   },
 
@@ -3429,12 +3597,34 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const effDur = found.instance.currentDur;
       const targetOwner = found.instance.owner ?? found.instance.card.originalOwner ?? found.playerId;
 
-      let next = removeFromFieldForHerald(state, found, `${context.sourceCard.name} (Play)`);
-      next = heraldCard(next, targetOwner, found.instance.card, 'HAND', {
+      let next = heraldCard(state, targetOwner, found.instance.card, 'HAND', {
         actor: context.actor,
+        fromInstanceId: found.instance.instanceId,
         reason: context.sourceCard.name,
         cardCatalog,
       });
+
+      const postOp: EffectOp = {
+        op: 'FACTION_CUSTOM',
+        handlerId: 'CN050_POST_BOUNCE_SELF_CHECK',
+        payload: {
+          sourceInstanceId: context.sourceInstanceId,
+          sourceName: context.sourceCard.name,
+          hasHp: effHp !== null,
+          hpVal: effHp ?? 0,
+          hasDur: effDur !== null,
+          durVal: effDur ?? 0,
+        },
+      };
+      if (next.pendingPrompt && 'remainingOps' in next.pendingPrompt) {
+        return {
+          ...next,
+          pendingPrompt: {
+            ...next.pendingPrompt,
+            remainingOps: [...next.pendingPrompt.remainingOps, postOp],
+          },
+        };
+      }
 
       if (context.sourceInstanceId && findBoardInstance(next, context.sourceInstanceId)) {
         if (effHp === null && effDur === null) {
@@ -3456,6 +3646,37 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         }
       }
       return next;
+    },
+  },
+
+  CN050_POST_BOUNCE_SELF_CHECK: {
+    run: ({ state, op }) => {
+      const srcId = op.payload?.sourceInstanceId as string | undefined;
+      if (!srcId || !findBoardInstance(state, srcId)) return state;
+      const sourceName = String(op.payload?.sourceName ?? 'Warp');
+      const hasHp = Boolean(op.payload?.hasHp);
+      const hpVal = Number(op.payload?.hpVal ?? 0);
+      const hasDur = Boolean(op.payload?.hasDur);
+      const durVal = Number(op.payload?.durVal ?? 0);
+      if (!hasHp && !hasDur) {
+        return obliterateBoardCardByInstanceId(
+          state,
+          srcId,
+          'SYSTEM',
+          `${sourceName}: bounced card had neither HP nor DUR`,
+          { fromCardOrFactionEffect: true }
+        );
+      }
+      if ((hasHp && hpVal > 1) || (hasDur && durVal > 1)) {
+        return destroyBoardCardByInstanceId(
+          state,
+          srcId,
+          'SYSTEM',
+          `${sourceName}: bounced card had >1 HP or >1 DUR`,
+          { fromCardOrFactionEffect: true }
+        );
+      }
+      return state;
     },
   },
 
@@ -3484,9 +3705,9 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const found = findBoardInstance(state, ref.instanceId);
       if (!found) return state;
       const trueOwner = found.instance.owner ?? found.instance.card.originalOwner ?? found.playerId;
-      let next = removeFromFieldForHerald(state, found, `${context.sourceCard.name} E (Use)`);
-      return heraldCard(next, trueOwner, found.instance.card, 'DECK_BOTTOM', {
+      return heraldCard(state, trueOwner, found.instance.card, 'DECK_BOTTOM', {
         actor: context.actor,
+        fromInstanceId: found.instance.instanceId,
         reason: context.sourceCard.name,
         allowOpponentDeck: true,
         cardCatalog,
@@ -3511,23 +3732,39 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         'no opponent card on the field.'
       ).state;
     },
-    applyTargets: ({ state, op, refs, context, cardCatalog }) => {
+    applyTargets: ({ state, op, refs, context, cardCatalog, api }) => {
       const ref = refs[0];
       if (!ref || ref.kind !== 'BOARD_CARD') return state;
       const found = findBoardInstance(state, ref.instanceId);
       if (!found) return state;
+      const leaveRep = checkBeforeNonDestroyLeaveField(
+        state,
+        found.instance.instanceId,
+        'BANISH',
+        `${context.sourceCard.name} banish`,
+        { api }
+      );
+      if (leaveRep.preventLeave) {
+        return leaveRep.state;
+      }
+      const latestFound = findBoardInstance(leaveRep.state, ref.instanceId);
+      if (!latestFound) return leaveRep.state;
       const srcFound = context.sourceInstanceId
-        ? findBoardInstance(state, context.sourceInstanceId)
+        ? findBoardInstance(leaveRep.state, context.sourceInstanceId)
         : null;
       const flippedReason = srcFound
         ? srcFound.instance.flippedFromStats?.reason
         : (op.payload?.flippedFromStats as { reason?: string } | undefined)?.reason;
       const wasReverted = flippedReason === 'REVERT';
-      const targetController = found.instance.controller;
+      const targetController = latestFound.instance.controller;
       const targetTrueOwner =
-        found.instance.owner ?? found.instance.card.originalOwner ?? targetController;
+        latestFound.instance.owner ?? latestFound.instance.card.originalOwner ?? targetController;
 
-      let next = removeFromFieldForHerald(state, found, `${context.sourceCard.name} banish`);
+      let next = removeFromFieldForHerald(
+        leaveRep.state,
+        latestFound,
+        `${context.sourceCard.name} banish`
+      );
       next = {
         ...next,
         zoneTransitionCountThisTurn: (next.zoneTransitionCountThisTurn ?? 0) + 2,
@@ -3535,11 +3772,11 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       next = heraldCard(
         next,
         targetController,
-        { ...found.instance.card, originalOwner: targetTrueOwner },
+        { ...latestFound.instance.card, originalOwner: targetTrueOwner },
         'FIELD',
         {
           actor: context.actor,
-          free: true,
+          forFree: true,
           effectsDisabled: wasReverted,
           skipPlayEffects: wasReverted,
           reason: wasReverted ? `${context.sourceCard.name} (Reverted: effects disabled)` : context.sourceCard.name,
@@ -3691,23 +3928,28 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (!ref || ref.kind !== 'BOARD_CARD') return state;
       const found = findBoardInstance(state, ref.instanceId);
       if (!found) return state;
+      const hasSpd = found.instance.card.spd !== null;
       let next = updateBoardInstance(state, ref.instanceId, (inst) => {
-        const curSpd = getEffectiveSpdInState(state, inst.card, inst.controller, inst);
-        const spdDelta = 3 - curSpd;
+        const hasAtk = inst.card.atk !== null && inst.currentAtk !== null;
+        const hasHp = inst.card.hp !== null && inst.currentHp !== null;
+        const hasDur = inst.card.dur !== null && inst.currentDur !== null;
+        const nextCounters = { ...inst.customCounters };
+        if (inst.card.spd !== null) {
+          const curSpd = getEffectiveSpdInState(state, inst.card, inst.controller, inst);
+          const spdDelta = 3 - curSpd;
+          nextCounters.statSpdDelta = (inst.customCounters?.statSpdDelta ?? 0) + spdDelta;
+          nextCounters.forcedSpdOverride = 3;
+        }
         return {
           ...inst,
-          currentAtk: inst.currentAtk !== null ? 3 : null,
-          currentHp: inst.currentHp !== null ? 3 : null,
-          maxHp: inst.maxHp !== null ? Math.max(3, inst.maxHp) : null,
-          currentDur: inst.currentDur !== null ? 3 : null,
-          customCounters: {
-            ...inst.customCounters,
-            statSpdDelta: (inst.customCounters?.statSpdDelta ?? 0) + spdDelta,
-            forcedSpdOverride: 3,
-          },
+          currentAtk: hasAtk ? 3 : inst.currentAtk,
+          currentHp: hasHp ? 3 : inst.currentHp,
+          maxHp: hasHp ? Math.max(3, inst.maxHp ?? 3) : inst.maxHp,
+          currentDur: hasDur ? 3 : inst.currentDur,
+          customCounters: nextCounters,
         };
       });
-      if (context.sourceInstanceId && findBoardInstance(next, context.sourceInstanceId)) {
+      if (hasSpd && context.sourceInstanceId && findBoardInstance(next, context.sourceInstanceId)) {
         next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
           ...inst,
           customStringFlags: {
@@ -3721,7 +3963,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name}: set ${found.instance.card.name}'s stats to 3.`
+        `${context.sourceCard.name}: set ${found.instance.card.name}'s existing stats to 3.`
       );
     },
   },
@@ -3959,7 +4201,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         },
       };
     },
-    completeCost: ({ state, continuation, selectedIds, candidates, api }) => {
+    completeCost: ({ state, continuation, selectedIds, candidates, cardCatalog, api }) => {
       const actor = continuation.context.actor;
       const p = state.players[actor];
       const candMap = new Map(candidates.map((c) => [c.id, c]));
@@ -3981,16 +4223,45 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const zalTax = validateLoyalty(latestP.loyalty).zalTax;
       const discCands: PromptCandidate[] = [];
       latestP.discard.forEach((c, dIdx) => {
-        const reverted = revertCardToOriginalFace(c);
-        const avg = computeCardAverageCost(reverted, zalTax);
-        if (avg <= 1) {
-          discCands.push({
-            id: `disc:${actor}:${dIdx}`,
-            label: reverted.name,
-            sublabel: `Avg Cost ${avg} · Herald to field exhausted`,
-            ref: { kind: 'DISCARD_INDEX', owner: actor, index: dIdx },
-          });
-        }
+        if (c.isMpCard || c.faceState === 'VOID') return;
+        const chosenFace = chooseZoneForHeraldField(next, actor, c, cardCatalog);
+        const avg = computeCardAverageCost(chosenFace, zalTax);
+        if (avg > 1) return;
+        const destRow: BoardRow =
+          chosenFace.region === 'Future' || chosenFace.region === 'Front'
+            ? 'front'
+            : chosenFace.region === 'Past' || chosenFace.region === 'Back'
+              ? 'back'
+              : latestP.frontSlots
+                  .slice(0, getRowSlotCapacity(next, latestP, 'front'))
+                  .some((s, i) => s === null && !isSlotLocked(next, actor, 'front', i))
+                ? 'front'
+                : 'back';
+        const rowSlots = destRow === 'front' ? latestP.frontSlots : latestP.backSlots;
+        const rowCap = getRowSlotCapacity(next, latestP, destRow);
+        const openIdx = rowSlots
+          .slice(0, rowCap)
+          .findIndex((s, i) => s === null && !isSlotLocked(next, actor, destRow, i));
+        const canPlaceInRow =
+          doesCardIgnoreSlotLimit(chosenFace, destRow) ||
+          openIdx !== -1 ||
+          (cardHasFaction(chosenFace, 'Chronites') &&
+            hasFactionAccess(latestP, 'Chronites', 2, undefined, next));
+        if (!canPlaceInRow) return;
+        const trueOwner = c.originalOwner ?? actor;
+        const leg = validateCardPlay(chosenFace, latestP, destRow, Math.max(0, openIdx), {
+          fromHand: false,
+          forHerald: true,
+          state: next,
+          ignoreLoyaltyCheck: trueOwner !== actor,
+        });
+        if (!leg.legal) return;
+        discCands.push({
+          id: `disc:${actor}:${dIdx}`,
+          label: chosenFace.name,
+          sublabel: `Avg Cost ${avg} (${chosenFace.cost || '0'}) · Herald to field exhausted`,
+          ref: { kind: 'DISCARD_INDEX', owner: actor, index: dIdx },
+        });
       });
       return api.promptZoneSelection(
         next,
@@ -3998,7 +4269,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         [],
         continuation.context,
         discCands,
-        'no card in Discard with average cost <= 1.'
+        'no payable card in Discard with average cost <= 1.'
       ).state;
     },
     applyTargets: ({ state, refs, context, cardCatalog }) => {
@@ -4015,12 +4286,27 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [ref.owner]: { ...p, discard: p.discard.filter((_, i) => i !== ref.index) },
         },
       };
-      return heraldCard(next, context.actor, chosen, 'FIELD', {
+      const res = heraldCardWithResult(next, context.actor, chosen, 'FIELD', {
         actor: context.actor,
+        forFree: false,
         exhausted: true,
         reason: context.sourceCard.name,
         cardCatalog,
       });
+      if (!res.heralded) {
+        const failedP = res.state.players[ref.owner];
+        return {
+          ...res.state,
+          players: {
+            ...res.state.players,
+            [ref.owner]: {
+              ...failedP,
+              discard: [raw, ...failedP.discard],
+            },
+          },
+        };
+      }
+      return res.state;
     },
   },
 
@@ -4892,6 +5178,7 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
               'EFFECT',
               `${self.card.name} (Auto): lowered ${heraldedCard.name}'s DUR by 3 (stole ${stolen}) and gained +3 DUR!`
             );
+            next = enforceZeroDurOverride(next, heraldedFound.instance.instanceId);
           }
         }
         return checkTimeThiefSelfHerald(next, self.instanceId, `${self.card.name} <= 1 HP/DUR`);
@@ -4902,38 +5189,15 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
   CN023: {
     cardId: 'CN023',
     hooks: {
-      onBeforeDestroy: ({ state, self, owner, isObliterate }) => {
-        if (!isObliterate || state.pendingPrompt) return { state, preventDestroy: false };
-        const prompted: MatchState = {
-          ...state,
-          pendingPrompt: {
-            kind: 'CHOOSE_OPTION',
-            player: owner,
-            title: `${self.card.name} — Replace Leaving Field`,
-            description: 'Planar Hopper would leave the field not by destruction. Choose where to send it:',
-            options: [
-              {
-                label: 'Herald to Hand',
-                ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN023_REDIRECT_LEAVE', payload: { choice: 'HAND' } }],
-              },
-              {
-                label: 'Herald to Top of Deck',
-                ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN023_REDIRECT_LEAVE', payload: { choice: 'DECK_TOP' } }],
-              },
-              {
-                label: 'Herald to Bottom of Deck',
-                ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN023_REDIRECT_LEAVE', payload: { choice: 'DECK_BOTTOM' } }],
-              },
-              {
-                label: 'Obliterate normally',
-                ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN023_REDIRECT_LEAVE', payload: { choice: 'OBLITERATE' } }],
-              },
-            ],
-            remainingOps: [],
-            context: { actor: owner, sourceCard: self.card, sourceInstanceId: self.instanceId },
-          },
-        };
-        return { state: prompted, preventDestroy: true };
+      onBeforeDestroy: ({ state, self, owner, isObliterate, bypassSave }) => {
+        if (!isObliterate || bypassSave || state.pendingPrompt) {
+          return { state, preventDestroy: false };
+        }
+        return { state: promptPlanarHopperLeaveChoice(state, self, owner), preventDestroy: true };
+      },
+      onBeforeNonDestroyLeaveField: ({ state, self, owner }) => {
+        if (state.pendingPrompt) return { state, preventLeave: false };
+        return { state: promptPlanarHopperLeaveChoice(state, self, owner), preventLeave: true };
       },
       onDestroyed: ({ state, self, owner }) => {
         const p = state.players[owner];
@@ -4977,24 +5241,23 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         label: 'S (Dis): Herald to field (-1 CN)',
         activationType: 'DIS',
         allowedPhases: ['S'],
-        preValidate: ({ state, playerId }) => {
+        preValidate: ({ state, playerId, card }) => {
           const p = state.players[playerId];
-          const discount =
-            p.pendingCostReduction &&
-            (p.pendingCostReduction.filter === 'ANY' ||
-              p.pendingCostReduction.filter === 'CHRONITES')
-              ? p.pendingCostReduction.amount
-              : 0;
-          const reqCn = Math.max(0, 1 - discount);
-          const avail =
-            p.resources.chroniteCn + p.chroniteSetAsideCards.length + p.hand.length;
-          if (avail < reqCn) return `Requires ${reqCn} CN.`;
           const frontCap = getRowSlotCapacity(state, p, 'front');
-          const hasOpen = p.frontSlots.slice(0, frontCap).some((s) => s === null);
-          if (!hasOpen && !hasFactionAccess(p, 'Chronites', 2)) {
+          const hasOpen = p.frontSlots
+            .slice(0, frontCap)
+            .some((s, i) => s === null && !isSlotLocked(state, playerId, 'front', i));
+          if (!hasOpen && !hasFactionAccess(p, 'Chronites', 2, undefined, state)) {
             return 'No open Future slot.';
           }
-          return null;
+          const futureCard = getChronitesCardCatalog().get('CN024') ?? card;
+          const leg = validateCardPlay(futureCard, p, 'front', 0, {
+            state,
+            forHerald: true,
+            cnDiscount: 1,
+            ignoreLoyaltyCheck: true,
+          });
+          return leg.legal ? null : leg.reason;
         },
         ops: [{ op: 'FACTION_CUSTOM', handlerId: 'CN024_DIS_HERALD', label: 'Herald from Discard' }],
       },
@@ -5211,7 +5474,10 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
         const remDur = self.currentDur ?? 0;
         if (remDur <= 0) return state;
         const allies = getAllControlledInstances(state, owner).filter(
-          (e) => e.inst.instanceId !== self.instanceId && e.inst.currentDur !== null
+          (e) =>
+            e.inst.instanceId !== self.instanceId &&
+            !isBoardCardInactive(e.inst) &&
+            e.inst.currentDur !== null
         );
         if (allies.length === 0) return state;
         if (allies.length === 1 || state.pendingPrompt) {
@@ -5248,12 +5514,48 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
   CN034: {
     cardId: 'CN034',
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'CN034_DRAIN_ALL_DUR', label: 'Drain own DUR' }],
+    phaseAuto: {
+      S: [{ op: 'FACTION_CUSTOM', handlerId: 'CN034_CHECK_ZERO_DUR' }],
+      D: [{ op: 'FACTION_CUSTOM', handlerId: 'CN034_CHECK_ZERO_DUR' }],
+      G: [{ op: 'FACTION_CUSTOM', handlerId: 'CN034_CHECK_ZERO_DUR' }],
+      C: [{ op: 'FACTION_CUSTOM', handlerId: 'CN034_CHECK_ZERO_DUR' }],
+      R: [{ op: 'FACTION_CUSTOM', handlerId: 'CN034_CHECK_ZERO_DUR' }],
+      E: [{ op: 'FACTION_CUSTOM', handlerId: 'CN034_CHECK_ZERO_DUR' }],
+    },
     hooks: {
       getBaseStats: (inst) => {
         const spd = Math.max(0, (inst.card.spd ?? 1) + (inst.customCounters?.statSpdDelta ?? 0));
         const dur = inst.currentDur ?? 0;
         const hp = inst.currentHp !== null && inst.currentHp <= 0 ? inst.currentHp : dur;
         return { atk: spd, hp };
+      },
+      onZeroDurOverride: ({ state, self }) => {
+        if ((self.currentDur ?? 0) > 0) return { state, handled: false };
+        const next = destroyBoardCardByInstanceId(
+          state,
+          self.instanceId,
+          'SYSTEM',
+          `${self.card.name} 0 DUR (0 HP)`
+        );
+        return { state: next, handled: true };
+      },
+      onOwnerPlayedCard: ({ state, self }) => {
+        if ((self.currentDur ?? 0) > 0) return state;
+        return destroyBoardCardByInstanceId(
+          state,
+          self.instanceId,
+          'SYSTEM',
+          `${self.card.name} 0 DUR (0 HP)`
+        );
+      },
+      onOpponentPlayedCard: ({ state, self }) => {
+        if ((self.currentDur ?? 0) > 0) return state;
+        return destroyBoardCardByInstanceId(
+          state,
+          self.instanceId,
+          'SYSTEM',
+          `${self.card.name} 0 DUR (0 HP)`
+        );
       },
       onIncomingDamage: ({ state, self, owner, amount, sourceLabel, actor, options, api }) => {
         const curDur = self.currentDur ?? 0;
@@ -5319,21 +5621,13 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
     },
     hooks: {
       canAttackSpells: true,
-      onAttackBegins: ({ state, self, attackerOwner, target, api }) => {
-        if (!instIsSpell(target) || target.currentHp !== null) return state;
-        const hpVal = target.currentDur ?? 3;
-        const next = api.updateBoardInstance(state, target.instanceId, (inst) => ({
-          ...inst,
-          currentHp: hpVal,
-          maxHp: hpVal,
-          customFlags: { ...inst.customFlags, tempSpellHpUntilEot: true },
-        }));
-        return api.pushEvent(
-          next,
-          attackerOwner,
-          'EFFECT',
-          `${self.card.name} (Auto): gave ${target.card.name} ${hpVal} HP until end of turn.`
-        );
+      onBeforeJoinBattle: ({ state, self, attacker, target, api }) => {
+        if (!target || target.instanceId !== self.instanceId) return state;
+        if (attacker.instanceId === self.instanceId) return state;
+        return applySpellHunterBattleEffect(state, self, attacker, api);
+      },
+      onAttackBegins: ({ state, self, target, api }) => {
+        return applySpellHunterBattleEffect(state, self, target, api);
       },
     },
   },
@@ -5602,24 +5896,38 @@ export const CHRONITES_CARDS: Record<string, CardScriptDefinition> = {
           },
         };
       },
-      onBeforeJoinBattle: ({ state, self, owner, attacker, api }) => {
+      onBeforeJoinBattle: ({ state, self, owner, attacker }) => {
         if (
           attacker.instanceId !== self.customStringFlags?.watcherMarkedId ||
-          self.customCounters?.watcherTriggerOptTurn === state.turnNumber
+          self.customCounters?.watcherTriggerOptTurn === state.turnNumber ||
+          state.pendingPrompt
         ) {
           return state;
         }
-        return api.runEffectOps(
-          state,
-          [
-            {
-              op: 'FACTION_CUSTOM',
-              handlerId: 'CN048_TRIGGER_OBLITERATE',
-              payload: { watcherId: self.instanceId, markedId: attacker.instanceId },
-            },
-          ],
-          { actor: owner, sourceCard: self.card, sourceInstanceId: self.instanceId }
-        );
+        return {
+          ...state,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: owner,
+            title: `${self.card.name} — Marked Card Attacked`,
+            description: `${attacker.card.name} attacked! Use Ancient Watcher (+2 DUR, obliterate ${attacker.card.name})?`,
+            options: [
+              {
+                label: `Gain 2 DUR & Obliterate ${attacker.card.name}`,
+                ops: [
+                  {
+                    op: 'FACTION_CUSTOM',
+                    handlerId: 'CN048_TRIGGER_OBLITERATE',
+                    payload: { watcherId: self.instanceId, markedId: attacker.instanceId },
+                  },
+                ],
+              },
+              { label: 'Decline', ops: [] },
+            ],
+            remainingOps: [],
+            context: { actor: owner, sourceCard: self.card, sourceInstanceId: self.instanceId },
+          },
+        };
       },
     },
   },

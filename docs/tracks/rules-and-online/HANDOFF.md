@@ -12,10 +12,10 @@
   - `docs/CANON_RULINGS.md`, `docs/tracks/rules-and-online/HANDOFF.md`
 - **Do NOT edit:** `src/sim/**`, `src/data/**`, `src/components/**` (except coordinating tiny contract updates with Track 4 if `MatchController` changes).
 
-## Current Baseline (Synced to `main` @ `cad4b64`)
+## Current Baseline (Synced to `main`)
 - **Rules Engine:**
-  - All 8/8 factions (270 playable cards + 16 rules cards) scripted, tested (**202/202** repo tests passing), and guarded against card IDs in `src/engine/*.ts`.
-  - All 22 confirmed canon rulings implemented (`docs/CANON_RULINGS.md`, `src/engine/canonRulings.test.ts`).
+  - All 8/8 factions (270 playable cards + 16 rules cards) scripted, tested (**232/232** repo tests passing), and guarded against card IDs in `src/engine/*.ts`.
+  - All confirmed canon rulings + Dec 12 Written Rules & Engine Cross-Audit fixes implemented (`docs/CANON_RULINGS.md`, `src/engine/canonRulings.test.ts`, `src/engine/auditFixes.test.ts`): strict `(Re, Play)` flash-play check, 0-MP Sorcerers Absorb legality, full-row/Unique `destroyBoardCard` hook routing, non-destroy zone-change `onBeforeNonDestroyLeaveField` hook, temp-HP-first expiry, paid-by-default `heraldCard`, no-HP Front non-blocking combat rule, immediate Faction `(Use)` resolution (no Reply Window), post-mulligan Reanimators `[L2] GS (Auto)` discard + all-non-Reanimators `Living` + opponent-turn `OPT` `Living`, `"set"` existing-stat-only enforcement, `GA #15` `(Auto)` sorting, and 30+ faction card-script fixes (`GH010` `(Play): Unexhaust`, `SR011` field-card attach, `CN034` 0-DUR death, `KG010`/`KG011`/`KG022`/`KG023`, `ZL008`/`ZL011`/`ZL020`/`ZL026`/`ZL030`, etc.).
   - Strict board slot partition (`0..rowCap-1` regular slots vs `>= rowCap` non-slot & temporary overflow), unified banish-return (`returnBanishedEntryToBoard`), `CONTINUE_PHASE_AUTOS` chaining, and `Experiment: Mirror` / Reanimate / free-play multi-Unique conflict prompts all verified.
   - `src/engine/projection.ts` enforces the canonical public-knowledge rule (flipped cardbacks, MP, and hand/board tokens stay public; unrevealed normal opponent hands, both decks, opponent prompts, `resolutionQueue`, `rngSeed`, and `history` are redacted).
 - **Online 1v1 (LIVE on Cloudflare Workers!) & Local Bot Lab Controller:**
