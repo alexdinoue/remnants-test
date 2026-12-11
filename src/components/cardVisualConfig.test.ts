@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createSeedDataset } from '../data/tabs';
 import type { CardDefinition } from '../engine/types';
 import {
   DEFAULT_CLASSIC_THEME,
   STYLE_STANDARDS_FACTION_HEX,
   computeClassicCardGeometry,
   getCardLoyaltyCrestUrl,
+  isKeywordsReferenceCard,
   parseCardVisualConfigJson,
   resolveCardArtTransform,
   tokenizeCardEffectParagraphs,
@@ -73,7 +75,7 @@ describe('cardVisualConfig & Classic Layout Engine', () => {
     );
   });
 
-  it('tokenizes Classic bold prefixes, [L1]-[L4] tags, Repliable, and tab-indented Keyword headers', () => {
+  it('tokenizes Classic bold prefixes, [L1]-[L4] tags, Repliable, and both tab & multi-space Keyword headers', () => {
     const playable = tokenizeCardEffectParagraphs(
       'S (Hand): Obliterate this card to draw 1. Repliable\nG/R (Exh): Drain up to 3',
       'Text',
@@ -96,11 +98,35 @@ describe('cardVisualConfig & Classic Layout Engine', () => {
     assert.deepEqual(rules[0][1], { text: 'GS (Auto): ', bold: true });
 
     const keywordsTab = tokenizeCardEffectParagraphs(
-      'MP\tMagic Points (the main resource for Sorcerers)',
+      'Absorb\tA form of Attaching cards',
       'Rules',
       true
     );
-    assert.deepEqual(keywordsTab[0][0], { text: 'MP', bold: true, isKeywordHeader: true });
+    assert.deepEqual(keywordsTab[0][0], { text: 'Absorb — ', bold: true, isKeywordHeader: true });
+
+    const keywordsSpaces = tokenizeCardEffectParagraphs(
+      'MP        Magic Points (the main resource for Sorcerers)',
+      'Rules',
+      true
+    );
+    assert.deepEqual(keywordsSpaces[0][0], { text: 'MP — ', bold: true, isKeywordHeader: true });
+    assert.equal(keywordsSpaces[0][1]?.text.startsWith('Magic Points'), true);
+
+    // Every single entry across all 8 canonical <XX>R02 Keywords cards must parse a bold keyword header
+    const dataset = createSeedDataset();
+    const kwCards = dataset.rulesCards.filter((c) => isKeywordsReferenceCard(c));
+    assert.equal(kwCards.length, 8);
+    for (const card of kwCards) {
+      const paras = tokenizeCardEffectParagraphs(card.effects, card.layout, true);
+      assert.ok(paras.length >= 3, `${card.id} should have at least 3 keyword paragraphs`);
+      for (const p of paras) {
+        assert.equal(
+          p[0]?.isKeywordHeader,
+          true,
+          `Expected bold keyword header on ${card.id}: ${JSON.stringify(p)}`
+        );
+      }
+    }
   });
 
   it('computes authentic geometry for Textless, Rules, and Back Text (Crowd Member) layouts', () => {

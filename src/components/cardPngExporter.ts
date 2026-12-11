@@ -85,7 +85,7 @@ function layoutParagraphLines(
       continue;
     }
     if (span.isKeywordHeader) {
-      tokens.push({ text: span.text, bold: true, extraGap: 16 });
+      tokens.push({ text: span.text, bold: true });
       continue;
     }
     const parts = span.text.split(/(\s+)/).filter((p) => p.length > 0);
@@ -319,18 +319,20 @@ export async function renderCardToPngBlob(
       ctx.stroke();
     }
 
-    const paragraphs = tokenizeCardEffectParagraphs(
-      card.effects,
-      card.layout,
-      isKeywordsReferenceCard(card)
-    );
+    const isKwCard = isKeywordsReferenceCard(card);
+    const paragraphs = tokenizeCardEffectParagraphs(card.effects, card.layout, isKwCard);
 
     const padX = 15;
+    const kwIndent = isKwCard ? 11 : 0;
     const padY = 12;
     const availH = geom.footerBox?.mergedIntoTextBox ? tb.h - 42 : tb.h;
-    const maxLineW = tb.w - padX * 2;
+    const maxLineW = tb.w - padX * 2 - kwIndent;
     const lineStep = tb.fontSize * tb.lineHeight;
-    const paraGap = card.layout === 'Rules' ? tb.fontSize * 0.36 : tb.fontSize * 0.44;
+    const paraGap = isKwCard
+      ? tb.fontSize * 0.52
+      : card.layout === 'Rules'
+        ? tb.fontSize * 0.36
+        : tb.fontSize * 0.44;
 
     const allParagraphLines = paragraphs.map((p) =>
       layoutParagraphLines(ctx, p, maxLineW, tb.fontSize, needInlineIcons)
@@ -354,11 +356,12 @@ export async function renderCardToPngBlob(
     ctx.fillStyle = '#000000';
 
     allParagraphLines.forEach((pLines, pIdx) => {
+      const paraTopY = cursorY - tb.fontSize * 0.84;
       for (const line of pLines) {
         const lineW = line.reduce((sum, w) => sum + w.width, 0);
         let cursorX = geom.footerBox?.mergedIntoTextBox
           ? tb.x + (tb.w - lineW) / 2
-          : tb.x + padX;
+          : tb.x + padX + kwIndent;
         for (const word of line) {
           if (word.iconTier !== undefined) {
             const iconImg = inlineTierImgs[word.iconTier];
@@ -368,12 +371,22 @@ export async function renderCardToPngBlob(
             }
             cursorX += word.width;
           } else {
-            ctx.font = `${word.bold ? 700 : 500} ${tb.fontSize}px ${FONT_CONDENSED}`;
+            ctx.font = `${word.bold ? 700 : 400} ${tb.fontSize}px ${FONT_CONDENSED}`;
             ctx.fillText(word.text, cursorX, cursorY);
             cursorX += word.width;
           }
         }
         cursorY += lineStep;
+      }
+      if (isKwCard && pLines.length > 0) {
+        const paraBottomY = cursorY - lineStep + tb.fontSize * 0.24;
+        ctx.fillStyle = geom.frameStroke;
+        ctx.fillRect(tb.x + padX, paraTopY, 3, Math.max(8, paraBottomY - paraTopY));
+        if (pIdx < allParagraphLines.length - 1) {
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.12)';
+          ctx.fillRect(tb.x + padX, paraBottomY + paraGap * 0.35, tb.w - padX * 2, 1);
+        }
+        ctx.fillStyle = '#000000';
       }
       if (pIdx < allParagraphLines.length - 1) {
         cursorY += paraGap;

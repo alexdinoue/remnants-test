@@ -295,22 +295,32 @@ export function tokenizeCardEffectParagraphs(
     let rest = line;
 
     if (layout === 'Rules' && isKeywordsCard) {
-      const tabMatch = rest.match(/^([^\t]{1,40})\t+\s*/);
-      if (tabMatch) {
-        spans.push({ text: tabMatch[1].trim(), bold: true, isKeywordHeader: true });
-        rest = rest.slice(tabMatch[0].length);
+      // Canonical <XX>R02 Keywords rows use either tabs (\t+) or multi-space runs (\s{2,}) between Term and Definition
+      const tabOrSpacesMatch = rest.match(/^([^\t\n]+?)(?:\t+|\s{2,})(.+)$/);
+      if (tabOrSpacesMatch) {
+        spans.push({
+          text: `${tabOrSpacesMatch[1].trim()} — `,
+          bold: true,
+          isKeywordHeader: true,
+        });
+        rest = tabOrSpacesMatch[2].trim();
       } else {
         const dashIdx = rest.indexOf(' - ');
         const colonIdx = rest.indexOf(': ');
         const splitAt =
           dashIdx > 0 && dashIdx < 40
-            ? dashIdx + 3
+            ? dashIdx
             : colonIdx > 0 && colonIdx < 40
-              ? colonIdx + 2
+              ? colonIdx
               : -1;
         if (splitAt > 0) {
-          spans.push({ text: rest.slice(0, splitAt), bold: true });
-          rest = rest.slice(splitAt);
+          const sepLen = rest[splitAt] === ':' ? 2 : 3;
+          spans.push({
+            text: `${rest.slice(0, splitAt).trim()} — `,
+            bold: true,
+            isKeywordHeader: true,
+          });
+          rest = rest.slice(splitAt + sepLen).trim();
         }
       }
     } else {
@@ -383,7 +393,7 @@ function estimateWrappedHeight(
       }
 
       if (span.isKeywordHeader) {
-        const headerW = span.text.length * fontSize * 0.49 + 16;
+        const headerW = span.text.length * fontSize * 0.5;
         lineW += headerW;
         continue;
       }
@@ -585,21 +595,21 @@ export function computeClassicCardGeometry(
   const fxText = (card.effects ?? '').trim();
 
   if (isRules) {
+    const isKwCard = isKeywordsReferenceCard(card);
     const rulesBoxX = trim + 16;
     const rulesBoxW = 500 - (trim + 16) * 2;
     const rulesBoxY = trim + 90;
     const rulesBoxH = 700 - trim * 2 - 102;
-    const paragraphs = tokenizeCardEffectParagraphs(
-      fxText,
-      card.layout,
-      isKeywordsReferenceCard(card)
-    );
+    const paragraphs = tokenizeCardEffectParagraphs(fxText, card.layout, isKwCard);
     const useInlineIcons = theme.inlineLoyaltyIconsOnRules && !isZal;
-    const solvedBaseFont = solveOptimalBoxFontSize(paragraphs, rulesBoxW - 28, rulesBoxH - 22, {
-      minFont: 12.5,
-      maxFont: 24.5,
+    // Keywords cards render a 3px faction accent bar + 8px left padding per glossary entry
+    const availTextW = isKwCard ? rulesBoxW - 39 : rulesBoxW - 28;
+    const availTextH = isKwCard ? rulesBoxH - 28 : rulesBoxH - 22;
+    const solvedBaseFont = solveOptimalBoxFontSize(paragraphs, availTextW, availTextH, {
+      minFont: 12.25,
+      maxFont: 23.5,
       lineHeight: 1.2,
-      paraGapRatio: 0.38,
+      paraGapRatio: isKwCard ? 0.52 : 0.38,
       useInlineIcons,
     });
     const fontSize = Math.max(

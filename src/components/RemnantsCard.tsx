@@ -60,8 +60,9 @@ export function RemnantsCard({
   const geom = computeClassicCardGeometry(card, theme, transform);
   const crestUrl = geom.showCrest ? getCardLoyaltyCrestUrl(card.faction, card.loyaltyLevel) : null;
 
+  const isKeywordsCard = isKeywordsReferenceCard(card);
   const paragraphs = geom.textBox
-    ? tokenizeCardEffectParagraphs(card.effects, card.layout, isKeywordsReferenceCard(card))
+    ? tokenizeCardEffectParagraphs(card.effects, card.layout, isKeywordsCard)
     : [];
 
   const targetFontSize = geom.textBox?.fontSize ?? 16;
@@ -401,12 +402,17 @@ export function RemnantsCard({
                   textAlign: geom.footerBox?.mergedIntoTextBox ? 'center' : 'left',
                 }}
               >
-                {paragraphs.map((spans, pIdx) => (
+                  {paragraphs.map((spans, pIdx) => (
                   <p
                     key={pIdx}
                     style={{
                       margin: 0,
-                      padding: 0,
+                      padding: isKeywordsCard ? '1px 0 3px 8px' : 0,
+                      borderLeft: isKeywordsCard ? `3px solid ${geom.frameStroke}` : undefined,
+                      borderBottom:
+                        isKeywordsCard && pIdx < paragraphs.length - 1
+                          ? '1px solid rgba(15, 23, 42, 0.12)'
+                          : undefined,
                       wordBreak: 'break-word',
                     }}
                   >
@@ -440,8 +446,7 @@ export function RemnantsCard({
                         <span
                           key={sIdx}
                           style={{
-                            fontWeight: span.bold ? 700 : 400,
-                            marginRight: span.isKeywordHeader ? '14px' : undefined,
+                            fontWeight: span.isKeywordHeader ? 800 : span.bold ? 700 : 400,
                           }}
                         >
                           {span.text}
