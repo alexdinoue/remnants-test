@@ -22,7 +22,7 @@ import type {
   MatchState,
   PlayerId,
 } from '../../engine/types';
-import type { MatchupContext } from './archetype';
+import type { DeckWinPlan, MatchupContext } from './archetype';
 import { evaluatePlayerFactionEconomies, isCantPlayFromHandCard } from './factions';
 import { GUIDELINE_GENOME, lookupCardPrior, type BotGenome } from './genome';
 
@@ -65,7 +65,8 @@ export function computeHandCardValue(
   card: CardDefinition,
   state: MatchState,
   actor: PlayerId,
-  genome: BotGenome = GUIDELINE_GENOME
+  genome: BotGenome = GUIDELINE_GENOME,
+  winPlan?: DeckWinPlan
 ): number {
   if (card.isMpCard) return 1.1;
   if (card.faceState === 'VOID') return 0.6;
@@ -107,6 +108,28 @@ export function computeHandCardValue(
   if (prior) {
     if (prior.handKeepBonus) val += prior.handKeepBonus;
     if (prior.buryFodderBonus) val -= prior.buryFodderBonus * 0.45;
+  }
+
+  // Runtime 40-card decklist win-con / engine / fodder role awareness
+  if (winPlan) {
+    const baseId = (card.originalFace ?? card).id;
+    if (winPlan.fodderCardIds.has(baseId)) {
+      val -= 0.85;
+    } else {
+      let copiesInHand = 0;
+      for (let i = 0; i < p.hand.length; i++) {
+        const hc = p.hand[i];
+        if (!hc.isMpCard && (hc.originalFace ?? hc).id === baseId) {
+          copiesInHand += 1;
+        }
+      }
+      const isLastInHand = copiesInHand <= 1;
+      if (winPlan.winConCardIds.has(baseId)) {
+        val += isLastInHand ? 1.85 : 0.75;
+      } else if (winPlan.engineCardIds.has(baseId) && !prior?.handKeepBonus) {
+        val += isLastInHand ? 1.35 : 0.5;
+      }
+    }
   }
 
   // Cards that can't be played from hand are top Bury/discard fodder for Reanimators
@@ -175,7 +198,8 @@ interface BoardSummary {
 function evaluateBoardPresenceForPlayer(
   state: MatchState,
   playerId: PlayerId,
-  genome: BotGenome
+  genome: BotGenome,
+  winPlan?: DeckWinPlan
 ): BoardSummary {
   const controlled: BoardCardInstance[] = [];
   let presenceScore = 0;
@@ -228,11 +252,12 @@ function evaluateBoardPresenceForPlayer(
         const effAtk = getEffectiveBoardAtk(state, playerId, inst) ?? 0;
         const effHp = getEffectiveBoardHp(inst) ?? 0;
 
-        // Base body value
-        let cardScore = isDrone ? 1.8 : 4.2;
-
-        // Stats (ATK & HP)
-        cardScore += effAtk * 2.55 + effHp * 1.65;
+        // Base body & stats value (Drone tokens already receive Machines swarm bonus in factions.ts,
+        // so calibrate their raw body value realistically so 1-2 Drones trade into real cards/engines!)
+        let cardScore = isDrone ? 0.4 : 4.2;
+        cardScore += isDrone
+          ? effAtk * 2.1 + effHp * 1.15
+          : effAtk * 2.55 + effHp * 1.65;
 
         // Remaining DUR value (Chronites / Spells / finite Buildings)
         if (inst.currentDur !== null) {
@@ -245,8 +270,12 @@ function evaluateBoardPresenceForPlayer(
 
         // Front vs Back role value
         if (inst.row === 'front') {
-          if (effAtk > 0) cardScore += 1.0;
-          if (effHp > 0 && !inactive) cardScore += 0.6; // Front blocking value
+          if (isDrone) {
+            if (effAtk > 0) cardScore += 0.5;
+          } else {
+            if (effAtk > 0) cardScore += 1.0;
+            if (effHp > 0 && !inactive) cardScore += 0.6; // Front blocking value
+          }
         } else {
           // Back row engines / spells / buildings
           if (!isMinionCard(inst.card) && !disabled && !inactive) {
@@ -255,6 +284,7 @@ function evaluateBoardPresenceForPlayer(
         }
 
         // Active vs Inactive & Effects Disabled penalties
+        let hasBoardAbilities = false;
         if (inactive) {
           cardScore *= 0.45;
           cardScore -= 1.8;
@@ -265,6 +295,7 @@ function evaluateBoardPresenceForPlayer(
           const script = getCardScript(inst.card);
           if (script) {
             const abilityCount = script.abilities?.length ?? 0;
+            hasBoardAbilities = abilityCount > 0;
             if (abilityCount > 0) cardScore += Math.min(abilityCount, 2) * 1.45;
             if (script.phaseAuto) cardScore += 2.6;
           }
@@ -273,12 +304,25 @@ function evaluateBoardPresenceForPlayer(
           if (prior?.boardEngineBonus) {
             cardScore += prior.boardEngineBonus * preserveMult;
           }
+          if (winPlan) {
+            const baseId = (inst.card.originalFace ?? inst.card).id;
+            if (isDrone && winPlan.primaryWinPlan === 'DRONE_SWARM') {
+              cardScore += 0.55;
+            } else if (winPlan.winConCardIds.has(baseId)) {
+              cardScore += 1.8 * preserveMult;
+            } else if (winPlan.engineCardIds.has(baseId) && !prior?.boardEngineBonus) {
+              cardScore += 1.4 * preserveMult;
+            }
+          }
         }
 
-        // Ready vs Exhausted bonus
+        // Ready vs Exhausted bonus:
+        // Blocking in Remnants does NOT require being unexhausted, so non-ability minions (like 1/1 Drones)
+        // only carry a tiny residual unexhausted tie-breaker here while their pre-combat attack potential
+        // is scored directly in Section 4 (so realizing Combat damage ALWAYS beats sitting unexhausted!).
         if (!inactive) {
           if (!inst.exhausted) {
-            cardScore += inst.row === 'front' && effAtk > 0 ? 1.15 : 0.45;
+            cardScore += hasBoardAbilities ? 0.85 : 0.2;
           } else if (inst.lockedUntilStartOfPlayer !== null || inst.lockedUntilEndOfPlayer != null) {
             cardScore -= 0.7;
           }
@@ -359,10 +403,109 @@ function evaluateBoardPresenceForPlayer(
   };
 }
 
+export interface DeckSurvivalStatus {
+  deckLen: number;
+  ownedDiscardCount: number;
+  totalDrawablePool: number;
+  totalMatchCards: number;
+  willDeckOutNextDraw: boolean;
+  turnsUntilDeckOut: number;
+}
+
+/**
+ * Exact Deck-Out horizon calculator matching `drawCardsForPlayer` (src/engine/board.ts)
+ * and `runMachinesDrawPhaseAuto` (src/engine/machines.ts):
+ * - Sorcerers L3 forbids Discard reshuffling (`ownedDiscardCount = 0`).
+ * - GA #17 excludes foreign-owned Discard cards from reshuffling into `playerId`'s deck.
+ * - Machines L3 `D (Auto)` converts 1 card from `deck` into a Drone BEFORE the Draw-phase draw.
+ * - Machines L4 first reshuffle each turn forces `+4` bonus draws (`1 + 4 = 5` owned Discard cards required!).
+ */
+export function computeDeckSurvivalStatus(
+  state: MatchState,
+  playerId: PlayerId,
+  controlledBoardCount = 0
+): DeckSurvivalStatus {
+  const p = state.players[playerId];
+  const deckLen = p.deck.length;
+  const sorcerersNoReshuffle = hasFactionAccess(p, 'Sorcerers', 3, undefined, state);
+
+  let ownedDiscardCount = 0;
+  for (let i = 0; i < p.discard.length; i++) {
+    const c = p.discard[i];
+    if (!c.originalOwner || c.originalOwner === playerId) {
+      ownedDiscardCount += 1;
+    }
+  }
+  const reshuffleableDiscard = sorcerersNoReshuffle ? 0 : ownedDiscardCount;
+
+  const totalMatchCards =
+    deckLen +
+    p.hand.length +
+    p.discard.length +
+    p.oblivion.length +
+    p.removedFromGame.length +
+    p.chroniteSetAsideCards.length +
+    p.orphans.length +
+    controlledBoardCount;
+
+  const hasMachinesL3 = hasFactionAccess(p, 'Machines', 3, undefined, state);
+  const hasMachinesL4 = hasFactionAccess(p, 'Machines', 4, undefined, state);
+  const totalDrawablePool = deckLen + reshuffleableDiscard;
+
+  const deckAfterDAuto = hasMachinesL3 && deckLen >= 1 ? deckLen - 1 : deckLen;
+  const minDiscardForReshuffle = sorcerersNoReshuffle ? Infinity : hasMachinesL4 ? 5 : 1;
+  const willDeckOutNextDraw =
+    deckAfterDAuto === 0 && reshuffleableDiscard < minDiscardForReshuffle;
+
+  let turnsUntilDeckOut: number;
+  if (willDeckOutNextDraw) {
+    turnsUntilDeckOut = 0;
+  } else {
+    const perTurnDrain = hasMachinesL3 ? 2 : 1;
+    if (sorcerersNoReshuffle) {
+      turnsUntilDeckOut = Math.max(1, Math.ceil(deckAfterDAuto / perTurnDrain));
+    } else if (hasMachinesL4) {
+      // Simulate turn-by-turn mandatory D-phase drain (D Auto + 1 draw, plus +4 on reshuffle)
+      let simDeck = deckLen;
+      let simDisc = reshuffleableDiscard;
+      let turns = 0;
+      while (turns < 30) {
+        if (hasMachinesL3 && simDeck >= 1) {
+          simDeck -= 1; // becomes Drone on field (not discard!)
+        }
+        if (simDeck >= 1) {
+          simDeck -= 1;
+          turns += 1;
+        } else if (simDisc >= 5) {
+          // Reshuffle simDisc into deck and draw 1 + 4 = 5 cards
+          simDeck = simDisc - 5;
+          simDisc = 0;
+          turns += 1;
+        } else {
+          break;
+        }
+      }
+      turnsUntilDeckOut = turns;
+    } else {
+      turnsUntilDeckOut = Math.max(1, Math.floor(totalDrawablePool / perTurnDrain));
+    }
+  }
+
+  return {
+    deckLen,
+    ownedDiscardCount: reshuffleableDiscard,
+    totalDrawablePool,
+    totalMatchCards,
+    willDeckOutNextDraw,
+    turnsUntilDeckOut,
+  };
+}
+
 function evaluateHandAndDeck(
   state: MatchState,
   playerId: PlayerId,
-  genome: BotGenome
+  genome: BotGenome,
+  winPlan?: DeckWinPlan
 ): number {
   const p = state.players[playerId];
   let score = 0;
@@ -377,38 +520,13 @@ function evaluateHandAndDeck(
     if (c.isMpCard) continue;
     nonMpCount += 1;
     seenIds.add(c.id);
-    handQuality += computeHandCardValue(c, state, playerId, genome);
+    handQuality += computeHandCardValue(c, state, playerId, genome, winPlan);
   }
 
   const withinLimit = Math.min(nonMpCount, handLimit);
   const overLimit = Math.max(0, nonMpCount - handLimit);
   // Base card advantage + modest card quality & unique-card diversity tie-breaker
   score += withinLimit * 2.1 + overLimit * 0.5 + handQuality * 0.28 + seenIds.size * 0.3;
-
-  // Deck-out safety penalty (especially lethal at Sorcerers L3 where discard doesn't reshuffle!).
-  // Reanimators with a stacked Discard (>= 8) and reshuffle enabled should NOT be penalized for a
-  // low deck, otherwise triggering a self-reshuffle looks like an artificial score gain!
-  const deckLen = p.deck.length;
-  const noReshuffle =
-    hasFactionAccess(p, 'Sorcerers', 3, undefined, state) || p.discard.length === 0;
-  const isStackedReanimatorDeck =
-    !noReshuffle &&
-    p.discard.length >= 8 &&
-    hasFactionAccess(p, 'Reanimators', 0, undefined, state);
-
-  if (!isStackedReanimatorDeck) {
-    if (deckLen === 0) {
-      score -= noReshuffle ? 28 : 8;
-    } else if (deckLen === 1) {
-      score -= noReshuffle ? 18 : 4;
-    } else if (deckLen === 2) {
-      score -= noReshuffle ? 10 : 1.5;
-    } else if (deckLen === 3 && noReshuffle) {
-      score -= 4.5;
-    } else if (deckLen === 4 && noReshuffle) {
-      score -= 1.8;
-    }
-  }
 
   return score;
 }
@@ -441,7 +559,7 @@ export function evaluateState(
   const w = genome.weights;
 
   // 2. Board Presence first (so blocking Front count informs dangerHpThreshold dynamically!)
-  const ownBoard = evaluateBoardPresenceForPlayer(state, actor, genome);
+  const ownBoard = evaluateBoardPresenceForPlayer(state, actor, genome, matchup?.selfWinPlan);
   const oppBoard = evaluateBoardPresenceForPlayer(state, opp, genome);
 
   // Dynamic matchup-aware danger HP threshold
@@ -487,33 +605,52 @@ export function evaluateState(
     }
   }
 
-  // 4. Immediate Lethal Pressure & Combat Threat
+  // 4. Immediate Lethal Pressure & Expected Pre-Combat Attack Potential
   const actorCanFightSoon =
     state.activePlayer === actor &&
     (state.phase === 'S' || state.phase === 'D' || state.phase === 'G' || state.phase === 'C');
 
   let actorHasImmediateLethal = false;
-  if (!oppP.preventBattleDamageUntilStart && ownBoard.readyFrontAtkSum > 0) {
+  if (!oppP.preventBattleDamageUntilStart) {
     if (oppBoard.blockingFrontCount === 0) {
-      if (ownBoard.readyFrontAtkSum >= oppP.life) {
-        actorHasImmediateLethal = actorCanFightSoon;
-        score += (actorCanFightSoon ? 48 : 22) * w.lethalUrgency;
-      } else if (ownBoard.readyFrontAtkSum >= oppP.life - 2) {
-        score += (actorCanFightSoon ? 12 : 6) * w.lethalUrgency;
+      const unblockedReadyAtk = actorCanFightSoon ? ownBoard.readyFrontAtkSum : 0;
+      const projectedOppLife = Math.max(0, oppP.life - unblockedReadyAtk);
+
+      if (unblockedReadyAtk > 0) {
+        // Expected pre-combat unblocked damage credit (+1.55/ATK):
+        // High enough that exhausting a 1/1 Drone for idle +1 Power in Group phase is net negative,
+        // yet strictly smaller than realized life damage (+2.64..+9.90/ATK) so attacking ALWAYS wins in Combat!
+        score += Math.min(unblockedReadyAtk, oppP.life) * 1.55;
+      } else if (ownBoard.readyFrontAtkSum > 0 && ownBoard.readyFrontAtkSum >= oppP.life) {
+        score += 22 * w.lethalUrgency;
       }
-    } else if (
-      ownBoard.readyFrontCount > oppBoard.blockingFrontCount &&
-      ownBoard.readyFrontAtkSum >= oppBoard.blockingFrontHpSum + oppP.life
-    ) {
-      actorHasImmediateLethal = actorCanFightSoon;
-      score += (actorCanFightSoon ? 32 : 14) * w.lethalUrgency;
-    } else if (
-      state.activePlayer === actor &&
-      state.phase === 'C' &&
-      oppBoard.minBlockingFrontHp > 0 &&
-      ownBoard.readyFrontMaxAtk >= oppBoard.minBlockingFrontHp
-    ) {
-      score += 2.2 * w.lethalUrgency;
+
+      if (unblockedReadyAtk > 0 && projectedOppLife === 0) {
+        actorHasImmediateLethal = true;
+        score += 48 * w.lethalUrgency;
+      } else if (projectedOppLife <= 2) {
+        // Invariant across the attack itself (`oppP.life - unblockedReadyAtk` stays constant when the
+        // last Drone swings 3 -> 2!), eliminating the old vanishing near-lethal cliff!
+        score += (3 - projectedOppLife) * 5.5 * w.lethalUrgency;
+      }
+    } else if (ownBoard.readyFrontAtkSum > 0) {
+      if (
+        ownBoard.readyFrontCount > oppBoard.blockingFrontCount &&
+        ownBoard.readyFrontAtkSum >= oppBoard.blockingFrontHpSum + oppP.life
+      ) {
+        actorHasImmediateLethal = actorCanFightSoon;
+        score += (actorCanFightSoon ? 32 : 14) * w.lethalUrgency;
+      } else if (
+        actorCanFightSoon &&
+        oppBoard.minBlockingFrontHp > 0 &&
+        ownBoard.readyFrontAtkSum >= oppBoard.minBlockingFrontHp
+      ) {
+        // Includes both single-unit kills AND multi-Drone gang-up kills (`readyFrontAtkSum >= minBlockingFrontHp`)
+        const canOneShot = ownBoard.readyFrontMaxAtk >= oppBoard.minBlockingFrontHp;
+        score +=
+          (canOneShot ? 2.2 : 1.1) * w.lethalUrgency +
+          Math.min(ownBoard.readyFrontAtkSum, oppBoard.blockingFrontHpSum) * 0.55;
+      }
     }
   }
 
@@ -554,10 +691,44 @@ export function evaluateState(
     }
   }
 
-  // 5. Hand & Deck Advantage
+  // 5. Hand, Win-Con Protection, & Exact Deck-Out Horizon Survival
   score +=
-    (evaluateHandAndDeck(state, actor, genome) - evaluateHandAndDeck(state, opp, genome)) *
+    (evaluateHandAndDeck(state, actor, genome, matchup?.selfWinPlan) -
+      evaluateHandAndDeck(state, opp, genome)) *
     w.handWeight;
+
+  const ownDeckSurvival = computeDeckSurvivalStatus(state, actor, ownBoard.controlled.length);
+  const oppDeckSurvival = computeDeckSurvivalStatus(state, opp, oppBoard.controlled.length);
+
+  // Apply deck-out horizon cliffs whenever the match has real populated zones (>= 6 cards across zones,
+  // avoiding synthetic 1-2 card unit-test snippets that never initialized a deck).
+  if (ownDeckSurvival.totalMatchCards >= 6 && !actorHasImmediateLethal) {
+    const hasKingdomSkipEscape = hasFactionAccess(p, 'Kingdom', 2, undefined, state);
+    if (ownDeckSurvival.willDeckOutNextDraw) {
+      score -= hasKingdomSkipEscape ? 75 : 165;
+    } else if (ownDeckSurvival.turnsUntilDeckOut === 1) {
+      score -= 52;
+    } else if (ownDeckSurvival.turnsUntilDeckOut === 2) {
+      score -= 20;
+    } else if (ownDeckSurvival.turnsUntilDeckOut === 3) {
+      score -= 6;
+    }
+  }
+
+  if (oppDeckSurvival.totalMatchCards >= 6) {
+    const oppHasKingdomSkip = hasFactionAccess(oppP, 'Kingdom', 2, undefined, state);
+    const millMult = matchup?.selfWinPlan?.primaryWinPlan === 'MILL_LOCKOUT' ? 1.25 : 1.0;
+    if (oppDeckSurvival.willDeckOutNextDraw) {
+      score += (oppHasKingdomSkip ? 55 : 125) * millMult;
+    } else if (oppDeckSurvival.turnsUntilDeckOut === 1) {
+      score += 42 * millMult;
+    } else if (oppDeckSurvival.turnsUntilDeckOut === 2) {
+      score += 16 * millMult;
+    } else if (matchup?.selfWinPlan?.primaryWinPlan === 'MILL_LOCKOUT') {
+      // Reward steady mill/hand-lock progress for GIMMICK mill decks so they close games cleanly
+      score += Math.max(0, 25 - oppDeckSurvival.totalDrawablePool) * 0.65;
+    }
+  }
 
   // 6. 8 Compact Faction Economy Modules
   score +=

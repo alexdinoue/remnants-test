@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createPlaytestDecks, getDeckScriptCoverage } from '../src/data/playtestDecks';
 import { createSeedDataset } from '../src/data/tabs';
-import { createStarterDecks, nextRandomFloat } from '../src/engine/decks';
+import { nextRandomFloat } from '../src/engine/decks';
 import type { CardDefinition, DeckList } from '../src/engine/types';
 import {
   BASELINE_GENOME,
@@ -596,8 +596,7 @@ function main(): void {
   const dataset = createSeedDataset();
   const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
   const playtestDecks = createPlaytestDecks(dataset.playableCards);
-  const starterDecks = createStarterDecks(dataset.playableCards);
-  const allDecks: DeckList[] = [...playtestDecks, ...starterDecks];
+  const allDecks: DeckList[] = [...playtestDecks];
 
   const decksArg = typeof args.decks === 'string' ? args.decks.trim() : 'core';
   let decks: DeckList[];
@@ -640,6 +639,7 @@ function main(): void {
 
   if (resume && fs.existsSync(lineagePath)) {
     lineage = JSON.parse(fs.readFileSync(lineagePath, 'utf8')) as LineageFile;
+    lineage.decks = decks.map((d) => d.id);
     const loadedChamp =
       loadGenomeIfExists(championPath) ?? genomeMap.get(lineage.championId) ?? GUIDELINE_GENOME;
     championGenome = loadedChamp;

@@ -1,5 +1,10 @@
-import { getEffectiveHooksForInstance } from '../../engine/cards';
-import { isMinionCard, parseCardCost, parseKingdomLevelCost } from '../../engine/factions';
+import { getCardScript, getEffectiveHooksForInstance } from '../../engine/cards';
+import {
+  isBuildingCard,
+  isMinionCard,
+  parseCardCost,
+  parseKingdomLevelCost,
+} from '../../engine/factions';
 import { isBoardCardInactive, otherPlayer } from '../../engine/reducer';
 import type {
   CardDefinition,
@@ -15,6 +20,23 @@ export type DeckArchetype = 'BLITZ_AGRO' | 'AGRO_MIDRANGE' | 'PING' | 'SCALER' |
 export type MatchupPosture = 'FAST_VS_SLOW' | 'SLOW_VS_FAST' | 'SLOW_VS_SLOW' | 'FAST_VS_FAST';
 
 export type CrowdBuildStyle = 'BLITZ_LOW' | 'COMBO_HIGH' | 'NONE';
+
+export type PrimaryWinPlan =
+  | 'BOARD_TEMPO'
+  | 'DRONE_SWARM'
+  | 'DIRECT_BURN'
+  | 'SCALING_PAYOFF'
+  | 'MILL_LOCKOUT';
+
+export interface DeckWinPlan {
+  primaryWinPlan: PrimaryWinPlan;
+  /** Key high-impact finishers / combo payoffs in this 40-card list */
+  winConCardIds: ReadonlySet<string>;
+  /** Key repeatable value / resource / draw / reanimate engines in this 40-card list */
+  engineCardIds: ReadonlySet<string>;
+  /** Cheap vanilla / Bury-only / redundant curve cards best spent as cost/discard fodder */
+  fodderCardIds: ReadonlySet<string>;
+}
 
 export interface DeckProfile {
   archetype: DeckArchetype;
@@ -34,6 +56,8 @@ export interface MatchupContext {
   isFaster: boolean;
   /** Designer guideline danger HP threshold (6 empty Front, 2 plenty Front, +/- Ping/Heal) */
   dangerHpThreshold: number;
+  /** Runtime win-condition & card-role map derived from actor's legal decklist */
+  selfWinPlan?: DeckWinPlan;
 }
 
 const NON_ZAL_FACTIONS: NonZalFactionId[] = [
@@ -130,7 +154,7 @@ function countDeclaredFactions(loyalty: Partial<Record<FactionId, number>>): num
   for (let i = 0; i < NON_ZAL_FACTIONS.length; i++) {
     if ((loyalty[NON_ZAL_FACTIONS[i]] ?? 0) > 0) count += 1;
   }
-  return Math.max(1, count);
+  return count;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -324,6 +348,10 @@ function buildLoyaltyPriorProfile(
     speedScore = 5.6;
     archetype = 'AGRO_MIDRANGE';
     hasPingThreat = true;
+  } else if (usesZal && countDeclaredFactions(loyalty) === 0) {
+    // Pure 0-Loyalty Zal ("Full Zal") — 0 Tax control/engine core
+    speedScore = 3.2;
+    archetype = 'SCALER';
   }
 
   return {
@@ -411,24 +439,208 @@ export function inferOpponentProfile(state: MatchState, opp: PlayerId): DeckProf
   };
 }
 
+const deckWinPlanCache = new Map<string, DeckWinPlan>();
+
+function isUnplayableFromHandText(effLower: string): boolean {
+  return (
+    effLower.includes("can't be played while in a hand") ||
+    effLower.includes('can’t be played while in a hand') ||
+    effLower.includes('cannot be played while in a hand') ||
+    effLower.includes('cannot be played from hand')
+  );
+}
+
+/**
+ * Runtime 40-card decklist introspection (cached by card-ID signature, zero hardcoded card IDs):
+ * Identifies ANY deck's primary win plan, top finisher/win-con cards, repeatable setup engines,
+ * and expendable cost/discard fodder so `hybridBot` protects win conditions in custom & CSV decks alike.
+ */
+export function analyzeDeckWinPlan(
+  cards: readonly CardDefinition[],
+  loyalty: Partial<Record<FactionId, number>> | LoyaltyAllocation,
+  profile?: DeckProfile
+): DeckWinPlan {
+  const realCards = cards.filter((c) => !c.isMpCard && c.faceState !== 'VOID');
+  if (realCards.length === 0) {
+    return {
+      primaryWinPlan: 'BOARD_TEMPO',
+      winConCardIds: new Set<string>(),
+      engineCardIds: new Set<string>(),
+      fodderCardIds: new Set<string>(),
+    };
+  }
+
+  const resolvedProfile = profile ?? classifyDeckProfile(realCards, loyalty);
+  const declaredCount = countDeclaredFactions(loyalty);
+  const countsById = new Map<string, number>();
+  const uniqueById = new Map<string, CardDefinition>();
+  let droneRefCards = 0;
+
+  for (let i = 0; i < realCards.length; i++) {
+    const base = realCards[i].originalFace ?? realCards[i];
+    countsById.set(base.id, (countsById.get(base.id) ?? 0) + 1);
+    if (!uniqueById.has(base.id)) {
+      uniqueById.set(base.id, base);
+    }
+    if ((base.effects ?? '').toLowerCase().includes('drone')) {
+      droneRefCards += 1;
+    }
+  }
+
+  const cacheKey = `${resolvedProfile.archetype}|${declaredCount}|${Array.from(countsById.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([id, n]) => `${id}:${n}`)
+    .join(',')}`;
+  const cached = deckWinPlanCache.get(cacheKey);
+  if (cached) return cached;
+
+  let primaryWinPlan: PrimaryWinPlan;
+  if (resolvedProfile.archetype === 'GIMMICK') {
+    primaryWinPlan = 'MILL_LOCKOUT';
+  } else if (
+    ((loyalty.Machines ?? 0) >= 2 && droneRefCards >= Math.max(4, Math.floor(realCards.length * 0.18))) ||
+    droneRefCards >= Math.max(6, Math.floor(realCards.length * 0.25))
+  ) {
+    primaryWinPlan = 'DRONE_SWARM';
+  } else if (resolvedProfile.archetype === 'PING') {
+    primaryWinPlan = 'DIRECT_BURN';
+  } else if (
+    resolvedProfile.archetype === 'BLITZ_AGRO' ||
+    resolvedProfile.archetype === 'AGRO_MIDRANGE'
+  ) {
+    primaryWinPlan = 'BOARD_TEMPO';
+  } else {
+    primaryWinPlan = 'SCALING_PAYOFF';
+  }
+
+  const winConScored: Array<{ id: string; score: number }> = [];
+  const engineIds = new Set<string>();
+  const fodderIds = new Set<string>();
+
+  for (const [id, card] of uniqueById.entries()) {
+    const eff = (card.effects ?? '').toLowerCase();
+    const costEst = quickCardCost(card, declaredCount);
+    const statSum = (card.atk ?? 0) + (card.hp ?? 0);
+    const script = getCardScript(card);
+    const isRepeatable =
+      Boolean(script?.phaseAuto) ||
+      (script?.abilities?.length ?? 0) > 0 ||
+      eff.includes('(use)') ||
+      eff.includes('(exh)') ||
+      eff.includes('auto:');
+    const hasSelfLossRisk =
+      eff.includes('lose the game when this card') && eff.includes('dur reaches 0');
+    const cantPlayFromHand = isUnplayableFromHandText(eff);
+
+    // 1. Expendable fodder: Bury-only Reanimate targets (great to discard/bury from hand!),
+    //    or low-cost textless curve filler with >= 3 copies
+    if (cantPlayFromHand) {
+      fodderIds.add(id);
+    } else if (!eff.trim() && costEst <= 2.0 && (countsById.get(id) ?? 0) >= 3) {
+      fodderIds.add(id);
+    }
+
+    if (hasSelfLossRisk) continue;
+
+    // 2. Setup engines: repeatable draw / ramp / resource / token / reanimate generators
+    const generatesValue =
+      eff.includes('draw ') ||
+      eff.includes('material') ||
+      eff.includes('store ') ||
+      eff.includes('power') ||
+      eff.includes('as mp') ||
+      eff.includes('create mp') ||
+      eff.includes('pay mp costs with') ||
+      eff.includes('as a drone') ||
+      eff.includes('as drones') ||
+      eff.includes('husk') ||
+      eff.includes('crowd member') ||
+      eff.includes('herald') ||
+      eff.includes('reanimate') ||
+      eff.includes('search your deck') ||
+      eff.includes('cost ');
+    if ((isRepeatable || isBuildingCard(card)) && generatesValue && costEst <= 4.0) {
+      engineIds.add(id);
+    }
+
+    // 3. Win-Con / Finisher scoring tailored to the deck's primary win plan
+    let wcScore = 0;
+    if (!cantPlayFromHand) {
+      wcScore += Math.min(costEst, 7) * 1.1 + statSum * 0.45 + (card.loyaltyLevel ?? 0) * 0.6;
+    } else if ((loyalty.Reanimators ?? 0) >= 1) {
+      // Reanimate boss payoff (still fodder in hand, high value once reanimated — don't obliterate!)
+      wcScore += statSum * 0.55;
+    }
+
+    if (
+      eff.includes('each drone') ||
+      eff.includes('all your') ||
+      eff.includes('for each') ||
+      eff.includes('extra combat') ||
+      eff.includes('attached mp')
+    ) {
+      wcScore += 4.5;
+    }
+    if (primaryWinPlan === 'DRONE_SWARM' && eff.includes('drone')) {
+      wcScore += 3.5;
+    }
+    if (primaryWinPlan === 'DIRECT_BURN' && cardHasPingText(card)) {
+      wcScore += isRepeatable ? 5.5 : 3.2;
+    }
+    if (primaryWinPlan === 'MILL_LOCKOUT' && cardHasHandDeckDisruptionText(card)) {
+      wcScore += isRepeatable ? 6.0 : 3.8;
+    }
+    if (isRepeatable && (card.atk ?? 0) >= 3) {
+      wcScore += 2.2;
+    }
+
+    if (wcScore >= 6.2 && !fodderIds.has(id)) {
+      winConScored.push({ id, score: wcScore });
+    }
+  }
+
+  winConScored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+  const maxWinCons = Math.min(4, Math.max(2, Math.ceil(uniqueById.size * 0.25)));
+  const winConIds = new Set<string>(winConScored.slice(0, maxWinCons).map((e) => e.id));
+
+  const plan: DeckWinPlan = {
+    primaryWinPlan,
+    winConCardIds: winConIds,
+    engineCardIds: engineIds,
+    fodderCardIds: fodderIds,
+  };
+  if (deckWinPlanCache.size < 512) {
+    deckWinPlanCache.set(cacheKey, plan);
+  }
+  return plan;
+}
+
 function collectOwnDeckCards(state: MatchState, actor: PlayerId): CardDefinition[] {
   const p = state.players[actor];
   const cards: CardDefinition[] = [];
-  for (let i = 0; i < p.deck.length; i++) cards.push(p.deck[i].originalFace ?? p.deck[i]);
-  for (let i = 0; i < p.hand.length; i++) cards.push(p.hand[i].originalFace ?? p.hand[i]);
-  for (let i = 0; i < p.discard.length; i++) cards.push(p.discard[i].originalFace ?? p.discard[i]);
-  for (let i = 0; i < p.oblivion.length; i++) cards.push(p.oblivion[i].originalFace ?? p.oblivion[i]);
-  for (let i = 0; i < p.removedFromGame.length; i++) cards.push(p.removedFromGame[i].originalFace ?? p.removedFromGame[i]);
-  for (let i = 0; i < p.chroniteSetAsideCards.length; i++) cards.push(p.chroniteSetAsideCards[i].originalFace ?? p.chroniteSetAsideCards[i]);
+  const pushIfOwned = (c: CardDefinition) => {
+    if (!c.originalOwner || c.originalOwner === actor) {
+      cards.push(c.originalFace ?? c);
+    }
+  };
+  for (let i = 0; i < p.deck.length; i++) pushIfOwned(p.deck[i]);
+  for (let i = 0; i < p.hand.length; i++) pushIfOwned(p.hand[i]);
+  for (let i = 0; i < p.discard.length; i++) pushIfOwned(p.discard[i]);
+  for (let i = 0; i < p.oblivion.length; i++) pushIfOwned(p.oblivion[i]);
+  for (let i = 0; i < p.removedFromGame.length; i++) pushIfOwned(p.removedFromGame[i]);
+  for (let i = 0; i < p.chroniteSetAsideCards.length; i++) pushIfOwned(p.chroniteSetAsideCards[i]);
+  for (let i = 0; i < p.orphans.length; i++) pushIfOwned(p.orphans[i]);
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const bp = state.players[pid];
-    for (let i = 0; i < bp.frontSlots.length; i++) {
-      const inst = bp.frontSlots[i];
-      if (inst && inst.owner === actor) cards.push(inst.card.originalFace ?? inst.card);
-    }
-    for (let i = 0; i < bp.backSlots.length; i++) {
-      const inst = bp.backSlots[i];
-      if (inst && inst.owner === actor) cards.push(inst.card.originalFace ?? inst.card);
+    for (const inst of [...bp.frontSlots, ...bp.backSlots]) {
+      if (!inst) continue;
+      if (inst.owner === actor) cards.push(inst.card.originalFace ?? inst.card);
+      for (const attMp of inst.attachedMp) pushIfOwned(attMp);
+      for (const abs of inst.absorbedCards) pushIfOwned(abs.card);
+      for (const mrg of inst.mergedCards) pushIfOwned(mrg);
+      for (const attAct of inst.attachedActiveCards ?? []) {
+        if (attAct.owner === actor) cards.push(attAct.card.originalFace ?? attAct.card);
+      }
     }
   }
   return cards;
@@ -455,6 +667,7 @@ export function computeMatchupContext(state: MatchState, actor: PlayerId): Match
   const opp = otherPlayer(actor);
   const selfCards = collectOwnDeckCards(state, actor);
   const selfProfile = classifyDeckProfile(selfCards, state.players[actor].loyalty);
+  const selfWinPlan = analyzeDeckWinPlan(selfCards, state.players[actor].loyalty, selfProfile);
   const oppProfile = inferOpponentProfile(state, opp);
 
   const selfFast =
@@ -489,5 +702,6 @@ export function computeMatchupContext(state: MatchState, actor: PlayerId): Match
     posture,
     isFaster,
     dangerHpThreshold,
+    selfWinPlan,
   };
 }

@@ -92,6 +92,10 @@ export interface BotGenomeSearch {
   maxPromptSteps: number;
   maxStackSteps: number;
   macroPromptBeam: number;
+  /** Number of top ply-1 branches expanded by the 2-ply turn sequencer (defaults to 3) */
+  turnSeqBeam?: number;
+  /** Number of top ply-2 follow-up actions simulated per expanded branch (defaults to 2) */
+  ply2Beam?: number;
 }
 
 export interface BotGenome {

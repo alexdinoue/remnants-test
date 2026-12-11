@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createPlaytestDecks } from '../data/playtestDecks';
 import { createSeedDataset } from '../data/tabs';
-import { createStarterDecks } from '../engine/decks';
 import { createInitialMatchState, dispatchMatchAction } from '../engine/reducer';
 import type { CardDefinition } from '../engine/types';
 import { heuristicBot, randomBot } from './bots';
@@ -10,9 +10,9 @@ import { runBatchSimulation, runSingleMatch } from './runner';
 
 const dataset = createSeedDataset();
 const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
-const starterDecks = createStarterDecks(dataset.playableCards);
-const kingdomDeck = starterDecks.find((d) => d.id === 'starter-kingdom-l4')!;
-const sorcerersDeck = starterDecks.find((d) => d.id === 'starter-sorcerers-l4')!;
+const playtestDecks = createPlaytestDecks(dataset.playableCards);
+const kingdomDeck = playtestDecks.find((d) => d.id === 'playtest-even-kingdom')!;
+const sorcerersDeck = playtestDecks.find((d) => d.id === 'playtest-minion-sorcs')!;
 
 test('getLegalActions soundness: every enumerated action dispatches with zero errors across live turns', () => {
   const base = createInitialMatchState(kingdomDeck.loyalty, sorcerersDeck.loyalty, 'MATCH');

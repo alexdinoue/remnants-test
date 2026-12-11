@@ -3,7 +3,6 @@ import test from 'node:test';
 import { createPlaytestDecks } from '../../data/playtestDecks';
 import { createSeedDataset } from '../../data/tabs';
 import { makeBoardInstance } from '../../engine/board';
-import { createStarterDecks } from '../../engine/decks';
 import { makeHuskCardDefinition } from '../../engine/geneHunters';
 import { createInitialMatchState, dispatchMatchAction } from '../../engine/reducer';
 import type { CardDefinition, MatchState } from '../../engine/types';
@@ -16,7 +15,6 @@ import { createUnstuckGuard } from './unstuck';
 const dataset = createSeedDataset();
 const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
 const playtestDecks = createPlaytestDecks(dataset.playableCards);
-const starterDecks = createStarterDecks(dataset.playableCards);
 
 function makeTestRng(initialSeed = 424242): () => number {
   let seed = initialSeed >>> 0;
@@ -66,10 +64,10 @@ test('hybridBot produces zero STUCK, ENGINE_ERROR, and INVARIANT_VIOLATION acros
     ['playtest-arena-ramp', 'playtest-even-kingdom'],
     ['playtest-full-machines', 'playtest-full-reanimators'],
     ['playtest-gene-converter-heaven', 'playtest-kingdom-chronites'],
-    ['playtest-minion-sorcs', 'starter-hybrid-kg-sr-zal'],
+    ['playtest-minion-sorcs', 'playtest-hand-destruction-sorcs'],
   ];
 
-  const allDecks = [...playtestDecks, ...starterDecks];
+  const allDecks = [...playtestDecks];
 
   for (let i = 0; i < pairs.length; i++) {
     const [id1, id2] = pairs[i];

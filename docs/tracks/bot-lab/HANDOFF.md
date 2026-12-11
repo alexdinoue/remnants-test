@@ -11,15 +11,15 @@
 - **Do NOT edit:** `src/engine/**`, `src/data/**`, `src/components/**`, `worker/**`, `src/net/**`.
 - **Browser-bundle guardrail:** NEVER import `node:fs` or `node:path` inside `src/sim/**` (`PlayerMatchView.tsx` imports `getBotByName` from `src/sim/bots.ts`!). Keep all JSON file I/O inside `scripts/`.
 
-## Current Baseline (Synced to `main` @ `b764ab1`+)
-- **Hybrid AI Phase 1 + Generational Bot Lab is live and verified:**
-  - `src/sim/ai/genome.ts` (`BASELINE_GENOME`, `GUIDELINE_GENOME`, static JSON-synced `CHAMPION_GENOME` -> `data/ai/champion.json`, `GEN_002_GENOME` -> `data/ai/gen-002.json`, `GEN_006_GENOME` -> `data/ai/gen-006.json`, `GEN_008_GENOME` -> `data/ai/gen-008.json`, `mutateGenome`)
-  - `src/sim/bots.ts` (`BOT_LAB_GENERATIONS` browser-safe metadata registry ordered newest/champion first without `heuristic`/`random`; `getBotByName` resolving `'champion'`, `'gen-008'`, `'gen-006'`, `'gen-002'`, `'guideline'`/`'gen-001'`, `'baseline'`/`'gen-000'`, `'hybrid'`, `'heuristic'`, `'random'`)
-  - `src/sim/ai/archetype.ts` (5 designer macro archetypes: `BLITZ_AGRO`, `AGRO_MIDRANGE`, `PING`, `SCALER`, `GIMMICK` + public-only opponent inference + dynamic `dangerHpThreshold`)
-  - `src/sim/ai/telemetry.ts` (all 7 designer Dead-End Telemetry Detectors + deterministic MM Bradley-Terry Elo)
-  - `src/sim/ai/factions.ts`, `src/sim/ai/evaluateState.ts`, `src/sim/ai/hybridBot.ts`, `src/sim/ai/unstuck.ts`
-  - `scripts/train-bots.ts` (`npm.cmd run train-bots`) with Hall-of-Fame sparring league, disjoint-seed validation gates, and lineage tracking in `data/ai/lineage.json`.
-  - Unit tests: `src/sim/ai/hybridBot.test.ts` + `src/sim/ai/botLab.test.ts` (all repo tests green).
+## Current Baseline (Stage 2 AI — 2-Ply Sequencer, Drone Combat, Exact Deck-Out & 40-Card Win-Con Plan)
+- **Hybrid AI Stage 2 + Generational Bot Lab is live and verified:**
+  - `src/sim/ai/genome.ts` (`BASELINE_GENOME`, `GUIDELINE_GENOME`, static JSON-synced `CHAMPION_GENOME` -> `data/ai/champion.json`, `GEN_002_GENOME`, `GEN_006_GENOME`, `GEN_008_GENOME`, optional `turnSeqBeam`/`ply2Beam`, `mutateGenome`)
+  - `src/sim/bots.ts` (`BOT_LAB_GENERATIONS` browser-safe metadata registry ordered newest/champion first without `heuristic`/`random`; `getBotByName` resolving all promoted generations)
+  - `src/sim/ai/archetype.ts` (5 designer macro archetypes + runtime 40-card `analyzeDeckWinPlan` tagging `winConCardIds`/`engineCardIds`/`fodderCardIds` & `primaryWinPlan` including `DRONE_SWARM` and `MILL_LOCKOUT`, plus exact 0-Loyalty Pure Zal 0-Tax support)
+  - `src/sim/ai/evaluateState.ts` (Drone token trade calibration, non-vanishing `projectedOppLife` near-lethal pressure, pre-combat unblocked/gang-up attack potential, and `computeDeckSurvivalStatus` exact Deck-Out horizon math covering Sorcerers L3 no-reshuffle, Machines L3 `D (Auto)`, Machines L4 `5`-card `+4` reshuffle floor, and opponent mill closing)
+  - `src/sim/ai/hybridBot.ts` (Selective **2-Ply Beam Turn Sequencer**, **Multi-Attacker Combat Gang-Up Planner** for 2–3 Drone takedowns, and `MACHINES_G_EXHAUST_FOR_POWER` pre-combat restraint)
+  - `scripts/sim.ts` & `scripts/train-bots.ts` (legacy AI Studio `createStarterDecks` pruned — focused strictly on canonical 40-card CSV playtest decks)
+  - Unit tests: `src/sim/ai/hybridBot.test.ts` + `src/sim/ai/botLab.test.ts` (all 212 repo tests green).
 - **Latest Fresh-Seed 12-Deck Validation (`seed 20269999`, 0 `STUCK`/`ENGINE_ERROR`/`INVARIANT_VIOLATION`):**
   - `gen-008` (`CHAMPION_GENOME`) vs `heuristic`: **108–23 (82.4% WR)**
   - `gen-008` vs `gen-001-guideline`: **72–50 (59.0% WR)**

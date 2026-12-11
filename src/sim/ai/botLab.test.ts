@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createPlaytestDecks } from '../../data/playtestDecks';
 import { createSeedDataset } from '../../data/tabs';
 import { makeBoardInstance } from '../../engine/board';
+import { makeDroneCardDefinition } from '../../engine/machines';
 import { createInitialMatchState, dispatchMatchAction } from '../../engine/reducer';
 import type { CardDefinition, MatchState } from '../../engine/types';
 import {
@@ -20,11 +21,16 @@ import {
 } from '../bots';
 import { getLegalActions } from '../legalActions';
 import {
+  analyzeDeckWinPlan,
   classifyDeckProfile,
   computeMatchupContext,
   inferOpponentProfile,
 } from './archetype';
-import { evaluateState } from './evaluateState';
+import {
+  computeDeckSurvivalStatus,
+  computeHandCardValue,
+  evaluateState,
+} from './evaluateState';
 import {
   BASELINE_GENOME,
   CHAMPION_GENOME,
@@ -826,4 +832,386 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
   assert.equal(getBotByName('hybrid'), hybridBot);
   assert.equal(getBotByName('heuristic'), heuristicBot);
   assert.equal(getBotByName('random'), randomBot);
+});
+
+test('Step 1 & 2 Drone Combat: keeps Drones ready in Group phase when Power is unneeded, swings all Drones (no vanishing near-lethal cliff), and taps Drone in 2-ply when +1P unlocks a play', () => {
+  const base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const fillerDeck = Array.from({ length: 12 }, () => getCardOrThrow('MC010'));
+  const drone1 = {
+    ...makeBoardInstance(
+      'drone-1',
+      makeDroneCardDefinition(getCardOrThrow('MC010'), 'P1'),
+      'P1',
+      'front',
+      3,
+      false
+    ),
+    customFlags: { ignoreFrontCap: true },
+  };
+  const drone2 = {
+    ...makeBoardInstance(
+      'drone-2',
+      makeDroneCardDefinition(getCardOrThrow('MC010'), 'P1'),
+      'P1',
+      'front',
+      4,
+      false
+    ),
+    customFlags: { ignoreFrontCap: true },
+  };
+  const collector = makeBoardInstance('mc-col', getCardOrThrow('MC001'), 'P1', 'back', 0, false);
+
+  // Case A: Empty hand, opponent at 3 HP with open Front -> do NOT exhaust Drones for idle Power in Group!
+  const groupOpenState: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...base.players.P1,
+        life: 8,
+        deck: fillerDeck,
+        hand: [],
+        frontSlots: [null, null, null, drone1, drone2],
+        backSlots: [collector, null, null],
+      },
+      P2: {
+        ...base.players.P2,
+        life: 3,
+        deck: fillerDeck,
+        frontSlots: [null, null, null],
+      },
+    },
+  };
+
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const { actions: gActions } = getLegalActions(groupOpenState, catalog);
+  assert.ok(
+    gActions.some(
+      (a) => a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'MACHINES_G_EXHAUST_FOR_POWER'
+    ),
+    'Expected MACHINES_G_EXHAUST_FOR_POWER to be legal in Group phase'
+  );
+  const gChoice = bot.chooseAction(groupOpenState, gActions, 'P1', makeTestRng(101), catalog);
+  assert.equal(
+    gChoice.type,
+    'ADVANCE_PHASE',
+    `Expected bot to advance to Combat instead of wasting ready Drones on idle Power, got ${gChoice.type}`
+  );
+
+  // Case B: In Combat phase, BOTH Drones swing face (including last Drone knocking P2 from 3 -> 2 -> 1 HP!)
+  let combatState: MatchState = { ...groupOpenState, phase: 'C' };
+  for (let swing = 1; swing <= 2; swing++) {
+    const { actions: cActions } = getLegalActions(combatState, catalog);
+    const cChoice = bot.chooseAction(combatState, cActions, 'P1', makeTestRng(200 + swing), catalog);
+    assert.equal(
+      cChoice.type,
+      'DECLARE_ATTACK',
+      `Expected Drone #${swing} to attack face instead of passing Combat, got ${cChoice.type}`
+    );
+    combatState = dispatchMatchAction(combatState, cChoice, catalog);
+    while (combatState.replyChain.active) {
+      combatState = dispatchMatchAction(
+        combatState,
+        { type: 'PASS_PRIORITY', player: combatState.priorityPlayer },
+        catalog
+      );
+    }
+  }
+  assert.equal(combatState.players.P2.life, 1, 'Expected both 1/1 Drones to deal 2 total face damage');
+
+  // Case C (2-Ply Sequencer): Find a Machines card with exact Power cost > 0 (e.g. 2P or 3P, 0M)
+  // and give P1 (reqPower - 1) Power in pool + bricked/high-HP opponent so tapping 1 Drone unlocks playing it!
+  const powerPayoff = dataset.playableCards.find(
+    (c) =>
+      c.faction === 'Machines' &&
+      (c.type.includes('Minion') || c.type.includes('Building')) &&
+      /^\d+P$/i.test(c.cost.trim())
+  );
+  assert.ok(powerPayoff, 'Expected a pure-Power Machines minion/building');
+  const reqPower = parseInt(powerPayoff.cost, 10);
+
+  const groupNeedPowerState: MatchState = {
+    ...groupOpenState,
+    players: {
+      ...groupOpenState.players,
+      P1: {
+        ...groupOpenState.players.P1,
+        hand: [{ ...powerPayoff }],
+        resources: { ...groupOpenState.players.P1.resources, machinePower: Math.max(0, reqPower - 1) },
+      },
+      P2: {
+        ...groupOpenState.players.P2,
+        life: 10,
+      },
+    },
+  };
+  const { actions: g2Actions } = getLegalActions(groupNeedPowerState, catalog);
+  assert.ok(
+    !g2Actions.some((a) => a.type === 'PLAY_FROM_HAND'),
+    'Payoff card must not be directly affordable before tapping Drone for +1P'
+  );
+  const g2Choice = bot.chooseAction(groupNeedPowerState, g2Actions, 'P1', makeTestRng(303), catalog);
+  assert.equal(
+    g2Choice.type === 'ACTIVATE_FACTION_RULE' ? g2Choice.ruleId : g2Choice.type,
+    'MACHINES_G_EXHAUST_FOR_POWER',
+    'Expected 2-ply sequencer to tap 1 Drone for +1P when it unlocks playing a Machines card from hand'
+  );
+});
+
+test('Step 2 Multi-Attacker Gang-Up: Drones team up in Combat to destroy 3-HP 0-ATK engines and 3/2 threats', () => {
+  const base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const fillerDeck = Array.from({ length: 12 }, () => getCardOrThrow('MC010'));
+  const makeDrone = (idx: number) => ({
+    ...makeBoardInstance(
+      `gang-drone-${idx}`,
+      makeDroneCardDefinition(getCardOrThrow('MC010'), 'P1'),
+      'P1',
+      'front',
+      2 + idx,
+      false
+    ),
+    customFlags: { ignoreFrontCap: true },
+  });
+
+  // Case A: Three 1/1 Drones vs a 0/3 Front engine (Collector in Front with 3 HP) -> 3-hit gang takedown!
+  const enemyZeroAtkEngine = {
+    ...makeBoardInstance('opp-col-3hp', getCardOrThrow('MC001'), 'P2', 'front', 0, false),
+    currentAtk: 0,
+    currentHp: 3,
+    maxHp: 3,
+  };
+  const stateZeroAtk: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...base.players.P1,
+        life: 8,
+        deck: fillerDeck,
+        frontSlots: [null, null, null, makeDrone(1), makeDrone(2), makeDrone(3)],
+      },
+      P2: {
+        ...base.players.P2,
+        life: 6,
+        deck: fillerDeck,
+        frontSlots: [enemyZeroAtkEngine, null, null],
+      },
+    },
+  };
+
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const { actions: actsA } = getLegalActions(stateZeroAtk, catalog);
+  const chosenA = bot.chooseAction(stateZeroAtk, actsA, 'P1', makeTestRng(404), catalog);
+  assert.equal(
+    chosenA.type,
+    'DECLARE_ATTACK',
+    `Expected 3 Drones to gang-kill 0/3 enemy Collector, got ${chosenA.type}`
+  );
+  if (chosenA.type === 'DECLARE_ATTACK') {
+    assert.equal(chosenA.targetInstanceId, 'opp-col-3hp');
+  }
+
+  // Case B: Sacrificial 2-Drone gang-up trade into a 3/2 Front threat (Knight damaged to 3/2)
+  const enemyThreat32 = {
+    ...makeBoardInstance('opp-knight-32', getCardOrThrow('KG021'), 'P2', 'front', 0, false),
+    currentAtk: 3,
+    currentHp: 2,
+    maxHp: 3,
+  };
+  const stateSacGang: MatchState = {
+    ...stateZeroAtk,
+    players: {
+      ...stateZeroAtk.players,
+      P2: {
+        ...stateZeroAtk.players.P2,
+        frontSlots: [enemyThreat32, null, null],
+      },
+    },
+  };
+  const { actions: actsB } = getLegalActions(stateSacGang, catalog);
+  const chosenB = bot.chooseAction(stateSacGang, actsB, 'P1', makeTestRng(405), catalog);
+  assert.equal(
+    chosenB.type,
+    'DECLARE_ATTACK',
+    `Expected 2 Drones to sacrifice-gang-kill 3/2 enemy Knight threat, got ${chosenB.type}`
+  );
+  if (chosenB.type === 'DECLARE_ATTACK') {
+    assert.equal(chosenB.targetInstanceId, 'opp-knight-32');
+  }
+});
+
+test('Step 1 Exact Deck-Out Horizon: avoids Machines L4 +4 reshuffle death trap and Sorcerers L3 last-card draw', () => {
+  // 1. Machines L4 at End phase with deck=1, discard=5:
+  // Next D phase, Machines L3 D (Auto) turns the 1 deck card into a Drone -> deck=0 -> reshuffles discard
+  // and draws 1 + 4 = 5 cards! Turning 1 Discard card into a Drone now (discard 5 -> 4) is fatal next turn!
+  const mcBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const mcCard = () => getCardOrThrow('MC010');
+  const mcEndState: MatchState = {
+    ...mcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'E',
+    turnNumber: 14,
+    fastSim: true,
+    players: {
+      P1: {
+        ...mcBase.players.P1,
+        life: 8,
+        deck: [mcCard()],
+        discard: [mcCard(), mcCard(), mcCard(), mcCard(), mcCard()], // 5 cards = exact survival floor!
+        oblivion: [mcCard(), mcCard(), mcCard(), mcCard(), mcCard(), mcCard()],
+      },
+      P2: {
+        ...mcBase.players.P2,
+        life: 10,
+        deck: Array.from({ length: 15 }, mcCard),
+      },
+    },
+  };
+
+  assert.equal(computeDeckSurvivalStatus(mcEndState, 'P1').willDeckOutNextDraw, false);
+  const mcIfDrained: MatchState = {
+    ...mcEndState,
+    players: {
+      ...mcEndState.players,
+      P1: {
+        ...mcEndState.players.P1,
+        discard: mcEndState.players.P1.discard.slice(1), // 4 cards -> fatal on Machines L4 +4 reshuffle!
+      },
+    },
+  };
+  assert.equal(computeDeckSurvivalStatus(mcIfDrained, 'P1').willDeckOutNextDraw, true);
+
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const { actions: mcActions } = getLegalActions(mcEndState, catalog);
+  assert.ok(
+    mcActions.some(
+      (a) => a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'MACHINES_E_DISCARD_DRONE'
+    ),
+    'Expected MACHINES_E_DISCARD_DRONE to be legal'
+  );
+  const mcChoice = bot.chooseAction(mcEndState, mcActions, 'P1', makeTestRng(505), catalog);
+  assert.equal(
+    mcChoice.type,
+    'ADVANCE_PHASE',
+    `Expected Machines L4 bot to preserve 5-card Discard survival floor instead of draining into deck-out, got ${mcChoice.type}`
+  );
+
+  // 2. Sorcerers L3+ in Group phase with deck=1 (no reshuffle allowed!): must NOT spend 3 MP to draw last card!
+  const srBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const srMp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+  const srGroupState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 15,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        life: 8,
+        deck: [getCardOrThrow('SR001')], // Only 1 card left!
+        hand: [srMp(), srMp(), srMp(), srMp()],
+        discard: [srMp(), srMp(), srMp(), srMp(), srMp()],
+      },
+      P2: {
+        ...srBase.players.P2,
+        life: 10,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const { actions: srActions } = getLegalActions(srGroupState, catalog);
+  assert.ok(
+    srActions.some(
+      (a) => a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1'
+    )
+  );
+  const srChoice = bot.chooseAction(srGroupState, srActions, 'P1', makeTestRng(606), catalog);
+  assert.notEqual(
+    srChoice.type === 'ACTIVATE_FACTION_RULE' ? srChoice.ruleId : '',
+    'SORCERERS_GR_DISCARD_3MP_DRAW_1',
+    'Expected Sorcerers L4 bot not to draw its last card into next-turn deck-out'
+  );
+});
+
+test('Step 2 Runtime 40-Card Win-Con Introspection: identifies win plans & protects unique win-cons over fodder', () => {
+  const analyze = (deckId: string) => {
+    const deck = getPlaytestDeckOrThrow(deckId);
+    assert.equal(deck.cardIds.length, 40, `Expected 40-card legal deck for ${deckId}`);
+    const cards = deck.cardIds.map((id) => getCardOrThrow(id));
+    const profile = classifyDeckProfile(cards, deck.loyalty);
+    return analyzeDeckWinPlan(cards, deck.loyalty, profile);
+  };
+
+  const droneSpamPlan = analyze('playtest-drone-spam');
+  assert.equal(droneSpamPlan.primaryWinPlan, 'DRONE_SWARM');
+  assert.ok(droneSpamPlan.winConCardIds.size >= 2);
+
+  const handDestPlan = analyze('playtest-hand-destruction-sorcs');
+  assert.equal(handDestPlan.primaryWinPlan, 'MILL_LOCKOUT');
+  assert.ok(handDestPlan.winConCardIds.size >= 2);
+
+  const kgChronPlan = analyze('playtest-kingdom-chronites');
+  assert.equal(kgChronPlan.primaryWinPlan, 'DIRECT_BURN');
+
+  const fullReanDeck = getPlaytestDeckOrThrow('playtest-full-reanimators');
+  const fullReanCards = fullReanDeck.cardIds.map((id) => getCardOrThrow(id));
+  const fullReanPlan = analyzeDeckWinPlan(fullReanCards, fullReanDeck.loyalty);
+  assert.ok(fullReanPlan.winConCardIds.size >= 2);
+
+  const winConId = Array.from(fullReanPlan.winConCardIds)[0];
+  const winConCard = getCardOrThrow(winConId);
+  const baseState = createInitialMatchState(fullReanDeck.loyalty, fullReanDeck.loyalty, 'MATCH');
+  const testState: MatchState = {
+    ...baseState,
+    players: {
+      ...baseState.players,
+      P1: {
+        ...baseState.players.P1,
+        hand: [winConCard],
+      },
+    },
+  };
+  const valWithoutPlan = computeHandCardValue(winConCard, testState, 'P1', GUIDELINE_GENOME);
+  const valWithPlan = computeHandCardValue(
+    winConCard,
+    testState,
+    'P1',
+    GUIDELINE_GENOME,
+    fullReanPlan
+  );
+  assert.ok(
+    valWithPlan > valWithoutPlan + 1.5,
+    `Expected unique win-con hand protection boost (${valWithPlan.toFixed(2)} > ${valWithoutPlan.toFixed(2)} + 1.5)`
+  );
 });

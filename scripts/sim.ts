@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createPlaytestDecks, getDeckScriptCoverage } from '../src/data/playtestDecks';
 import { createSeedDataset } from '../src/data/tabs';
-import { createStarterDecks } from '../src/engine/decks';
 import type { CardDefinition, DeckList } from '../src/engine/types';
 import { createHybridBot, getBotByName, type SimBot } from '../src/sim/bots';
 import type { BotGenome } from '../src/sim/ai/genome';
@@ -29,20 +28,11 @@ const args = parseArgs(process.argv.slice(2));
 const dataset = createSeedDataset();
 const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
 const playtestDecks = createPlaytestDecks(dataset.playableCards);
-const starterDecks = createStarterDecks(dataset.playableCards);
-const allDecks: DeckList[] = [...playtestDecks, ...starterDecks];
+const allDecks: DeckList[] = [...playtestDecks];
 
 if (args['list-decks']) {
-  console.log('Playtest decks (from data/playtest-decks.csv):');
+  console.log('Playtest decks (40-card lists from data/playtest-decks.csv):');
   for (const d of playtestDecks) {
-    const cov = getDeckScriptCoverage(d, catalog);
-    const tag = cov.fullyScripted
-      ? '100% scripted'
-      : `${cov.scripted}/${cov.totalNonTextless} scripted`;
-    console.log(`  - ${d.id.padEnd(32)} ${d.name} (${tag})`);
-  }
-  console.log('\nStarter / preset decks:');
-  for (const d of starterDecks) {
     const cov = getDeckScriptCoverage(d, catalog);
     const tag = cov.fullyScripted
       ? '100% scripted'

@@ -10,6 +10,10 @@ import {
   parseKingdomLevelCost,
 } from '../../engine/factions';
 import { getAbsorbableUnitCountForInstance } from '../../engine/geneHunters';
+import {
+  getRemainingStoreCapacity,
+  getTotalAvailableMachinePower,
+} from '../../engine/machines';
 import { canReanimateCard } from '../../engine/reanimators';
 import {
   dispatchMatchAction,
@@ -37,6 +41,7 @@ import {
 } from './archetype';
 import {
   cardHasInstantSelfLossRisk,
+  computeDeckSurvivalStatus,
   computeHandCardValue,
   estimateMultiResourceCost,
   evaluateState,
@@ -59,6 +64,10 @@ export interface HybridBotOptions {
   maxStackSteps?: number;
   /** Inner beam width when macro-resolving CHOOSE_OPTION / CHOOSE_TARGETS (defaults to genome.search.macroPromptBeam) */
   macroPromptBeam?: number;
+  /** Number of top ply-1 branches expanded to ply-2 in main-turn sequencing (defaults to genome.search.turnSeqBeam ?? 3) */
+  turnSeqBeam?: number;
+  /** Number of top ply-2 follow-up actions simulated per expanded branch (defaults to genome.search.ply2Beam ?? 2) */
+  ply2Beam?: number;
 }
 
 export interface SimulationRolloutResult {
@@ -124,7 +133,11 @@ function preScorePromptCandidate(
   harmful: boolean,
   genome: BotGenome,
   matchup?: MatchupContext,
-  options?: { isOwnFieldBury?: boolean; sourceInstanceId?: string | null }
+  options?: {
+    isOwnFieldBury?: boolean;
+    isOwnExhaustCost?: boolean;
+    sourceInstanceId?: string | null;
+  }
 ): number {
   const opp = otherPlayer(actor);
   const ref = cand.ref;
@@ -178,6 +191,13 @@ function preScorePromptCandidate(
       return buryScore;
     }
 
+    // Machines L2 G (Use): Exhaust own minion for +1 Power — strongly prefer lowest-ATK / 1/1 Drone!
+    if (options?.isOwnExhaustCost && !isEnemy) {
+      const myAtk = getEffectiveBoardAtk(state, actor, inst) ?? 0;
+      const isDrone = inst.card.faceState === 'DRONE';
+      return 32 - myAtk * 6 - threat * 0.75 + (isDrone ? 10 : 0);
+    }
+
     if (harmful) {
       const controlFocus = isEnemy && threat >= 10 ? w.zalControlTargetBonus * 2.0 : 0;
       return isEnemy ? 20 + threat + controlFocus : -60 - threat;
@@ -203,7 +223,7 @@ function preScorePromptCandidate(
     const card = state.players[ref.owner].hand[ref.index];
     if (!card) return 0;
     if (ref.owner === opp) return 30;
-    return 15 - computeHandCardValue(card, state, actor, genome) * 2.5;
+    return 15 - computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 2.5;
   }
 
   if (ref.kind === 'DECK_INDEX') {
@@ -211,7 +231,7 @@ function preScorePromptCandidate(
     if (!card) return 0;
     const prior = lookupCardPrior(genome, card);
     const engineBoost = (prior?.mulliganPriority ?? 0) * 1.2 + (prior?.boardEngineBonus ?? 0) * 1.5;
-    return computeHandCardValue(card, state, actor, genome) * 3 + engineBoost;
+    return computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 3 + engineBoost;
   }
 
   if (ref.kind === 'DISCARD_INDEX') {
@@ -219,7 +239,7 @@ function preScorePromptCandidate(
     if (!card) return 0;
     if (card.isMpCard) return harmful ? 12 : -5;
     return (
-      computeHandCardValue(card, state, actor, genome) * 3 +
+      computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 3 +
       (card.atk ?? 0) * 2 +
       (card.hp ?? 0)
     );
@@ -231,7 +251,8 @@ function preScorePromptCandidate(
     const prior = lookupCardPrior(genome, card);
     if (prior && (prior.boardEngineBonus ?? 0) < 0) return -40;
     return (
-      computeHandCardValue(card, state, actor, genome) * 3 + (prior?.boardEngineBonus ?? 0) * 2.0
+      computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 3 +
+      (prior?.boardEngineBonus ?? 0) * 2.0
     );
   }
 
@@ -257,7 +278,7 @@ function preScorePromptAction(
     let discardedVal = 0;
     for (const idx of action.handIndices) {
       const c = p.hand[idx];
-      if (c) discardedVal += computeHandCardValue(c, state, actor, genome);
+      if (c) discardedVal += computeHandCardValue(c, state, actor, genome, matchup?.selfWinPlan);
     }
     return 50 - discardedVal * 4;
   }
@@ -271,18 +292,26 @@ function preScorePromptAction(
     if (opt.ops.length === 0 || lbl.includes('skip') || lbl.includes('decline')) return 4;
     if (lbl.includes('destroy newly played')) return -10;
 
-    // Machines L2 D (Use): strongly prefer creating a Drone over hoarding excess Material!
-    if (
-      w.machinesMaterialHoardPenalty > 0 &&
-      prompt.title.toLowerCase().includes('machines')
-    ) {
-      const boardFrontAndDrones =
-        p.frontSlots.filter((s) => s !== null && !isBoardCardInactive(s)).length +
-        p.backSlots.filter((s) => s !== null && s.card.faceState === 'DRONE').length;
+    // Machines L2 D (Use): strongly prefer creating a Drone over hoarding excess Material,
+    // UNLESS popping top-of-deck into a Drone would endanger upcoming Draw-phase survival!
+    if (prompt.title.toLowerCase().includes('machines')) {
       if (lbl.includes('as drone')) {
-        return p.resources.machineMaterial >= 4 || boardFrontAndDrones <= 1 ? 38 : 24;
+        const survival = computeDeckSurvivalStatus(state, actor);
+        if (survival.totalMatchCards >= 6 && survival.turnsUntilDeckOut <= 1) {
+          return -55;
+        }
+        if (w.machinesMaterialHoardPenalty > 0) {
+          const boardFrontAndDrones =
+            p.frontSlots.filter((s) => s !== null && !isBoardCardInactive(s)).length +
+            p.backSlots.filter((s) => s !== null && s.card.faceState === 'DRONE').length;
+          return p.resources.machineMaterial >= 4 || boardFrontAndDrones <= 1 ? 38 : 24;
+        }
       }
-      if (lbl.includes('+1 material') && p.resources.machineMaterial >= 5) {
+      if (
+        w.machinesMaterialHoardPenalty > 0 &&
+        lbl.includes('+1 material') &&
+        p.resources.machineMaterial >= 5
+      ) {
         return 6;
       }
     }
@@ -325,12 +354,17 @@ function preScorePromptAction(
           (c) => c.ref.kind === 'BOARD_CARD' && findBoardInstance(state, c.ref.instanceId)?.playerId === actor
         ));
 
+    const isOwnExhaustCost =
+      prompt.activeOp.op === 'FACTION_CUSTOM' &&
+      prompt.activeOp.handlerId === 'mc_rule_g_exhaust_for_power';
+
     let sum = 0;
     for (const id of ids) {
       const cand = prompt.candidates.find((c) => c.id === id);
       if (!cand) continue;
       sum += preScorePromptCandidate(state, actor, cand, harmful, genome, matchup, {
         isOwnFieldBury,
+        isOwnExhaustCost,
         sourceInstanceId: prompt.context.sourceInstanceId,
       });
       if (
@@ -382,7 +416,9 @@ function preScorePromptAction(
           if (prior?.buryFodderBonus) {
             fodderBonus -= prior.buryFodderBonus * 1.5;
           }
-          costPenalty += computeHandCardValue(card, state, actor, genome) * 2.5 + fodderBonus;
+          costPenalty +=
+            computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 2.5 +
+            fodderBonus;
         }
       } else if (cand.id.startsWith('mp-bat:')) {
         const batId = cand.id.slice('mp-bat:'.length).split(':')[0];
@@ -546,6 +582,15 @@ function preScoreAction(
       if (kills && survives) return 65 + tgtThreat * 3 + clearBoardBias;
       if (kills) return 32 + tgtThreat * 2 - myHp * 1.5 + clearBoardBias * 0.6;
       if (survives && myAtk > 0) return 18 + myAtk * 2.5;
+      // Multi-attacker / multi-Drone gang-up chip setup: keep in top-K beam whenever our combined
+      // ready attackers have enough total ATK to finish off `tgtFound` this Combat phase!
+      if (myAtk > 0 && tgtHp > 0) {
+        const totalReadyAtk = getReadyFrontAtkSum(state, actor);
+        if (totalReadyAtk >= tgtHp) {
+          const isDrone = atkFound?.instance.card.faceState === 'DRONE';
+          return (isDrone ? 28 : 20) + tgtThreat * 1.35 - myHp * 1.4;
+        }
+      }
       return -8;
     }
 
@@ -684,11 +729,13 @@ function preScoreAction(
       const handMp = getHandMpCardsCount(p);
       const card = p.hand[action.handIndex];
       if (!card) return -10;
-      const val = computeHandCardValue(card, state, actor, genome);
+      const val = computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan);
       const prior = lookupCardPrior(genome, card);
-      // Protect core Sorcerer engines (Mana Battery, Overload) unless duplicate
-      if (prior && (prior.handKeepBonus ?? 0) >= 2.8 && handMp >= 1) {
-        const dup = p.hand.filter((c) => !c.isMpCard && c.id === card.id).length > 1;
+      // Protect core Sorcerer engines & unique win-cons unless duplicate
+      const baseId = (card.originalFace ?? card).id;
+      const isKeyWinCon = Boolean(matchup?.selfWinPlan?.winConCardIds.has(baseId));
+      if (((prior && (prior.handKeepBonus ?? 0) >= 2.8) || isKeyWinCon) && handMp >= 1) {
+        const dup = p.hand.filter((c) => !c.isMpCard && (c.originalFace ?? c).id === baseId).length > 1;
         if (!dup) return -18;
       }
       return handMp < 6 ? 26 - val * 3 : -15;
@@ -738,8 +785,44 @@ function preScoreAction(
       switch (action.ruleId) {
         case 'MACHINES_S_GENERATE':
           return 45;
-        case 'MACHINES_E_DISCARD_DRONE':
+        case 'MACHINES_G_EXHAUST_FOR_POWER': {
+          // Only promote exhausting a ready Combat attacker for +1P in Group phase when:
+          // (a) +1..N Power unlocks an affordable card/ability in hand, OR
+          // (b) all ready attackers are bricked by a larger enemy Front wall while we have open Store capacity!
+          const availPower = getTotalAvailableMachinePower(p);
+          const readyFrontUnits = p.frontSlots.filter(
+            (s) => s !== null && !s.exhausted && !isBoardCardInactive(s) && (getEffectiveBoardAtk(state, actor, s) ?? 0) >= 1
+          );
+          const maxExtraPower = readyFrontUnits.length;
+          const declaredCount = getDeclaredFactionCount(p);
+          const unlocksHandPlay = p.hand.some((c) => {
+            if (c.isMpCard) return false;
+            const reqP = parseCardCost(c, declaredCount).machinePower;
+            return reqP > availPower && reqP <= availPower + maxExtraPower;
+          });
+          if (unlocksHandPlay) return 35;
+
+          const oppBlockers = oppP.frontSlots.filter((s) => s !== null && !isBoardCardInactive(s));
+          const minBlockerHp =
+            oppBlockers.length > 0
+              ? Math.min(...oppBlockers.map((s) => getEffectiveBoardHp(s!) ?? 99))
+              : 0;
+          const readyAtkSum = getReadyFrontAtkSum(state, actor);
+          const hasOpenStore = [...p.frontSlots, ...p.backSlots].some(
+            (s) => s !== null && getRemainingStoreCapacity(s) > 0
+          );
+          if (oppBlockers.length > 0 && readyAtkSum < minBlockerHp && hasOpenStore) {
+            return 22;
+          }
+          return -14;
+        }
+        case 'MACHINES_E_DISCARD_DRONE': {
+          const survival = computeDeckSurvivalStatus(state, actor);
+          if (survival.totalMatchCards >= 6 && survival.deckLen <= 1 && survival.ownedDiscardCount <= 5) {
+            return -65;
+          }
           return w.machinesMaterialHoardPenalty > 0 ? 40 : 28;
+        }
         case 'MACHINES_D_RECYCLE': {
           if (w.machinesMaterialHoardPenalty > 0 && p.resources.machineMaterial >= 4) {
             return 34;
@@ -777,6 +860,10 @@ function preScoreAction(
         case 'ARENA_D_HEADLINE':
           return 24;
         case 'SORCERERS_GR_DISCARD_3MP_DRAW_1': {
+          const survival = computeDeckSurvivalStatus(state, actor);
+          if (survival.totalMatchCards >= 6 && survival.turnsUntilDeckOut <= 1) {
+            return -55;
+          }
           const availMp = getHandMpCardsCount(p) + Math.max(0, getManaBatteryReserveHp(p) - 1);
           const earlyBoost = state.turnNumber <= 4 ? w.sorcerersEarlyDrawGreed * 3.0 : 0;
           return p.deck.length <= 3 ? -30 : availMp >= 4 ? 34 + earlyBoost : 14 + earlyBoost;
@@ -1225,16 +1312,142 @@ function getReadyFrontAtkSum(state: MatchState, playerId: PlayerId): number {
 }
 
 /**
- * Parameterized Hybrid AI (Stage 1 Bot Lab):
- * Fast 0-ply action prioritizer (top-K beam) + real-engine `fastSim` 1-ply rollout
- * with Prompt Macro-Resolver, Stack Resolution Preview, Matchup-aware Reply Chain Lookahead,
- * Genome-parameterized global + 8-faction state evaluation, and universal state-hash anti-loop guard.
+ * Identifies setup/enabler actions whose primary payoff materializes on the NEXT action
+ * within the same turn (e.g., exhausting a Drone/Crowd Member for +1 resource -> playing a card,
+ * Burying a Living card -> Reanimating, transferring Power, converting Hand->MP -> drawing/playing).
+ */
+function isTurnSetupEnablerAction(action: MatchAction): boolean {
+  switch (action.type) {
+    case 'EXHAUST_CROWD_MEMBER':
+    case 'CONVERT_HAND_CARD_TO_MP':
+    case 'CONVERT_BOARD_CARD_TO_MP':
+    case 'TRANSFER_MACHINE_POWER':
+    case 'RETURN_SIDELINED_TO_FRONT':
+      return true;
+    case 'ACTIVATE_FACTION_RULE':
+      return (
+        action.ruleId === 'MACHINES_G_EXHAUST_FOR_POWER' ||
+        action.ruleId === 'MACHINES_D_RECYCLE' ||
+        action.ruleId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1' ||
+        action.ruleId === 'ARENA_GR_BOOS_TO_CHEER' ||
+        action.ruleId === 'ARENA_GR_CHEERS_TO_BOO' ||
+        action.ruleId === 'GENE_GR_HAND_TO_HUSK'
+      );
+    case 'ACTIVATE_BOARD_ABILITY':
+    case 'ACTIVATE_HAND_ABILITY':
+    case 'ACTIVATE_DISCARD_ABILITY':
+    case 'ACTIVATE_OBLIVION_ABILITY':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Multi-Attacker Combat Gang-Up Planner:
+ * When a first hit (`act1`) into an enemy blocker (`targetInstanceId`) leaves the blocker alive
+ * in Combat (`C`), checks whether our remaining ready attackers can finish killing that blocker
+ * sequentially (up to 3 follow-up swings, cheapest/Drone attackers first) and returns the
+ * true post-gang-kill board evaluation!
+ */
+function evaluateCombatGangUpContinuation(
+  afterFirstHit: MatchState,
+  targetInstanceId: string,
+  actor: PlayerId,
+  cardCatalog: Map<string, CardDefinition> | undefined,
+  rolloutOpts: Parameters<typeof simulateAction>[4],
+  genome: BotGenome,
+  matchup: MatchupContext
+): number | null {
+  if (
+    afterFirstHit.stage !== 'ACTIVE' ||
+    afterFirstHit.phase !== 'C' ||
+    afterFirstHit.activePlayer !== actor ||
+    afterFirstHit.pendingPrompt !== null ||
+    afterFirstHit.replyChain.active
+  ) {
+    return null;
+  }
+
+  const tgtFound = findBoardInstance(afterFirstHit, targetInstanceId);
+  if (!tgtFound || tgtFound.playerId === actor) {
+    return null; // Already destroyed on first hit
+  }
+  const remHp = getEffectiveBoardHp(tgtFound.instance) ?? 0;
+  if (remHp <= 0) return null;
+
+  const { actor: nextActor, actions: nextActions } = getLegalActions(afterFirstHit, cardCatalog);
+  if (nextActor !== actor) return null;
+
+  const followUpAttacks: Array<{ action: Extract<MatchAction, { type: 'DECLARE_ATTACK' }>; atk: number; costRank: number }> = [];
+  let totalAvailAtk = 0;
+  for (let i = 0; i < nextActions.length; i++) {
+    const a = nextActions[i];
+    if (a.type === 'DECLARE_ATTACK' && a.targetInstanceId === targetInstanceId) {
+      const attacker = findBoardInstance(afterFirstHit, a.attackerInstanceId);
+      const atk = attacker ? (getEffectiveBoardAtk(afterFirstHit, actor, attacker.instance) ?? 0) : 0;
+      if (atk <= 0) continue;
+      const hp = attacker ? (getEffectiveBoardHp(attacker.instance) ?? 0) : 0;
+      const isDrone = attacker?.instance.card.faceState === 'DRONE';
+      const costRank = (isDrone ? 0 : 10) + atk * 2 + hp;
+      followUpAttacks.push({ action: a, atk, costRank });
+      totalAvailAtk += atk;
+    }
+  }
+
+  if (totalAvailAtk < remHp || followUpAttacks.length === 0) {
+    return null;
+  }
+
+  // Spend cheapest attackers (1/1 Drones) first to complete the gang-up kill
+  followUpAttacks.sort((a, b) => a.costRank - b.costRank);
+
+  let curState = afterFirstHit;
+  let extraHits = 0;
+  const maxFollowUps = Math.min(3, followUpAttacks.length);
+
+  for (let i = 0; i < maxFollowUps; i++) {
+    const stillAlive = findBoardInstance(curState, targetInstanceId);
+    if (!stillAlive || curState.stage === 'GAME_OVER') break;
+
+    // Re-verify legality on updated curState
+    const { actor: curActor, actions: curLegal } = getLegalActions(curState, cardCatalog);
+    if (curActor !== actor) break;
+    const matchingAct = curLegal.find(
+      (a) =>
+        a.type === 'DECLARE_ATTACK' &&
+        a.attackerInstanceId === followUpAttacks[i].action.attackerInstanceId &&
+        a.targetInstanceId === targetInstanceId
+    );
+    if (!matchingAct) continue;
+
+    const sim = simulateAction(curState, matchingAct, actor, cardCatalog, rolloutOpts);
+    if (!sim.ok) break;
+    curState = sim.state;
+    extraHits += 1;
+  }
+
+  if (extraHits === 0) return null;
+  const killedTarget = curState.stage === 'GAME_OVER' || !findBoardInstance(curState, targetInstanceId);
+  if (!killedTarget) return null;
+
+  return evaluateState(curState, actor, genome, matchup) - extraHits * 0.04;
+}
+
+/**
+ * Parameterized Hybrid AI (Stage 2 Bot Lab — 2-Ply Turn Sequencer + Gang-Up Combat + Win-Con Introspection):
+ * Fast 0-ply action prioritizer (top-K beam) + real-engine `fastSim` rollout
+ * with Selective 2-Ply Turn Sequencing, Multi-Attacker Combat Gang-Up Planning,
+ * Exact Deck-Out Horizon Survival, Runtime 40-Card Win-Con Role Protection,
+ * and universal state-hash anti-loop guard.
  */
 export function createHybridBot(options: HybridBotOptions = {}): SimBot {
   const genome = options.genome ?? GUIDELINE_GENOME;
   const name = options.name ?? 'hybrid';
   const beamWidth = options.beamWidth ?? genome.search.beamWidth;
   const promptBeamWidth = options.promptBeamWidth ?? genome.search.promptBeamWidth;
+  const turnSeqBeam = options.turnSeqBeam ?? genome.search.turnSeqBeam ?? 3;
+  const ply2Beam = options.ply2Beam ?? genome.search.ply2Beam ?? 2;
   const rolloutBaseOpts = {
     maxPromptSteps: options.maxPromptSteps ?? genome.search.maxPromptSteps,
     maxStackSteps: options.maxStackSteps ?? genome.search.maxStackSteps,
@@ -1308,77 +1521,247 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
       let bestAction = topK[0].action;
       let bestScore = -Infinity;
 
-      for (let i = 0; i < topK.length; i++) {
-        const cand = topK[i];
-        const act = cand.action;
-        let evalScore: number;
+      interface Ply1EvalBranch {
+        cand: ScoredCandidate;
+        rolloutState: MatchState | null;
+        rawStateScore: number;
+        evalScore: number;
+        isSetupEnabler: boolean;
+      }
 
-        // Avoid phase-boundary horizon distortion (free S->D draw or E->Opponent turn drop)
-        if (!isPrompt && !isReply && (act.type === 'ADVANCE_PHASE' || act.type === 'PASS_GS_USE')) {
-          evalScore = baselineScore + 0.15 + cand.tieBreak;
-        } else {
-          const rollout = simulateAction(state, act, actor, cardCatalog, rolloutOpts);
-          if (!rollout.ok) {
-            evalScore = -99999;
-          } else {
-            evalScore = evaluateState(rollout.state, actor, genome, matchup);
+      const scoreRolloutTransition = (
+        fromState: MatchState,
+        act: MatchAction,
+        toState: MatchState,
+        fromFp: string,
+        fromHandLen: number,
+        fromReadyFrontAtk: number
+      ): number => {
+        let s = evaluateState(toState, actor, genome, matchup);
 
-            // Reanimators self-reshuffle wipe guard: discourage gratuitous voluntary actions
-            // that wipe a stacked Reanimator Discard (>= 8) back into the Deck without paralyzing draw/win lines.
-            if (
-              genome.weights.reanimatorsReshuffleRiskPenalty > 0 &&
-              rollout.state.stage !== 'GAME_OVER'
-            ) {
-              const prevP = state.players[actor];
-              const nextP = rollout.state.players[actor];
-              if (
-                prevP.discard.length >= 8 &&
-                prevP.deck.length <= 2 &&
-                nextP.deck.length >= prevP.deck.length + 5 &&
-                nextP.discard.length <= prevP.discard.length - 6
-              ) {
-                evalScore -= genome.weights.reanimatorsReshuffleRiskPenalty * 0.45;
-              }
-            }
-
-            // Matchup-aware Reply Chain inertia (prompt under fast threat, greed otherwise)
-            if (isReply && act.type === 'PASS_PRIORITY') {
-              evalScore += replyPassBias;
-            }
-
-            // Anti-oscillation penalty for CANCEL_COST_PROMPT when real payments exist
-            if (isPrompt && act.type === 'CANCEL_COST_PROMPT' && hasNonCancelPromptOption) {
-              evalScore -= 4.5;
-            }
-
-            // Main-turn guards (phase skip & true no-op detection)
-            if (!isPrompt && !isReply && !isGsUse && rollout.state.stage !== 'GAME_OVER') {
-              if (
-                state.phase === 'G' &&
-                rollout.state.phase === 'R' &&
-                preReadyFrontAtk > 0
-              ) {
-                // Penalize accidentally skipping our own Combat phase when we have ready attackers
-                evalScore -= preReadyFrontAtk * 3.5;
-              }
-              if (
-                rollout.state.phase === state.phase &&
-                rollout.state.activePlayer === state.activePlayer &&
-                rollout.state.players[actor].hand.length === baselineHandLen &&
-                computeBoardFingerprint(rollout.state) === baselineFp
-              ) {
-                evalScore -= 2.0;
-              }
-            }
-
-            // Tiny tie-breaker from preScore + anti-loop penalty + deterministic rng jitter
-            evalScore += cand.preScore * 0.001 + cand.unstuckPenalty + cand.tieBreak;
+        // Reanimators self-reshuffle wipe guard: discourage gratuitous voluntary actions
+        // that wipe a stacked Reanimator Discard (>= 8) back into the Deck without paralyzing draw/win lines.
+        if (
+          genome.weights.reanimatorsReshuffleRiskPenalty > 0 &&
+          toState.stage !== 'GAME_OVER'
+        ) {
+          const prevP = fromState.players[actor];
+          const nextP = toState.players[actor];
+          if (
+            prevP.discard.length >= 8 &&
+            prevP.deck.length <= 2 &&
+            nextP.deck.length >= prevP.deck.length + 5 &&
+            nextP.discard.length <= prevP.discard.length - 6
+          ) {
+            s -= genome.weights.reanimatorsReshuffleRiskPenalty * 0.45;
           }
         }
 
-        if (evalScore > bestScore) {
-          bestScore = evalScore;
-          bestAction = act;
+        // Main-turn guards (phase skip & true no-op detection)
+        if (!isPrompt && !isReply && !isGsUse && toState.stage !== 'GAME_OVER') {
+          if (
+            fromState.phase === 'G' &&
+            toState.phase === 'R' &&
+            fromReadyFrontAtk > 0
+          ) {
+            // Penalize accidentally skipping our own Combat phase when we have ready attackers
+            s -= fromReadyFrontAtk * 3.5;
+          }
+          if (
+            toState.phase === fromState.phase &&
+            toState.activePlayer === fromState.activePlayer &&
+            toState.players[actor].hand.length === fromHandLen &&
+            computeBoardFingerprint(toState) === fromFp
+          ) {
+            s -= 2.0;
+          }
+        }
+
+        if (isReply && act.type === 'PASS_PRIORITY') {
+          s += replyPassBias;
+        }
+        if (isPrompt && act.type === 'CANCEL_COST_PROMPT' && hasNonCancelPromptOption) {
+          s -= 4.5;
+        }
+
+        return s;
+      };
+
+      const ply1Branches: Ply1EvalBranch[] = [];
+      let foundImmediateWin = false;
+
+      for (let i = 0; i < topK.length; i++) {
+        const cand = topK[i];
+        const act = cand.action;
+        let rawStateScore: number;
+        let evalScore: number;
+        let rolloutState: MatchState | null = null;
+
+        // Avoid phase-boundary horizon distortion (free S->D draw or E->Opponent turn drop)
+        if (!isPrompt && !isReply && (act.type === 'ADVANCE_PHASE' || act.type === 'PASS_GS_USE')) {
+          rawStateScore = baselineScore + 0.15;
+          evalScore = rawStateScore + cand.tieBreak;
+        } else {
+          const rollout = simulateAction(state, act, actor, cardCatalog, rolloutOpts);
+          if (!rollout.ok) {
+            rawStateScore = -99999;
+            evalScore = -99999;
+          } else {
+            rolloutState = rollout.state;
+            rawStateScore = scoreRolloutTransition(
+              state,
+              act,
+              rollout.state,
+              baselineFp,
+              baselineHandLen,
+              preReadyFrontAtk
+            );
+
+            // Multi-Attacker Combat Gang-Up check (2-3 Drones teaming up on a 2-3 HP blocker!)
+            if (
+              !isPrompt &&
+              !isReply &&
+              state.phase === 'C' &&
+              act.type === 'DECLARE_ATTACK' &&
+              act.targetInstanceId !== null
+            ) {
+              const gangScore = evaluateCombatGangUpContinuation(
+                rollout.state,
+                act.targetInstanceId,
+                actor,
+                cardCatalog,
+                rolloutOpts,
+                genome,
+                matchup
+              );
+              if (gangScore !== null && gangScore > rawStateScore) {
+                rawStateScore = gangScore;
+              }
+            }
+
+            if (rawStateScore >= 9000) {
+              foundImmediateWin = true;
+            }
+            // Tiny tie-breaker from preScore + anti-loop penalty + deterministic rng jitter
+            evalScore = rawStateScore + cand.preScore * 0.001 + cand.unstuckPenalty + cand.tieBreak;
+          }
+        }
+
+        ply1Branches.push({
+          cand,
+          rolloutState,
+          rawStateScore,
+          evalScore,
+          isSetupEnabler: isTurnSetupEnablerAction(act),
+        });
+      }
+
+      // 5. Selective 2-Ply Beam Turn Sequencer across D / G / C / R main-turn actions
+      const canRun2Ply =
+        !foundImmediateWin &&
+        turnSeqBeam > 0 &&
+        ply2Beam > 0 &&
+        !isPrompt &&
+        !isReply &&
+        !isGsUse &&
+        (state.phase === 'D' || state.phase === 'G' || state.phase === 'C' || state.phase === 'R');
+
+      if (canRun2Ply) {
+        const expandable = ply1Branches.filter(
+          (b) =>
+            b.rolloutState !== null &&
+            b.rolloutState.stage === 'ACTIVE' &&
+            b.rolloutState.activePlayer === actor &&
+            b.rolloutState.pendingPrompt === null &&
+            !b.rolloutState.replyChain.active
+        );
+
+        if (expandable.length > 0) {
+          const byScore = [...expandable].sort((a, b) => b.evalScore - a.evalScore);
+          const toExpand: Ply1EvalBranch[] = [];
+          const picked = new Set<Ply1EvalBranch>();
+
+          // Pick top ply-1 branches first
+          const primaryQuota = Math.max(1, turnSeqBeam - 1);
+          for (let i = 0; i < byScore.length && toExpand.length < primaryQuota; i++) {
+            toExpand.push(byScore[i]);
+            picked.add(byScore[i]);
+          }
+          // Ensure setup/enabler actions (e.g. Tap Drone for +1P -> Play 3P engine, Bury Living -> Reanimate)
+          // get expanded even if their standalone 1-ply score dipped slightly!
+          const maxTotalExpand = turnSeqBeam + 1;
+          for (let i = 0; i < byScore.length && toExpand.length < maxTotalExpand; i++) {
+            if (!picked.has(byScore[i]) && byScore[i].isSetupEnabler) {
+              toExpand.push(byScore[i]);
+              picked.add(byScore[i]);
+            }
+          }
+          for (let i = 0; i < byScore.length && toExpand.length < turnSeqBeam; i++) {
+            if (!picked.has(byScore[i])) {
+              toExpand.push(byScore[i]);
+              picked.add(byScore[i]);
+            }
+          }
+
+          const ply2RolloutOpts = {
+            ...rolloutOpts,
+            maxPromptSteps: Math.min(3, rolloutOpts.maxPromptSteps),
+          };
+
+          for (let bIdx = 0; bIdx < toExpand.length; bIdx++) {
+            const branch = toExpand[bIdx];
+            const s1 = branch.rolloutState!;
+            const { actor: actor2, actions: legal2 } = getLegalActions(s1, cardCatalog);
+            if (actor2 !== actor || legal2.length <= 1) continue;
+
+            const nonPass2 = legal2.filter(
+              (a) => !isBaselineAction(a) && a.type !== 'CANCEL_COST_PROMPT'
+            );
+            if (nonPass2.length === 0) continue;
+
+            const scored2: ScoredCandidate[] = nonPass2.map((a, idx) => ({
+              action: a,
+              preScore: preScoreAction(s1, actor, a, cardCatalog, genome, matchup),
+              unstuckPenalty: 0,
+              tieBreak: -idx * 0.0001,
+            }));
+            const topPly2 = selectTopKCandidates(scored2, ply2Beam);
+
+            const s1Fp = computeBoardFingerprint(s1);
+            const s1HandLen = s1.players[actor].hand.length;
+            const s1ReadyAtk = s1.phase === 'G' ? getReadyFrontAtkSum(s1, actor) : 0;
+
+            let bestPly2Score = -Infinity;
+            for (let j = 0; j < topPly2.length; j++) {
+              const act2 = topPly2[j].action;
+              const rollout2 = simulateAction(s1, act2, actor, cardCatalog, ply2RolloutOpts);
+              if (!rollout2.ok) continue;
+              const s2Score = scoreRolloutTransition(
+                s1,
+                act2,
+                rollout2.state,
+                s1Fp,
+                s1HandLen,
+                s1ReadyAtk
+              );
+              if (s2Score > bestPly2Score) {
+                bestPly2Score = s2Score;
+              }
+            }
+
+            if (bestPly2Score > branch.rawStateScore) {
+              const blended = 0.12 * branch.rawStateScore + 0.88 * bestPly2Score;
+              branch.evalScore += blended - branch.rawStateScore;
+              branch.rawStateScore = blended;
+            }
+          }
+        }
+      }
+
+      for (let i = 0; i < ply1Branches.length; i++) {
+        if (ply1Branches[i].evalScore > bestScore) {
+          bestScore = ply1Branches[i].evalScore;
+          bestAction = ply1Branches[i].cand.action;
         }
       }
 
