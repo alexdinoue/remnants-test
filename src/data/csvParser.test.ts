@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { detectDelimiter, normalizeCardList, parseDelimitedText } from './csvParser';
 import {
+  PLAYTEST_DECK_CATEGORIES,
   createPlaytestDecks,
   getDeckScriptCoverage,
   normalizePhysicalDeckCardIds,
+  parseDeckUrlDeclaration,
 } from './playtestDecks';
 import {
   CANONICAL_TAB_NAMES,
@@ -81,12 +83,12 @@ test('Multi-tab import and Repo JSON serialization round-trip cleanly', () => {
   assert.equal(restored.playableCards.length, updated.playableCards.length);
 });
 
-test('Playtest decks bake all 15 canonical 40-card CSV decks (including Full Chronites, Pure 0-Loyalty Full Zal & Full Gene Hunters) at 100% script coverage', () => {
+test('Playtest decks bake all 51 canonical & theorycrafted 40-card CSV decks (preserving explicit &l=/&z= Loyalty, categories, and ZL003 Void/Purity lists) at 100% script coverage', () => {
   const dataset = createSeedDataset();
   const catalog = new Map(dataset.playableCards.map((c) => [c.id, c]));
   const playtests = createPlaytestDecks(dataset.playableCards);
 
-  assert.equal(playtests.length, 15);
+  assert.equal(playtests.length, 51);
 
   // Verify Chronites Future-face deck-builder URL normalization (CN024 -> CN023, CN030 -> CN029)
   assert.deepEqual(normalizePhysicalDeckCardIds(['CN024', 'CN030', 'CN001'], catalog), [
@@ -94,6 +96,33 @@ test('Playtest decks bake all 15 canonical 40-card CSV decks (including Full Chr
     'CN029',
     'CN001',
   ]);
+
+  // Verify explicit URL Loyalty & Leading tie-break parser (&l=NONE, &l=MC:2,KG:2, &l=KG:3&z=1)
+  const zeroDecl = parseDeckUrlDeclaration('https://alexinoue.com/remnants/deck-builder/?d=ZL003:4&l=NONE&z=1');
+  assert.ok(zeroDecl.explicitLoyalty);
+  assert.equal(
+    Object.values(zeroDecl.explicitLoyalty.loyalty).reduce((s, v) => s + v, 0),
+    0
+  );
+  assert.equal(zeroDecl.explicitUsesZal, true);
+
+  const tieDecl = parseDeckUrlDeclaration('https://alexinoue.com/remnants/deck-builder/?d=KG011:4&l=MC:2,KG:2');
+  assert.ok(tieDecl.explicitLoyalty);
+  assert.deepEqual(tieDecl.explicitLoyalty.leadingOrder, ['Machines', 'Kingdom']);
+
+  // Verify all 6 categories are populated with exact counts (15 + 14 + 7 + 9 + 2 + 4 = 51)
+  for (const cat of PLAYTEST_DECK_CATEGORIES) {
+    assert.ok(
+      playtests.some((d) => d.category === cat),
+      `Expected at least one playtest deck in category "${cat}"`
+    );
+  }
+  assert.equal(playtests.filter((d) => d.category === 'Core Playtest').length, 15);
+  assert.equal(playtests.filter((d) => d.category === 'Pure L4').length, 14);
+  assert.equal(playtests.filter((d) => d.category === 'Hybrid L2+').length, 7);
+  assert.equal(playtests.filter((d) => d.category === 'Zal & +Zal').length, 9);
+  assert.equal(playtests.filter((d) => d.category === 'Void / Purity').length, 2);
+  assert.equal(playtests.filter((d) => d.category === 'Wacky / Rogue').length, 4);
 
   const fullChronites = playtests.find((d) => d.id === 'playtest-full-chronites');
   assert.ok(fullChronites, 'Expected playtest-full-chronites');
@@ -120,6 +149,22 @@ test('Playtest decks bake all 15 canonical 40-card CSV decks (including Full Chr
   assert.equal(fullGeneHunters.loyalty['Gene Hunters'], 4);
   assert.equal(fullGeneHunters.usesZal, false);
   assert.ok(fullGeneHunters.cardIds.every((id) => id.startsWith('GH')));
+
+  // Verify <4-Loyalty Zal & ZL003 Void/Purity decks preserve exact sub-4 / 0 Loyalty
+  const voidZero = playtests.find((d) => d.category === 'Void / Purity' && d.cardIds.includes('SR018'));
+  assert.ok(voidZero, 'Expected 0-Loyalty Purity + Archer/Deconstructor Ping deck');
+  assert.equal(
+    Object.values(voidZero.loyalty).reduce((s, v) => s + v, 0),
+    0
+  );
+  assert.equal(voidZero.usesZal, true);
+
+  const voidKg3 = playtests.find((d) => d.category === 'Void / Purity' && d.loyalty.Kingdom === 3);
+  assert.ok(voidKg3, 'Expected KG3 Noble + Purity + Keep Void Storm deck');
+  assert.equal(
+    Object.values(voidKg3.loyalty).reduce((s, v) => s + v, 0),
+    3
+  );
 
   for (const deck of playtests) {
     assert.equal(deck.cardIds.length, 40, `Expected 40 cards in ${deck.name}`);

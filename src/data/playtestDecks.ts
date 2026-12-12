@@ -14,10 +14,28 @@ import type {
   NonZalFactionId,
 } from '../engine/types';
 
+export type PlaytestDeckCategory =
+  | 'Core Playtest'
+  | 'Pure L4'
+  | 'Hybrid L2+'
+  | 'Zal & +Zal'
+  | 'Void / Purity'
+  | 'Wacky / Rogue';
+
+export const PLAYTEST_DECK_CATEGORIES: readonly PlaytestDeckCategory[] = [
+  'Core Playtest',
+  'Pure L4',
+  'Hybrid L2+',
+  'Zal & +Zal',
+  'Void / Purity',
+  'Wacky / Rogue',
+];
+
 export interface PlaytestDeckEntry extends DeckList {
   sourceUrl: string;
   notes: string;
   howToPlay: string;
+  category: PlaytestDeckCategory;
 }
 
 export interface SerializedPlaytestDeckRow {
@@ -26,6 +44,88 @@ export interface SerializedPlaytestDeckRow {
   name: string;
   notes: string;
   howToPlay: string;
+  category?: PlaytestDeckCategory;
+}
+
+const URL_SHORT_TO_FACTION: Record<string, NonZalFactionId> = {
+  KG: 'Kingdom',
+  KINGDOM: 'Kingdom',
+  SR: 'Sorcerers',
+  SORCERERS: 'Sorcerers',
+  MC: 'Machines',
+  MACHINES: 'Machines',
+  RA: 'Reanimators',
+  REANIMATORS: 'Reanimators',
+  AR: 'Arena',
+  ARENA: 'Arena',
+  GH: 'Gene Hunters',
+  'GENE HUNTERS': 'Gene Hunters',
+  GENEHUNTERS: 'Gene Hunters',
+  CN: 'Chronites',
+  CHRONITES: 'Chronites',
+};
+
+/**
+ * Parses optional `&l=...` (explicit declared Loyalty & Leading tie-break order, or `NONE`/`0` for 0-Loyalty)
+ * and `&z=1` (Zal declaration) query parameters from a Remnants shareable deck URL.
+ */
+export function parseDeckUrlDeclaration(url: string): {
+  explicitLoyalty: { loyalty: LoyaltyAllocation; leadingOrder: NonZalFactionId[] } | null;
+  explicitUsesZal: boolean | null;
+} {
+  const qIdx = url.indexOf('?');
+  if (qIdx === -1) {
+    return { explicitLoyalty: null, explicitUsesZal: null };
+  }
+  const params = new URLSearchParams(url.slice(qIdx + 1));
+  const rawZ = params.get('z')?.trim().toLowerCase();
+  const explicitUsesZal =
+    rawZ === '1' || rawZ === 'true' ? true : rawZ === '0' || rawZ === 'false' ? false : null;
+
+  const rawL = params.get('l');
+  if (rawL === null) {
+    return { explicitLoyalty: null, explicitUsesZal };
+  }
+  const trimmedL = rawL.trim();
+  if (!trimmedL || trimmedL === '0' || trimmedL.toUpperCase() === 'NONE') {
+    return {
+      explicitLoyalty: { loyalty: createEmptyLoyalty(), leadingOrder: [] },
+      explicitUsesZal,
+    };
+  }
+
+  const loyalty = createEmptyLoyalty();
+  const preferredOrder: NonZalFactionId[] = [];
+  let total = 0;
+  let parsedAny = false;
+
+  for (const token of trimmedL.split(',')) {
+    const match = /^([A-Za-z ]+):(\d+)$/.exec(token.trim());
+    if (!match) continue;
+    const faction = URL_SHORT_TO_FACTION[match[1].trim().toUpperCase()];
+    if (!faction) continue;
+    const pts = Math.max(0, Math.min(MAX_LOYALTY_POINTS, parseInt(match[2], 10)));
+    parsedAny = true;
+    if (pts <= 0) continue;
+    if (total + pts - loyalty[faction] > MAX_LOYALTY_POINTS) continue;
+    if (loyalty[faction] === 0) {
+      preferredOrder.push(faction);
+    }
+    total += pts - loyalty[faction];
+    loyalty[faction] = pts;
+  }
+
+  if (!parsedAny) {
+    return { explicitLoyalty: null, explicitUsesZal };
+  }
+
+  return {
+    explicitLoyalty: {
+      loyalty,
+      leadingOrder: normalizeLeadingOrder(loyalty, preferredOrder),
+    },
+    explicitUsesZal,
+  };
 }
 
 function slugifyDeckId(name: string): string {
@@ -128,6 +228,14 @@ export function inferDeckLoyalty(
   };
 }
 
+function normalizePlaytestCategory(rawCategory?: string): PlaytestDeckCategory {
+  const trimmed = (rawCategory ?? '').trim();
+  if ((PLAYTEST_DECK_CATEGORIES as readonly string[]).includes(trimmed)) {
+    return trimmed as PlaytestDeckCategory;
+  }
+  return 'Core Playtest';
+}
+
 export function parsePlaytestDecksCsvRows(csvText: string): SerializedPlaytestDeckRow[] {
   const parsed = parseDelimitedText(csvText, ',');
   const rows: SerializedPlaytestDeckRow[] = [];
@@ -141,6 +249,7 @@ export function parsePlaytestDecksCsvRows(csvText: string): SerializedPlaytestDe
       name,
       notes: (r[3] ?? '').trim(),
       howToPlay: (r[4] ?? '').trim(),
+      category: normalizePlaytestCategory(r[5]),
     });
   }
   return rows;
@@ -177,9 +286,26 @@ export function buildPlaytestDecksFromRows(
     if (rawCardIds.length === 0) continue;
     const cardIds = normalizePhysicalDeckCardIds(rawCardIds, catalog);
     const inferred = inferDeckLoyalty(cardIds, catalog);
+    const urlDecl = parseDeckUrlDeclaration(row.url);
+
+    let loyalty = inferred.loyalty;
+    let leadingOrder = inferred.leadingOrder;
+
+    if (urlDecl.explicitLoyalty) {
+      loyalty = urlDecl.explicitLoyalty.loyalty;
+      leadingOrder = urlDecl.explicitLoyalty.leadingOrder;
+    } else {
+      const inferredTotal = NON_ZAL_FACTIONS.reduce((sum, f) => sum + loyalty[f], 0);
+      if (inferredTotal > MAX_LOYALTY_POINTS && cardIds.includes('ZL003')) {
+        loyalty = createEmptyLoyalty();
+        leadingOrder = [];
+      }
+    }
+
     const usesZal =
-      inferred.usesZal ||
-      (row.notes.toLowerCase().includes('zal') && !row.notes.toLowerCase().includes('no zal'));
+      urlDecl.explicitUsesZal ??
+      (inferred.usesZal ||
+        (row.notes.toLowerCase().includes('zal') && !row.notes.toLowerCase().includes('no zal')));
 
     const descParts: string[] = [];
     if (row.notes) descParts.push(row.notes);
@@ -189,13 +315,14 @@ export function buildPlaytestDecksFromRows(
       id: slugifyDeckId(row.name),
       name: row.name,
       description: descParts.join(' — ') || 'Playtested Remnants decklist',
-      loyalty: inferred.loyalty,
-      leadingOrder: inferred.leadingOrder,
+      loyalty,
+      leadingOrder,
       usesZal,
       cardIds,
       sourceUrl: row.url,
       notes: row.notes,
       howToPlay: row.howToPlay,
+      category: normalizePlaytestCategory(row.category),
     });
   }
 

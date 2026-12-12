@@ -16,22 +16,14 @@
 - Draft balance changes on a `track/balance-*` branch (or in `docs/balance/`), verify impact via headless sims, and merge to `main` only at an explicit user-approved **Balance Patch Sync** checkpoint.
 
 ## Current Baseline (Synced to `main`)
-- **Canonical card pool & playtest deck roster:** 270 playable cards + 16 Rules cards baked in `src/data/raw/seedTabs.json`; **15 canonical 40-card playtest decks** (`data/playtest-decks.csv` → `src/data/raw/playtestDecks.json`), all 100% scripted and validated:
-  1. `playtest-even-kingdom` — Even Kingdom (`Kingdom L4`)
-  2. `playtest-gene-converter-heaven` — Gene Converter Heaven (`Gene Hunters L4 + Zal`)
-  3. `playtest-agro-arena-kingdom` — Agro Arena Kingdom (`Arena L3 / Kingdom L1`)
-  4. `playtest-reanimator-magic-tricks` — Reanimator Magic Tricks (`Reanimators L4 + Zal`)
-  5. `playtest-minion-sorcs` — Minion Sorcs (`Sorcerers L4`)
-  6. `playtest-hand-destruction-sorcs` — Hand Destruction Sorcs (`Sorcerers L4 + Zal`)
-  7. `playtest-drone-spam` — Drone Spam (`Machines L4 + Zal`)
-  8. `playtest-kingdom-chronites` — Kingdom Chronites (`Kingdom L2 / Chronites L2`)
-  9. `playtest-full-reanimators` — Full Reanimators (`Reanimators L4`)
-  10. `playtest-full-machines` — Full Machines (`Machines L4`)
-  11. `playtest-arena-ramp` — Arena Ramp (`Arena L4`)
-  12. `playtest-andreas-even-kingdom` — Andrea's Even Kingdom (`Kingdom L4`)
-  13. `playtest-full-chronites` — Full Chronites (`Chronites L4`; external deck-builder Future reverse-face IDs normalize automatically to physical Past faces via `normalizePhysicalDeckCardIds`)
-  14. `playtest-full-zal` — Full Zal (`Pure 0-Loyalty + Zal`, 40 `ZL###` cards)
-  15. `playtest-full-gene-hunters` — Full Gene Hunters (`Gene Hunters L4`)
+- **Canonical card pool & 51-deck bundled playtest roster:** 270 playable cards + 16 Rules cards baked in `src/data/raw/seedTabs.json`; **51 unique 40-card playtest decks** (`data/playtest-decks.csv` → `src/data/raw/playtestDecks.json`), all 100% scripted, categorized via `PlaytestDeckEntry.category`, and preserving explicit `&l=` / `&z=` declarations (including `&l=NONE` 0-Loyalty Pure Zal Void decks, sub-4 Zal Loyalties, `2/2` Leading tie-breaks, and `ZL003` `Experiment: Purity` Void Card lists) via `parseDeckUrlDeclaration`:
+  - **`Core Playtest` (15 decks):** Original designer CSV decks (`#1 Even Kingdom` through `#15 Full Gene Hunters`).
+  - **`Pure L4` (14 decks):** 2 distinct mono-faction `L4` archetypes across all 7 non-Zal factions.
+  - **`Hybrid L2+` (7 decks):** Dual-faction `L2/L2` synergy decks featuring every non-Zal faction twice.
+  - **`Zal & +Zal` (9 decks):** 4 Zal-Core (`T=0` & low-Tax splashes) + 5 matched `+Zal` A/B variants (`Even Kingdom`, `Arena Ramp`, `Kingdom/Chronites L2/L2`, `Agro Arena/Kingdom L3/L1`, `Reanimators L4`).
+  - **`Void / Purity` (2 decks):** Intentional `ZL003` `Experiment: Purity` Void Card decks (`0-Loyalty Purity + Archer/Deconstructor Ping` & `KG3 Noble + Purity + Keep Void Storm`).
+  - **`Wacky / Rogue` (4 decks):** `All-L1 Rainbow (1/1/1/1) + Sympathizer`, `Single-Faction KG4 with 23 Off-Faction LR0 Cards`, `Void Anchor & Mana Destruction Mill-Lock`, and `Zero-Attack Firewall, Infiltrator & Cannon Fortress`.
+- **Track 3 Full Ownership of Deck Theorycrafting & Balance Telemetry:** Track 3 now exclusively owns all custom deck creation, tournament/meta analysis, and structured balance proposals (archived 6,960+ game raw telemetry lives in Track 3's scratch `overnight_telemetry/` directory; published reports live in `docs/balance/THEORYCRAFT_DECK_COLLECTION.md` and `docs/balance/BALANCE_OPPORTUNITIES_DEC12.md`).
 - **Retired legacy decks:** Legacy random AI Studio starter decks (`starter-*` / `createStarterDecks`) are retired from balance, sim, Bot Lab, and player UI workflows—all benchmarking and meta analysis focus exclusively on the canonical CSV playtest decks.
 - **Written Rules, Faction Rules & Card Wording Errata Sync (Cross-Audit with Track 2):**
   - Synced `src/data/raw/seedTabs.json` across the 17 rulebook tabs, `CNR01`, `SRR01`, `RAR01` (`[L2]` non-Reanimators minions including Zal gain `Living`; `[L2] GS (Auto)` discard after mulligans; standard `OPT` `Living` Bury draw), `Clarifications #8`, `GA #10–#11`, `Battle Order #1`, `General Turn Order` (phase transitions / Faction `(Use)` rules do not open Reply Opportunities), `Core Concepts #13–#14`, and `General Keywords` (`destroy`, `orphan`, `set`, `target`), leaving `SRR02` orphaned-MP wording untouched pending designer discussion.
