@@ -486,5 +486,109 @@
     "notes": "No Zal",
     "howToPlay": "A-Tier spell control (56.7% Core-15 WR): 0-LV Palisade + Archer + Scholar stabilize early boards so Mana Battery fuels Conjure Draw-2, Siphon removal, Dispel counters, Enforcer combat-locks, and Starved Wraith.",
     "category": "Hybrid L2+"
+  },
+  {
+    "index": 62,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH006:3,GH007:3,GH009:2,GH010:3,GH012:4,GH014:4,GH015:2,GH018:4,GH019:4,GH022:3,GH023:4,GH028:4&l=GH:4&n=GH+L4:+Human+2-Starter+Husk,+Jelleagle,+Cube+%26+Lifeform",
+    "name": "GH L4: Human 2-Starter Husk, Jelleagle, Cube & Lifeform",
+    "notes": "No Zal",
+    "howToPlay": "Human-style Pure GH L4 running ONLY 2 zero-cost starters (45.0% Core-15 / 25.0% Top-8 WR, 2-2 vs Even Kingdom): GHR01 Turn-1 Husks deploy Rotting Refuse, Cacupine, and Queen Beever while Amorphous Mass re-triggers Slimalgae/Cube, Jelleagle clears boards, and Ultimate Lifeform closes.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 63,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR006:4,SR007:4,SR014:3,SR016:1,SR018:3,SR025:4,SR027:4,SR028:3,SR030:3&l=SR:4&n=SR+L4:+Enshroud,+Reconstitute,+Overload+%26+Construct+Scale",
+    "name": "SR L4: Enshroud, Reconstitute, Overload & Construct Scale",
+    "notes": "No Zal",
+    "howToPlay": "Late-game Oblivion-recursion scale deck (45.8% Core-15 WR, AvgT=11.4, 3-1 vs Even Kingdom): Enshroud (Hand) blanks enemy Combat phases and Reconstitute + Mana Battery recur obliterated Enshroud, Implode, and Overload copies while Immortal Construct scales to 10/10.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 64,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR002:4,SR003:4,SR005:4,SR007:4,SR011:3,SR016:4,SR017:3,SR019:3,SR022:3,SR023:4,SR025:4&l=SR:4&n=SR+L4:+Reforger,+Reset,+Puppeted+Golem+%26+Mana+Leech",
+    "name": "SR L4: Reforger, Reset, Puppeted Golem & Mana Leech",
+    "notes": "No Zal",
+    "howToPlay": "Pure Sorcerers L4 Value-Golem build (50.8% Core-15 / 37.5% Top-8 WR): Reforger reverts L3 Discard-MP back into live spells and golems while Mana Leech, Reckless Caster, Reset, Puppeted Golem, Whirling Golem, and Immortal Construct out-grind midrange.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 65,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:4,CN011:3,CN027:4,CN031:4,CN037:2,CN041:3,CN043:4,CN049:3,CN055:2,CN057:4,CN059:3&l=CN:4&n=CN+L4:+Chronite+Prism,+Extend,+Expand+%26+Shooting+Star",
+    "name": "CN L4: Chronite Prism, Extend, Expand & Shooting Star",
+    "notes": "No Zal",
+    "howToPlay": "Chronites L4 multi-play & DUR-manipulation storm (58.3% Core-15 WR, 3-1 vs Even Kingdom): Expand adds permanent Past/Future slots, Extend/Contract pops Capsule into 5-ATK Shooting Star or destroys enemy buildings, and Chronite Prism burns per 3 cards played.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 66,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:3,GH012:4,GH014:4,GH019:4,GH022:4,GH023:3,GH028:3,SR001:2,SR002:2,SR016:4,SR018:4&l=GH:3,SR:1&n=Hybrid+GH3%2FSR1:+3-Starter+Amorphous+Mass,+Beever+%26+Lifeform",
+    "name": "Hybrid GH3/SR1: 3-Starter Amorphous Mass, Beever & Lifeform",
+    "notes": "No Zal",
+    "howToPlay": "Low-starter human-style GH3/SR1 splice (50.8% Core-15 WR with only 3 zero-cost bodies): Amorphous Mass pops and replays Efficient Scholar, Replicating Slimalgae, and Queen Beever (Play) triggers for free while Deconstructor answers buildings and Ultimate Lifeform closes.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 67,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR015:4,AR018:4,AR025:3,GH006:3,GH009:3,GH014:4,GH017:4,GH018:4,GH023:4,GH028:4&l=GH:2,AR:2&n=Hybrid+GH2%2FAR2:+Gene+Vault,+Comeback+Champ,+Maneater+%26+Jelleagle",
+    "name": "Hybrid GH2/AR2: Gene Vault, Comeback Champ, Maneater & Jelleagle",
+    "notes": "No Zal",
+    "howToPlay": "Gene Vault cheat-engine hybrid (41.7% Core-15 WR): Gene Vault absorbs 6/3 Comeback Champ and Maneater from hand and deploys them via Absorb (A3/A2) without spending Cheers or Boos alongside Jelleagle and Raptortoise.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 68,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:3,GH012:4,GH014:4,GH018:2,GH019:4,GH022:3,GH023:4,GH028:3,RA004:4,RA006:4,RA026:2&l=GH:3,RA:1&n=Hybrid+GH3%2FRA1:+Sacrificial+Soul,+1-HP+Slimalgae+%26+Lifeform",
+    "name": "Hybrid GH3/RA1: Sacrificial Soul, 1-HP Slimalgae & Lifeform",
+    "notes": "No Zal",
+    "howToPlay": "1-HP Bio-Reanimator splice (42.5% Core-15 WR): Tired Mason and Hardened Skeleton pitch 1-HP Replicating Slimalgae, Ultimate Lifeform, and Amorphous Mass so 0-cost Sacrificial Soul reanimates them onto the board.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 69,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,SR002:3,SR006:4,SR008:3,SR016:4,SR018:4,SR030:3&l=MC:2,SR:2&n=Hybrid+SR2%2FMC2:+Collector,+Zapper,+Deconstructor+%26+Conjure",
+    "name": "Hybrid SR2/MC2: Collector, Zapper, Deconstructor & Conjure",
+    "notes": "No Zal",
+    "howToPlay": "S+-Tier Arcane-Tech hybrid (85.0% Core-15 / 75.0% Top-8 WR with 0 Drone Cannons or Defenders): Conjure solves Machines' L2 card-draw bottleneck while Collector + Battery charge 5/5 Zapper 3-DMG snipes, Striker overkill, and Deconstructor building kills.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 70,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR014:3,AR015:4,AR016:3,AR018:4,AR020:4,AR021:3,AR022:4,AR025:4,RA004:4,RA006:4&l=AR:3,RA:1&n=Hybrid+AR3%2FRA1:+Tired+Tribal+Beverage+Distributor+%26+Fighter",
+    "name": "Hybrid AR3/RA1: Tired Tribal Beverage Distributor & Fighter",
+    "notes": "No Zal",
+    "howToPlay": "Digital long-game 'Tired' tribal value-ramp (58.3% Core-15 / 46.9% Top-8 WR, AvgT=12.7): 8 'Tired' minions (Tired Combatant + Tired Mason) trigger Beverage Distributor (+2 Cheers on Sideline or unexhaust) to supercharge Crowd-Fueled Fighter.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 71,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR014:3,AR015:4,AR016:3,AR017:4,AR018:4,AR022:4,AR025:4,CN017:4,CN027:4,CN053:3,CN057:3&l=AR:2,CN:2&n=Hybrid+AR2%2FCN2:+Beverage+Distributor,+Tired+Acolyte+%26+Fighter",
+    "name": "Hybrid AR2/CN2: Beverage Distributor, Tired Acolyte & Fighter",
+    "notes": "No Zal",
+    "howToPlay": "S-Tier 'Tired' Time-Pit hybrid (76.7% Core-15 / 53.1% Top-8 WR, 8-0 vs Even Kingdom lists): Friendly Combatant sidelines Tired Combatant and Tired Acolyte/Sage for +2 Cheers off Beverage Distributor while Flatten sets enemy threats to 1 HP.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 72,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,RA004:4,RA006:4,RA014:4,RA016:4,RA025:2,RA026:3&l=MC:2,RA:2&n=Hybrid+RA2%2FMC2:+Embalmed+King,+Living+Zapper+%26+Collector",
+    "name": "Hybrid RA2/MC2: Embalmed King, Living Zapper & Collector",
+    "notes": "No Zal",
+    "howToPlay": "Cyber-Necromancy hybrid (68.3% Core-15 / 57.8% Top-8 WR): Reanimators L2 grants Living to all Machine minions so Tired Mason and Hardened Skeleton draw off burying Zapper, then Embalmed King reanimates 5/5 Zapper for 0M/0P alongside 3/1 Rune-Carved Cadaver.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 73,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:4,CN011:2,CN017:3,CN027:4,CN031:4,CN043:4,CN057:4,SR002:3,SR016:4,SR018:4&l=CN:3,SR:1&n=Hybrid+CN3%2FSR1:+Contract,+Chronite+Prism+%26+Deconstructor",
+    "name": "Hybrid CN3/SR1: Contract, Chronite Prism & Deconstructor",
+    "notes": "No Zal",
+    "howToPlay": "S+-Tier Anti-Building Tempo Storm (90.0% Core-15 WR, AvgT=5.5, 8-0 vs Even Kingdom lists, 2-2 vs Full Machines): Contract (-2 DUR) + Deconstructor (4 DMG) demolish enemy buildings while Respawner and Chronite Prism burn out opponents.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 74,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:3,KG018:3,KG019:3,KG020:4,KG022:4,KG026:4,KG028:4,SR002:3,SR006:4,SR016:4,SR018:4&l=KG:2,SR:2&n=Hybrid+SR2%2FKG2:+Anti-Meta+Deconstructor,+Mage+%26+Sapper+Tech",
+    "name": "Hybrid SR2/KG2: Anti-Meta Deconstructor, Mage & Sapper Tech",
+    "notes": "No Zal",
+    "howToPlay": "Dedicated Anti-Engine Tech shell (70.0% Core-15 / 46.9% Top-8 WR, 8-0 vs Even Kingdom & Andrea's Even Kingdom): 4x Deconstructor, 4x Mage, 3x Sapper, 4x Crossbowman, and 3x Siphon dismantle building and midrange engines while Conjure + Scholar refill hands.",
+    "category": "Hybrid L2+"
   }
 ]
