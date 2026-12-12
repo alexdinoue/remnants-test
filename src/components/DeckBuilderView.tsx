@@ -58,6 +58,7 @@ import {
   serializeDeckToJson,
 } from '../storage/deckStorage';
 import { CatalogCardTile } from './CatalogCardTile';
+import { DeckSelectorPicker } from './DeckSelectorPicker';
 import {
   buildShareableDeckUrl,
   formatDeckAsReadableText,
@@ -222,7 +223,10 @@ export function DeckBuilderView({
   const isOfficialPreview = officialSource !== null;
   const isSavedCustom = customDecks.some((d) => d.id === draft.id);
 
-  const validation = useMemo(() => validateDeck(draft, cardCatalog), [draft, cardCatalog]);
+  const validation = useMemo(
+    () => validateDeck(draft, cardCatalog, { allowVoidCards: Boolean(draft.usesZal) }),
+    [draft, cardCatalog]
+  );
   const loyaltyInfo = useMemo(() => validateLoyalty(draft.loyalty), [draft.loyalty]);
   const orderedFactions = useMemo(
     () => normalizeLeadingOrder(draft.loyalty, draft.leadingOrder),
@@ -286,6 +290,9 @@ export function DeckBuilderView({
     const deltaNeeded = req - declared;
     const unspent = MAX_LOYALTY_POINTS - loyaltyInfo.totalPoints;
     if (deltaNeeded <= unspent) {
+      return { canAdd: true, reason: null };
+    }
+    if (draft.usesZal && draft.cardIds.includes('ZL003')) {
       return { canAdd: true, reason: null };
     }
     return {
@@ -772,41 +779,19 @@ export function DeckBuilderView({
             </p>
           </div>
 
-          <label className="sr-only" htmlFor="deck-builder-library-select">
-            Select deck from My Decks or Official Playtest Decks
-          </label>
-          <select
+          <DeckSelectorPicker
             id="deck-builder-library-select"
-            value={isSavedCustom || isOfficialPreview ? draft.id : '__unsaved__'}
-            onChange={(e) => {
-              if (e.target.value !== '__unsaved__') {
-                handleSelectDeckFromPicker(e.target.value);
-              }
-            }}
-            className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-xs font-medium text-[#F8FAFC] focus:border-[#D97706] focus:outline-none max-w-[270px]"
-          >
-            {!isSavedCustom && !isOfficialPreview && (
-              <option value="__unsaved__">Unsaved Draft: {draft.name}</option>
-            )}
-            {customDecks.length > 0 && (
-              <optgroup label="My Saved Decks">
-                {customDecks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.cardIds.length}/40)
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {playtestDecks.length > 0 && (
-              <optgroup label="Official Playtest Decks">
-                {playtestDecks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            ariaLabel="Select deck from My Decks or Official Playtest Decks"
+            dialogTitle="Open Saved or Official Playtest Deck"
+            selectedDeckId={draft.id}
+            playtestDecks={playtestDecks}
+            customDecks={customDecks}
+            onSelectDeckId={handleSelectDeckFromPicker}
+            unsavedDraftLabel={
+              !isSavedCustom && !isOfficialPreview ? `Unsaved Draft: ${draft.name}` : null
+            }
+            compact
+          />
 
           <button
             type="button"

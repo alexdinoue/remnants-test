@@ -45,6 +45,7 @@ import {
   savePlayerName,
   useOnlineRoomController,
 } from '../net/useOnlineRoomController';
+import { DeckSelectorPicker } from './DeckSelectorPicker';
 import { PlayerMatchView } from './PlayerMatchView';
 import { parseSharedDeckInput } from './deckShare';
 
@@ -255,11 +256,11 @@ export function PlayLobby({
   );
 
   const playerValidation = useMemo(
-    () => validateDeck(playerDeck, cardCatalog),
+    () => validateDeck(playerDeck, cardCatalog, { allowVoidCards: Boolean(playerDeck.usesZal) }),
     [playerDeck, cardCatalog]
   );
   const botValidation = useMemo(
-    () => validateDeck(botDeck, cardCatalog),
+    () => validateDeck(botDeck, cardCatalog, { allowVoidCards: Boolean(botDeck.usesZal) }),
     [botDeck, cardCatalog]
   );
 
@@ -328,7 +329,9 @@ export function PlayLobby({
       setJsonPasteError(parsed.error ?? 'Invalid deck link or JSON.');
       return;
     }
-    const validation = validateDeck(parsed.deck, cardCatalog);
+    const validation = validateDeck(parsed.deck, cardCatalog, {
+      allowVoidCards: Boolean(parsed.deck.usesZal),
+    });
     if (!validation.valid) {
       setJsonPasteError(validation.errors.slice(0, 3).join(' '));
       return;
@@ -486,31 +489,23 @@ export function PlayLobby({
             </div>
           </div>
 
-          <select
+          <DeckSelectorPicker
             id={`play-deck-${role}`}
-            value={deck.id}
-            onChange={(e) => onSelectId(e.target.value)}
-            className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
-          >
-            {customDecks.length > 0 && (
-              <optgroup label="Saved Custom Decks">
-                {customDecks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.cardIds.length} cards)
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {playtestDecks.length > 0 && (
-              <optgroup label="Playtest Decks">
-                {playtestDecks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            ariaLabel={role === 'player' ? 'Choose P1 deck' : 'Choose P2 deck'}
+            dialogTitle={
+              role === 'player'
+                ? botVsBot
+                  ? 'Select P1 Bot Deck'
+                  : 'Select Your Deck'
+                : botVsBot
+                  ? 'Select P2 Bot Deck'
+                  : 'Select Opponent Bot Deck'
+            }
+            selectedDeckId={deck.id}
+            playtestDecks={playtestDecks}
+            customDecks={customDecks}
+            onSelectDeckId={onSelectId}
+          />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#334155]/70 pt-3 text-xs text-[#94A3B8]">
@@ -838,31 +833,15 @@ export function PlayLobby({
                     </button>
                   </div>
 
-                  <select
+                  <DeckSelectorPicker
                     id="online-deck-select"
-                    value={playerDeck.id}
-                    onChange={(e) => handleSelectOnlineDeck(e.target.value)}
-                    className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
-                  >
-                    {customDecks.length > 0 && (
-                      <optgroup label="Saved Custom Decks">
-                        {customDecks.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name} ({d.cardIds.length} cards)
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {playtestDecks.length > 0 && (
-                      <optgroup label="Playtest Decks">
-                        {playtestDecks.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
+                    ariaLabel="Select Saved or Playtest Deck"
+                    dialogTitle={`Select Match Deck (Seat ${seat})`}
+                    selectedDeckId={playerDeck.id}
+                    playtestDecks={playtestDecks}
+                    customDecks={customDecks}
+                    onSelectDeckId={handleSelectOnlineDeck}
+                  />
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-xs text-[#94A3B8]">

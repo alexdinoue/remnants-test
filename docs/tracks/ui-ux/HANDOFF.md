@@ -4,7 +4,7 @@
 
 ## Scope & File Ownership
 - **Write scope (exclusive):**
-  - `src/components/**` (`PlayerMatchView.tsx`, `PlayLobby.tsx`, `BoardCardTile.tsx`, `HandZone.tsx`, `InlineCardDrawer.tsx`, `FactionEffectsPanel.tsx`, `RulesHarnessView.tsx`, `DeckSetupPanel.tsx`, `DeckBuilderView.tsx`, `CodexRulesView.tsx`, `CatalogCardTile.tsx`, `RemnantsCard.tsx`, `CardStudioView.tsx`, `MatchCardHoverPreview.tsx`, `cardVisualConfig.ts`, `cardPngExporter.ts`, `devAccess.ts`, `TopBar.tsx`, `deckShare.ts`, `statDiff.ts`, etc.)
+  - `src/components/**` (`PlayerMatchView.tsx`, `PlayLobby.tsx`, `BoardCardTile.tsx`, `HandZone.tsx`, `InlineCardDrawer.tsx`, `FactionEffectsPanel.tsx`, `RulesHarnessView.tsx`, `DeckSetupPanel.tsx`, `DeckBuilderView.tsx`, `DeckSelectorPicker.tsx`, `deckCatalogFilter.ts`, `CodexRulesView.tsx`, `CatalogCardTile.tsx`, `RemnantsCard.tsx`, `CardStudioView.tsx`, `MatchCardHoverPreview.tsx`, `cardVisualConfig.ts`, `cardPngExporter.ts`, `devAccess.ts`, `TopBar.tsx`, `deckShare.ts`, `statDiff.ts`, etc.)
   - `src/App.tsx`, `src/index.css`, `index.html`
   - `public/**` (card art, sleeves, faction icons, audio cues)
   - `docs/tracks/ui-ux/HANDOFF.md`
@@ -20,6 +20,9 @@
 4. **Public-Knowledge Cardbacks & Tokens:** Respect `src/engine/projection.ts` (`isHiddenCard`) — flipped cardbacks, MP cards, and hand/board tokens display their public original face; only normal unrevealed opponent hand cards and redacted deck cards show `/cards/SLEEVE.svg`.
 
 ## Current Baseline
+- **Scalable 50+ Deck Selector Palette (`DeckSelectorPicker.tsx` + `deckCatalogFilter.ts`):**
+  - Replaces long plain `<select>` dropdowns across `PlayLobby.tsx` (Solo vs Bot, Watch AI vs AI, and Online 1v1 seats), `DeckBuilderView.tsx` (Official & Saved Deck switcher), and `DeckSetupPanel.tsx` (`Lab / Harness` P1 & P2 seats).
+  - Supports instant multi-term search, Archetype category filter pills (`All Decks`, `My Custom`, `Original 15`, `Pure L4`, `Hybrids`, `Zal / Void`, `Wacky / Rogue`), Faction filter pills (`KG`, `SR`, `MC`, `RA`, `AR`, `GH`, `CN`, `Zal`), 1-click `Random` within active filters, color-coded Loyalty & `Zal (T=#)` / `Void / Purity (ZL003)` badges, strategy previews, and `allowVoidCards` validation support for intentional Zal Void Card decks.
 - **Live Classic Card Renderer (`RemnantsCard.tsx`), Local/Admin `CardStudioView.tsx` & In-Match Hover Card Previews:**
   - `RemnantsCard.tsx` + `cardVisualConfig.ts` + `cardPngExporter.ts` composite all 293 canonical rows live over the raw background illustrations in `/public/cards` and Loyalty crests in `/public/faction-icons`, faithfully reproducing all 6 Affinity Publisher 2 Classic layouts (`Text`, `Textless`, `Rules` with inline `[L1]`–`[L4]` Loyalty crest icons & tab-indented `Keywords`, `Back`, `Back Stats` *Drone*/*Husk*, and `Back Text` *Crowd Member*), 2-line condensed titles, `#000000`-bordered white boxes, full-bleed `Zal` cards, and automatic `SR001.png` baked-stat masking.
   - `CatalogCardTile.tsx` renders `<RemnantsCard />` across `Deck Builder` and `Codex & Rules` (including all 16 Faction Rules/Keywords cards and Token Backs).

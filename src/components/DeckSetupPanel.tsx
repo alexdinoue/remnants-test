@@ -14,6 +14,7 @@ import {
   resolveBotLabBrain,
   type BotLabBrain,
 } from '../net/matchController';
+import { DeckSelectorPicker } from './DeckSelectorPicker';
 
 interface DeckSetupPanelProps {
   playtestDecks: DeckList[];
@@ -106,8 +107,14 @@ export function DeckSetupPanel({
     return p2LeadingOverride ? { ...base, leadingOrder: p2LeadingOverride } : base;
   }, [allDecks, playtestDecks, selectedP2DeckId, p2LeadingOverride]);
 
-  const p1Validation = useMemo(() => validateDeck(p1Deck, cardCatalog), [p1Deck, cardCatalog]);
-  const p2Validation = useMemo(() => validateDeck(p2Deck, cardCatalog), [p2Deck, cardCatalog]);
+  const p1Validation = useMemo(
+    () => validateDeck(p1Deck, cardCatalog, { allowVoidCards: Boolean(p1Deck.usesZal) }),
+    [p1Deck, cardCatalog]
+  );
+  const p2Validation = useMemo(
+    () => validateDeck(p2Deck, cardCatalog, { allowVoidCards: Boolean(p2Deck.usesZal) }),
+    [p2Deck, cardCatalog]
+  );
 
   const canStart = p1Validation.valid && p2Validation.valid;
 
@@ -204,29 +211,15 @@ export function DeckSetupPanel({
               <span>Edit in Deck Builder</span>
             </button>
           </div>
-          <select
+          <DeckSelectorPicker
             id={`preset-${playerId}`}
-            value={deck.id}
-            onChange={(e) => onSelectId(e.target.value)}
-            className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
-          >
-            {customDecks.length > 0 && (
-              <optgroup label="Saved Custom Decks">
-                {customDecks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.cardIds.length} cards)
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            <optgroup label="Playtest Decks">
-              {playtestDecks.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.name} ({preset.cardIds.length} cards)
-                </option>
-              ))}
-            </optgroup>
-          </select>
+            ariaLabel={`Select ${playerId} deck`}
+            dialogTitle={`Select ${label}`}
+            selectedDeckId={deck.id}
+            playtestDecks={playtestDecks}
+            customDecks={customDecks}
+            onSelectDeckId={onSelectId}
+          />
         </div>
 
         {/* Bot Lab Generation Picker (shown when this seat is AI-controlled) */}
