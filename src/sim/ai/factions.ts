@@ -1,4 +1,5 @@
 import { isCrowdMember } from '../../engine/arena';
+import { areInstanceGeneEffectsSuppressed, getCardScript } from '../../engine/cards';
 import { getEffectiveFactionTier, hasFactionAccess } from '../../engine/factionAccess';
 import {
   cardHasFaction,
@@ -17,9 +18,15 @@ import {
   getStoreCapacityForInstance,
   getStoredMachinePowerInState,
 } from '../../engine/machines';
-import { isBoardCardInactive } from '../../engine/reducer';
+import { getEffectiveBoardHp, isBoardCardInactive } from '../../engine/reducer';
 import { getDeclaredFactionCount } from '../../engine/zal';
-import type { BoardCardInstance, CardDefinition, MatchState, PlayerId } from '../../engine/types';
+import type {
+  BoardCardInstance,
+  CardDefinition,
+  MatchState,
+  PlayerId,
+  PlayerState,
+} from '../../engine/types';
 import type { MatchupContext } from './archetype';
 import { GUIDELINE_GENOME, lookupCardPrior, type BotGenome } from './genome';
 
@@ -47,6 +54,442 @@ export function isCantPlayFromHandCard(card: CardDefinition): boolean {
     eff.includes('cannot be played while in a hand') ||
     eff.includes('cannot be played from hand')
   );
+}
+
+/**
+ * True when `card` carries active `Gene:` inherited abilities/triggers when absorbed face-up.
+ */
+export function hasCardGeneEffects(card: CardDefinition): boolean {
+  if (
+    card.isMpCard ||
+    card.faceState === 'HUSK' ||
+    card.faceState === 'DRONE' ||
+    card.faceState === 'CROWD_MEMBER' ||
+    card.faceState === 'VOID'
+  ) {
+    return false;
+  }
+  if (getCardScript(card)?.gene) return true;
+  return /\bgene\b[^:\n]*:/i.test(card.effects ?? '');
+}
+
+export function isRepeatableConsumeGene(card: CardDefinition): boolean {
+  return hasCardGeneEffects(card) && /gene[^.\n]*consume\s+[1-9x]/i.test(card.effects ?? '');
+}
+
+export function isMandatoryAutoConsumeGene(card: CardDefinition): boolean {
+  return (
+    hasCardGeneEffects(card) &&
+    /gene\s+[sdgcre]+\s*\(auto\)[^.\n]*consume\s+[1-9]/i.test(card.effects ?? '')
+  );
+}
+
+/**
+ * True ONLY for fragile / pure-Gene engine cards (e.g., Replicating Slimalgae, Failed Merge,
+ * Evergrowing Dinomoss, Carnivorous Fungus) that WANT to be proactively tucked off the field
+ * underneath a durable host — NEVER true for standalone on-field engines (Gene Converter,
+ * Consumption Cube, Roaming Researcher, Violent Bunker, Gene Vault, Bio Gel) or >=2 ATK / >=3 HP fighters!
+ */
+export function isDedicatedTuckGeneCard(card: CardDefinition): boolean {
+  if (!hasCardGeneEffects(card)) return false;
+  if ((card.atk ?? 0) >= 2) return false;
+  if (card.hp !== null && card.hp >= 3) return false;
+  if (card.dur !== null && card.dur >= 4) return false;
+
+  const script = getCardScript(card);
+  if (script?.hooks?.convertsAllControlledCostsToAbsorb) return false;
+  const eff = (card.effects ?? '').toLowerCase();
+  if (
+    (eff.includes('convert') && eff.includes('gene hunters')) ||
+    (eff.includes('search your deck') && eff.includes('absorb')) ||
+    (eff.includes('highest stat') && eff.includes('absorb'))
+  ) {
+    return false;
+  }
+
+  const hasOnFieldActiveEngine =
+    Boolean(script?.abilities && script.abilities.length > 0) || Boolean(script?.phaseAuto);
+  if (!hasOnFieldActiveEngine) {
+    return true;
+  }
+  return isMandatoryAutoConsumeGene(card) || isRepeatableConsumeGene(card);
+}
+
+export function isSelfFuelingGeneHost(inst: BoardCardInstance): boolean {
+  if (inst.effectsDisabled || isBoardCardInactive(inst)) return false;
+  if (/[se]\s*\(auto\)[^.\n]*absorb/i.test(inst.card.effects ?? '')) return true;
+  if (areInstanceGeneEffectsSuppressed(inst)) return false;
+  for (let i = 0; i < inst.absorbedCards.length; i++) {
+    const entry = inst.absorbedCards[i];
+    if (entry.faceDownHusk) continue;
+    if (/[se]\s*\(auto\)[^.\n]*absorb/i.test(entry.card.effects ?? '')) return true;
+  }
+  return false;
+}
+
+export interface AbsorbedGeneStackAnalysis {
+  activeGeneCount: number;
+  repeatableConsumeGeneCount: number;
+  mandatoryAutoConsumeCount: number;
+  huskFuelCount: number;
+  safeFuelBuffer: number;
+}
+
+/**
+ * Inspects an instance's `absorbedCards` using the exact engine `consumeAttachedCards` FIFO rule:
+ * facedown Husks are ALWAYS consumed first regardless of index, while face-up non-Gene cards
+ * buffer a Gene engine only when positioned at an earlier index than the first Gene card.
+ */
+export function analyzeAbsorbedGeneStack(inst: BoardCardInstance): AbsorbedGeneStackAnalysis {
+  let activeGeneCount = 0;
+  let repeatableConsumeGeneCount = 0;
+  let mandatoryAutoConsumeCount = 0;
+  let huskFuelCount = 0;
+  let firstGeneIdx = -1;
+
+  for (let i = 0; i < inst.absorbedCards.length; i++) {
+    const entry = inst.absorbedCards[i];
+    if (entry.faceDownHusk) {
+      huskFuelCount += 1;
+      continue;
+    }
+    const isGene = Boolean(entry.allEffectsAsGene) || hasCardGeneEffects(entry.card);
+    if (isGene) {
+      if (firstGeneIdx === -1) firstGeneIdx = i;
+      activeGeneCount += 1;
+      if (isRepeatableConsumeGene(entry.card)) repeatableConsumeGeneCount += 1;
+      if (isMandatoryAutoConsumeGene(entry.card)) mandatoryAutoConsumeCount += 1;
+    }
+  }
+
+  let precedingNonGeneFuelCount = 0;
+  if (firstGeneIdx > 0) {
+    for (let i = 0; i < firstGeneIdx; i++) {
+      const entry = inst.absorbedCards[i];
+      if (!entry.faceDownHusk) {
+        precedingNonGeneFuelCount += 1;
+      }
+    }
+  }
+
+  return {
+    activeGeneCount,
+    repeatableConsumeGeneCount,
+    mandatoryAutoConsumeCount,
+    huskFuelCount,
+    safeFuelBuffer: huskFuelCount + precedingNonGeneFuelCount,
+  };
+}
+
+export function isGeneHostVulnerable(inst: BoardCardInstance): boolean {
+  const effHp = getEffectiveBoardHp(inst);
+  if (inst.currentDur !== null && inst.currentDur <= 1 && !isSelfFuelingGeneHost(inst)) {
+    return true;
+  }
+  if (inst.row === 'front' && effHp !== null && effHp <= 2) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Scores how suitable `inst` is to serve as a long-lived Gene host.
+ * Strongly rejects Gene-suppressed hosts (Husks, Inactive units, Gene Wrangler, un-enabled Latent Potential)
+ * and prefers high-HP/damage-reducing Front tanks or protected Back-row hosts with healthy DUR/HP.
+ */
+export function scoreGeneHostSuitability(
+  state: MatchState,
+  playerId: PlayerId,
+  inst: BoardCardInstance
+): number {
+  if (areInstanceGeneEffectsSuppressed(inst)) return -95;
+  const effHp = getEffectiveBoardHp(inst);
+  const dur = inst.currentDur;
+  const selfFuel = isSelfFuelingGeneHost(inst);
+  if (dur !== null && dur <= 1 && !selfFuel) return -32;
+
+  const p = state.players[playerId];
+  const hasFrontCover = p.frontSlots.some(
+    (s) =>
+      s !== null &&
+      s.instanceId !== inst.instanceId &&
+      !isBoardCardInactive(s) &&
+      (getEffectiveBoardHp(s) ?? 0) > 0
+  );
+  const eff = (inst.card.effects ?? '').toLowerCase();
+  const hasDmgReduction = eff.includes('reduce all damage') || eff.includes('prevent');
+
+  let score = 0;
+  if (inst.row === 'back') {
+    score += 18 + (hasFrontCover ? 10 : 2);
+    score += Math.min(effHp ?? 3, 6) * 2.4;
+    if (dur !== null) {
+      score += Math.min(dur, 5) * 2.2;
+    } else {
+      score += 6;
+    }
+  } else {
+    // Front row: want high-HP durable tanks (e.g., 0/6 Rotting Refuse, 1/4 Gene Purger, 2/4 Raptortoise)
+    if (effHp !== null && effHp <= 2) {
+      score -= 18 - effHp * 4;
+    } else {
+      score += 12 + Math.min(effHp ?? 3, 8) * 3.4;
+    }
+    if (dur !== null && dur <= 2 && !selfFuel) {
+      score -= 8;
+    }
+  }
+  if (hasDmgReduction) score += 11;
+  if (selfFuel) score += 6;
+  return score;
+}
+
+/**
+ * Checks whether an Arena player can reach `(reqC, reqB, reqEither)` on the current turn using
+ * existing pooled Cheers/Boos, unexhausted Crowd Members, active Cheer<->Boo replacement hooks,
+ * and remaining 2:1 `ARENA_GR_*` conversions (`1/turn` at LR0-1, `2/turn` at L2+).
+ */
+export function canReachArenaCostThisTurn(
+  state: MatchState,
+  player: PlayerState,
+  controlledBoard: BoardCardInstance[],
+  readyCrowds: number,
+  reqC: number,
+  reqB: number,
+  reqEither: number
+): boolean {
+  if (reqC <= 0 && reqB <= 0 && reqEither <= 0) return false;
+
+  const cheers = Math.max(0, player.resources.arenaCheers);
+  const boos = Math.max(0, player.resources.arenaBoos);
+  const arTier = getEffectiveFactionTier(player, 'Arena', state) ?? 0;
+  const maxConv = hasFactionAccess(player, 'Arena', 0, undefined, state)
+    ? arTier >= 2
+      ? 2
+      : 1
+    : 0;
+  const usedConv =
+    (player.optUsed['ARENA_GR_BOOS_TO_CHEER'] ?? 0) +
+    (player.optUsed['ARENA_GR_CHEERS_TO_BOO'] ?? 0);
+  const remConv = Math.max(0, maxConv - usedConv);
+
+  let boosBecomeCheers = false;
+  let cheersBecomeBoos = false;
+  for (let i = 0; i < controlledBoard.length; i++) {
+    const b = controlledBoard[i];
+    if (isBoardCardInactive(b) || b.effectsDisabled) continue;
+    const eff = (b.card.effects ?? '').toLowerCase();
+    if (eff.includes('newly created boos will now become cheers')) boosBecomeCheers = true;
+    if (eff.includes('newly created cheers will now become boos')) cheersBecomeBoos = true;
+  }
+
+  const maxDirectCheers = cheers + (cheersBecomeBoos ? 0 : readyCrowds);
+  const convToCheers = Math.min(
+    remConv,
+    Math.floor((boos + (cheersBecomeBoos ? readyCrowds : 0)) / 2)
+  );
+  const maxCheers = maxDirectCheers + convToCheers;
+
+  const maxDirectBoos = boos + (boosBecomeCheers ? 0 : readyCrowds);
+  const convToBoos = Math.min(
+    remConv,
+    Math.floor((cheers + (boosBecomeCheers ? readyCrowds : 0)) / 2)
+  );
+  const maxBoos = maxDirectBoos + convToBoos;
+
+  if (reqEither > 0 && reqC === 0 && reqB === 0) {
+    return maxCheers >= reqEither || maxBoos >= reqEither;
+  }
+  if (reqB === 0) return maxCheers >= reqC + reqEither;
+  if (reqC === 0) return maxBoos >= reqB + reqEither;
+  return (
+    maxCheers >= reqC &&
+    maxBoos >= reqB &&
+    cheers + boos + readyCrowds >= reqC + reqB + reqEither
+  );
+}
+
+export interface ArenaTurnSpendStatus {
+  canSpendAny: boolean;
+  canSpendCheer: boolean;
+  canSpendBoo: boolean;
+  hasCrowdFueledScaler: boolean;
+  hasLiveHighCheerBombNow: boolean;
+  hasLiveHighBooBombNow: boolean;
+  reservedFloatCrowds: number;
+  nextTurnBombResource: 'CHEER' | 'BOO' | null;
+  readyCrowds: number;
+}
+
+/**
+ * Evaluates whether tapping unexhausted Crowd Members on the player's OWN turn has a worthwhile
+ * immediate payoff vs. floating `reservedFloatCrowds` unexhausted into the opponent's turn to
+ * lock in a 2-turn double-tap `8C` (Fan Favorite) or `12B` (Desperation Dinosaur) bomb turn!
+ */
+export function hasSpendableArenaTargetThisTurn(
+  state: MatchState,
+  playerId: PlayerId,
+  controlledBoard?: BoardCardInstance[],
+  dangerHpThreshold = 4
+): ArenaTurnSpendStatus {
+  const p = state.players[playerId];
+  const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+  let totalCrowds = 0;
+  let readyCrowds = 0;
+  let hasCrowdFueledScaler = false;
+  let hasFanFavoriteOnBoard = false;
+  for (let i = 0; i < board.length; i++) {
+    const inst = board[i];
+    if (isCrowdMember(inst)) {
+      totalCrowds += 1;
+      if (!inst.exhausted) readyCrowds += 1;
+    }
+    if (!isBoardCardInactive(inst) && !inst.effectsDisabled) {
+      const eff = (inst.card.effects ?? '').toLowerCase();
+      if (eff.includes('destroy all newly made cheers and boos')) {
+        hasCrowdFueledScaler = true;
+      }
+      if (eff.includes('pay 8 cheers to replay this card')) {
+        hasFanFavoriteOnBoard = true;
+      }
+    }
+  }
+
+  if (hasCrowdFueledScaler) {
+    return {
+      canSpendAny: true,
+      canSpendCheer: true,
+      canSpendBoo: true,
+      hasCrowdFueledScaler: true,
+      hasLiveHighCheerBombNow: false,
+      hasLiveHighBooBombNow: false,
+      reservedFloatCrowds: 0,
+      nextTurnBombResource: null,
+      readyCrowds,
+    };
+  }
+
+  const declared = getDeclaredFactionCount(p);
+  let canSpendCheer = false;
+  let canSpendBoo = false;
+  let hasLiveHighCheerBombNow = false;
+  let hasLiveHighBooBombNow = false;
+  let minNextTurnBombNeed = Infinity;
+  let nextTurnBombResource: 'CHEER' | 'BOO' | null = null;
+
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (c.isMpCard) continue;
+    const cost = parseCardCost(c, declared);
+    const totalReq = cost.arenaCheers + cost.arenaBoos + cost.arenaEitherCheerOrBoo;
+    if (totalReq === 0) continue;
+
+    const reachableNow = canReachArenaCostThisTurn(
+      state,
+      p,
+      board,
+      readyCrowds,
+      cost.arenaCheers,
+      cost.arenaBoos,
+      cost.arenaEitherCheerOrBoo
+    );
+    if (reachableNow) {
+      if (cost.arenaCheers > 0 || cost.arenaEitherCheerOrBoo > 0) {
+        canSpendCheer = true;
+        if (totalReq >= 8) hasLiveHighCheerBombNow = true;
+      }
+      if (cost.arenaBoos > 0 || cost.arenaEitherCheerOrBoo > 0) {
+        canSpendBoo = true;
+        if (totalReq >= 8) hasLiveHighBooBombNow = true;
+      }
+    } else if (
+      totalReq >= 8 &&
+      p.life > dangerHpThreshold &&
+      totalCrowds >= Math.ceil(totalReq / 2) - 1 &&
+      readyCrowds + totalCrowds >= totalReq - 1
+    ) {
+      // Holding an 8C / 12B bomb that is NOT reachable this turn, AND our Crowd base is already
+      // large enough (>= 3-4 for 8C, >= 5-6 for 12B) to reach it next turn if we float Crowds now!
+      const needFloated = Math.min(readyCrowds, Math.max(1, totalReq - totalCrowds));
+      if (needFloated < minNextTurnBombNeed) {
+        minNextTurnBombNeed = needFloated;
+        nextTurnBombResource = cost.arenaBoos >= cost.arenaCheers ? 'BOO' : 'CHEER';
+      }
+    }
+  }
+
+  const reservedFloatCrowds = Number.isFinite(minNextTurnBombNeed) ? minNextTurnBombNeed : 0;
+
+  // If all remaining `readyCrowds` are reserved to lock in next turn's 8C / 12B bomb (and no 8C/12B
+  // bomb is already castable right now!), hold our remaining Crowd Members unexhausted unless pooling
+  // ALREADY covers a cheap play without dipping below `reservedFloatCrowds`!
+  if (reservedFloatCrowds > 0 && readyCrowds <= reservedFloatCrowds) {
+    const spareCrowds = Math.max(0, readyCrowds - reservedFloatCrowds);
+    let canSpendWithoutDipping = false;
+    let canCheerSpare = false;
+    let canBooSpare = false;
+    for (let i = 0; i < p.hand.length; i++) {
+      const c = p.hand[i];
+      if (c.isMpCard) continue;
+      const cost = parseCardCost(c, declared);
+      if (cost.arenaCheers === 0 && cost.arenaBoos === 0 && cost.arenaEitherCheerOrBoo === 0) {
+        continue;
+      }
+      if (
+        canReachArenaCostThisTurn(
+          state,
+          p,
+          board,
+          spareCrowds,
+          cost.arenaCheers,
+          cost.arenaBoos,
+          cost.arenaEitherCheerOrBoo
+        )
+      ) {
+        canSpendWithoutDipping = true;
+        if (cost.arenaCheers > 0 || cost.arenaEitherCheerOrBoo > 0) canCheerSpare = true;
+        if (cost.arenaBoos > 0 || cost.arenaEitherCheerOrBoo > 0) canBooSpare = true;
+      }
+    }
+    return {
+      canSpendAny: canSpendWithoutDipping,
+      canSpendCheer: canCheerSpare,
+      canSpendBoo: canBooSpare,
+      hasCrowdFueledScaler: false,
+      hasLiveHighCheerBombNow,
+      hasLiveHighBooBombNow,
+      reservedFloatCrowds,
+      nextTurnBombResource,
+      readyCrowds,
+    };
+  }
+
+  if (
+    hasFanFavoriteOnBoard &&
+    canReachArenaCostThisTurn(state, p, board, readyCrowds, 8, 0, 0)
+  ) {
+    canSpendCheer = true;
+  }
+
+  // When an 8C / 12B bomb IS reachable right now on this turn, focus our own-turn Crowd taps
+  // strictly into that bomb's color so we don't split taps into the wrong resource!
+  if (hasLiveHighBooBombNow && !hasLiveHighCheerBombNow) {
+    canSpendCheer = false;
+  } else if (hasLiveHighCheerBombNow && !hasLiveHighBooBombNow) {
+    canSpendBoo = false;
+  }
+
+  return {
+    canSpendAny: canSpendCheer || canSpendBoo,
+    canSpendCheer,
+    canSpendBoo,
+    hasCrowdFueledScaler: false,
+    hasLiveHighCheerBombNow,
+    hasLiveHighBooBombNow,
+    reservedFloatCrowds,
+    nextTurnBombResource,
+    readyCrowds,
+  };
 }
 
 function countOpenRegularSlots(
@@ -85,9 +528,19 @@ export function evaluateKingdomEconomy(
   const w = genome.weights;
   let score = 0;
   const lv = p.resources.kingdomLv;
-  // Core tempo value of Kingdom LV (LV 1..6 highest marginal value)
-  const coreLv = Math.min(lv, 6);
-  const extraLv = Math.max(0, lv - 6);
+  let maxHandKingdomLv = 6;
+  for (let i = 0; i < p.hand.length; i++) {
+    const hc = p.hand[i];
+    if (hc.isMpCard || !cardHasFaction(hc, 'Kingdom')) continue;
+    const hLv = parseKingdomLevelCost(hc.cost);
+    if (hLv !== null && hLv > maxHandKingdomLv) {
+      maxHandKingdomLv = hLv;
+    }
+  }
+  const targetLvCap = Math.min(9, Math.max(6, maxHandKingdomLv));
+  // Core tempo value of Kingdom LV (extends smoothly up to LV8-9 when holding Castle / Firestorm!)
+  const coreLv = Math.min(lv, targetLvCap);
+  const extraLv = Math.max(0, lv - targetLvCap);
   score += (coreLv - 1) * 5.2 + extraLv * 2.2;
 
   // Progress toward End-phase auto level-up this turn
@@ -160,17 +613,23 @@ export function evaluateKingdomEconomy(
     const canAlsoLevelAtE =
       p.playedMaxKingdomLvThisTurn >= lv || hasNextOrCurrentLvKingdomInHand;
 
-    const lostCombatPenalty = frontAtk * 3.5;
+    const safeToPushHighLv =
+      maxHandKingdomLv >= 8 &&
+      lv <= targetLvCap &&
+      frontAtk <= 2 &&
+      p.life > (_matchup?.dangerHpThreshold ?? 4);
+    const lostCombatPenalty = frontAtk * (safeToPushHighLv ? 1.6 : 3.5);
 
     if (!canAlsoLevelAtE && w.kingdomOrphanSUsePenalty > 0) {
       // Orphan S (Use): skipped Draw + Combat and CANNOT even double-level at E!
       score -= w.kingdomOrphanSUsePenalty + lostCombatPenalty + (p.hand.length <= 3 ? 6.0 : 3.5);
     } else if (canAlsoLevelAtE && w.kingdomOrphanSUsePenalty > 0) {
-      // Valid Even Kingdom double-level line: only worthwhile when lacking a current-LV play,
-      // holding enough cards to skip Draw, and not giving up Combat damage!
-      const lostDrawPenalty = p.hand.length <= 3 ? 7.2 : 4.6;
-      const hadCurvePenalty = prevLvMatches > 0 ? 3.8 : 0;
-      const doubleLevelCredit = prevLvMatches === 0 && lv <= 4 && p.hand.length >= 4 ? 1.8 : 0.0;
+      // Valid Even Kingdom double-level line: worthwhile early (LV <= 4) OR when pushing toward
+      // LV8-9 closers (Castle / Firestorm) at safe HP without forfeiting heavy Front combat!
+      const lostDrawPenalty = p.hand.length <= 3 ? 7.2 : safeToPushHighLv ? 3.8 : 4.6;
+      const hadCurvePenalty = prevLvMatches > 0 ? (safeToPushHighLv ? 1.8 : 3.8) : 0;
+      const doubleLevelCredit =
+        (prevLvMatches === 0 && lv <= 4 && p.hand.length >= 4) || safeToPushHighLv ? 2.4 : 0.0;
       score += doubleLevelCredit - lostDrawPenalty - lostCombatPenalty - hadCurvePenalty;
     } else {
       // Baseline behavior (gen-000)
@@ -339,35 +798,25 @@ export function evaluateArenaEconomy(
   const board = controlled ?? collectControlledBoardCards(state, playerId);
 
   let crowdCount = 0;
+  let readyCrowds = 0;
   let sidelinedThreats = 0;
   for (let i = 0; i < board.length; i++) {
     const inst = board[i];
     if (isCrowdMember(inst)) {
       crowdCount += 1;
+      if (!inst.exhausted) readyCrowds += 1;
     } else if (inst.customFlags?.sidelinedOpponentCard) {
       sidelinedThreats += 1;
       score += 3.0 + (inst.card.atk ?? 0) * 0.6 + (inst.card.hp ?? 0) * 0.4;
     }
   }
 
-  // Designer guideline: Blitz Agro wants only 1-3 Crowd Members; Combo/Ramp wants up to 4
-  const isSelfPerspective = matchup !== undefined && state.activePlayer === playerId;
-  const isBlitzCrowd =
-    (isSelfPerspective && matchup.selfProfile.crowdBuildStyle === 'BLITZ_LOW') ||
-    (!isSelfPerspective && matchup?.oppProfile.crowdBuildStyle === 'BLITZ_LOW');
-  const crowdCap = isBlitzCrowd
-    ? Math.max(2, Math.min(4, Math.round(w.arenaBlitzCrowdCap) + 1))
-    : 4;
-
-  score +=
-    (Math.min(crowdCount, crowdCap) * 3.1 + Math.max(0, crowdCount - crowdCap) * 0.55) *
-    w.arenaCrowdWeight;
-
-  // Cheer / Boo demand from hand
+  // Cheer / Boo demand from hand (checked before crowdCap so 8C / 12B ramp decks scale to 6-7 Crowds!)
   const declaredCount = getDeclaredFactionCount(p);
   let wantCheer = 0;
   let wantBoo = 0;
   let wantEither = 0;
+  let maxSingleArenaCost = 0;
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
     if (c.isMpCard) continue;
@@ -375,7 +824,29 @@ export function evaluateArenaEconomy(
     wantCheer += parsed.arenaCheers;
     wantBoo += parsed.arenaBoos;
     wantEither += parsed.arenaEitherCheerOrBoo;
+    const singleMax = Math.max(
+      parsed.arenaCheers,
+      parsed.arenaBoos,
+      parsed.arenaEitherCheerOrBoo
+    );
+    if (singleMax > maxSingleArenaCost) maxSingleArenaCost = singleMax;
   }
+
+  // Designer guideline: Blitz Agro wants only 1-3 Crowd Members; Midrange/Ramp wants 6-7 for 8C / 12B turns!
+  const isSelfPerspective = matchup !== undefined && state.activePlayer === playerId;
+  const isBlitzCrowd =
+    (isSelfPerspective && matchup.selfProfile.crowdBuildStyle === 'BLITZ_LOW') ||
+    (!isSelfPerspective && matchup?.oppProfile.crowdBuildStyle === 'BLITZ_LOW');
+  const crowdCap = isBlitzCrowd
+    ? Math.max(2, Math.min(4, Math.round(w.arenaBlitzCrowdCap) + 1))
+    : maxSingleArenaCost >= 8
+      ? 7
+      : 6;
+
+  const perCrowdValue = isBlitzCrowd ? 3.1 : 4.85;
+  score +=
+    (Math.min(crowdCount, crowdCap) * perCrowdValue + Math.max(0, crowdCount - crowdCap) * 0.55) *
+    w.arenaCrowdWeight;
 
   const cheers = Math.max(0, p.resources.arenaCheers);
   const boos = Math.max(0, p.resources.arenaBoos);
@@ -393,15 +864,39 @@ export function evaluateArenaEconomy(
   const excessBoos = Math.max(0, boos - alignedBoos);
 
   if (canSpendThisTurn) {
-    score += alignedCheers * 2.5 + Math.min(excessCheers, 3) * 0.65;
-    score += alignedBoos * 2.5 + Math.min(excessBoos, 3) * 0.65;
+    const dangerHp = matchup?.dangerHpThreshold ?? 4;
+    const spendStatus = hasSpendableArenaTargetThisTurn(state, playerId, board, dangerHp);
+    // Multi-ply bridge: when an 8C / 12B finisher in hand IS reachable THIS turn (`pool + readyCrowds >= 8/12`),
+    // preserve that live threshold (+12.0) so a cheap 2B/3C filler card never steals the banked pool on Ply 1
+    // before the bot finishes tapping its remaining Crowd Members to cast the finisher!
+    if (spendStatus.hasLiveHighBooBombNow) {
+      score += 12.0 + Math.min(boos, 12) * 0.9;
+    } else if (spendStatus.hasLiveHighCheerBombNow) {
+      score += 12.0 + Math.min(cheers, 8) * 0.9;
+    } else if (spendStatus.reservedFloatCrowds > 0) {
+      const preserved = Math.min(readyCrowds, spendStatus.reservedFloatCrowds);
+      score += preserved * 4.4;
+    }
+    if (spendStatus.canSpendAny) {
+      score += alignedCheers * 2.5 + Math.min(excessCheers, 3) * 0.65;
+      score += alignedBoos * 2.5 + Math.min(excessBoos, 3) * 0.65;
+    } else {
+      score += alignedCheers * 1.75 + Math.min(excessCheers, 3) * 0.45;
+      score += alignedBoos * 1.75 + Math.min(excessBoos, 3) * 0.45;
+      if (wantCheer + wantBoo + wantEither > 0 && spendStatus.reservedFloatCrowds === 0) {
+        score += readyCrowds * 2.35;
+      }
+    }
   } else if (state.activePlayer !== playerId && w.arenaOpponentTurnBankBonus > 0) {
     // Designer guideline: Ebb-and-flow combo rhythm — tapping Crowd Members on opponent's turn
     // banks Cheers/Boos that persist into YOUR upcoming turn while Crowd Members unexhaust at S!
-    // Discounted strictly below active-turn value (0.55x) so Combat kills never punish the attacker.
-    const bankRate = w.arenaOpponentTurnBankBonus * 0.55;
+    const highPayoffBoost = maxSingleArenaCost >= 8 ? 1.25 : 1.0;
+    const bankRate = w.arenaOpponentTurnBankBonus * 0.55 * highPayoffBoost;
+    const focusPeak = Math.max(alignedCheers, alignedBoos);
+    const concentrationBonus = focusPeak >= 3 ? (focusPeak - 2) * 0.28 : 0;
     score +=
       (alignedCheers + alignedBoos) * bankRate +
+      concentrationBonus +
       Math.min(excessCheers + excessBoos, 3) * (bankRate * 0.45);
   }
 
@@ -766,18 +1261,20 @@ export function evaluateGeneHuntersEconomy(
         score += 0.7;
       }
     } else if (!inactive) {
+      const eff = (inst.card.effects ?? '').toLowerCase();
       // Designer guideline: put fragile Any-row utility/draw engines in Back when Front has cover
       // (avoid starving Front of all blockers in fast/mirror races!)
       if (w.geneBackEnginePlacementBonus > 0) {
         const prior = lookupCardPrior(genome, inst.card);
-        const eff = inst.card.effects.toLowerCase();
         const isFragileBackEngine =
           Boolean(prior?.fragileBackEngine) ||
           (inst.card.region === 'Any' &&
             (inst.card.atk ?? 0) <= 1 &&
             (eff.includes('draw ') || eff.includes('convert') || eff.includes('search your deck')));
         if (isFragileBackEngine) {
-          const hasFrontCover = p.frontSlots.some((s) => s !== null && !isBoardCardInactive(s));
+          const hasFrontCover = p.frontSlots.some(
+            (s) => s !== null && s.instanceId !== inst.instanceId && !isBoardCardInactive(s)
+          );
           score +=
             inst.row === 'back'
               ? hasFrontCover
@@ -789,17 +1286,86 @@ export function evaluateGeneHuntersEconomy(
         }
       }
 
+      // Pre-loading 1 Husk underneath an empty deck-to-absorb tutor engine (e.g., Roaming Researcher)
+      // means its upcoming S (Auto) can tutor Replicating Slimalgae right before D phase without self-eating!
+      if (
+        !inst.effectsDisabled &&
+        eff.includes('search your deck') &&
+        eff.includes('absorb') &&
+        inst.absorbedCards.length > 0 &&
+        inst.absorbedCards.some((e) => e.faceDownHusk)
+      ) {
+        score += 2.2;
+      }
+      // Sustain Gene Converter safely in Back with healthy HP/DUR
+      if (
+        !inst.effectsDisabled &&
+        eff.includes('convert') &&
+        eff.includes('gene hunters') &&
+        inst.row === 'back' &&
+        (getEffectiveBoardHp(inst) ?? 3) >= 2 &&
+        (inst.currentDur ?? 3) >= 2
+      ) {
+        score += 3.0;
+      }
+
+      // Leaving a fragile dedicated Tuck-Gene engine (e.g., Slimalgae, Failed Merge, Dinomoss, Fungus)
+      // sitting untucked on field invites cheap removal/combat loss instead of activating its Gene!
+      if (
+        isDedicatedTuckGeneCard(inst.card) &&
+        inst.absorbedCards.length === 0 &&
+        ((getEffectiveBoardHp(inst) ?? 1) <= 2 || (inst.currentDur !== null && inst.currentDur <= 2))
+      ) {
+        score -= 2.6;
+      }
+
       if (inst.absorbedCards.length > 0) {
-        let huskUnderCount = 0;
+        const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
+        const stack = analyzeAbsorbedGeneStack(inst);
         for (let j = 0; j < inst.absorbedCards.length; j++) {
           const entry = inst.absorbedCards[j];
-          score += entry.faceDownHusk ? 1.35 : 3.2;
-          if (entry.faceDownHusk) huskUnderCount += 1;
+          if (entry.faceDownHusk) {
+            score += wantsAbsorbFuel ? 1.35 : 0.3;
+          } else {
+            const isGene = Boolean(entry.allEffectsAsGene) || hasCardGeneEffects(entry.card);
+            if (isGene) {
+              score += geneSuppressed ? -2.4 : 4.8;
+            } else {
+              // Non-GH decks with incidental LR0 access (e.g. 1x 0-cost GH vanilla) must NOT cannibalize own minions!
+              score += wantsAbsorbFuel ? 3.3 : 0.25;
+            }
+          }
         }
+
+        // Fuel-buffer & Slimalgae anti-self-cannibalization rule:
+        // Mandatory Auto-Consume Gene engines (e.g., Replicating Slimalgae D Auto) eat themselves
+        // when `safeFuelBuffer === 0`, whereas feeding >= 1-2 Husk/non-Gene buffers unlocks permanent draw!
+        if (!geneSuppressed && stack.activeGeneCount > 0) {
+          const selfFuel = isSelfFuelingGeneHost(inst);
+          if (stack.mandatoryAutoConsumeCount > 0) {
+            if (stack.safeFuelBuffer >= 2) {
+              score += 5.4;
+            } else if (stack.safeFuelBuffer === 1) {
+              score += 3.6;
+            } else if (!selfFuel) {
+              score -= 4.4;
+            }
+          } else if (stack.repeatableConsumeGeneCount > 0) {
+            score += Math.min(stack.safeFuelBuffer, 2) * 2.2;
+          }
+
+          // Reward healthy hosts & nudge migration off 1-2 HP Front / 1-DUR expiring hosts
+          if (isGeneHostVulnerable(inst)) {
+            score -= stack.activeGeneCount * 3.1;
+          } else {
+            score += Math.min(stack.activeGeneCount, 3) * 1.4;
+          }
+        }
+
         // Designer guideline: value Husk pop-out insurance on tall minions
         if (
           w.geneHuskPopoutInsurance > 0 &&
-          huskUnderCount > 0 &&
+          stack.huskFuelCount > 0 &&
           ((inst.currentAtk ?? 0) >= 3 || (inst.currentHp ?? 0) >= 3)
         ) {
           score += w.geneHuskPopoutInsurance;

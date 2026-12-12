@@ -194,7 +194,13 @@ export function lookupCardPrior(
 ): CardPrior | undefined {
   const byId = genome.cardPriors[card.id];
   if (byId) return byId;
-  return genome.cardPriors[normalizeCardPriorKey(card.name)];
+  const norm = normalizeCardPriorKey(card.name);
+  const byName = genome.cardPriors[norm];
+  if (byName) return byName;
+  if (genome.generation >= 1) {
+    return GUIDELINE_GENOME.cardPriors[card.id] ?? GUIDELINE_GENOME.cardPriors[norm];
+  }
+  return undefined;
 }
 
 /**
@@ -343,7 +349,7 @@ export const GUIDELINE_GENOME: BotGenome = {
     macroPromptBeam: 3,
   },
   cardPriors: {
-    // Kingdom core ramp/draw engines
+    // Kingdom core ramp/draw engines & late-game closers
     quarry: {
       boardEngineBonus: 4.5,
       handKeepBonus: 2.6,
@@ -353,6 +359,21 @@ export const GUIDELINE_GENOME: BotGenome = {
       boardEngineBonus: 4.8,
       handKeepBonus: 2.8,
       mulliganPriority: 8.5,
+    },
+    keep: {
+      boardEngineBonus: 5.2,
+      handKeepBonus: 3.0,
+      mulliganPriority: 6.5,
+    },
+    castle: {
+      boardEngineBonus: 5.8,
+      handKeepBonus: 3.0,
+      mulliganPriority: -3.0,
+    },
+    firestorm: {
+      boardEngineBonus: 6.5,
+      handKeepBonus: 3.5,
+      mulliganPriority: -3.5,
     },
     // Sorcerers core cheat-MP & draw engines
     'mana battery': {
@@ -435,7 +456,23 @@ export const GUIDELINE_GENOME: BotGenome = {
       handKeepBonus: 2.2,
       mulliganPriority: 6.5,
     },
-    // Gene Hunters fragile Back engine
+    // Arena ramp & extra-combat finishers
+    'desperation dinosaur': {
+      boardEngineBonus: 6.5,
+      handKeepBonus: 3.6,
+      mulliganPriority: -2.0,
+    },
+    'fan favorite': {
+      boardEngineBonus: 5.2,
+      handKeepBonus: 3.0,
+      mulliganPriority: -1.5,
+    },
+    'encore chant': {
+      boardEngineBonus: 4.6,
+      handKeepBonus: 2.6,
+      mulliganPriority: 5.5,
+    },
+    // Gene Hunters core engines, Gene stacks, & durable hosts
     'gene converter': {
       boardEngineBonus: 6.0,
       handKeepBonus: 3.2,
@@ -445,6 +482,45 @@ export const GUIDELINE_GENOME: BotGenome = {
     'roaming researcher': {
       boardEngineBonus: 4.2,
       handKeepBonus: 2.4,
+      mulliganPriority: 7.0,
+      fragileBackEngine: true,
+    },
+    'replicating slimalgae': {
+      boardEngineBonus: 5.2,
+      handKeepBonus: 3.4,
+      mulliganPriority: 10.5,
+      fragileBackEngine: true,
+    },
+    'evergrowing dinomoss': {
+      boardEngineBonus: 4.0,
+      handKeepBonus: 2.5,
+      mulliganPriority: 6.5,
+    },
+    'carnivorous fungus': {
+      boardEngineBonus: 4.2,
+      handKeepBonus: 2.5,
+      mulliganPriority: 6.5,
+    },
+    'bio gel': {
+      boardEngineBonus: 4.4,
+      handKeepBonus: 2.4,
+      mulliganPriority: 7.0,
+      fragileBackEngine: true,
+    },
+    'gene vault': {
+      boardEngineBonus: 4.0,
+      handKeepBonus: 2.2,
+      mulliganPriority: 6.0,
+      fragileBackEngine: true,
+    },
+    'consumption cube': {
+      boardEngineBonus: 5.0,
+      handKeepBonus: 2.8,
+      mulliganPriority: 7.5,
+    },
+    'creature launcher': {
+      boardEngineBonus: 4.8,
+      handKeepBonus: 2.6,
       mulliganPriority: 7.0,
       fragileBackEngine: true,
     },

@@ -1,5 +1,9 @@
 import { isCrowdMember } from '../../engine/arena';
-import { getCardScript, getEffectiveHooksForInstance } from '../../engine/cards';
+import {
+  areInstanceGeneEffectsSuppressed,
+  getCardScript,
+  getEffectiveHooksForInstance,
+} from '../../engine/cards';
 import { hasFactionAccess } from '../../engine/factionAccess';
 import {
   getEndPhaseHandLimit,
@@ -23,7 +27,11 @@ import type {
   PlayerId,
 } from '../../engine/types';
 import type { DeckWinPlan, MatchupContext } from './archetype';
-import { evaluatePlayerFactionEconomies, isCantPlayFromHandCard } from './factions';
+import {
+  evaluatePlayerFactionEconomies,
+  hasCardGeneEffects,
+  isCantPlayFromHandCard,
+} from './factions';
 import {
   GUIDELINE_GENOME,
   lookupCardPrior,
@@ -299,6 +307,11 @@ function evaluateBoardPresenceForPlayer(
         } else {
           // Scripted ability / phaseAuto value when active and not disabled
           const script = getCardScript(inst.card);
+          const hasOnFieldScriptEngine = Boolean(
+            (script?.abilities && script.abilities.length > 0) || script?.phaseAuto
+          );
+          const isUntuckedPureGeneCard =
+            hasCardGeneEffects(inst.card) && !hasOnFieldScriptEngine;
           if (script) {
             const abilityCount = script.abilities?.length ?? 0;
             hasBoardAbilities = abilityCount > 0;
@@ -306,9 +319,37 @@ function evaluateBoardPresenceForPlayer(
             if (script.phaseAuto) cardScore += 2.6;
           }
           // Data-driven genome board engine prior (protects Immortal Mausoleum, Collector, Repair Spire, etc.)
+          // Pure Gene-only engines (e.g., Replicating Slimalgae) do NOT activate while sitting untucked on field;
+          // they realize their engine value when absorbed face-up underneath an active non-suppressed host below!
           const prior = lookupCardPrior(genome, inst.card);
-          if (prior?.boardEngineBonus) {
+          if (prior?.boardEngineBonus && !isUntuckedPureGeneCard) {
             cardScore += prior.boardEngineBonus * preserveMult;
+          }
+
+          // Active inherited Gene abilities, phaseAuto triggers, & engine priors from absorbed face-up cards!
+          if (inst.absorbedCards.length > 0 && !areInstanceGeneEffectsSuppressed(inst)) {
+            for (let gIdx = 0; gIdx < inst.absorbedCards.length; gIdx++) {
+              const entry = inst.absorbedCards[gIdx];
+              if (entry.faceDownHusk) continue;
+              const eScript = getCardScript(entry.card);
+              const genePart = eScript?.gene;
+              if (genePart) {
+                const gAbilCount = genePart.abilities?.length ?? 0;
+                if (gAbilCount > 0) {
+                  hasBoardAbilities = true;
+                  cardScore += Math.min(gAbilCount, 2) * 1.45;
+                }
+                if (genePart.phaseAuto) {
+                  cardScore += 2.6;
+                }
+              }
+              if (genePart || entry.allEffectsAsGene || hasCardGeneEffects(entry.card)) {
+                const gPrior = lookupCardPrior(genome, entry.card);
+                if (gPrior?.boardEngineBonus && gPrior.boardEngineBonus > 0) {
+                  cardScore += gPrior.boardEngineBonus * preserveMult;
+                }
+              }
+            }
           }
           if (winPlan) {
             const baseId = (inst.card.originalFace ?? inst.card).id;

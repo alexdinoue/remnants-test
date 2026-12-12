@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createPlaytestDecks } from '../../data/playtestDecks';
 import { createSeedDataset } from '../../data/tabs';
 import { makeBoardInstance } from '../../engine/board';
+import { makeHuskCardDefinition } from '../../engine/geneHunters';
 import { makeDroneCardDefinition } from '../../engine/machines';
 import { createInitialMatchState, dispatchMatchAction } from '../../engine/reducer';
 import type { CardDefinition, MatchState } from '../../engine/types';
@@ -1741,4 +1742,519 @@ test('Phase 2 Custom 39-Deck AI Tactics: Purity preserves Keep & plays VOID toke
   }
   assert.equal(cbStep.players.P2.frontSlots[0], null, 'Expected Consumption Cube R (Exh) to absorb enemy 1/1 unit');
   assert.equal(cbStep.players.P1.frontSlots[0]?.instanceId, 'gh-ally', 'Expected Consumption Cube NOT to eat own ally');
+});
+
+test('Dec 12 Balance Coaching #1 (Gene Hunters): tucks Slimalgae under 0/6 tank (never inverted under Husk), feeds Husk buffer so D (Auto) draws without self-cannibalizing, tutors Slimalgae via Roaming Researcher, and retreats fragile Any engine via L3 Move', () => {
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const ghBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 4, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+
+  const stepPromptsAndStack = (initial: MatchState, seedBase: number): MatchState => {
+    let cur = initial;
+    for (let i = 0; i < 8 && cur.stage === 'ACTIVE'; i++) {
+      if (cur.pendingPrompt) {
+        const { actor, actions } = getLegalActions(cur, catalog);
+        if (!actor || actions.length === 0) break;
+        const pick = bot.chooseAction(cur, actions, actor, makeTestRng(seedBase + i), catalog);
+        cur = dispatchMatchAction(cur, pick, catalog);
+      } else if (cur.replyChain.active) {
+        cur = dispatchMatchAction(
+          cur,
+          { type: 'PASS_PRIORITY', player: cur.priorityPlayer },
+          catalog
+        );
+      } else {
+        break;
+      }
+    }
+    return cur;
+  };
+
+  // 1. Tucks untucked GH012 Slimalgae under 0/6 GH028 Rotting Refuse (NEVER under 0/1 Husk!)
+  //    AND uses 2nd G/R Absorb to feed the 0/1 Husk buffer alongside Slimalgae so D (Auto) draws & keeps Slimalgae alive!
+  const refuseTank = makeBoardInstance('gh-tank', getCardOrThrow('GH028'), 'P1', 'front', 0, false);
+  const huskUnit = makeBoardInstance(
+    'gh-husk',
+    makeHuskCardDefinition(getCardOrThrow('GH029'), 'P1'),
+    'P1',
+    'front',
+    1,
+    false
+  );
+  const untuckedSlim = makeBoardInstance('gh-slim', getCardOrThrow('GH012'), 'P1', 'back', 0, false);
+
+  let ghTurn: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('GH029')),
+        hand: [],
+        frontSlots: [refuseTank, huskUnit, null],
+        backSlots: [untuckedSlim, null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+
+  // Run P1's Group phase actions (tuck Slimalgae + feed Husk buffer)
+  for (let step = 0; step < 3 && ghTurn.phase === 'G'; step++) {
+    const { actions } = getLegalActions(ghTurn, catalog);
+    const act = bot.chooseAction(ghTurn, actions, 'P1', makeTestRng(3100 + step * 10), catalog);
+    if (act.type === 'ADVANCE_PHASE') break;
+    ghTurn = stepPromptsAndStack(dispatchMatchAction(ghTurn, act, catalog), 3150 + step * 10);
+  }
+
+  const tankAfterGroup = ghTurn.players.P1.frontSlots[0];
+  assert.equal(tankAfterGroup?.instanceId, 'gh-tank', 'Expected 0/6 Rotting Refuse to remain the host (not inverted under Husk)');
+  assert.ok(
+    tankAfterGroup?.absorbedCards.some((e) => !e.faceDownHusk && e.card.id === 'GH012'),
+    'Expected GH012 Replicating Slimalgae to be tucked face-up underneath Rotting Refuse'
+  );
+  assert.ok(
+    tankAfterGroup?.absorbedCards.some((e) => e.faceDownHusk),
+    'Expected 0/1 Husk buffer to be fed underneath Rotting Refuse alongside Slimalgae before Draw phase'
+  );
+
+  // Advance into P1's NEXT Draw phase (Remnants turn order is S -> D -> G -> C -> R -> E!)
+  // and verify Slimalgae's Gene D (Auto) consumes the Husk buffer (NOT itself!) and draws +1 extra card!
+  const handBeforeNextTurnDraw: MatchState = {
+    ...ghTurn,
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'S',
+    turnNumber: 4,
+  };
+  const handBeforeDraw = handBeforeNextTurnDraw.players.P1.hand.length;
+  const afterDrawPhase = stepPromptsAndStack(
+    dispatchMatchAction(handBeforeNextTurnDraw, { type: 'ADVANCE_PHASE' }, catalog),
+    3200
+  );
+  assert.equal(afterDrawPhase.phase, 'D');
+  const tankAfterDraw = afterDrawPhase.players.P1.frontSlots[0];
+  assert.ok(
+    afterDrawPhase.players.P1.hand.length >= handBeforeDraw + 2,
+    `Expected normal draw + Slimalgae Gene D (Auto) extra draw (>= ${handBeforeDraw + 2} cards), got ${afterDrawPhase.players.P1.hand.length}`
+  );
+  assert.ok(
+    tankAfterDraw?.absorbedCards.some((e) => !e.faceDownHusk && e.card.id === 'GH012'),
+    'Expected Slimalgae to survive Draw phase because Husk buffer was consumed first!'
+  );
+
+  // 2. GH015 Roaming Researcher S (Auto):
+  //    - With a Husk buffer pre-loaded underneath, tutors GH012 Replicating Slimalgae #1 right before D phase!
+  //    - With 0 cards absorbed underneath, avoids immediately self-eating Slimalgae at D and tutors Dinomoss/Fungus #1 first!
+  const researcherBuffered: MatchState['players']['P1']['backSlots'][number] = {
+    ...makeBoardInstance('gh-res', getCardOrThrow('GH015'), 'P1', 'back', 0, false),
+    absorbedCards: [
+      { card: getCardOrThrow('GH029'), originalOwner: 'P1', faceDownHusk: true, attachedAtSeq: 1 },
+    ],
+  };
+  const preStartState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    phase: 'E',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: [
+          getCardOrThrow('GH029'),
+          getCardOrThrow('GH028'),
+          getCardOrThrow('GH014'),
+          getCardOrThrow('GH012'),
+        ],
+        backSlots: [researcherBuffered, null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const afterStart = stepPromptsAndStack(
+    dispatchMatchAction(preStartState, { type: 'ADVANCE_PHASE' }, catalog),
+    3300
+  );
+  const resAfterTutor = afterStart.players.P1.backSlots[0];
+  assert.ok(
+    resAfterTutor?.absorbedCards.some((e) => !e.faceDownHusk && e.card.id === 'GH012'),
+    `Expected buffered Roaming Researcher S (Auto) to tutor GH012 Slimalgae first, got ${resAfterTutor?.absorbedCards.map((e) => e.card.id).join(',')}`
+  );
+
+  // 3. GENE_L3_MOVE_ANY retreats an exposed Front fragile Any engine (GH013 Gene Converter) into Back behind a tank
+  const exposedConv = makeBoardInstance('gh-conv', getCardOrThrow('GH013'), 'P1', 'front', 0, false);
+  const frontTank2 = makeBoardInstance('gh-tank2', getCardOrThrow('GH028'), 'P1', 'front', 1, false);
+  const moveState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        frontSlots: [exposedConv, frontTank2, null],
+        backSlots: [null, null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const { actions: moveActs } = getLegalActions(moveState, catalog);
+  const movePick = bot.chooseAction(moveState, moveActs, 'P1', makeTestRng(3400), catalog);
+  assert.equal(
+    movePick.type === 'ACTIVATE_FACTION_RULE' ? movePick.ruleId : movePick.type,
+    'GENE_L3_MOVE_ANY',
+    'Expected bot to activate GENE_L3_MOVE_ANY to retreat exposed Front Gene Converter'
+  );
+  const afterMove = stepPromptsAndStack(dispatchMatchAction(moveState, movePick, catalog), 3410);
+  assert.ok(
+    afterMove.players.P1.backSlots.some((s) => s?.instanceId === 'gh-conv'),
+    'Expected Gene Converter to move into Back row behind Front tank'
+  );
+});
+
+test('Dec 12 Balance Coaching #2-#4 (Arena Float, Kingdom LV7-9 & Firestorm, Anti-Meta Tech): floats Crowds for 12B Dino, pushes Kingdom past LV6 for Firestorm, copies enemy Front with Mimic, and snipes Buildings with Sapper & Deconstructor', () => {
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+
+  // 1. Arena: holds 4 unexhausted Crowd Members on own turn when holding 12B Desperation Dinosaur (0B pool),
+  //    then taps Crowd Members for Boos during opponent's Reply Window!
+  let arState = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 4, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const makeReadyCrowd = (idx: number) => ({
+    ...makeBoardInstance(
+      `ar-cm-${idx}`,
+      { ...getCardOrThrow('AR030'), faceState: 'CROWD_MEMBER', originalOwner: 'P1' },
+      'P1',
+      'back',
+      idx,
+      false
+    ),
+    currentAtk: null,
+    currentHp: null,
+    maxHp: null,
+    currentDur: null,
+  });
+  arState = {
+    ...arState,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arState.players.P1,
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('AR030')),
+        hand: [getCardOrThrow('AR019')], // 12B Desperation Dinosaur
+        backSlots: [makeReadyCrowd(0), makeReadyCrowd(1), makeReadyCrowd(2), makeReadyCrowd(3)],
+      },
+      P2: {
+        ...arState.players.P2,
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('KG030')),
+        hand: [getCardOrThrow('KG030')],
+      },
+    },
+  };
+
+  const { actions: arOwnActs } = getLegalActions(arState, catalog);
+  assert.ok(
+    arOwnActs.some((a) => a.type === 'EXHAUST_CROWD_MEMBER'),
+    'Expected EXHAUST_CROWD_MEMBER to be legal in P1 Regroup phase'
+  );
+  const arOwnPick = bot.chooseAction(arState, arOwnActs, 'P1', makeTestRng(4100), catalog);
+  assert.equal(
+    arOwnPick.type,
+    'ADVANCE_PHASE',
+    `Expected Arena bot to float 4 Crowd Members unexhausted into opponent's turn instead of wasting 4B into own End wipe, got ${arOwnPick.type}`
+  );
+
+  // Now simulate opponent (P2) playing a card on P2's Group phase, opening a Reply Window for P1!
+  const p2GroupState: MatchState = {
+    ...arState,
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    phase: 'G',
+  };
+  const afterP2Play = dispatchMatchAction(
+    p2GroupState,
+    { type: 'PLAY_FROM_HAND', player: 'P2', handIndex: 0, row: 'front', slotIndex: 0 },
+    catalog
+  );
+  const p1ReplyWindow =
+    afterP2Play.priorityPlayer === 'P2'
+      ? dispatchMatchAction(afterP2Play, { type: 'PASS_PRIORITY', player: 'P2' }, catalog)
+      : afterP2Play;
+  assert.equal(p1ReplyWindow.replyChain.active, true);
+  assert.equal(p1ReplyWindow.priorityPlayer, 'P1');
+  const { actions: p1ReplyActs } = getLegalActions(p1ReplyWindow, catalog);
+  const p1ReplyPick = bot.chooseAction(p1ReplyWindow, p1ReplyActs, 'P1', makeTestRng(4150), catalog);
+  assert.equal(
+    p1ReplyPick.type,
+    'EXHAUST_CROWD_MEMBER',
+    `Expected Arena bot to tap Crowd Members during opponent's Reply Window to bank toward 12B Dino, got ${p1ReplyPick.type}`
+  );
+  if (p1ReplyPick.type === 'EXHAUST_CROWD_MEMBER') {
+    assert.equal(p1ReplyPick.resource, 'BOO', 'Expected Crowd tap to bank BOO toward 12B Dinosaur');
+  }
+
+  // 2. Even Kingdom: pushes S (Use) past LV6 when holding KG001 Firestorm at safe HP,
+  //    and plays Firestorm normally (Mode B) rather than (Hand): Pay 2 self-burn once at LV9!
+  const kgBase = createInitialMatchState(
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const kgLv6Start: MatchState = {
+    ...kgBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'S',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgBase.players.P1,
+        life: 10,
+        resources: { ...kgBase.players.P1.resources, kingdomLv: 6 },
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('KG030')),
+        hand: [
+          getCardOrThrow('KG001'), // LV9 Firestorm
+          getCardOrThrow('KG004'), // LV8 Castle
+          getCardOrThrow('KG030'),
+          getCardOrThrow('KG030'),
+        ],
+      },
+      P2: {
+        ...kgBase.players.P2,
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const { actions: kgSActs } = getLegalActions(kgLv6Start, catalog);
+  const kgSPick = bot.chooseAction(kgLv6Start, kgSActs, 'P1', makeTestRng(4200), catalog);
+  assert.equal(
+    kgSPick.type === 'ACTIVATE_FACTION_RULE' ? kgSPick.ruleId : kgSPick.type,
+    'KINGDOM_S_LEVEL_UP',
+    'Expected Even Kingdom at LV6 holding Castle + Firestorm to double-level push via KINGDOM_S_LEVEL_UP'
+  );
+
+  const kgLv9Group: MatchState = {
+    ...kgLv6Start,
+    phase: 'G',
+    players: {
+      ...kgLv6Start.players,
+      P1: {
+        ...kgLv6Start.players.P1,
+        resources: { ...kgLv6Start.players.P1.resources, kingdomLv: 9 },
+        hand: [getCardOrThrow('KG001')],
+      },
+      P2: {
+        ...kgLv6Start.players.P2,
+        frontSlots: [
+          makeBoardInstance('e-f1', getCardOrThrow('KG027'), 'P2', 'front', 0, false),
+          makeBoardInstance('e-f2', getCardOrThrow('KG030'), 'P2', 'front', 1, false),
+          null,
+        ],
+      },
+    },
+  };
+  const { actions: kg9Acts } = getLegalActions(kgLv9Group, catalog);
+  const kg9Pick = bot.chooseAction(kgLv9Group, kg9Acts, 'P1', makeTestRng(4250), catalog);
+  assert.equal(
+    kg9Pick.type,
+    'PLAY_FROM_HAND',
+    `Expected LV9 Kingdom to play Firestorm normally (Mode B opponent burn) instead of (Hand): Pay 2 self-recoil, got ${kg9Pick.type}`
+  );
+
+  // 3. Anti-Meta Tech: KG019 Sapper snipes enemy Back Building for 1+4=5 DMG, SR018 Deconstructor Drains 1 MP for 4 DMG Building kill, and SR010 Mimic copies enemy Front boss!
+  const sapperInst = makeBoardInstance('kg-sap', getCardOrThrow('KG019'), 'P1', 'front', 0, false);
+  const enemyFrontWall = makeBoardInstance('mc-wall', getCardOrThrow('KG017'), 'P2', 'front', 0, false);
+  const enemyCollector = makeBoardInstance('mc-col', getCardOrThrow('MC001'), 'P2', 'back', 0, false);
+  const sapperCombat: MatchState = {
+    ...kgBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        frontSlots: [sapperInst, null, null],
+      },
+      P2: {
+        ...kgBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        frontSlots: [enemyFrontWall, null, null],
+        backSlots: [enemyCollector, null, null],
+      },
+    },
+  };
+  const { actions: sapActs } = getLegalActions(sapperCombat, catalog);
+  const sapPick = bot.chooseAction(sapperCombat, sapActs, 'P1', makeTestRng(4300), catalog);
+  assert.equal(sapPick.type, 'DECLARE_ATTACK');
+  if (sapPick.type === 'DECLARE_ATTACK') {
+    assert.equal(
+      sapPick.targetInstanceId,
+      'mc-col',
+      'Expected Sapper to bypass Front wall and assassinate enemy Back Collector for 1+4=5 DMG'
+    );
+  }
+
+  const srBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 4, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const mpCard = { ...getCardOrThrow('SR030'), isMpCard: true };
+  const deconInst: MatchState['players']['P1']['frontSlots'][number] = {
+    ...makeBoardInstance('sr-dec', getCardOrThrow('SR018'), 'P1', 'front', 0, false),
+    attachedMp: [mpCard, { ...mpCard }],
+  };
+  const fourHpBuilding =
+    dataset.playableCards.find((c) => c.type.includes('Building') && c.hp === 4) ??
+    getCardOrThrow('MC001');
+  const enemyMauso = makeBoardInstance('enemy-bldg', fourHpBuilding, 'P2', 'back', 0, false);
+  let deconState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR030')),
+        frontSlots: [deconInst, null, null],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('RA030')),
+        backSlots: [enemyMauso, null, null],
+      },
+    },
+  };
+  const { actions: decActs } = getLegalActions(deconState, catalog);
+  const decPick = bot.chooseAction(deconState, decActs, 'P1', makeTestRng(4400), catalog);
+  assert.equal(decPick.type, 'ACTIVATE_BOARD_ABILITY');
+  deconState = dispatchMatchAction(deconState, decPick, catalog);
+  for (let i = 0; i < 6 && deconState.stage === 'ACTIVE'; i++) {
+    if (deconState.pendingPrompt) {
+      const { actor: pa, actions: pActs } = getLegalActions(deconState, catalog);
+      if (!pa || pActs.length === 0) break;
+      deconState = dispatchMatchAction(
+        deconState,
+        bot.chooseAction(deconState, pActs, pa, makeTestRng(4410 + i), catalog),
+        catalog
+      );
+    } else if (deconState.replyChain.active) {
+      deconState = dispatchMatchAction(
+        deconState,
+        { type: 'PASS_PRIORITY', player: deconState.priorityPlayer },
+        catalog
+      );
+    } else {
+      break;
+    }
+  }
+  assert.equal(
+    deconState.players.P2.backSlots[0],
+    null,
+    'Expected Deconstructor G/R (Use) + Drain 1 MP (+3 DMG) to destroy 4-HP Immortal Mausoleum in one shot'
+  );
+
+  // SR010 Mimic in Back activates G/R (Use) and chooses opponent's 6/6 RA019 Front boss OVER own 1/2 Front fodder!
+  const enemyFrontBoss = makeBoardInstance('ra-boss', getCardOrThrow('RA019'), 'P2', 'front', 0, false);
+  const ownWeakFront = makeBoardInstance('sr-weak', getCardOrThrow('SR030'), 'P1', 'front', 0, false);
+  const mimicBackInst: MatchState['players']['P1']['backSlots'][number] = {
+    ...makeBoardInstance('sr-mimic', getCardOrThrow('SR010'), 'P1', 'back', 0, false),
+    attachedMp: [mpCard],
+  };
+  const reqMimicMp = Math.max(0, (enemyFrontBoss.currentHp ?? 6) - 1);
+  let mimicState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR030')),
+        discard: [{ ...mpCard }, { ...mpCard }, { ...mpCard }],
+        hand: Array.from({ length: reqMimicMp + 1 }, () => ({ ...mpCard })),
+        frontSlots: [ownWeakFront, null, null],
+        backSlots: [mimicBackInst, null, null],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('RA030')),
+        frontSlots: [enemyFrontBoss, null, null],
+      },
+    },
+  };
+  const { actions: mimicActs } = getLegalActions(mimicState, catalog);
+  const mimicUse = bot.chooseAction(mimicState, mimicActs, 'P1', makeTestRng(4490), catalog);
+  assert.equal(
+    mimicUse.type === 'ACTIVATE_BOARD_ABILITY' ? mimicUse.abilityId : mimicUse.type,
+    'sr010-use-mimic',
+    `Expected bot to activate sr010-use-mimic when opponent controls a 6/6 Front boss, got ${mimicUse.type}`
+  );
+  mimicState = dispatchMatchAction(mimicState, mimicUse, catalog);
+  for (let i = 0; i < 8 && mimicState.stage === 'ACTIVE'; i++) {
+    if (mimicState.pendingPrompt) {
+      const { actor: pa, actions: pActs } = getLegalActions(mimicState, catalog);
+      if (!pa || pActs.length === 0) break;
+      mimicState = dispatchMatchAction(
+        mimicState,
+        bot.chooseAction(mimicState, pActs, pa, makeTestRng(4500 + i), catalog),
+        catalog
+      );
+    } else if (mimicState.replyChain.active) {
+      mimicState = dispatchMatchAction(
+        mimicState,
+        { type: 'PASS_PRIORITY', player: mimicState.priorityPlayer },
+        catalog
+      );
+    } else {
+      break;
+    }
+  }
+  assert.ok(
+    mimicState.players.P1.frontSlots.some((s) => s?.card.id === 'RA019'),
+    `Expected SR010 Mimic to copy enemy 6/6 RA019 Front boss over own weak Front unit, got ${mimicState.players.P1.frontSlots.map((s) => s?.card.id).join(',')}`
+  );
 });
