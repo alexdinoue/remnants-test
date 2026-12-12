@@ -57,19 +57,28 @@ import {
 import {
   analyzeAbsorbedGeneStack,
   analyzeSorcererMpNeeds,
+  computeGeneStarterHuskTarget,
   hasCardGeneEffects,
+  hasEndPhaseFrontSelfHuskGene,
+  hasHighImpactOblivionTarget,
   hasSpendableArenaTargetThisTurn,
+  hostHasPoppableFaceupMinion,
+  isAbsorbPopFreeMinionCard,
   isBoardDrainDrawTwoSpell,
   isCantPlayFromHandCard,
+  isConsumeThreeGrowSelfDestructGene,
   isDedicatedTuckGeneCard,
   isDroneDependentPassiveCannon,
   isExpendableEmptyStarterUnit,
   isGeneHostVulnerable,
+  isHandBattleDamageFogCard,
   isHighPriorityInitializeEngine,
   isMandatoryAutoConsumeGene,
+  isOblivionToHandRetrieveSpell,
   isOneShotSelfObliterateDrawSpell,
   isPrimaryOnFieldEngine,
   isRepeatableConsumeGene,
+  isTempAbsorbScalerCard,
   playerWantsArenaCrowds,
   playerWantsGeneHusks,
   playerWantsSorcererMp,
@@ -139,6 +148,7 @@ function isHarmfulOp(op: EffectOp): boolean {
       }
       return (
         name.includes('DAMAGE') ||
+        name.includes('OVERKILL') ||
         name.includes('DESTROY') ||
         name.includes('OBLITERATE') ||
         name.includes('EXHAUST') ||
@@ -256,6 +266,7 @@ function preScorePromptCandidate(
     isDeckToAbsorbTutor?: boolean;
     isSelfReanimate?: boolean;
     isOneHpOnlyReanimate?: boolean;
+    isOwnFrontToHusk?: boolean;
     dealDamageAmount?: number;
     buildingBonusDamage?: boolean;
     sourceInstanceId?: string | null;
@@ -426,6 +437,12 @@ function preScorePromptCandidate(
       return 26 + threat * 2.4 - reqAttachMp * 1.1;
     }
 
+    if (options?.isOwnFrontToHusk) {
+      if (inst.card.faceState === 'HUSK') return 85;
+      if (isExpendableEmptyStarterUnit(inst)) return 68;
+      return 20 - threat * 3.0 - inst.absorbedCards.length * 8.0;
+    }
+
     if (harmful) {
       const controlFocus = isEnemy && threat >= 10 ? w.zalControlTargetBonus * 2.0 : 0;
       let enemyTargetBonus = 0;
@@ -466,6 +483,18 @@ function preScorePromptCandidate(
     if (ref.owner === opp) return 30;
     let baseScore =
       15 - computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 2.5;
+    if (!card.isMpCard && isHandBattleDamageFogCard(card)) {
+      const fogCopies = state.players[actor].hand.filter(
+        (hc) => !hc.isMpCard && isHandBattleDamageFogCard(hc)
+      ).length;
+      const oppFrontAtk = state.players[opp].frontSlots.reduce(
+        (sum, s) => sum + (s && !isBoardCardInactive(s) ? (getEffectiveBoardAtk(state, opp, s) ?? 0) : 0),
+        0
+      );
+      if (fogCopies <= 1 && (oppFrontAtk >= 3 || state.players[actor].life <= 6)) {
+        baseScore -= 22;
+      }
+    }
     // Reanimators [L2] GS (Auto): Discard 1 from hand is a normal Discard (not a Bury!),
     // so Living does NOT draw here — preserve Living cards in hand for Turn 1 Bury costs,
     // while eagerly pitching "Can't be played from hand" fatties, (Dis) cards, or non-Living reanimate targets!
@@ -558,9 +587,34 @@ function preScorePromptCandidate(
     if (!card) return 0;
     const prior = lookupCardPrior(genome, card);
     if (prior && (prior.boardEngineBonus ?? 0) < 0) return -40;
+    const eff = (card.effects ?? '').toLowerCase();
+    let oblPriority = 0;
+    if (isHandBattleDamageFogCard(card)) {
+      const oppFrontAtk = state.players[opp].frontSlots.reduce(
+        (sum, s) => sum + (s && !isBoardCardInactive(s) ? (getEffectiveBoardAtk(state, opp, s) ?? 0) : 0),
+        0
+      );
+      const alreadyHoldingFog = state.players[actor].hand.some(
+        (hc) => !hc.isMpCard && isHandBattleDamageFogCard(hc)
+      );
+      if (!alreadyHoldingFog && (oppFrontAtk >= 2 || state.players[actor].life <= 7)) {
+        oblPriority += 28;
+      } else {
+        oblPriority += 10;
+      }
+    } else if (
+      eff.includes('destroy') ||
+      eff.includes('obliterate') ||
+      eff.includes('draw 2') ||
+      analyzeSorcererMpNeeds(card).scalesWithMp ||
+      (card.atk ?? 0) >= 3
+    ) {
+      oblPriority += 16;
+    }
     return (
       computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 3 +
-      (prior?.boardEngineBonus ?? 0) * 2.0
+      (prior?.boardEngineBonus ?? 0) * 2.0 +
+      oblPriority
     );
   }
 
@@ -597,6 +651,92 @@ function preScorePromptAction(
     const opt = prompt.options[action.selectedOptionIndex ?? 0];
     if (!opt) return 0;
     const lbl = opt.label.toLowerCase();
+    const titleLow = prompt.title.toLowerCase();
+
+    // Jelleagle R (Auto) Consume X -> Destroy cards with exact total HP = X:
+    // ONLY choose X >= 1 when an exact 1..3-card subset of OPPONENT HP board cards sums to X!
+    if (titleLow.includes('consume x')) {
+      if (opt.ops.length === 0 || lbl.includes('consume 0') || lbl.includes('skip')) {
+        return 25;
+      }
+      const firstOp = opt.ops[0];
+      const x =
+        firstOp?.op === 'FACTION_CUSTOM'
+          ? Number((firstOp.payload as { x?: number } | undefined)?.x ?? 0)
+          : Number(/consume\s+(\d+)/i.exec(opt.label)?.[1] ?? 0);
+      if (x <= 0) return 25;
+      const survival = computeDeckSurvivalStatus(state, actor);
+      if (
+        p.deck.length - x <= 1 &&
+        survival.mandatoryDrawCount > 0 &&
+        p.discard.length + x < 3
+      ) {
+        return -85;
+      }
+      const opp = otherPlayer(actor);
+      const oppUnits = [...state.players[opp].frontSlots, ...state.players[opp].backSlots]
+        .filter((b): b is NonNullable<typeof b> => {
+          if (!b) return false;
+          const hp = getEffectiveBoardHp(b);
+          return hp !== null && hp > 0 && hp <= x;
+        })
+        .map((b) => ({
+          hp: getEffectiveBoardHp(b) ?? 1,
+          threat: quickBoardThreat(state, opp, b.instanceId, genome),
+        }));
+      let bestOppThreat = -1;
+      for (let i = 0; i < oppUnits.length; i++) {
+        if (oppUnits[i].hp === x) {
+          bestOppThreat = Math.max(bestOppThreat, oppUnits[i].threat);
+        }
+        for (let j = i + 1; j < oppUnits.length; j++) {
+          if (oppUnits[i].hp + oppUnits[j].hp === x) {
+            bestOppThreat = Math.max(bestOppThreat, oppUnits[i].threat + oppUnits[j].threat);
+          }
+          for (let k = j + 1; k < oppUnits.length; k++) {
+            if (oppUnits[i].hp + oppUnits[j].hp + oppUnits[k].hp === x) {
+              bestOppThreat = Math.max(
+                bestOppThreat,
+                oppUnits[i].threat + oppUnits[j].threat + oppUnits[k].threat
+              );
+            }
+          }
+        }
+      }
+      if (bestOppThreat < 0) {
+        return -95;
+      }
+      return 28 + bestOppThreat * 2.2 - x * 2.2;
+    }
+
+    // Amorphous Mass (Auto): Play 1 previously Absorbed minion for free!
+    if (titleLow.includes('previously absorbed')) {
+      if (opt.ops.length === 0 || lbl === 'skip') return 4;
+      const firstOp = opt.ops[0];
+      if (firstOp?.op === 'FACTION_CUSTOM') {
+        const payload = firstOp.payload as { absorberId?: string; index?: number } | undefined;
+        const absorber = payload?.absorberId
+          ? findBoardInstance(state, payload.absorberId)?.instance
+          : undefined;
+        const entry =
+          absorber && typeof payload?.index === 'number'
+            ? absorber.absorbedCards[payload.index]
+            : undefined;
+        if (entry) {
+          if (entry.faceDownHusk) return 14;
+          const eEff = (entry.card.effects ?? '').toLowerCase();
+          if (eEff.includes('absorb all')) return -45;
+          const ePrior = lookupCardPrior(genome, entry.card);
+          return (
+            60 +
+            computeHandCardValue(entry.card, state, actor, genome, matchup?.selfWinPlan) * 4.0 +
+            (ePrior?.boardEngineBonus ?? 0) * 3.0
+          );
+        }
+      }
+      return 48;
+    }
+
     if (opt.ops.length === 0 || lbl.includes('skip') || lbl.includes('decline')) return 4;
     if (lbl.includes('destroy newly played')) return -10;
 
@@ -682,6 +822,30 @@ function preScorePromptAction(
 
   if (prompt.kind === 'CHOOSE_TARGETS') {
     const ids = action.selectedTargetIds ?? [];
+    const titleLower = prompt.title.toLowerCase();
+    const descLower = prompt.description.toLowerCase();
+
+    // Jelleagle Step 2: Destroy Cards (Total HP = X) — MUST sum to exact X using OPPONENT cards only!
+    const exactHpMatch = /total\s+hp\s*=\s*(\d+)/i.exec(prompt.title);
+    if (exactHpMatch) {
+      const targetSum = parseInt(exactHpMatch[1], 10);
+      if (ids.length === 0) return -25;
+      let hpSum = 0;
+      let oppThreatSum = 0;
+      for (const id of ids) {
+        const cand = prompt.candidates.find((c) => c.id === id);
+        if (!cand || cand.ref.kind !== 'BOARD_CARD') return -150;
+        const f = findBoardInstance(state, cand.ref.instanceId);
+        if (!f || f.instance.controller === actor) return -150;
+        const hp = getEffectiveBoardHp(f.instance);
+        if (hp === null) return -150;
+        hpSum += hp;
+        oppThreatSum += quickBoardThreat(state, f.playerId, f.instance.instanceId, genome);
+      }
+      if (hpSum !== targetSum) return -125;
+      return 65 + oppThreatSum * 2.0;
+    }
+
     if (ids.length === 0) return 0;
     const harmful = isHarmfulOp(prompt.activeOp);
     const isSelfReanimate =
@@ -690,7 +854,7 @@ function preScorePromptAction(
     const isOwnFieldBury =
       (prompt.activeOp.op === 'FACTION_CUSTOM' &&
         prompt.activeOp.handlerId === 'RA_BURY_OWN_FIELD') ||
-      (prompt.title.toLowerCase().includes('bury') &&
+      (titleLower.includes('bury') &&
         prompt.candidates.every(
           (c) => c.ref.kind === 'BOARD_CARD' && findBoardInstance(state, c.ref.instanceId)?.playerId === actor
         ));
@@ -700,8 +864,8 @@ function preScorePromptAction(
       prompt.activeOp.handlerId === 'mc_rule_g_exhaust_for_power';
     const isOwnFieldAttachCost = prompt.activeOp.op === 'ATTACH_OWN_BOARD_CARDS_TO_SELF';
     const isGsReanimatorDiscard = prompt.activeOp.op === 'GS_REANIMATORS_DISCARD_HAND';
-    const titleLower = prompt.title.toLowerCase();
-    const descLower = prompt.description.toLowerCase();
+    const isOwnFrontToHusk =
+      titleLower.includes('into husk') || descLower.includes('0/1 dur 1 husk');
     const isOwnSacrificeForHpDamage =
       titleLower.includes('to launch') ||
       (descLower.includes('destroy') && descLower.includes('its hp'));
@@ -751,6 +915,7 @@ function preScorePromptAction(
         isDeckToAbsorbTutor,
         isSelfReanimate: isAnyReanimatePrompt,
         isOneHpOnlyReanimate,
+        isOwnFrontToHusk,
         dealDamageAmount,
         buildingBonusDamage,
         sourceInstanceId: prompt.context.sourceInstanceId,
@@ -781,11 +946,46 @@ function preScorePromptAction(
       const found = findBoardInstance(state, cand.ref.instanceId);
       if (!found) return -80;
       const inst = found.instance;
+      const controlledAll = [...p.frontSlots, ...p.backSlots].filter(
+        (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
+      );
+      // Line A Cleave: unexhausted temp-absorb scaler (Ultimate Lifeform) in Group phase absorbs Husks/fodder!
+      if (
+        state.phase === 'G' &&
+        !inst.exhausted &&
+        !isBoardCardInactive(inst) &&
+        isTempAbsorbScalerCard(inst.card) &&
+        (inst.row === 'front' ||
+          (hasFactionAccess(p, 'Gene Hunters', 3, undefined, state) &&
+            p.frontSlots.some((s) => s === null)))
+      ) {
+        const hasFeedFodder = controlledAll.some(
+          (b) =>
+            b.instanceId !== inst.instanceId &&
+            (b.card.faceState === 'HUSK' ||
+              b.card.faceState === 'DRONE' ||
+              isExpendableEmptyStarterUnit(b) ||
+              (b.currentDur !== null &&
+                b.currentDur <= 1 &&
+                !isPrimaryOnFieldEngine(b.card, genome) &&
+                analyzeAbsorbedGeneStack(b).activeGeneCount === 0))
+        );
+        if (hasFeedFodder) return 88;
+      }
+
       let hostScore = 25 + scoreGeneHostSuitability(state, actor, inst);
+      const hasAmorphousTargetOnField = controlledAll.some(
+        (b) => b.instanceId !== inst.instanceId && isAbsorbPopFreeMinionCard(b.card)
+      );
+      if (hasAmorphousTargetOnField && hostHasPoppableFaceupMinion(inst)) {
+        hostScore += 38;
+      }
       if (!areInstanceGeneEffectsSuppressed(inst)) {
         const stack = analyzeAbsorbedGeneStack(inst);
         const hEff = (inst.card.effects ?? '').toLowerCase();
-        if (stack.mandatoryAutoConsumeCount > 0 && stack.safeFuelBuffer === 0) {
+        if (stack.consumeThreeGrowGeneCount > 0 && inst.absorbedCards.length < 3) {
+          hostScore += 48;
+        } else if (stack.mandatoryAutoConsumeCount > 0 && stack.safeFuelBuffer === 0) {
           hostScore += 38;
         } else if (
           (stack.mandatoryAutoConsumeCount > 0 && stack.safeFuelBuffer === 1) ||
@@ -820,6 +1020,90 @@ function preScorePromptAction(
       const hostStack = analyzeAbsorbedGeneStack(hostInst);
       const targetStack = analyzeAbsorbedGeneStack(inst);
 
+      // 0a. Line A Cleave: feed Husks / expendable fodder into an unexhausted Group-phase temp-absorb scaler!
+      if (
+        state.phase === 'G' &&
+        !hostInst.exhausted &&
+        !isBoardCardInactive(hostInst) &&
+        isTempAbsorbScalerCard(hostInst.card)
+      ) {
+        if (
+          isPrimaryOnFieldEngine(inst.card, genome) ||
+          (targetStack.activeGeneCount > 0 && !isGeneHostVulnerable(inst))
+        ) {
+          return -78;
+        }
+        if (
+          inst.card.faceState === 'HUSK' ||
+          inst.card.faceState === 'DRONE' ||
+          isExpendableEmptyStarterUnit(inst) ||
+          (inst.currentDur !== null && inst.currentDur <= 1)
+        ) {
+          return 68 + Math.min(inst.absorbedCards.length, 4) * 4;
+        }
+      }
+
+      // 0b. Amorphous Mass free-play pop: absorb Amorphous Mass onto a host carrying a faceup absorbed minion!
+      if (isAbsorbPopFreeMinionCard(inst.card) && hostHasPoppableFaceupMinion(hostInst)) {
+        if (!hostSuppressed) {
+          let otherExpendableFront = 0;
+          let valuableFront = 0;
+          for (const f of p.frontSlots) {
+            if (!f || f.instanceId === inst.instanceId || !isMinionCard(f.card) || f.card.faceState === 'VOID') {
+              continue;
+            }
+            const fAtk = getEffectiveBoardAtk(state, actor, f) ?? 0;
+            const fHp = getEffectiveBoardHp(f) ?? 1;
+            if (
+              f.card.faceState === 'HUSK' ||
+              f.card.faceState === 'DRONE' ||
+              isExpendableEmptyStarterUnit(f) ||
+              (fAtk <= 1 && fHp <= 2 && f.absorbedCards.length === 0 && !isPrimaryOnFieldEngine(f.card, genome))
+            ) {
+              otherExpendableFront += 1;
+            } else if (
+              fAtk >= 2 ||
+              fHp >= 3 ||
+              f.absorbedCards.length >= 2 ||
+              isPrimaryOnFieldEngine(f.card, genome)
+            ) {
+              valuableFront += 1;
+            }
+          }
+          const poppedCreatesFrontFodder = hostInst.absorbedCards.some(
+            (e) =>
+              !e.faceDownHusk &&
+              isMinionCard(e.card) &&
+              (e.card.region === 'Front' || e.card.region === 'Any') &&
+              (e.card.atk ?? 0) <= 1 &&
+              (e.card.hp ?? 1) <= 2 &&
+              !isPrimaryOnFieldEngine(e.card, genome)
+          );
+          if (valuableFront >= 1 && otherExpendableFront === 0 && !poppedCreatesFrontFodder) {
+            return -68;
+          }
+        }
+        return 74;
+      }
+
+      // 0c. Line B Super-Host Tuck: tuck an exhausted `Gene S (Auto): Consume 3 -> +2/+2` unit under a durable host
+      //     ONLY when combined `absorbedCards.length >= 3` (never `< 3`, which self-destructs at Start phase!)
+      if (isConsumeThreeGrowSelfDestructGene(inst.card)) {
+        if (!inst.exhausted && state.phase === 'G' && inst.row === 'front') return -55;
+        if (hostSuppressed) return -50;
+        const combinedAbsorbed = hostInst.absorbedCards.length + 1 + inst.absorbedCards.length;
+        if (combinedAbsorbed < 3) return -92;
+        if (scoreGeneHostSuitability(state, actor, hostInst) >= 12) {
+          return 68 + Math.min(combinedAbsorbed - 3, 2) * 4;
+        }
+        return -45;
+      }
+
+      // 0d. Never blindly tuck a downside `Gene E (Auto): Turn Front Minion into Husk` onto a lone Front boss!
+      if (hasEndPhaseFrontSelfHuskGene(inst.card) && !hostSuppressed) {
+        return -62;
+      }
+
       // 1. Migrate an endangered Gene+Fuel stack off a dying/1-DUR host onto a healthy non-suppressed host!
       if (
         targetStack.activeGeneCount > 0 &&
@@ -838,6 +1122,9 @@ function preScorePromptAction(
       //    ALWAYS consumes `faceDownHusk` entries before face-up Gene entries regardless of index!)
       const providesHuskBuffer = inst.card.faceState === 'HUSK' || targetStack.huskFuelCount > 0;
       if (!hostSuppressed && providesHuskBuffer) {
+        if (hostStack.consumeThreeGrowGeneCount > 0 && hostInst.absorbedCards.length < 3) {
+          return 72;
+        }
         if (hostStack.mandatoryAutoConsumeCount > 0 && hostStack.safeFuelBuffer === 0) {
           return 66;
         }
@@ -893,8 +1180,13 @@ function preScorePromptAction(
       if (inst.row === 'front' && wantsBackProtection) {
         return 48 + stack.activeGeneCount * 6;
       }
-      if (inst.row === 'back' && state.phase === 'G' && effAtk >= 3 && !inst.exhausted) {
-        return 44 + effAtk * 2;
+      if (
+        inst.row === 'back' &&
+        state.phase === 'G' &&
+        !inst.exhausted &&
+        (effAtk >= 3 || isTempAbsorbScalerCard(inst.card))
+      ) {
+        return 48 + effAtk * 2;
       }
       return -28;
     }
@@ -910,25 +1202,51 @@ function preScorePromptAction(
       if (!cand || cand.ref.kind !== 'BOARD_SLOT' || !movedFound) return -40;
       const movedInst = movedFound.instance;
       const effAtk = getEffectiveBoardAtk(state, actor, movedInst) ?? 0;
-      const wantsFrontAttack = movedInst.row === 'back' && state.phase === 'G' && effAtk >= 3;
+      const wantsFrontAttack =
+        movedInst.row === 'back' &&
+        state.phase === 'G' &&
+        (effAtk >= 3 || isTempAbsorbScalerCard(movedInst.card));
       if (wantsFrontAttack) {
         return cand.ref.row === 'front' ? 48 : -25;
       }
       return cand.ref.row === 'back' ? 48 : -25;
     }
 
-    // Gene Hunters G/R (Use) Convert Hand Card to Husk: pitch lowest-value non-engine card
+    // Gene Hunters G/R (Use) Convert Hand Card to Husk: pitch duplicate/redundant non-engine cards first,
+    // NEVER pitching our sole playable A1/A2 opener engine or unique Slimalgae / Beever / Researcher / Amorphous Mass!
     if (customHandlerId === 'GENE_RULE_HAND_TO_HUSK') {
       const cand = prompt.candidates.find((c) => c.id === ids[0]);
       if (!cand || cand.ref.kind !== 'HAND_INDEX') return -60;
       const card = p.hand[cand.ref.index];
       if (!card) return -60;
       const prior = lookupCardPrior(genome, card);
+      const baseId = (card.originalFace ?? card).id;
+      const dupCount = p.hand.filter(
+        (hc) => !hc.isMpCard && hc.faceState !== 'HUSK' && (hc.originalFace ?? hc).id === baseId
+      ).length;
+      const declared = getDeclaredFactionCount(p);
+      const cardEff = (card.effects ?? '').toLowerCase();
+      const isPlayableLowAbsorbOpener = (hc: CardDefinition): boolean => {
+        if (hc.isMpCard || hc.faceState === 'HUSK') return false;
+        const reqA = parseCardCost(hc, declared).geneAbsorb;
+        const he = (hc.effects ?? '').toLowerCase();
+        return reqA >= 1 && reqA <= 2 && !he.includes('absorb all');
+      };
+      const lowAbsorbOpenersCount = p.hand.filter(isPlayableLowAbsorbOpener).length;
+
       let protectPenalty = 0;
-      if (hasCardGeneEffects(card) && isMandatoryAutoConsumeGene(card)) protectPenalty += 28;
-      if ((prior?.handKeepBonus ?? 0) >= 3.0) protectPenalty += 24;
-      if (matchup?.selfWinPlan?.winConCardIds.has((card.originalFace ?? card).id)) {
-        protectPenalty += 20;
+      if (dupCount >= 2) {
+        protectPenalty -= 14;
+      } else {
+        if (hasCardGeneEffects(card) && isMandatoryAutoConsumeGene(card)) protectPenalty += 30;
+        if (isPrimaryOnFieldEngine(card, genome)) protectPenalty += 32;
+        if (isAbsorbPopFreeMinionCard(card)) protectPenalty += 22;
+        if (cardEff.includes('absorb all')) protectPenalty += 18;
+        if ((prior?.handKeepBonus ?? 0) >= 3.0) protectPenalty += 22;
+        if (matchup?.selfWinPlan?.winConCardIds.has(baseId)) protectPenalty += 20;
+      }
+      if (lowAbsorbOpenersCount === 1 && isPlayableLowAbsorbOpener(card)) {
+        protectPenalty += 48;
       }
       return (
         42 -
@@ -1038,6 +1356,17 @@ function preScorePromptAction(
             isDedicatedTuckGeneCard(inst.card) &&
             stack.activeGeneCount === 0 &&
             (getEffectiveBoardHp(inst) ?? 1) <= 2;
+          const isSafeConsumeThreeTuck =
+            isPlayAbsorbCost &&
+            incomingHostAllowsGenes &&
+            inst.exhausted &&
+            isConsumeThreeGrowSelfDestructGene(inst.card) &&
+            1 + inst.absorbedCards.length >= 3;
+          const isUnsafeConsumeThreeTuck =
+            isPlayAbsorbCost &&
+            incomingHostAllowsGenes &&
+            isConsumeThreeGrowSelfDestructGene(inst.card) &&
+            1 + inst.absorbedCards.length < 3;
           const isEmptyStarterShell = isPlayAbsorbCost && isExpendableEmptyStarterUnit(inst);
           const isHealthyActiveGeneHost =
             stack.activeGeneCount > 0 && !isGeneHostVulnerable(inst);
@@ -1048,6 +1377,7 @@ function preScorePromptAction(
             !isDrone &&
             !isEmptyStarterShell &&
             !isExposedGeneEngine &&
+            !isSafeConsumeThreeTuck &&
             (getEffectiveBoardAtk(state, actor, inst) ?? 0) >= 2 &&
             (getEffectiveBoardHp(inst) ?? 0) >= 2;
           const blindAbsorbExtra =
@@ -1056,24 +1386,28 @@ function preScorePromptAction(
             !isDrone &&
             !isEmptyStarterShell &&
             !isUnpoweredInactive &&
-            !isExposedGeneEngine
+            !isExposedGeneEngine &&
+            !isSafeConsumeThreeTuck
               ? w.geneBlindAbsorbPenalty * 0.8 +
                 (isLivePrimaryEngine ? 42.0 : 0) +
                 (isHealthyActiveGeneHost ? 36.0 : 0) +
+                (isUnsafeConsumeThreeTuck ? 52.0 : 0) +
                 (isHealthyFighter ? 14.0 : 0)
               : 0;
           costPenalty += isHusk
             ? 0.5
-            : isExposedGeneEngine
-              ? 0.85
-              : isEmptyStarterShell
-                ? 0.95
-                : isUnpoweredInactive
-                  ? 1.2
-                  : isDrone
-                    ? 1.5
-                    : quickBoardThreat(state, found.playerId, inst.instanceId, genome) * 0.8 +
-                      blindAbsorbExtra;
+            : isSafeConsumeThreeTuck
+              ? 0.75
+              : isExposedGeneEngine
+                ? 0.85
+                : isEmptyStarterShell
+                  ? 0.95
+                  : isUnpoweredInactive
+                    ? 1.2
+                    : isDrone
+                      ? 1.5
+                      : quickBoardThreat(state, found.playerId, inst.instanceId, genome) * 0.8 +
+                        blindAbsorbExtra;
         } else {
           costPenalty += 2.0;
         }
@@ -1445,6 +1779,62 @@ function preScoreAction(
         }
       }
 
+      // Gene Hunters 5-ply starter Husk deployment bridge + Ultimate Lifeform board-wipe guard + Enshroud hand-fog keep:
+      if (card.faceState === 'HUSK' && action.row === 'front') {
+        const huskPlan = computeGeneStarterHuskTarget(state, actor);
+        if (huskPlan.wantedStarters > huskPlan.expendableBoardStarters) {
+          score += 22;
+        }
+      }
+      if (eff.includes('absorb all')) {
+        const ownUnits = [...p.frontSlots, ...p.backSlots].filter(
+          (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
+        );
+        let wipedEngines = 0;
+        let wipedReal = 0;
+        let collapsedTotal = 0;
+        for (const b of ownUnits) {
+          collapsedTotal += 1 + b.absorbedCards.length;
+          if (!isBoardCardInactive(b) && isPrimaryOnFieldEngine(b.card, genome)) {
+            wipedEngines += 1;
+          }
+          if (
+            !areInstanceGeneEffectsSuppressed(b) &&
+            analyzeAbsorbedGeneStack(b).activeGeneCount > 0 &&
+            !isGeneHostVulnerable(b)
+          ) {
+            wipedEngines += 1;
+          }
+          const isFodder =
+            b.card.faceState === 'HUSK' ||
+            b.card.faceState === 'DRONE' ||
+            isExpendableEmptyStarterUnit(b) ||
+            (b.currentDur !== null && b.currentDur <= 1);
+          if (!isFodder) wipedReal += 1;
+        }
+        const huskPlanNow = computeGeneStarterHuskTarget(state, actor, ownUnits);
+        if (wipedEngines > 0 || wipedReal >= 2) {
+          score -= 52;
+        } else if (huskPlanNow.wantedStarters >= 2 && collapsedTotal <= 2) {
+          // Do NOT cannibalize the 1st/2nd starter Husk needed to land a Turn-1/2 A2 engine (Beever/Slimalgae/Researcher)!
+          score -= 40;
+        } else if (collapsedTotal >= 5 && oppP.hand.length >= 1) {
+          score -= 35;
+        } else if (wipedReal === 0 && action.row === 'front' && collapsedTotal === 2) {
+          score += 12;
+        }
+      }
+      if (isHandBattleDamageFogCard(card) && (action.attachMpHandIndices?.length ?? 0) === 0) {
+        const fogCopies = p.hand.filter((hc) => !hc.isMpCard && isHandBattleDamageFogCard(hc)).length;
+        const oppAtk = oppP.frontSlots.reduce(
+          (sum, b) => sum + (b && !isBoardCardInactive(b) ? (getEffectiveBoardAtk(state, opp, b) ?? 0) : 0),
+          0
+        );
+        if (fogCopies <= 1 && (oppAtk >= 3 || p.life <= 6)) {
+          score -= 16;
+        }
+      }
+
       // Sorcerers MP-attach alignment (obeying SRR01 & true 0-MP Active rule):
       // - Non-Drain Sorcerers Minions/Buildings/Spells & untransformed Mimic stay Active at 0 MP -> attach 0!
       // - Fixed-minimum `Drain K` cards (`K >= 2`) MUST NEVER attach `1..K-1` sub-threshold MP (even when
@@ -1474,21 +1864,6 @@ function preScoreAction(
         }
         if (attachedLen > 0 && hasFactionAccess(p, 'Sorcerers', 3, undefined, state)) {
           const handMpNow = getHandMpCardsCount(p);
-          const hasReadyConjureSpell =
-            p.deck.length >= 3 &&
-            [...p.frontSlots, ...p.backSlots].some(
-              (b) =>
-                b !== null &&
-                b.controller === actor &&
-                !b.exhausted &&
-                !b.effectsDisabled &&
-                !isBoardCardInactive(b) &&
-                isBoardDrainDrawTwoSpell(b.card) &&
-                (b.attachedMp.length >= 3 || (b.attachedMp.length === 0 && handMpNow >= 3))
-            );
-          if (hasReadyConjureSpell) {
-            return -28;
-          }
           const discMpNow = p.discard.filter((c) => c.isMpCard).length;
           const remFaceup = p.hand.filter((c, idx) => idx !== action.handIndex && !c.isMpCard).length;
           const remRecoverableMp = handMpNow + discMpNow + safeBatNow - attachedLen;
@@ -1616,6 +1991,15 @@ function preScoreAction(
         }
       }
 
+      // Protect sole Enshroud combat fog in hand when opponent threatens >= 3 Front ATK or our life is low!
+      if (!dup && isHandBattleDamageFogCard(card)) {
+        const oppAtk = oppP.frontSlots.reduce(
+          (sum, b) => sum + (b && !isBoardCardInactive(b) ? (getEffectiveBoardAtk(state, opp, b) ?? 0) : 0),
+          0
+        );
+        if (oppAtk >= 3 || p.life <= 6) return -32;
+      }
+
       // Never strip our last playable non-MP card once we already meet the 3-MP Sorcerers floor!
       if (recoverableMp >= 3 && faceupNow <= 1) return -30;
       // Once at >= 3 recoverable MP, protect non-duplicate removal/draw/Mimic spells & core engines!
@@ -1673,6 +2057,14 @@ function preScoreAction(
         p.deck.length >= 4
       ) {
         return 54 - (len - mpNeeds.desired) * 10;
+      }
+      if (
+        !found.instance.exhausted &&
+        isOblivionToHandRetrieveSpell(c) &&
+        len >= mpNeeds.desired &&
+        hasHighImpactOblivionTarget(p)
+      ) {
+        return 48 - (len - mpNeeds.desired) * 10;
       }
       if (len <= desired) return 26 + len * 4.5;
       return 26 + desired * 4.5 - (len - desired) * 8;
@@ -1881,11 +2273,9 @@ function preScoreAction(
           if (!playerWantsGeneHusks(state, actor)) return -90;
           const declared = getDeclaredFactionCount(p);
           let maxAbsorbNeed = 0;
-          let absorbCardCount = 0;
           for (const c of p.hand) {
             if (c.isMpCard || c.faceState === 'HUSK') continue;
             const reqA = parseCardCost(c, declared).geneAbsorb;
-            if (reqA > 0) absorbCardCount += 1;
             if (reqA > maxAbsorbNeed) maxAbsorbNeed = reqA;
           }
           const handHusks = p.hand.filter((c) => c.faceState === 'HUSK').length;
@@ -1901,18 +2291,22 @@ function preScoreAction(
           const hungryAutoConsumeHost = controlledBoard.some((b) => {
             if (areInstanceGeneEffectsSuppressed(b)) return false;
             const st = analyzeAbsorbedGeneStack(b);
-            return st.mandatoryAutoConsumeCount > 0 && st.safeFuelBuffer === 0;
+            return (
+              (st.mandatoryAutoConsumeCount > 0 && st.safeFuelBuffer === 0) ||
+              (st.consumeThreeGrowGeneCount > 0 && b.absorbedCards.length < 3)
+            );
           });
           if (hungryAutoConsumeHost && handHusks === 0 && expendableBoardUnits === 0 && p.hand.length >= 2) {
-            return 34;
+            return 38;
           }
-          // Heavy A1/A2 opening hand unlock: create a starter Husk when holding >= 4 cards & >= 2 Absorb cards!
+          // Multi-Husk A1/A2 opener bridge (supports 5-ply 2-Husk chain for Turn-1 Slimalgae / Beever / Researcher!):
+          const huskPlan = computeGeneStarterHuskTarget(state, actor, controlledBoard);
           if (
-            p.hand.length >= 4 &&
-            absorbCardCount >= 2 &&
-            handHusks + expendableBoardUnits < 2
+            huskPlan.wantedStarters >
+              huskPlan.expendableBoardStarters + huskPlan.handHusks &&
+            p.hand.length >= 2
           ) {
-            return 36;
+            return 40;
           }
           const maxWantedHusks = maxAbsorbNeed >= 2 ? Math.min(2, maxAbsorbNeed - expendableBoardUnits) : 1;
           return maxAbsorbNeed > 0 && handHusks < maxWantedHusks && p.hand.length >= 2 ? 22 : -25;
@@ -1924,7 +2318,56 @@ function preScoreAction(
           );
           if (controlledBoard.length < 2) return -30;
 
-          // 1. Feed facedown Husk buffer to a starving mandatory Consume-Gene host (e.g., Slimalgae)!
+          // 0a. Line A Cleave: unexhausted Group-phase temp-absorb scaler (Ultimate Lifeform) absorbs Husks/fodder!
+          if (state.phase === 'G') {
+            const hasReadyCleaveHost = controlledBoard.some(
+              (b) =>
+                !b.exhausted &&
+                !isBoardCardInactive(b) &&
+                isTempAbsorbScalerCard(b.card) &&
+                (b.row === 'front' ||
+                  (hasFactionAccess(p, 'Gene Hunters', 3, undefined, state) &&
+                    p.frontSlots.some((s) => s === null)))
+            );
+            const hasFeedableFodder = controlledBoard.some(
+              (b) =>
+                b.card.faceState === 'HUSK' ||
+                b.card.faceState === 'DRONE' ||
+                isExpendableEmptyStarterUnit(b) ||
+                (b.currentDur !== null &&
+                  b.currentDur <= 1 &&
+                  !isPrimaryOnFieldEngine(b.card, genome) &&
+                  analyzeAbsorbedGeneStack(b).activeGeneCount === 0)
+            );
+            if (hasReadyCleaveHost && hasFeedableFodder) return 54;
+          }
+
+          // 0b. Amorphous Mass free-play pop: host with faceup absorbed minion absorbs Amorphous Mass!
+          const hasAmorphousOnBoard = controlledBoard.some((b) => isAbsorbPopFreeMinionCard(b.card));
+          if (
+            hasAmorphousOnBoard &&
+            controlledBoard.some(
+              (b) => !isAbsorbPopFreeMinionCard(b.card) && hostHasPoppableFaceupMinion(b)
+            )
+          ) {
+            return 50;
+          }
+
+          // 0c. Line B Super-Host Tuck: tuck exhausted `Consume 3 -> +2/+2` Gene onto durable host with >= 3 combined fuel!
+          const canTuckConsumeThreeGrow = controlledBoard.some((ul) => {
+            if (!isConsumeThreeGrowSelfDestructGene(ul.card)) return false;
+            if (!ul.exhausted && state.phase === 'G' && ul.row === 'front') return false;
+            return controlledBoard.some(
+              (host) =>
+                host.instanceId !== ul.instanceId &&
+                !areInstanceGeneEffectsSuppressed(host) &&
+                scoreGeneHostSuitability(state, actor, host) >= 12 &&
+                host.absorbedCards.length + 1 + ul.absorbedCards.length >= 3
+            );
+          });
+          if (canTuckConsumeThreeGrow) return 48;
+
+          // 1. Feed facedown Husk buffer to a starving mandatory Consume-Gene host (e.g., Slimalgae / <3-fuel UL)!
           const hasHuskOnField = controlledBoard.some(
             (b) => b.card.faceState === 'HUSK' || analyzeAbsorbedGeneStack(b).huskFuelCount > 0
           );
@@ -1932,9 +2375,12 @@ function preScoreAction(
             const hasStarvingAutoGene = controlledBoard.some((b) => {
               if (areInstanceGeneEffectsSuppressed(b)) return false;
               const st = analyzeAbsorbedGeneStack(b);
-              return st.mandatoryAutoConsumeCount > 0 && st.safeFuelBuffer === 0;
+              return (
+                (st.consumeThreeGrowGeneCount > 0 && b.absorbedCards.length < 3) ||
+                (st.mandatoryAutoConsumeCount > 0 && st.safeFuelBuffer === 0)
+              );
             });
-            if (hasStarvingAutoGene) return 46;
+            if (hasStarvingAutoGene) return 52;
 
             const hasBufferableConsumeGene = controlledBoard.some((b) => {
               if (areInstanceGeneEffectsSuppressed(b)) return false;
@@ -2007,9 +2453,12 @@ function preScoreAction(
                 return false;
               }
               if ((p.optUsed[`GENE_L3_MOVE:${inst.instanceId}`] ?? 0) >= 1) return false;
-              return (getEffectiveBoardAtk(state, actor, inst) ?? 0) >= 3;
+              return (
+                (getEffectiveBoardAtk(state, actor, inst) ?? 0) >= 3 ||
+                isTempAbsorbScalerCard(inst.card)
+              );
             });
-            if (canAdvanceAttacker) return 34;
+            if (canAdvanceAttacker) return 46;
           }
           return -25;
         }
@@ -2077,12 +2526,27 @@ function preScoreAction(
         );
         if (!hasCheapFodder) return -35;
       }
-      // Guard against pointless Sorcerer recursion loop when deck is healthy
-      if (found && w.sorcerersCycleLoopPenalty > 0) {
-        const prior = lookupCardPrior(genome, found.instance.card);
-        if (prior && (prior.boardEngineBonus ?? 0) < 0 && p.deck.length > 10) {
-          return -18;
-        }
+      // Guard against pointless Sorcerer discard-to-deck-bottom recursion loop when deck is healthy
+      // (NEVER block `E (Exh): Drain 3 -> Return Oblivion card to Hand`!)
+      if (
+        found &&
+        w.sorcerersCycleLoopPenalty > 0 &&
+        p.deck.length > 10 &&
+        (action.abilityId.includes('recycle') ||
+          (state.phase !== 'E' &&
+            eff.includes('from your discard to the bottom of your deck') &&
+            !action.abilityId.includes('retrieve')))
+      ) {
+        return -22;
+      }
+      // Reconstitute E (Exh): Drain 3 -> Return Oblivion card to Hand (super-scale Enshroud / Implode / Overload loop!)
+      if (
+        found &&
+        state.phase === 'E' &&
+        isOblivionToHandRetrieveSpell(found.instance.card)
+      ) {
+        if (p.oblivion.length === 0) return -35;
+        return hasHighImpactOblivionTarget(p) ? 54 : 42;
       }
       // Firestorm E (Exh) multi-target barrage (3, 2, 1 DMG + enemy Spell destroy + burn)
       if (found && (eff.includes('deal 3, 2, and 1') || action.abilityId.includes('barrage'))) {
@@ -2182,6 +2646,46 @@ function preScoreAction(
     case 'ACTIVATE_HAND_ABILITY': {
       const handCard = p.hand[action.handIndex];
       const hEff = (handCard?.effects ?? '').toLowerCase();
+      // Enshroud `(Hand): Obliterate self + another hand card -> prevent battle damage until next Start (Re)`:
+      // Fire strictly during opponent's Combat phase when incoming/ready battle damage threatens >= 3 DMG or lethal!
+      if (handCard && isHandBattleDamageFogCard(handCard)) {
+        if (
+          state.activePlayer === actor ||
+          state.phase !== 'C' ||
+          p.preventBattleDamageUntilStart
+        ) {
+          return -85;
+        }
+        let pendingAtkSum = 0;
+        let directFaceAtk = 0;
+        for (const it of state.replyChain.items) {
+          if (it.kind === 'DECLARE_ATTACK' && it.actor === opp) {
+            const attF = findBoardInstance(state, it.attackerInstanceId);
+            const atkVal = attF ? (getEffectiveBoardAtk(state, opp, attF.instance) ?? 0) : 0;
+            pendingAtkSum += atkVal;
+            if (it.targetInstanceId === null && it.targetPlayer === actor) {
+              directFaceAtk += atkVal;
+            }
+          }
+        }
+        const totalOppCombatAtk = pendingAtkSum + getReadyFrontAtkSum(state, opp);
+        const ownBlockers = p.frontSlots.filter(
+          (b) => b !== null && !isBoardCardInactive(b) && (getEffectiveBoardHp(b) ?? 0) > 0
+        ).length;
+        if (
+          directFaceAtk >= p.life ||
+          (ownBlockers === 0 && totalOppCombatAtk >= p.life)
+        ) {
+          return 95;
+        }
+        if (
+          totalOppCombatAtk >= 3 ||
+          (totalOppCombatAtk >= 2 && p.life <= 6)
+        ) {
+          return 68;
+        }
+        return -45;
+      }
       // Firestorm Two-Mode Mastery:
       // - At LV9+, NEVER use `(Hand): Pay 2` (which burns our own face & self-destructs); play normally via PLAY_FROM_HAND!
       // - At LV7-8, fire `(Hand): Pay 2` as an emergency board wipe when opponent controls >= 2 threats and our HP is safe!
@@ -3004,9 +3508,10 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             }
           }
 
-          // 3. Gene Hunters primary-engine preservation guard in rollout:
-          //    never cannibalize a live standalone on-field engine (Gene Converter, Roaming Researcher,
-          //    Consumption Cube, Deconstructor, Collector, Recycler) to pay a non-finisher `A` play cost!
+          // 3. Gene Hunters primary-engine, active Gene-host, & Ultimate Lifeform board-wipe guard in rollout:
+          //    never cannibalize live standalone engines (Gene Converter, Roaming Researcher, Queen Beever,
+          //    Consumption Cube, Deconstructor, Collector) OR healthy tucked Slimalgae hosts — including via
+          //    destructive `"absorb all"` board-wipe scoops!
           if (act.type === 'PLAY_FROM_HAND') {
             const raw = fromState.players[actor].hand[act.handIndex];
             const playedFace =
@@ -3016,30 +3521,68 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             const isBoardScoopFinisher = Boolean(
               playedFace?.effects.toLowerCase().includes('absorb all')
             );
-            if (!isBoardScoopFinisher) {
-              const countLivePrimaryEngines = (st: MatchState): number => {
-                let cnt = 0;
-                for (const pid of ['P1', 'P2'] as PlayerId[]) {
-                  for (const b of [...st.players[pid].frontSlots, ...st.players[pid].backSlots]) {
-                    if (
-                      b &&
-                      b.controller === actor &&
-                      !isBoardCardInactive(b) &&
-                      isPrimaryOnFieldEngine(b.card, genome)
-                    ) {
-                      cnt += 1;
-                    }
+            const countLiveProtectedEngines = (st: MatchState): number => {
+              let cnt = 0;
+              for (const pid of ['P1', 'P2'] as PlayerId[]) {
+                for (const b of [...st.players[pid].frontSlots, ...st.players[pid].backSlots]) {
+                  if (!b || b.controller !== actor || isBoardCardInactive(b)) continue;
+                  if (isPrimaryOnFieldEngine(b.card, genome)) {
+                    cnt += 1;
+                  } else if (
+                    !areInstanceGeneEffectsSuppressed(b) &&
+                    !isGeneHostVulnerable(b) &&
+                    analyzeAbsorbedGeneStack(b).activeGeneCount > 0 &&
+                    !analyzeAbsorbedGeneStack(b).hasFrontSelfHuskGene
+                  ) {
+                    cnt += 1;
                   }
                 }
-                return cnt;
-              };
-              const enteredAsPrimary = Boolean(
-                playedFace && isPrimaryOnFieldEngine(playedFace, genome)
+              }
+              return cnt;
+            };
+            const enteredAsPrimary = Boolean(
+              playedFace && isPrimaryOnFieldEngine(playedFace, genome)
+            );
+            const beforeEngines = countLiveProtectedEngines(fromState);
+            const afterEngines = countLiveProtectedEngines(toState) - (enteredAsPrimary ? 1 : 0);
+            if (afterEngines < beforeEngines) {
+              s -= (beforeEngines - afterEngines) * 14.0;
+            }
+
+            if (isBoardScoopFinisher) {
+              const fromP = fromState.players[actor];
+              const ownBefore = [...fromP.frontSlots, ...fromP.backSlots].filter(
+                (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
               );
-              const beforeEngines = countLivePrimaryEngines(fromState);
-              const afterEngines = countLivePrimaryEngines(toState) - (enteredAsPrimary ? 1 : 0);
-              if (afterEngines < beforeEngines) {
-                s -= (beforeEngines - afterEngines) * 14.0;
+              let wipedRealUnits = 0;
+              let collapsedTotal = 0;
+              for (const b of ownBefore) {
+                collapsedTotal += 1 + b.absorbedCards.length;
+                const isFodder =
+                  b.card.faceState === 'HUSK' ||
+                  b.card.faceState === 'DRONE' ||
+                  isExpendableEmptyStarterUnit(b) ||
+                  (b.currentDur !== null && b.currentDur <= 1);
+                if (!isFodder) wipedRealUnits += 1;
+              }
+              if (wipedRealUnits >= 2) {
+                s -= wipedRealUnits * 8.5;
+              }
+              const huskPlanFrom = computeGeneStarterHuskTarget(fromState, actor, ownBefore);
+              if (huskPlanFrom.wantedStarters >= 2 && collapsedTotal <= 2) {
+                s -= 11.5;
+              }
+              const oppId = otherPlayer(actor);
+              const oppPState = fromState.players[oppId];
+              const oppMayHoldCounter =
+                oppPState.hand.length >= 1 &&
+                (getHandMpCardsCount(oppPState) >= 2 ||
+                  oppPState.resources.arenaBoos +
+                    oppPState.backSlots.filter((c) => c !== null && isCrowdMember(c) && !c.exhausted).length >=
+                    2 ||
+                  hasFactionAccess(oppPState, 'Chronites', 1, undefined, fromState));
+              if (collapsedTotal >= 5 && oppMayHoldCounter) {
+                s -= 14.0;
               }
             }
           }
@@ -3216,6 +3759,48 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                   cEff.includes('choose a card with hp in any front'));
               if (faceupNow <= 1 || (!dup && isCoreSpell)) {
                 s -= 8.5;
+              }
+            }
+            if (convCard && isHandBattleDamageFogCard(convCard)) {
+              const fogCopies = fromP.hand.filter(
+                (c) => !c.isMpCard && isHandBattleDamageFogCard(c)
+              ).length;
+              const oppId = otherPlayer(actor);
+              const oppFrontAtk = fromState.players[oppId].frontSlots.reduce(
+                (sum, b) =>
+                  sum + (b && !isBoardCardInactive(b) ? (getEffectiveBoardAtk(fromState, oppId, b) ?? 0) : 0),
+                0
+              );
+              if (fogCopies <= 1 && (oppFrontAtk >= 3 || fromP.life <= 6)) {
+                s -= 8.5;
+              }
+            }
+          }
+        }
+
+        // Enshroud `(Hand)` Combat-fog discipline across BOTH main-turn and Reply-window rollouts:
+        if (!isPrompt && act.type === 'ACTIVATE_HAND_ABILITY') {
+          const hCard = fromState.players[actor].hand[act.handIndex];
+          if (hCard && isHandBattleDamageFogCard(hCard)) {
+            const fromP = fromState.players[actor];
+            const oppId = otherPlayer(actor);
+            if (
+              fromState.activePlayer === actor ||
+              fromState.phase !== 'C' ||
+              fromP.preventBattleDamageUntilStart
+            ) {
+              s -= 18.0;
+            } else {
+              let pendingAtk = 0;
+              for (const it of fromState.replyChain.items) {
+                if (it.kind === 'DECLARE_ATTACK' && it.actor === oppId) {
+                  const attF = findBoardInstance(fromState, it.attackerInstanceId);
+                  pendingAtk += attF ? (getEffectiveBoardAtk(fromState, oppId, attF.instance) ?? 0) : 0;
+                }
+              }
+              const totalOppAtk = pendingAtk + getReadyFrontAtkSum(fromState, oppId);
+              if (totalOppAtk <= 1 && fromP.life > 6) {
+                s -= 12.0;
               }
             }
           }

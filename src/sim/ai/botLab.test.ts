@@ -20,6 +20,7 @@ import {
   gen030Bot,
   gen032Bot,
   gen035Bot,
+  gen042Bot,
   getBotByName,
   guidelineBot,
   heuristicBot,
@@ -50,6 +51,7 @@ import {
   GEN_030_GENOME,
   GEN_032_GENOME,
   GEN_035_GENOME,
+  GEN_042_GENOME,
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
@@ -808,7 +810,8 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
     { genome: GEN_030_GENOME, expectedGen: 30, expectedId: 'gen-030' },
     { genome: GEN_032_GENOME, expectedGen: 32, expectedId: 'gen-032' },
     { genome: GEN_035_GENOME, expectedGen: 35, expectedId: 'gen-035' },
-    { genome: CHAMPION_GENOME, expectedGen: GEN_035_GENOME.generation, expectedId: GEN_035_GENOME.id },
+    { genome: GEN_042_GENOME, expectedGen: 42, expectedId: 'gen-042' },
+    { genome: CHAMPION_GENOME, expectedGen: GEN_042_GENOME.generation, expectedId: GEN_042_GENOME.id },
   ];
 
   for (const { genome, expectedGen, expectedId } of promotedGenomes) {
@@ -825,11 +828,11 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
   // Ordered newest / champion first, excluding heuristic and random
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.id),
-    ['champion', 'gen-032', 'gen-030', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
+    ['champion', 'gen-035', 'gen-032', 'gen-030', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
   );
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.generation),
-    [CHAMPION_GENOME.generation, 32, 30, 22, 17, 11, 8, 6, 2, 1, 0]
+    [CHAMPION_GENOME.generation, 35, 32, 30, 22, 17, 11, 8, 6, 2, 1, 0]
   );
 
   for (const entry of BOT_LAB_GENERATIONS) {
@@ -842,6 +845,7 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
 
   // Exact generation & legacy alias bindings in getBotByName
   assert.equal(getBotByName('champion'), championBot);
+  assert.equal(getBotByName('gen-042'), gen042Bot);
   assert.equal(getBotByName('gen-035'), gen035Bot);
   assert.equal(getBotByName('gen-032'), gen032Bot);
   assert.equal(getBotByName('gen-030'), gen030Bot);
@@ -3074,5 +3078,543 @@ test('Cycle 2 Wave 2 Replay Autopsy Fixes: LR0 cross-faction guards, empty Bio G
   assert.ok(
     t1ConvPick.type === 'CONVERT_HAND_CARD_TO_MP' && t1ConvPick.handIndex !== 0,
     `Expected Turn-1 CONVERT_HAND_CARD_TO_MP with empty Front to preserve sole Front Inhibitor (idx 0) and convert duplicate Conjure instead, got ${JSON.stringify(t1ConvPick)}`
+  );
+});
+
+test('Cycle 3 Overnight Round 2 Human-Play GH & SR Fixes: 2-Husk Turn-1 A2 opener, Ultimate Lifeform dual-mode & anti-self-wipe, Amorphous Mass free pop & lone-boss safety, Enshroud + Reconstitute loop, and Jelleagle exact-HP safety', () => {
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+  const huskDef = (): CardDefinition => makeHuskCardDefinition(getCardOrThrow('GH029'), 'P1');
+
+  const ghBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 4, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+
+  // 1. Human-style Turn-1 2-Husk A2 Opener (5-ply chain across real reducer!):
+  //    Starting with empty board and [Queen Beever (A2), Replicating Slimalgae (A2), Raptortoise (A2), Raptortoise (A2), Ultimate Lifeform (A1)],
+  //    bot executes Hand->Husk #1 -> Play Husk #1 -> Hand->Husk #2 -> Play Husk #2 -> Play A2 Engine (Queen Beever / Slimalgae)!
+  let t1State: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 1,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [
+          getCardOrThrow('GH019'), // Queen Beever (A2)
+          getCardOrThrow('GH012'), // Replicating Slimalgae (A2)
+          getCardOrThrow('GH018'), // Raptortoise (A2)
+          getCardOrThrow('GH018'), // Raptortoise (A2 duplicate)
+          getCardOrThrow('GH007'), // Ultimate Lifeform (A1)
+        ],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const t1Bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const t1Rng = makeTestRng(7101);
+  for (let step = 0; step < 32 && t1State.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(t1State, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? t1Bot.chooseAction(t1State, actions, 'P1', t1Rng, catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    t1State = dispatchMatchAction(t1State, act, catalog);
+  }
+  const t1BoardIds = [...t1State.players.P1.frontSlots, ...t1State.players.P1.backSlots]
+    .filter((b): b is NonNullable<typeof b> => b !== null)
+    .map((b) => b.card.id);
+  assert.ok(
+    t1BoardIds.includes('GH019') || t1BoardIds.includes('GH012'),
+    `Expected Turn-1 2-Husk A2 opener to land Queen Beever (GH019) or Replicating Slimalgae (GH012) on board, got [${t1BoardIds.join(', ')}]`
+  );
+
+  // 2a. Ultimate Lifeform refuses destructive Regroup full-board self-wipe!
+  const refuseHost = makeBoardInstance('gh-ref', getCardOrThrow('GH028'), 'P1', 'front', 1, false);
+  refuseHost.absorbedCards = [
+    { card: huskDef(), originalOwner: 'P1', faceDownHusk: true, attachedAtSeq: 1 },
+    { card: getCardOrThrow('GH012'), originalOwner: 'P1', faceDownHusk: false, attachedAtSeq: 2 },
+  ];
+  const regroupWinningBoard: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('GH007')],
+        frontSlots: [
+          makeBoardInstance('gh-beev', getCardOrThrow('GH019'), 'P1', 'front', 0, true),
+          refuseHost,
+          makeBoardInstance('gh-rap', getCardOrThrow('GH018'), 'P1', 'front', 2, true),
+        ],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const regroupPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    regroupWinningBoard,
+    getLegalActions(regroupWinningBoard, catalog).actions,
+    'P1',
+    makeTestRng(7102),
+    catalog
+  );
+  assert.notEqual(
+    regroupPick.type,
+    'PLAY_FROM_HAND',
+    `Expected bot NOT to wipe Queen Beever + Slimalgae host + Raptortoise in Regroup with Ultimate Lifeform, got ${JSON.stringify(regroupPick)}`
+  );
+
+  // 2b. Line A Unexhausted Group-Phase Absorb-Cleave: ready Front Ultimate Lifeform eats Husks via GENE_GR_ABSORB_BOARD!
+  const readyUlState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [],
+        frontSlots: [
+          makeBoardInstance('ul-ready', getCardOrThrow('GH007'), 'P1', 'front', 0, false),
+          makeBoardInstance('h-1', huskDef(), 'P1', 'front', 1, false),
+          makeBoardInstance('h-2', huskDef(), 'P1', 'front', 2, false),
+        ],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const cleaveBot = createHybridBot({ genome: CHAMPION_GENOME });
+  const cleavePick = cleaveBot.chooseAction(
+    readyUlState,
+    getLegalActions(readyUlState, catalog).actions,
+    'P1',
+    makeTestRng(7103),
+    catalog
+  );
+  assert.equal(
+    cleavePick.type === 'ACTIVATE_FACTION_RULE' ? cleavePick.ruleId : cleavePick.type,
+    'GENE_GR_ABSORB_BOARD',
+    `Expected unexhausted Front Ultimate Lifeform in Group phase to fire GENE_GR_ABSORB_BOARD on Husks, got ${JSON.stringify(cleavePick)}`
+  );
+
+  // 2c. Line B Super-Host Tuck: tucks exhausted Ultimate Lifeform (carrying 2 Husks) under Raptortoise (>= 3 combined fuel),
+  //     and refuses tucking when combined absorbed cards < 3!
+  const ulWith2Husks = makeBoardInstance('ul-exh', getCardOrThrow('GH007'), 'P1', 'front', 0, true);
+  ulWith2Husks.absorbedCards = [
+    { card: huskDef(), originalOwner: 'P1', faceDownHusk: true, attachedAtSeq: 1 },
+    { card: huskDef(), originalOwner: 'P1', faceDownHusk: true, attachedAtSeq: 2 },
+  ];
+  const superHostState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [],
+        frontSlots: [
+          ulWith2Husks,
+          makeBoardInstance('rap-host', getCardOrThrow('GH018'), 'P1', 'front', 1, false),
+          null,
+        ],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  let sHostCur = superHostState;
+  const sHostBot = createHybridBot({ genome: CHAMPION_GENOME });
+  const sHostAct1 = sHostBot.chooseAction(
+    sHostCur,
+    getLegalActions(sHostCur, catalog).actions,
+    'P1',
+    makeTestRng(7104),
+    catalog
+  );
+  assert.equal(
+    sHostAct1.type === 'ACTIVATE_FACTION_RULE' ? sHostAct1.ruleId : sHostAct1.type,
+    'GENE_GR_ABSORB_BOARD',
+    'Expected Raptortoise to tuck exhausted Ultimate Lifeform carrying 2 Husks (1+2=3 fuel for Gene S Auto +2/+2)'
+  );
+  sHostCur = dispatchMatchAction(sHostCur, sHostAct1, catalog);
+  while (sHostCur.pendingPrompt) {
+    const { actions } = getLegalActions(sHostCur, catalog);
+    const pick = sHostBot.chooseAction(sHostCur, actions, 'P1', makeTestRng(7105), catalog);
+    sHostCur = dispatchMatchAction(sHostCur, pick, catalog);
+  }
+  const rapAfter = sHostCur.players.P1.frontSlots.find((s) => s?.card.id === 'GH018');
+  assert.ok(
+    rapAfter && rapAfter.absorbedCards.length === 3,
+    `Expected Raptortoise to host Ultimate Lifeform + 2 Husks (3 absorbed cards), got ${rapAfter?.absorbedCards.length}`
+  );
+
+  // Under-fueled (< 3 total absorbed) tuck MUST be refused!
+  const underFueledTuckState: MatchState = {
+    ...superHostState,
+    players: {
+      ...superHostState.players,
+      P1: {
+        ...superHostState.players.P1,
+        frontSlots: [
+          makeBoardInstance('ul-empty', getCardOrThrow('GH007'), 'P1', 'front', 0, true),
+          makeBoardInstance('rap-empty', getCardOrThrow('GH018'), 'P1', 'front', 1, false),
+          null,
+        ],
+      },
+    },
+  };
+  const underFuelPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    underFueledTuckState,
+    getLegalActions(underFueledTuckState, catalog).actions.filter(
+      (a) =>
+        a.type === 'ADVANCE_PHASE' ||
+        (a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'GENE_GR_ABSORB_BOARD')
+    ),
+    'P1',
+    makeTestRng(7106),
+    catalog
+  );
+  assert.equal(
+    underFuelPick.type,
+    'ADVANCE_PHASE',
+    'Expected bot NOT to tuck 0-fuel Ultimate Lifeform onto 0-fuel Raptortoise (< 3 fuel self-destructs at Start!)'
+  );
+
+  // 3a & 3b. Amorphous Mass: pops previously absorbed Queen Beever free when Absorbed,
+  //          AND refuses lone-boss 9/30 Front self-Husk suicide!
+  const hostWithBeever = makeBoardInstance('ref-beev', getCardOrThrow('GH028'), 'P1', 'front', 0, false);
+  hostWithBeever.absorbedCards = [
+    { card: getCardOrThrow('GH019'), originalOwner: 'P1', faceDownHusk: false, attachedAtSeq: 1 },
+  ];
+  const amorphousPopState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [],
+        frontSlots: [
+          hostWithBeever,
+          makeBoardInstance('am-mass', getCardOrThrow('GH022'), 'P1', 'front', 1, true),
+          makeBoardInstance('fod-chump', huskDef(), 'P1', 'front', 2, false),
+        ],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  let amCur = amorphousPopState;
+  const amBot = createHybridBot({ genome: CHAMPION_GENOME });
+  const amAct1 = amBot.chooseAction(
+    amCur,
+    getLegalActions(amCur, catalog).actions,
+    'P1',
+    makeTestRng(7107),
+    catalog
+  );
+  assert.equal(
+    amAct1.type === 'ACTIVATE_FACTION_RULE' ? amAct1.ruleId : amAct1.type,
+    'GENE_GR_ABSORB_BOARD',
+    'Expected host carrying faceup Queen Beever to absorb Amorphous Mass for free re-play'
+  );
+  amCur = dispatchMatchAction(amCur, amAct1, catalog);
+  for (let guard = 0; guard < 6 && (amCur.pendingPrompt || amCur.replyChain.active); guard++) {
+    const { actor, actions } = getLegalActions(amCur, catalog);
+    if (!actor) break;
+    const pick =
+      actor === 'P1'
+        ? amBot.chooseAction(amCur, actions, 'P1', makeTestRng(7108 + guard), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    amCur = dispatchMatchAction(amCur, pick, catalog);
+  }
+  const poppedBeever = amCur.players.P1.frontSlots.some((s) => s?.card.id === 'GH019');
+  assert.equal(poppedBeever, true, 'Expected Amorphous Mass prompt to play absorbed Queen Beever free onto Front');
+
+  const boss930 = makeBoardInstance('boss-930', getCardOrThrow('GH018'), 'P1', 'front', 0, false);
+  boss930.currentAtk = 9;
+  boss930.currentHp = 30;
+  boss930.maxHp = 30;
+  const loneBossAmorphousState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [],
+        frontSlots: [
+          boss930,
+          makeBoardInstance('am-trap', getCardOrThrow('GH022'), 'P1', 'front', 1, true),
+          null,
+        ],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const loneBossPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    loneBossAmorphousState,
+    getLegalActions(loneBossAmorphousState, catalog).actions.filter(
+      (a) =>
+        a.type === 'ADVANCE_PHASE' ||
+        (a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'GENE_GR_ABSORB_BOARD')
+    ),
+    'P1',
+    makeTestRng(7112),
+    catalog
+  );
+  assert.equal(
+    loneBossPick.type,
+    'ADVANCE_PHASE',
+    'Expected lone 9/30 Front boss NOT to absorb Amorphous Mass faceup (which would self-Husk the 9/30 boss at End phase!)'
+  );
+
+  // 4a & 4b. Enshroud (Hand) fogs lethal opponent Combat attack + Reconstitute E (Exh) retrieves Enshroud when deck > 10!
+  const srBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const lethalEnemy = makeBoardInstance('p2-66', getCardOrThrow('KG030'), 'P2', 'front', 0, false);
+  lethalEnemy.currentAtk = 6;
+  lethalEnemy.currentHp = 6;
+  const preAttackState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    phase: 'C',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        life: 5,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('SR001')),
+        hand: [getCardOrThrow('SR027'), mp()], // Enshroud + 1 surplus MP
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('KG030')),
+        frontSlots: [lethalEnemy, null, null],
+      },
+    },
+  };
+  let attackOnStack = dispatchMatchAction(
+    preAttackState,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P2',
+      attackerInstanceId: 'p2-66',
+      targetPlayer: 'P1',
+      targetInstanceId: null,
+    },
+    catalog
+  );
+  if (attackOnStack.priorityPlayer === 'P2') {
+    attackOnStack = dispatchMatchAction(
+      attackOnStack,
+      { type: 'PASS_PRIORITY', player: 'P2' },
+      catalog
+    );
+  }
+  const fogBot = createHybridBot({ genome: CHAMPION_GENOME });
+  const fogReply = fogBot.chooseAction(
+    attackOnStack,
+    getLegalActions(attackOnStack, catalog).actions,
+    'P1',
+    makeTestRng(7120),
+    catalog
+  );
+  assert.equal(
+    fogReply.type === 'ACTIVATE_HAND_ABILITY' ? fogReply.abilityId : fogReply.type,
+    'sr027-hand-enshroud',
+    `Expected P1 facing lethal 6-ATK swing to reply with Enshroud (Hand), got ${JSON.stringify(fogReply)}`
+  );
+  let afterFog = dispatchMatchAction(attackOnStack, fogReply, catalog);
+  for (let guard = 0; guard < 10 && (afterFog.pendingPrompt || afterFog.replyChain.active); guard++) {
+    const { actor, actions } = getLegalActions(afterFog, catalog);
+    if (!actor) break;
+    const act =
+      actor === 'P1'
+        ? fogBot.chooseAction(afterFog, actions, 'P1', makeTestRng(7121 + guard), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    afterFog = dispatchMatchAction(afterFog, act, catalog);
+  }
+  assert.equal(afterFog.players.P1.life, 5, 'Expected Enshroud (Hand) to prevent all 6 battle damage');
+  assert.equal(afterFog.players.P1.preventBattleDamageUntilStart, true);
+
+  // Reconstitute E (Exh) retrieves Enshroud from Oblivion even when deck.length === 20 (> 10)!
+  const loadedReconstitute = makeBoardInstance('sr-reconst', getCardOrThrow('SR028'), 'P1', 'back', 0, false);
+  loadedReconstitute.attachedMp = [mp(), mp(), mp()];
+  const reconstEndState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'E',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        life: 5,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('SR001')),
+        hand: [mp(), mp(), mp()],
+        oblivion: [getCardOrThrow('SR030'), getCardOrThrow('SR027')], // Inept Follower, Enshroud
+        backSlots: [loadedReconstitute, null, null],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('KG030')),
+        frontSlots: [lethalEnemy, null, null],
+      },
+    },
+  };
+  const recBot = createHybridBot({ genome: CHAMPION_GENOME });
+  const recPick = recBot.chooseAction(
+    reconstEndState,
+    getLegalActions(reconstEndState, catalog).actions,
+    'P1',
+    makeTestRng(7130),
+    catalog
+  );
+  assert.equal(
+    recPick.type === 'ACTIVATE_BOARD_ABILITY' ? recPick.abilityId : recPick.type,
+    'sr028-e-retrieve',
+    `Expected Reconstitute[mp=3] in End phase (even with deck=20) to fire sr028-e-retrieve, got ${JSON.stringify(recPick)}`
+  );
+  let afterRec = dispatchMatchAction(reconstEndState, recPick, catalog);
+  for (let guard = 0; guard < 8 && (afterRec.pendingPrompt || afterRec.replyChain.active); guard++) {
+    const { actor, actions } = getLegalActions(afterRec, catalog);
+    if (!actor) break;
+    const act =
+      actor === 'P1'
+        ? recBot.chooseAction(afterRec, actions, 'P1', makeTestRng(7131 + guard), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    afterRec = dispatchMatchAction(afterRec, act, catalog);
+  }
+  assert.equal(
+    afterRec.players.P1.hand.some((c) => c.id === 'SR027'),
+    true,
+    'Expected Reconstitute E (Exh) to retrieve Enshroud (SR027) from Oblivion to Hand'
+  );
+
+  // 5. Jelleagle R (Auto) Consume X exact-HP safety:
+  //    - Skips (`Consume 0`) when no opponent subset sums to 1..2 (never destroys own 2-HP Fodder!)
+  //    - Picks `Consume 2` and destroys opponent's 2-HP Collector when present!
+  const jelleagle = makeBoardInstance('gh-jell', getCardOrThrow('GH006'), 'P1', 'back', 0, false);
+  jelleagle.absorbedCards = [
+    { card: huskDef(), originalOwner: 'P1', faceDownHusk: true, attachedAtSeq: 1 },
+    { card: huskDef(), originalOwner: 'P1', faceDownHusk: true, attachedAtSeq: 2 },
+  ];
+  const jellPreRegroupNoEnemy: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        frontSlots: [makeBoardInstance('own-fod2', getCardOrThrow('GH029'), 'P1', 'front', 0, true), null, null],
+        backSlots: [jelleagle, null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        frontSlots: [lethalEnemy, null, null], // 6 HP > maxX (2)
+      },
+    },
+  };
+  let jellPrompt1 = dispatchMatchAction(jellPreRegroupNoEnemy, { type: 'ADVANCE_PHASE' }, catalog);
+  assert.equal(jellPrompt1.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  const jellSkipPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    jellPrompt1,
+    getLegalActions(jellPrompt1, catalog).actions,
+    'P1',
+    makeTestRng(7140),
+    catalog
+  );
+  jellPrompt1 = dispatchMatchAction(jellPrompt1, jellSkipPick, catalog);
+  assert.equal(
+    jellPrompt1.players.P1.backSlots[0]?.absorbedCards.length,
+    2,
+    'Expected Jelleagle to choose Consume 0 (Skip) when no enemy cards sum to 1..2 HP'
+  );
+  assert.ok(jellPrompt1.players.P1.frontSlots[0] !== null, 'Expected Jelleagle NOT to destroy own 2-HP Fodder');
+
+  const jellPreRegroupWithCollector: MatchState = {
+    ...jellPreRegroupNoEnemy,
+    players: {
+      ...jellPreRegroupNoEnemy.players,
+      P2: {
+        ...jellPreRegroupNoEnemy.players.P2,
+        backSlots: [makeBoardInstance('p2-col', getCardOrThrow('MC001'), 'P2', 'back', 0, false), null, null], // 2 HP Collector
+      },
+    },
+  };
+  let jellKillCur = dispatchMatchAction(jellPreRegroupWithCollector, { type: 'ADVANCE_PHASE' }, catalog);
+  const jellBot = createHybridBot({ genome: CHAMPION_GENOME });
+  for (let guard = 0; guard < 6 && jellKillCur.pendingPrompt; guard++) {
+    const { actions } = getLegalActions(jellKillCur, catalog);
+    const pick = jellBot.chooseAction(jellKillCur, actions, 'P1', makeTestRng(7145 + guard), catalog);
+    jellKillCur = dispatchMatchAction(jellKillCur, pick, catalog);
+  }
+  assert.equal(
+    jellKillCur.players.P2.backSlots[0],
+    null,
+    'Expected Jelleagle R (Auto) to Consume 2 and destroy opponent 2-HP Collector'
   );
 });

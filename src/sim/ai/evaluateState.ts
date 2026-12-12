@@ -28,6 +28,7 @@ import type {
 } from '../../engine/types';
 import type { DeckWinPlan, MatchupContext } from './archetype';
 import {
+  canTempAbsorbUnitSwingBeforeRevert,
   evaluatePlayerFactionEconomies,
   hasCardGeneEffects,
   isCantPlayFromHandCard,
@@ -305,12 +306,27 @@ function evaluateBoardPresenceForPlayer(
           continue;
         }
 
+        // Discount temporary until-next-Start absorb stats (`ulTempAtk` / `ulTempHp`) when the unit
+        // is exhausted, in Regroup/End phase, or in Back row and CANNOT swing before reverting at Start phase!
+        const tempAbsAtk = inst.customCounters?.ulTempAtk ?? 0;
+        const tempAbsHp = inst.customCounters?.ulTempHp ?? 0;
+        const canSwingTempNow =
+          (tempAbsAtk > 0 || tempAbsHp > 0) && canTempAbsorbUnitSwingBeforeRevert(state, inst);
+        const scoredAtk =
+          tempAbsAtk > 0 && !canSwingTempNow
+            ? Math.max(0, effAtk - tempAbsAtk) + tempAbsAtk * 0.1
+            : effAtk;
+        const scoredHp =
+          tempAbsHp > 0 && !canSwingTempNow
+            ? Math.max(1, effHp - tempAbsHp) + tempAbsHp * (inst.row === 'front' ? 0.45 : 0.15)
+            : effHp;
+
         // Base body & stats value (Drone tokens already receive Machines swarm bonus in factions.ts,
         // so calibrate their raw body value realistically so 1-2 Drones trade into real cards/engines!)
         let cardScore = isDrone ? 0.4 : 4.2;
         cardScore += isDrone
-          ? effAtk * 2.1 + effHp * 1.15
-          : effAtk * 2.55 + effHp * 1.65;
+          ? scoredAtk * 2.1 + scoredHp * 1.15
+          : scoredAtk * 2.55 + scoredHp * 1.65;
 
         // Remaining DUR value (Chronites / Spells / finite Buildings)
         if (inst.currentDur !== null) {
@@ -881,8 +897,21 @@ export function evaluateState(
     evaluatePlayerFactionEconomies(state, opp, oppBoard.controlled, genome, matchup);
 
   // 7. Global Tactical Flags
-  if (p.preventBattleDamageUntilStart && oppBoard.readyFrontAtkSum > 0) {
-    score += Math.min(oppBoard.readyFrontAtkSum * 2.5, 14);
+  if (p.preventBattleDamageUntilStart) {
+    let oppFrontAtk = oppBoard.readyFrontAtkSum;
+    if (state.activePlayer === opp && state.phase === 'C') {
+      let totalOppFront = 0;
+      for (let i = 0; i < oppP.frontSlots.length; i++) {
+        const s = oppP.frontSlots[i];
+        if (s && !isBoardCardInactive(s)) {
+          totalOppFront += getEffectiveBoardAtk(state, opp, s) ?? 0;
+        }
+      }
+      oppFrontAtk = Math.max(oppFrontAtk, totalOppFront);
+    }
+    if (oppFrontAtk > 0) {
+      score += Math.min(oppFrontAtk * 2.8, 18);
+    }
   }
   if (oppP.preventBattleDamageUntilStart && ownBoard.readyFrontAtkSum > 0) {
     score -= Math.min(ownBoard.readyFrontAtkSum * 2.0, 12);

@@ -905,6 +905,7 @@ import {
   GEN_030_GENOME,
   GEN_032_GENOME,
   GEN_035_GENOME,
+  GEN_042_GENOME,
   GUIDELINE_GENOME,
 } from './ai/genome';
 import { createHybridBot, hybridBot, type HybridBotOptions } from './ai/hybridBot';
@@ -964,6 +965,11 @@ export const gen035Bot: SimBot = createHybridBot({
   genome: GEN_035_GENOME,
 });
 
+export const gen042Bot: SimBot = createHybridBot({
+  name: GEN_042_GENOME.id,
+  genome: GEN_042_GENOME,
+});
+
 export const championBot: SimBot = createHybridBot({
   name: CHAMPION_GENOME.id,
   genome: CHAMPION_GENOME,
@@ -988,6 +994,14 @@ function formatGenShortLabel(generation: number): string {
 }
 
 const PROMOTED_HISTORICAL_GENERATIONS: ReadonlyArray<BotLabGenerationMeta> = [
+  {
+    id: 'gen-042',
+    generation: GEN_042_GENOME.generation,
+    shortLabel: formatGenShortLabel(GEN_042_GENOME.generation),
+    label: `Bot Lab (${formatGenShortLabel(GEN_042_GENOME.generation)})`,
+    tagline:
+      'Cycle 3 Human-Play GH/SR + Full Gene Hunters deck-specialist promoted genome (54.2% val WR vs Gen-035, 91.7% WR vs heuristic, -25% dead-ends, Elo 1532.5).',
+  },
   {
     id: 'gen-035',
     generation: GEN_035_GENOME.generation,
@@ -1104,6 +1118,7 @@ export {
   GEN_030_GENOME,
   GEN_032_GENOME,
   GEN_035_GENOME,
+  GEN_042_GENOME,
   GUIDELINE_GENOME,
   createHybridBot,
   hybridBot,
@@ -1142,6 +1157,8 @@ export function getBotByName(name: string): SimBot {
       return gen032Bot;
     case 'gen-035':
       return gen035Bot;
+    case 'gen-042':
+      return gen042Bot;
     case 'champion':
       return championBot;
     case 'hybrid':

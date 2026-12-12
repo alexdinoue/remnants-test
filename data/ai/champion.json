@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "id": "gen-035",
-  "generation": 35,
-  "parentId": "gen-032",
-  "notes": "Promoted gen 35 from gen-032: val 55.2% vs champ, 76.3% vs heuristic, Elo=1529.2, deadEndPen=116.5 vs 136.0.",
+  "id": "gen-042",
+  "generation": 42,
+  "parentId": "gen-035",
+  "notes": "Promoted gen 42 from gen-035: val 54.2% vs champ, 91.7% vs heuristic, Elo=1532.5, deadEndPen=28.0 vs 37.5.",
   "weights": {
     "lifeWeight": 0.987,
     "oppLifeThreatMult": 0.877,
@@ -188,6 +188,14 @@
       "reanimatorsReshuffleRiskPenalty": 12.053,
       "geneHuskPopoutInsurance": 2.391,
       "zalWeight": 0.963
+    }
+  },
+  "deckWeights": {
+    "playtest-full-gene-hunters": {
+      "boardWeight": 1.162,
+      "sorcerersSpentBlockerMpBonus": 2.846,
+      "machinesInitAccelBonus": 1.804,
+      "geneHuntersWeight": 1.122
     }
   }
 }

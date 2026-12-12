@@ -20,7 +20,11 @@ import {
   getStoreCapacityForInstance,
   getStoredMachinePowerInState,
 } from '../../engine/machines';
-import { getEffectiveBoardHp, isBoardCardInactive } from '../../engine/reducer';
+import {
+  getEffectiveBoardAtk,
+  getEffectiveBoardHp,
+  isBoardCardInactive,
+} from '../../engine/reducer';
 import { getDeclaredFactionCount } from '../../engine/zal';
 import type {
   BoardCardInstance,
@@ -75,13 +79,99 @@ export function hasCardGeneEffects(card: CardDefinition): boolean {
   return /\bgene\b[^:\n]*:/i.test(card.effects ?? '');
 }
 
+export function isTempAbsorbScalerCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('for each card this card absorbs') && eff.includes('gain 1 atk');
+}
+
+export function isConsumeThreeGrowSelfDestructGene(card: CardDefinition): boolean {
+  if (!hasCardGeneEffects(card)) return false;
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('consume 3') && eff.includes('destroy this card instead');
+}
+
+export function isAbsorbPopFreeMinionCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('when absorbed') && eff.includes('previously absorbed');
+}
+
+export function hasEndPhaseFrontSelfHuskGene(card: CardDefinition): boolean {
+  if (!hasCardGeneEffects(card)) return false;
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('turn a minion in your front into a husk');
+}
+
+export function isOblivionToHandRetrieveSpell(card: CardDefinition): boolean {
+  if (!isSpellCard(card)) return false;
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('drain') && eff.includes('from your oblivion to your hand');
+}
+
+export function isHandBattleDamageFogCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('(hand)') && eff.includes('prevent') && eff.includes('battle damage');
+}
+
+export function hasHighImpactOblivionTarget(p: PlayerState): boolean {
+  for (let i = 0; i < p.oblivion.length; i++) {
+    const c = p.oblivion[i];
+    if (c.isMpCard) continue;
+    const eff = (c.effects ?? '').toLowerCase();
+    if (
+      isHandBattleDamageFogCard(c) ||
+      eff.includes('destroy') ||
+      eff.includes('obliterate') ||
+      eff.includes('deal ') ||
+      eff.includes('draw 2') ||
+      eff.includes('counter') ||
+      (c.atk ?? 0) >= 3 ||
+      analyzeSorcererMpNeeds(c).scalesWithMp
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function canTempAbsorbUnitSwingBeforeRevert(
+  state: MatchState,
+  inst: BoardCardInstance
+): boolean {
+  if (state.activePlayer !== inst.controller) return false;
+  if (inst.row !== 'front' || inst.exhausted || isBoardCardInactive(inst)) return false;
+  return (
+    state.phase === 'D' ||
+    state.phase === 'G' ||
+    state.phase === 'C' ||
+    (state.phase === 'R' && state.players[inst.controller].extraCombatPhasesQueued > 0)
+  );
+}
+
+export function hostHasPoppableFaceupMinion(inst: BoardCardInstance): boolean {
+  for (let i = 0; i < inst.absorbedCards.length; i++) {
+    const entry = inst.absorbedCards[i];
+    if (entry.faceDownHusk) continue;
+    const c = entry.card;
+    if (!isMinionCard(c) || c.faceState === 'VOID' || c.faceState === 'HUSK') continue;
+    if (isAbsorbPopFreeMinionCard(c)) continue;
+    if ((c.effects ?? '').toLowerCase().includes('absorb all')) continue;
+    return true;
+  }
+  return false;
+}
+
 export function isRepeatableConsumeGene(card: CardDefinition): boolean {
-  return hasCardGeneEffects(card) && /gene[^.\n]*consume\s+[1-9x]/i.test(card.effects ?? '');
+  return (
+    hasCardGeneEffects(card) &&
+    !isConsumeThreeGrowSelfDestructGene(card) &&
+    /gene[^.\n]*consume\s+[1-9x]/i.test(card.effects ?? '')
+  );
 }
 
 export function isMandatoryAutoConsumeGene(card: CardDefinition): boolean {
   return (
     hasCardGeneEffects(card) &&
+    !isConsumeThreeGrowSelfDestructGene(card) &&
     /gene\s+[sdgcre]+\s*\(auto\)[^.\n]*consume\s+[1-9]/i.test(card.effects ?? '')
   );
 }
@@ -90,10 +180,15 @@ export function isMandatoryAutoConsumeGene(card: CardDefinition): boolean {
  * True ONLY for fragile / pure-Gene engine cards (e.g., Replicating Slimalgae, Failed Merge,
  * Evergrowing Dinomoss, Carnivorous Fungus) that WANT to be proactively tucked off the field
  * underneath a durable host — NEVER true for standalone on-field engines (Gene Converter,
- * Consumption Cube, Roaming Researcher, Violent Bunker, Gene Vault, Bio Gel) or >=2 ATK / >=3 HP fighters!
+ * Consumption Cube, Roaming Researcher, Violent Bunker, Queen Beever, Gene Vault, Bio Gel),
+ * downside Front-Husk Genes (Amorphous Mass), 3-fuel self-destruct Genes (Ultimate Lifeform),
+ * or >=2 ATK / >=3 HP fighters!
  */
 export function isDedicatedTuckGeneCard(card: CardDefinition): boolean {
   if (!hasCardGeneEffects(card)) return false;
+  if (hasEndPhaseFrontSelfHuskGene(card) || isConsumeThreeGrowSelfDestructGene(card)) {
+    return false;
+  }
   if ((card.atk ?? 0) >= 2) return false;
   if (card.hp !== null && card.hp >= 3) return false;
   if (card.dur !== null && card.dur >= 4) return false;
@@ -104,7 +199,9 @@ export function isDedicatedTuckGeneCard(card: CardDefinition): boolean {
   if (
     (eff.includes('convert') && eff.includes('gene hunters')) ||
     (eff.includes('search your deck') && eff.includes('absorb')) ||
-    (eff.includes('highest stat') && eff.includes('absorb'))
+    (eff.includes('highest stat') && eff.includes('absorb')) ||
+    eff.includes('as husks') ||
+    (eff.includes('create') && eff.includes('husk'))
   ) {
     return false;
   }
@@ -119,8 +216,8 @@ export function isDedicatedTuckGeneCard(card: CardDefinition): boolean {
 
 /**
  * True for standalone on-field value/control/resource engines (e.g., Gene Converter, Roaming Researcher,
- * Consumption Cube, Violent Bunker, Creature Launcher, Deconstructor, Collector, Recycler, Pylon,
- * Mana Battery, Immortal Mausoleum, Keep) that MUST stay on the field and never be carelessly eaten
+ * Queen Beever, Consumption Cube, Violent Bunker, Creature Launcher, Deconstructor, Collector, Recycler,
+ * Pylon, Mana Battery, Immortal Mausoleum, Keep) that MUST stay on the field and never be carelessly eaten
  * as generic `PLAY_FROM_HAND_ABSORB` fodder!
  */
 export function isPrimaryOnFieldEngine(card: CardDefinition, genome?: BotGenome): boolean {
@@ -143,6 +240,8 @@ export function isPrimaryOnFieldEngine(card: CardDefinition, genome?: BotGenome)
     (eff.includes('convert') && eff.includes('gene hunters')) ||
     (eff.includes('search your deck') && eff.includes('absorb')) ||
     (eff.includes('highest stat') && eff.includes('absorb')) ||
+    eff.includes('as husks') ||
+    (eff.includes('create') && eff.includes('husk')) ||
     eff.includes('would damage a building') ||
     (eff.includes('initialize') &&
       (eff.includes('draw ') || eff.includes('power') || eff.includes('drone') || eff.includes('repair')))
@@ -425,10 +524,129 @@ export function isSelfFuelingGeneHost(inst: BoardCardInstance): boolean {
   return false;
 }
 
+export interface GeneStarterHuskPlan {
+  wantedStarters: number;
+  expendableBoardStarters: number;
+  freeHandStarters: number;
+  handHusks: number;
+}
+
+/**
+ * Computes how many starter Absorb units (0..2) a Gene Hunters player needs to bridge via
+ * `GENE_GR_HAND_TO_HUSK -> PLAY_FROM_HAND(Husk)` on Turns 1-3 to unlock A1 or A2 opening engines
+ * (e.g., landing Turn-1 Replicating Slimalgae / Queen Beever / Roaming Researcher / Gene Converter
+ * across a 5-ply 2-Husk chain when holding 0 free starters!).
+ */
+export function computeGeneStarterHuskTarget(
+  state: MatchState,
+  playerId: PlayerId,
+  controlledBoard?: BoardCardInstance[]
+): GeneStarterHuskPlan {
+  const p = state.players[playerId];
+  const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+  if (!playerWantsGeneHusks(state, playerId, board)) {
+    return { wantedStarters: 0, expendableBoardStarters: 0, freeHandStarters: 0, handHusks: 0 };
+  }
+
+  let expendableBoardStarters = 0;
+  for (let i = 0; i < board.length; i++) {
+    const b = board[i];
+    if (
+      b.card.faceState === 'HUSK' ||
+      b.card.faceState === 'DRONE' ||
+      isExpendableEmptyStarterUnit(b)
+    ) {
+      expendableBoardStarters += getAbsorbableUnitCountForInstance(b);
+    }
+  }
+
+  const declared = getDeclaredFactionCount(p);
+  let handHusks = 0;
+  let realNonHusk = 0;
+  let freeHandStarters = 0;
+  let absorbCardCount = 0;
+  let minNonScoopAbsorb = 99;
+  let hasPriorityA2Engine = false;
+
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (c.isMpCard) continue;
+    if (c.faceState === 'HUSK') {
+      handHusks += 1;
+      continue;
+    }
+    realNonHusk += 1;
+    const cost = parseCardCost(c, declared);
+    const totalNonAbsCost =
+      (cost.kingdomLv ?? 0) +
+      cost.sorcererMp +
+      cost.arenaCheers +
+      cost.arenaBoos +
+      cost.arenaEitherCheerOrBoo +
+      cost.machinePower +
+      cost.reanimatorBury;
+    if (cost.geneAbsorb === 0 && totalNonAbsCost === 0 && (isMinionCard(c) || isBuildingCard(c))) {
+      freeHandStarters += 1;
+    } else if (cost.geneAbsorb > 0) {
+      absorbCardCount += 1;
+      const eff = (c.effects ?? '').toLowerCase();
+      if (!eff.includes('absorb all') && cost.geneAbsorb < minNonScoopAbsorb) {
+        minNonScoopAbsorb = cost.geneAbsorb;
+      }
+      if (
+        cost.geneAbsorb === 2 &&
+        (isMandatoryAutoConsumeGene(c) ||
+          isPrimaryOnFieldEngine(c) ||
+          eff.includes('draw ') ||
+          eff.includes('search your deck') ||
+          eff.includes('as husks'))
+      ) {
+        hasPriorityA2Engine = true;
+      }
+    }
+  }
+
+  const totalAvailCards = realNonHusk + handHusks;
+  let wantedStarters = 0;
+  if (absorbCardCount > 0) {
+    if (
+      minNonScoopAbsorb >= 2 &&
+      totalAvailCards >= 3 &&
+      freeHandStarters < 2
+    ) {
+      // All playable non-scoop cards require A2+: bridge all the way to 2 starters!
+      wantedStarters = 2;
+    } else if (
+      hasPriorityA2Engine &&
+      totalAvailCards >= 4 &&
+      freeHandStarters < 2
+    ) {
+      // Holding a signature A2 engine (Slimalgae / Queen Beever / Researcher / Converter) with >= 4 cards:
+      // bridge to 2 starters so Turn 1 lands the A2 engine!
+      wantedStarters = 2;
+    } else if (
+      absorbCardCount >= 2 &&
+      totalAvailCards >= 3 &&
+      freeHandStarters === 0
+    ) {
+      wantedStarters = 1;
+    }
+  }
+
+  return {
+    wantedStarters,
+    expendableBoardStarters,
+    freeHandStarters,
+    handHusks,
+  };
+}
+
 export interface AbsorbedGeneStackAnalysis {
   activeGeneCount: number;
   repeatableConsumeGeneCount: number;
   mandatoryAutoConsumeCount: number;
+  consumeThreeGrowGeneCount: number;
+  hasFrontSelfHuskGene: boolean;
   huskFuelCount: number;
   safeFuelBuffer: number;
 }
@@ -442,6 +660,8 @@ export function analyzeAbsorbedGeneStack(inst: BoardCardInstance): AbsorbedGeneS
   let activeGeneCount = 0;
   let repeatableConsumeGeneCount = 0;
   let mandatoryAutoConsumeCount = 0;
+  let consumeThreeGrowGeneCount = 0;
+  let hasFrontSelfHuskGene = false;
   let huskFuelCount = 0;
   let firstGeneIdx = -1;
 
@@ -457,6 +677,8 @@ export function analyzeAbsorbedGeneStack(inst: BoardCardInstance): AbsorbedGeneS
       activeGeneCount += 1;
       if (isRepeatableConsumeGene(entry.card)) repeatableConsumeGeneCount += 1;
       if (isMandatoryAutoConsumeGene(entry.card)) mandatoryAutoConsumeCount += 1;
+      if (isConsumeThreeGrowSelfDestructGene(entry.card)) consumeThreeGrowGeneCount += 1;
+      if (hasEndPhaseFrontSelfHuskGene(entry.card)) hasFrontSelfHuskGene = true;
     }
   }
 
@@ -474,6 +696,8 @@ export function analyzeAbsorbedGeneStack(inst: BoardCardInstance): AbsorbedGeneS
     activeGeneCount,
     repeatableConsumeGeneCount,
     mandatoryAutoConsumeCount,
+    consumeThreeGrowGeneCount,
+    hasFrontSelfHuskGene,
     huskFuelCount,
     safeFuelBuffer: huskFuelCount + precedingNonGeneFuelCount,
   };
@@ -484,7 +708,11 @@ export function isGeneHostVulnerable(inst: BoardCardInstance): boolean {
   if (inst.currentDur !== null && inst.currentDur <= 1 && !isSelfFuelingGeneHost(inst)) {
     return true;
   }
-  if (inst.row === 'front' && effHp !== null && effHp <= 2) {
+  const eff = (inst.card.effects ?? '').toLowerCase();
+  const hasArmorReduction =
+    !inst.effectsDisabled &&
+    (eff.includes('less damage') || eff.includes('reduce all damage'));
+  if (inst.row === 'front' && effHp !== null && (hasArmorReduction ? effHp <= 1 : effHp <= 2)) {
     return true;
   }
   return false;
@@ -515,7 +743,9 @@ export function scoreGeneHostSuitability(
       (getEffectiveBoardHp(s) ?? 0) > 0
   );
   const eff = (inst.card.effects ?? '').toLowerCase();
-  const hasDmgReduction = eff.includes('reduce all damage') || eff.includes('prevent');
+  const hasDmgReduction =
+    !inst.effectsDisabled &&
+    (eff.includes('less damage') || eff.includes('reduce all damage') || eff.includes('prevent'));
 
   let score = 0;
   if (inst.row === 'back') {
@@ -527,9 +757,11 @@ export function scoreGeneHostSuitability(
       score += 6;
     }
   } else {
-    // Front row: want high-HP durable tanks (e.g., 0/6 Rotting Refuse, 1/4 Gene Purger, 2/4 Raptortoise)
-    if (effHp !== null && effHp <= 2) {
-      score -= 18 - effHp * 4;
+    // Front row: want high-HP or damage-reducing tanks (0/6 Rotting Refuse, 1/4 Gene Purger, 3/2 armored Raptortoise, 1/3 Cacupine)
+    if (effHp !== null && effHp <= 1) {
+      score -= 14;
+    } else if (effHp === 2 && !hasDmgReduction) {
+      score -= 10;
     } else {
       score += 12 + Math.min(effHp ?? 3, 8) * 3.4;
     }
@@ -1073,6 +1305,11 @@ export function evaluateSorcerersEconomy(
         // so firing `Drain 3 -> Draw 2` ALWAYS nets a huge positive gain (+7.5) instead of hoarding attached MP!
         const usefulCap = mpNeeds.desired;
         score += Math.min(attCount, usefulCap) * 2.75 + Math.max(0, attCount - usefulCap) * 0.45;
+      } else if (isOblivionToHandRetrieveSpell(inst.card)) {
+        // `E (Exh): Drain 3 -> Return Oblivion card to Hand` (Reconstitute): value attached MP at 2.80 (> 2.45 Discard MP)
+        // so draining 3 MP at End phase to retrieve Enshroud / Implode / Overload to Hand is strongly net positive!
+        const usefulCap = mpNeeds.desired;
+        score += Math.min(attCount, usefulCap) * 2.8 + Math.max(0, attCount - usefulCap) * 0.45;
       } else if (mpNeeds.desired > 0) {
         const eff = inst.card.effects.toLowerCase();
         const usefulCap = eff.includes('(use)') ? Math.min(mpNeeds.desired + 1, 5) : mpNeeds.desired;
@@ -1083,8 +1320,8 @@ export function evaluateSorcerersEconomy(
       }
     }
 
-    // Penalize sitting on negative-engine recursion spells (e.g. Reconstitute) while deck is healthy
-    if (w.sorcerersCycleLoopPenalty > 0) {
+    // Penalize sitting on negative-engine recursion spells ONLY when Oblivion is empty and deck is healthy
+    if (w.sorcerersCycleLoopPenalty > 0 && p.oblivion.length === 0) {
       const prior = lookupCardPrior(genome, inst.card);
       if (prior && (prior.boardEngineBonus ?? 0) < 0 && p.deck.length > 10) {
         score -= w.sorcerersCycleLoopPenalty * 0.35;
@@ -1602,6 +1839,8 @@ export function evaluateGeneHuntersEconomy(
   let expendableStartersOnBoard = 0;
   let hasActiveGeneConverter = false;
   let hasActiveGeneOrConsumeHost = false;
+  let hasActiveBoardValueEngine = false;
+  let activeFrontSelfHuskTriggers = 0;
   for (let i = 0; i < board.length; i++) {
     const inst = board[i];
     const inactive = isBoardCardInactive(inst);
@@ -1613,12 +1852,19 @@ export function evaluateGeneHuntersEconomy(
     ) {
       expendableStartersOnBoard += 1;
     }
-    if (
-      !inactive &&
-      !inst.effectsDisabled &&
-      Boolean(getCardScript(inst.card)?.hooks?.convertsAllControlledCostsToAbsorb)
-    ) {
-      hasActiveGeneConverter = true;
+    if (!inactive && !inst.effectsDisabled) {
+      if (Boolean(getCardScript(inst.card)?.hooks?.convertsAllControlledCostsToAbsorb)) {
+        hasActiveGeneConverter = true;
+        hasActiveBoardValueEngine = true;
+      }
+      const bEff = (inst.card.effects ?? '').toLowerCase();
+      if (
+        bEff.includes('as husks') ||
+        (bEff.includes('search your deck') && bEff.includes('absorb')) ||
+        (bEff.includes('initialize') && bEff.includes('draw '))
+      ) {
+        hasActiveBoardValueEngine = true;
+      }
     }
 
     if (inst.card.faceState === 'HUSK') {
@@ -1686,16 +1932,42 @@ export function evaluateGeneHuntersEconomy(
         score -= 2.6;
       }
 
+      // Bounded Dual-Mode Setup Potential for Front temp-absorb cleavers (`Ultimate Lifeform`):
+      // Rewards landing cheaply in Front on 2 expendable starters/Husks (`absorbedCards.length >= 2` unlocks
+      // 1+2=3 Line-B `Gene S (Auto): Consume 3 -> +2/+2` tuck AND next-turn unexhausted Line-A cleave!),
+      // strictly capped at 2 absorbed cards so it NEVER incentivizes wiping >=3-card boards or eating a 1st Husk!
+      if (!inst.effectsDisabled && isTempAbsorbScalerCard(inst.card)) {
+        if (!inst.exhausted || inst.absorbedCards.length >= 2) {
+          const cappedSetupMass = Math.min(inst.absorbedCards.length, 2);
+          if (inst.row === 'front') {
+            score += 8.5 + cappedSetupMass * 3.6;
+          } else if (tier >= 3) {
+            score += 1.5 + cappedSetupMass * 1.2;
+          }
+        } else if (inst.row === 'front') {
+          score += 1.5;
+        }
+      }
+
       if (inst.absorbedCards.length > 0) {
         const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
         const stack = analyzeAbsorbedGeneStack(inst);
         if (!geneSuppressed && (stack.activeGeneCount > 0 || stack.repeatableConsumeGeneCount > 0)) {
           hasActiveGeneOrConsumeHost = true;
+          if (stack.mandatoryAutoConsumeCount > 0) {
+            hasActiveBoardValueEngine = true;
+          }
         }
+        if (!geneSuppressed && stack.hasFrontSelfHuskGene) {
+          activeFrontSelfHuskTriggers += 1;
+        }
+        const liveScoopCleaveNow =
+          (eff.includes('absorb all') || isTempAbsorbScalerCard(inst.card)) &&
+          canTempAbsorbUnitSwingBeforeRevert(state, inst);
         for (let j = 0; j < inst.absorbedCards.length; j++) {
           const entry = inst.absorbedCards[j];
           if (entry.faceDownHusk) {
-            score += wantsAbsorbFuel ? 1.35 : 0.3;
+            score += wantsAbsorbFuel ? (liveScoopCleaveNow ? 3.3 : 1.35) : 0.3;
           } else {
             const isStolenEnemy = entry.originalOwner !== playerId;
             const isDedicatedGene =
@@ -1705,25 +1977,38 @@ export function evaluateGeneHuntersEconomy(
             if (isStolenEnemy || isDedicatedGene) {
               score += geneSuppressed ? -2.4 : 4.8;
             } else if (isSwallowedOwnPrimaryEngine) {
-              // Never reward swallowing our own live Gene Converter / Researcher / Cube / Deconstructor!
+              // Never reward swallowing our own live Gene Converter / Researcher / Queen Beever / Cube / Deconstructor!
               score += 0.4;
+            } else if (isConsumeThreeGrowSelfDestructGene(entry.card)) {
+              // Scored explicitly below based on `inst.absorbedCards.length >= 3` fuel safety!
+              score += geneSuppressed ? 0.5 : 1.5;
+            } else if (hasEndPhaseFrontSelfHuskGene(entry.card)) {
+              // Downside `Gene E (Auto): Turn a minion in your Front into a Husk` is NOT a beneficial Gene!
+              score += geneSuppressed ? 1.1 : 0.2;
             } else if (hasCardGeneEffects(entry.card)) {
               score += geneSuppressed ? -1.6 : 2.1;
             } else {
-              // Non-GH decks with incidental LR0 access must NOT cannibalize own minions;
-              // GH board-scoop finishers ("absorb all cards") value absorbed mass (3.2), while normal hosts
-              // score generic absorbed non-Gene fodder on par with a Husk (1.35) so live minions aren't eaten!
-              const hostIsBoardScoopFinisher = eff.includes('absorb all');
-              score += wantsAbsorbFuel ? (hostIsBoardScoopFinisher ? 3.3 : 1.35) : 0.25;
+              // Only award +3.3 absorbed-mass bonus when an unexhausted Front temp-absorb cleaver (Line A)
+              // can ACTUALLY swing before its Start-phase revert! Exhausted/Regroup/Back scoops get 1.15.
+              score += wantsAbsorbFuel ? (liveScoopCleaveNow ? 3.3 : 1.15) : 0.25;
             }
           }
         }
 
-        // Fuel-buffer & Slimalgae anti-self-cannibalization rule:
-        // Mandatory Auto-Consume Gene engines (e.g., Replicating Slimalgae D Auto) eat themselves
-        // when `safeFuelBuffer === 0`, whereas feeding >= 1-2 Husk/non-Gene buffers unlocks permanent draw!
+        // Fuel-buffer & Slimalgae / Ultimate Lifeform Gene S (Auto) anti-self-cannibalization rule:
         if (!geneSuppressed && stack.activeGeneCount > 0) {
           const selfFuel = isSelfFuelingGeneHost(inst);
+          if (stack.consumeThreeGrowGeneCount > 0) {
+            // `Gene S (Auto): Consume 3, then gain 2 ATK and 2 HP. If you can't Consume 3, destroy this card instead`!
+            // Permanent no-DUR Front minions (e.g., Raptortoise / Cacupine) convert an exhausted `UL + 2 Husks` stack
+            // into permanent +2/+2 stats before UL's temp stats revert or its 2-DUR clock expires!
+            if (inst.absorbedCards.length < 3 && !selfFuel) {
+              score -= 20.0;
+            } else {
+              const permHostBonus = inst.currentDur === null ? 21.5 : 17.5;
+              score += permHostBonus + (stack.safeFuelBuffer >= 3 ? 4.5 : 0);
+            }
+          }
           if (stack.mandatoryAutoConsumeCount > 0) {
             if (stack.safeFuelBuffer >= 2) {
               score += 5.4;
@@ -1737,10 +2022,16 @@ export function evaluateGeneHuntersEconomy(
           }
 
           // Reward healthy hosts & nudge migration off 1-2 HP Front / 1-DUR expiring hosts
-          if (isGeneHostVulnerable(inst)) {
-            score -= stack.activeGeneCount * 3.1;
-          } else {
-            score += Math.min(stack.activeGeneCount, 3) * 1.4;
+          const beneficialGenes = Math.max(
+            0,
+            stack.activeGeneCount - (stack.hasFrontSelfHuskGene ? 1 : 0)
+          );
+          if (beneficialGenes > 0) {
+            if (isGeneHostVulnerable(inst)) {
+              score -= beneficialGenes * 3.1;
+            } else {
+              score += Math.min(beneficialGenes, 3) * 1.4;
+            }
           }
         }
 
@@ -1756,6 +2047,41 @@ export function evaluateGeneHuntersEconomy(
     }
   }
 
+  // `Gene E (Auto): Turn a minion in your Front into a Husk` lone-boss protection:
+  // If active and Front contains >= 1 valuable minion with NO expendable Front Husk/fodder beside it,
+  // End phase will forcibly turn our valuable Front boss into a 0/1 Husk!
+  if (activeFrontSelfHuskTriggers > 0) {
+    let expendableFrontMinions = 0;
+    let valuableFrontMinions = 0;
+    for (let i = 0; i < p.frontSlots.length; i++) {
+      const f = p.frontSlots[i];
+      if (!f || f.card.faceState === 'VOID' || !isMinionCard(f.card)) continue;
+      const fAtk = getEffectiveBoardAtk(state, playerId, f) ?? 0;
+      const fHp = getEffectiveBoardHp(f) ?? 1;
+      const isExpendable =
+        f.card.faceState === 'HUSK' ||
+        f.card.faceState === 'DRONE' ||
+        isExpendableEmptyStarterUnit(f) ||
+        (fAtk <= 1 &&
+          fHp <= 2 &&
+          f.absorbedCards.length === 0 &&
+          !isPrimaryOnFieldEngine(f.card, genome));
+      if (isExpendable) {
+        expendableFrontMinions += 1;
+      } else if (
+        fAtk >= 2 ||
+        fHp >= 3 ||
+        f.absorbedCards.length >= 2 ||
+        isPrimaryOnFieldEngine(f.card, genome)
+      ) {
+        valuableFrontMinions += 1;
+      }
+    }
+    if (valuableFrontMinions >= 1 && expendableFrontMinions < activeFrontSelfHuskTriggers) {
+      score -= (activeFrontSelfHuskTriggers - expendableFrontMinions) * 18.5;
+    }
+  }
+
   if (wantsAbsorbFuel) {
     score += Math.min(totalAbsorbUnits, 8) * 1.35;
     score += Math.min(boardHusks, 3) * 1.9;
@@ -1763,16 +2089,37 @@ export function evaluateGeneHuntersEconomy(
     if (hasActiveGeneConverter && nonGhHandCards > 0) {
       score += Math.min(nonGhHandCards, 3) * 1.9;
     }
-    if (realNonHuskHandCards > 0 || hasActiveGeneOrConsumeHost) {
-      // 3-ply bridge for heavy A1/A2 opening hands with 0 Husks/starters on field:
-      // value the 1st created Hand Husk strongly enough (3.8) that Ply 1 Hand->Husk + Ply 2 Play Husk unlocks Turn 1-2!
-      const needsStarterHuskUnlock =
-        realNonHuskHandCards >= 3 && absorbDemandInHand >= 2 && expendableStartersOnBoard === 0;
-      if (needsStarterHuskUnlock && handHusks >= 1) {
-        score += 3.8 + Math.min(handHusks - 1, 1) * 1.1;
-      } else {
-        score += Math.min(handHusks, 2) * 1.1;
+
+    // Turn 1-2 Hand-Reserve Discipline: don't dump realNonHuskHandCards to 0 on extra vanilla bodies
+    // without an active repeatable draw/value engine once >= 2 Front blockers are already on the field!
+    if (
+      state.turnNumber <= 2 &&
+      !hasActiveBoardValueEngine &&
+      realNonHuskHandCards === 0 &&
+      handHusks === 0
+    ) {
+      const frontBlockerCount = p.frontSlots.filter(
+        (s) => s !== null && !isBoardCardInactive(s) && (getEffectiveBoardHp(s) ?? 0) > 0
+      ).length;
+      if (frontBlockerCount >= 2) {
+        score -= 4.8;
       }
+    }
+
+    const huskPlan = computeGeneStarterHuskTarget(state, playerId, board);
+    if (huskPlan.wantedStarters > 0) {
+      // Monotonic 5-ply starter ladder (`0 -> 1 HandHusk -> 1 BoardHusk -> 1B+1H -> 2 BoardHusks -> Play A2`):
+      // deployed starters toward `wantedStarters` score strictly above handHusks so every ply increases!
+      const deployedProgress = Math.min(
+        huskPlan.wantedStarters,
+        huskPlan.expendableBoardStarters
+      );
+      const remainingWanted = Math.max(0, huskPlan.wantedStarters - deployedProgress);
+      const bridgedHandHusks = Math.min(remainingWanted, handHusks);
+      const extraHandHusks = Math.max(0, handHusks - bridgedHandHusks);
+      score += deployedProgress * 2.2 + bridgedHandHusks * 3.6 + Math.min(extraHandHusks, 1) * 1.1;
+    } else if (realNonHuskHandCards > 0 || hasActiveGeneOrConsumeHost) {
+      score += Math.min(handHusks, 2) * 1.1;
     } else {
       score -= handHusks * 1.5;
     }

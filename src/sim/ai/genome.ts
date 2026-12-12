@@ -8,6 +8,7 @@ import gen022GenomeRaw from '../../../data/ai/gen-022.json';
 import gen030GenomeRaw from '../../../data/ai/gen-030.json';
 import gen032GenomeRaw from '../../../data/ai/gen-032.json';
 import gen035GenomeRaw from '../../../data/ai/gen-035.json';
+import gen042GenomeRaw from '../../../data/ai/gen-042.json';
 import type { CardDefinition } from '../../engine/types';
 import type { DeckArchetype } from './archetype';
 
@@ -198,7 +199,13 @@ export function lookupCardPrior(
   if (byId) return byId;
   const norm = normalizeCardPriorKey(card.name);
   const byName = genome.cardPriors[norm];
-  if (byName) return byName;
+  if (byName) {
+    // Unban legacy Stage-1 negative Reconstitute prior on Gen-035+ now that E (Exh): Drain 3 -> Oblivion-to-Hand is coached
+    if (norm === 'reconstitute' && (byName.boardEngineBonus ?? 0) < 0 && genome.generation >= 35) {
+      return GUIDELINE_GENOME.cardPriors[norm];
+    }
+    return byName;
+  }
   if (genome.generation >= 1) {
     return GUIDELINE_GENOME.cardPriors[card.id] ?? GUIDELINE_GENOME.cardPriors[norm];
   }
@@ -404,10 +411,15 @@ export const GUIDELINE_GENOME: BotGenome = {
       mulliganPriority: 5.5,
     },
     reconstitute: {
-      boardEngineBonus: -1.5,
-      handKeepBonus: -1.8,
-      buryFodderBonus: 2.5,
-      mulliganPriority: -5.0,
+      boardEngineBonus: 2.2,
+      handKeepBonus: 1.8,
+      buryFodderBonus: 0,
+      mulliganPriority: 1.5,
+    },
+    enshroud: {
+      boardEngineBonus: 2.0,
+      handKeepBonus: 2.8,
+      mulliganPriority: 3.5,
     },
     // Machines core early setup engines
     jumpstart: {
@@ -526,6 +538,16 @@ export const GUIDELINE_GENOME: BotGenome = {
       mulliganPriority: 7.0,
       fragileBackEngine: true,
     },
+    'queen beever': {
+      boardEngineBonus: 5.4,
+      handKeepBonus: 3.0,
+      mulliganPriority: 9.5,
+    },
+    'amorphous mass': {
+      boardEngineBonus: 1.6,
+      handKeepBonus: 2.4,
+      mulliganPriority: 5.0,
+    },
   },
 };
 
@@ -542,6 +564,7 @@ export const GEN_022_GENOME: BotGenome = gen022GenomeRaw as unknown as BotGenome
 export const GEN_030_GENOME: BotGenome = gen030GenomeRaw as unknown as BotGenome;
 export const GEN_032_GENOME: BotGenome = gen032GenomeRaw as unknown as BotGenome;
 export const GEN_035_GENOME: BotGenome = gen035GenomeRaw as unknown as BotGenome;
+export const GEN_042_GENOME: BotGenome = gen042GenomeRaw as unknown as BotGenome;
 
 /**
  * Active validated champion from the Generational Bot Lab, automatically synced
@@ -759,7 +782,11 @@ export function mutateGenome(
   const priorKeys = Object.keys(parent.cardPriors).sort();
   for (let i = 0; i < priorKeys.length; i++) {
     const k = priorKeys[i];
-    const orig = parent.cardPriors[k];
+    const rawOrig = parent.cardPriors[k];
+    const orig =
+      k === 'reconstitute' && (rawOrig.boardEngineBonus ?? 0) < 0
+        ? GUIDELINE_GENOME.cardPriors.reconstitute
+        : rawOrig;
     const copy: CardPrior = { ...orig };
     const priorNumericFields: Array<
       ['boardEngineBonus' | 'handKeepBonus' | 'buryFodderBonus' | 'mulliganPriority', number, number]

@@ -270,11 +270,12 @@ export function getLegalActions(
       }
 
       case 'CHOOSE_TARGETS': {
+        const maxPerSize = prompt.title.toLowerCase().includes('total hp =') ? 24 : 12;
         const idSubsets = enumerateCandidateIdSubsets(
           prompt.candidates,
           prompt.minTargets,
           prompt.maxTargets,
-          12
+          maxPerSize
         );
         for (const selectedTargetIds of idSubsets) {
           actions.push({
