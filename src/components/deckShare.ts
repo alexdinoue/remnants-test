@@ -5,7 +5,6 @@ import {
 } from '../data/playtestDecks';
 import {
   MAX_LOYALTY_POINTS,
-  NON_ZAL_FACTIONS,
   createEmptyLoyalty,
   normalizeLeadingOrder,
 } from '../engine/factions';
@@ -88,15 +87,24 @@ export function decodeLoyaltyParam(
   const trimmed = rawParam.trim();
   if (!trimmed) return null;
 
+  if (trimmed.toUpperCase() === 'NONE' || trimmed === '0') {
+    return {
+      loyalty: createEmptyLoyalty(),
+      leadingOrder: [],
+    };
+  }
+
   const loyalty = createEmptyLoyalty();
   const preferredOrder: NonZalFactionId[] = [];
   let total = 0;
+  let parsedAny = false;
 
   for (const token of trimmed.split(',')) {
     const match = /^([A-Za-z ]+):(\d+)$/.exec(token.trim());
     if (!match) continue;
     const faction = SHORT_TO_FACTION[match[1].trim().toUpperCase()];
     if (!faction) continue;
+    parsedAny = true;
     const pts = Math.max(0, Math.min(MAX_LOYALTY_POINTS, parseInt(match[2], 10)));
     if (pts <= 0) continue;
     if (total + pts > MAX_LOYALTY_POINTS) continue;
@@ -106,6 +114,8 @@ export function decodeLoyaltyParam(
     total += pts - loyalty[faction];
     loyalty[faction] = pts;
   }
+
+  if (!parsedAny) return null;
 
   return {
     loyalty,
@@ -132,6 +142,11 @@ export function buildShareableDeckUrl(
   }
   if (lParam) {
     params.set('l', lParam);
+  } else if (
+    deck.usesZal &&
+    deck.cardIds.some((id) => !id.trim().toUpperCase().startsWith('ZL'))
+  ) {
+    params.set('l', 'NONE');
   }
   if (deck.usesZal) {
     params.set('z', '1');
@@ -313,29 +328,14 @@ export function parseSharedDeckInput(
     const inferred = inferDeckLoyalty(cardIds, cardCatalog);
 
     const explicitLoyalty = params?.get('l') ? decodeLoyaltyParam(params.get('l')!) : null;
-    let loyalty = inferred.loyalty;
-    let leadingOrder = inferred.leadingOrder;
-
-    if (explicitLoyalty) {
-      // Ensure explicit loyalty still covers minimum required LR of cards when possible, or honor explicit declaration
-      const merged = { ...explicitLoyalty.loyalty };
-      for (const f of NON_ZAL_FACTIONS) {
-        if (inferred.loyalty[f] > merged[f]) {
-          merged[f] = inferred.loyalty[f];
-        }
-      }
-      const mergedTotal = NON_ZAL_FACTIONS.reduce((s, f) => s + merged[f], 0);
-      if (mergedTotal <= MAX_LOYALTY_POINTS) {
-        loyalty = merged;
-        leadingOrder = normalizeLeadingOrder(merged, explicitLoyalty.leadingOrder);
-      } else {
-        loyalty = explicitLoyalty.loyalty;
-        leadingOrder = explicitLoyalty.leadingOrder;
-      }
-    }
+    const loyalty = explicitLoyalty ? explicitLoyalty.loyalty : inferred.loyalty;
+    const leadingOrder = explicitLoyalty ? explicitLoyalty.leadingOrder : inferred.leadingOrder;
 
     const usesZal =
-      inferred.usesZal || params?.get('z') === '1' || params?.get('z') === 'true';
+      inferred.usesZal ||
+      params?.get('z') === '1' ||
+      params?.get('z') === 'true' ||
+      (explicitLoyalty !== null && explicitLoyalty.leadingOrder.length === 0);
     const nameParam = params?.get('n')?.trim();
     const leadLabel = leadingOrder[0] ?? (usesZal ? 'Mono-Zal' : 'Remnants');
     const name = nameParam || `Imported ${leadLabel} Deck`;

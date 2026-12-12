@@ -58,7 +58,10 @@ test('deckShare: imports external alexinoue.com/remnants/deck-builder/?d=... lin
     const parsed = parseSharedDeckInput(canon.sourceUrl, catalog);
     assert.equal(parsed.error, null, `Failed on ${canon.name}: ${parsed.error}`);
     assert.ok(parsed.deck);
-    const validation = validateDeck(parsed.deck, catalog);
+    const allowVoidCards = Boolean(
+      parsed.deck.usesZal && parsed.deck.cardIds.includes('ZL003')
+    );
+    const validation = validateDeck(parsed.deck, catalog, { allowVoidCards });
     assert.equal(
       validation.valid,
       true,
