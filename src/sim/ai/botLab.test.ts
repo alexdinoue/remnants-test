@@ -21,6 +21,7 @@ import {
   gen032Bot,
   gen035Bot,
   gen042Bot,
+  gen043Bot,
   getBotByName,
   guidelineBot,
   heuristicBot,
@@ -52,6 +53,7 @@ import {
   GEN_032_GENOME,
   GEN_035_GENOME,
   GEN_042_GENOME,
+  GEN_043_GENOME,
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
@@ -811,7 +813,8 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
     { genome: GEN_032_GENOME, expectedGen: 32, expectedId: 'gen-032' },
     { genome: GEN_035_GENOME, expectedGen: 35, expectedId: 'gen-035' },
     { genome: GEN_042_GENOME, expectedGen: 42, expectedId: 'gen-042' },
-    { genome: CHAMPION_GENOME, expectedGen: GEN_042_GENOME.generation, expectedId: GEN_042_GENOME.id },
+    { genome: GEN_043_GENOME, expectedGen: 43, expectedId: 'gen-043' },
+    { genome: CHAMPION_GENOME, expectedGen: GEN_043_GENOME.generation, expectedId: GEN_043_GENOME.id },
   ];
 
   for (const { genome, expectedGen, expectedId } of promotedGenomes) {
@@ -828,11 +831,11 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
   // Ordered newest / champion first, excluding heuristic and random
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.id),
-    ['champion', 'gen-035', 'gen-032', 'gen-030', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
+    ['champion', 'gen-042', 'gen-035', 'gen-032', 'gen-030', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
   );
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.generation),
-    [CHAMPION_GENOME.generation, 35, 32, 30, 22, 17, 11, 8, 6, 2, 1, 0]
+    [CHAMPION_GENOME.generation, 42, 35, 32, 30, 22, 17, 11, 8, 6, 2, 1, 0]
   );
 
   for (const entry of BOT_LAB_GENERATIONS) {
@@ -845,6 +848,7 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
 
   // Exact generation & legacy alias bindings in getBotByName
   assert.equal(getBotByName('champion'), championBot);
+  assert.equal(getBotByName('gen-043'), gen043Bot);
   assert.equal(getBotByName('gen-042'), gen042Bot);
   assert.equal(getBotByName('gen-035'), gen035Bot);
   assert.equal(getBotByName('gen-032'), gen032Bot);
@@ -3616,5 +3620,434 @@ test('Cycle 3 Overnight Round 2 Human-Play GH & SR Fixes: 2-Husk Turn-1 A2 opene
     jellKillCur.players.P2.backSlots[0],
     null,
     'Expected Jelleagle R (Auto) to Consume 2 and destroy opponent 2-HP Collector'
+  );
+});
+
+test('Cycle 4 Multi-Faction Polish: Desperation Dinosaur 12B cast & BOO/bomb priority, Enshroud OB1 Overload preservation, Immortal Mausoleum Front-blocker safety, and GENE_GR_HAND_TO_HUSK MP-over-Slimalgae protection', () => {
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+  const makeCrowd = (idx: number, exhausted: boolean) => ({
+    ...makeBoardInstance(
+      `c4-cm-${idx}`,
+      { ...getCardOrThrow('AR030'), faceState: 'CROWD_MEMBER', originalOwner: 'P1' },
+      'P1',
+      'back',
+      idx,
+      exhausted
+    ),
+    currentAtk: null,
+    currentHp: null,
+    maxHp: null,
+    currentDur: null,
+  });
+
+  // 1a. Arena Ramp at C=1, B=12 in Group AND Regroup with Desperation Dinosaur (12B) + 6 tapped Crowds + 1/1 chump:
+  //     MUST play Desperation Dinosaur (`PLAY_FROM_HAND`) rather than `ADVANCE_PHASE`!
+  const arBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 4, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 2, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 2 },
+    'MATCH'
+  );
+  const dinoGroupState: MatchState = {
+    ...arBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arBase.players.P1,
+        life: 6,
+        resources: { ...arBase.players.P1.resources, arenaCheers: 1, arenaBoos: 12 },
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('AR030')),
+        hand: [getCardOrThrow('AR019'), getCardOrThrow('AR019'), getCardOrThrow('AR019')],
+        frontSlots: [makeBoardInstance('c4-chump', getCardOrThrow('AR030'), 'P1', 'front', 0, false), null, null],
+        backSlots: [0, 1, 2, 3, 4, 5].map((i) => makeCrowd(i, true)),
+      },
+      P2: {
+        ...arBase.players.P2,
+        life: 10,
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('KG030')),
+        frontSlots: [makeBoardInstance('c4-e1', getCardOrThrow('KG027'), 'P2', 'front', 0, false), null, null],
+      },
+    },
+  };
+  const arBot = createHybridBot({ genome: CHAMPION_GENOME });
+  const dinoGroupPick = arBot.chooseAction(
+    dinoGroupState,
+    getLegalActions(dinoGroupState, catalog).actions,
+    'P1',
+    makeTestRng(8101),
+    catalog
+  );
+  assert.equal(
+    dinoGroupPick.type,
+    'PLAY_FROM_HAND',
+    `Expected Arena Ramp at B=12 in Group phase to play Desperation Dinosaur instead of ADVANCE_PHASE, got ${dinoGroupPick.type}`
+  );
+
+  const dinoRegroupState: MatchState = {
+    ...dinoGroupState,
+    phase: 'R',
+  };
+  const dinoRegroupPick = arBot.chooseAction(
+    dinoRegroupState,
+    getLegalActions(dinoRegroupState, catalog).actions,
+    'P1',
+    makeTestRng(8102),
+    catalog
+  );
+  assert.equal(
+    dinoRegroupPick.type,
+    'PLAY_FROM_HAND',
+    `Expected Arena Ramp at B=12 in Regroup phase to deploy 8/10 Desperation Dinosaur instead of letting 12B evaporate, got ${dinoRegroupPick.type}`
+  );
+
+  // 1b. Opponent-turn EXHAUST_CROWD_MEMBER prefers BOO (even with leftover C=2!) when holding 8C Fan Favorite + 12B Desperation Dinosaur with >= 5 Crowds,
+  //     AND own-turn PLAY_FROM_HAND does NOT waste 2C on Event Organizer when C=2 + 7 ready Crowds = 9C reaches 8C Fan Favorite!
+  const p2TurnBankSetup: MatchState = {
+    ...arBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    phase: 'G',
+    turnNumber: 6,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arBase.players.P1,
+        resources: { ...arBase.players.P1.resources, arenaCheers: 2, arenaBoos: 0 },
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('AR030')),
+        hand: [getCardOrThrow('AR005'), getCardOrThrow('AR019')], // 8C Fan Favorite + 12B Desperation Dinosaur
+        backSlots: [0, 1, 2, 3, 4].map((i) => makeCrowd(i, false)),
+      },
+      P2: {
+        ...arBase.players.P2,
+        deck: Array.from({ length: 16 }, () => getCardOrThrow('KG030')),
+        hand: [getCardOrThrow('KG030')],
+      },
+    },
+  };
+  let p1BankWindow = dispatchMatchAction(
+    p2TurnBankSetup,
+    { type: 'PLAY_FROM_HAND', player: 'P2', handIndex: 0, row: 'front', slotIndex: 0 },
+    catalog
+  );
+  if (p1BankWindow.priorityPlayer === 'P2') {
+    p1BankWindow = dispatchMatchAction(p1BankWindow, { type: 'PASS_PRIORITY', player: 'P2' }, catalog);
+  }
+  const p1BankPick = arBot.chooseAction(
+    p1BankWindow,
+    getLegalActions(p1BankWindow, catalog).actions,
+    'P1',
+    makeTestRng(8105),
+    catalog
+  );
+  assert.equal(p1BankPick.type, 'EXHAUST_CROWD_MEMBER');
+  if (p1BankPick.type === 'EXHAUST_CROWD_MEMBER') {
+    assert.equal(
+      p1BankPick.resource,
+      'BOO',
+      'Expected opponent-turn Crowd tap to bank BOO toward 12B Desperation Dinosaur even when holding 8C Fan Favorite with C=2 leftover'
+    );
+  }
+
+  const fanFavReservationState: MatchState = {
+    ...arBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 8,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arBase.players.P1,
+        resources: { ...arBase.players.P1.resources, arenaCheers: 2, arenaBoos: 0 },
+        deck: Array.from({ length: 14 }, () => getCardOrThrow('AR030')),
+        hand: [getCardOrThrow('AR021'), getCardOrThrow('AR005')], // 2C Event Organizer + 8C Fan Favorite
+        backSlots: [0, 1, 2, 3, 4, 5, 6].map((i) => makeCrowd(i, false)),
+      },
+      P2: {
+        ...arBase.players.P2,
+        deck: Array.from({ length: 14 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const fanFavFirstPick = arBot.chooseAction(
+    fanFavReservationState,
+    getLegalActions(fanFavReservationState, catalog).actions,
+    'P1',
+    makeTestRng(8110),
+    catalog
+  );
+  assert.notEqual(
+    fanFavFirstPick.type === 'PLAY_FROM_HAND' ? fanFavFirstPick.handIndex : -1,
+    0,
+    'Expected Arena bot at C=2 + 7 Crowds NOT to spend 2C on Event Organizer before casting 8C Fan Favorite'
+  );
+
+  // 2. Sorcerers L4 holding [SR027 Enshroud (OB1), SR025 Overload (1MP)] with 0 MP and Disc=0 in Regroup:
+  //    - Case 2a (0 MP, exact smoking-gun replay!): NEVER casts Enshroud (OB1 obliterating Overload); instead
+  //      converts Enshroud into 1 MP and deploys Overload (1MP) onto Back!
+  //    - Case 2b (1 MP available: [Enshroud, Overload, MP]): immediately plays Overload (idx 1) and keeps Enshroud in hand!
+  const srBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 2, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 2, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  let enshroudOverloadZeroMpCur: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        life: 9,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('SR030')),
+        discard: [],
+        hand: [getCardOrThrow('SR027'), getCardOrThrow('SR025')], // Enshroud (OB1) + Overload (1MP)
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('KG030')),
+        frontSlots: [makeBoardInstance('c4-ar-agg', getCardOrThrow('KG027'), 'P2', 'front', 0, false), null, null],
+      },
+    },
+  };
+  const srBot = createHybridBot({ genome: CHAMPION_GENOME });
+  for (
+    let step = 0;
+    step < 12 && enshroudOverloadZeroMpCur.stage === 'ACTIVE' && enshroudOverloadZeroMpCur.phase === 'R';
+    step++
+  ) {
+    const { actor, actions } = getLegalActions(enshroudOverloadZeroMpCur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? srBot.chooseAction(enshroudOverloadZeroMpCur, actions, 'P1', makeTestRng(8201 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (step === 0) {
+      assert.notEqual(
+        act.type,
+        'PLAY_FROM_HAND',
+        'Expected Sorcerers L4 at 0 MP NEVER to board-cast Enshroud (OB1 obliterating Overload) in Regroup!'
+      );
+    }
+    if (act.type === 'ADVANCE_PHASE') break;
+    enshroudOverloadZeroMpCur = dispatchMatchAction(enshroudOverloadZeroMpCur, act, catalog);
+  }
+  assert.equal(
+    enshroudOverloadZeroMpCur.players.P1.backSlots.some((b) => b !== null && b.card.id === 'SR025'),
+    true,
+    'Expected Sorcerers L4 holding [Enshroud, Overload (1MP)] at 0 MP to convert Enshroud to 1 MP and deploy Overload onto Back!'
+  );
+  assert.equal(
+    enshroudOverloadZeroMpCur.players.P1.oblivion.some((c) => c.id === 'SR025'),
+    false,
+    'Expected Overload NEVER to be obliterated to pay Enshroud OB1 cost!'
+  );
+
+  const enshroudOverloadOneMpState: MatchState = {
+    ...enshroudOverloadZeroMpCur,
+    players: {
+      ...enshroudOverloadZeroMpCur.players,
+      P1: {
+        ...srBase.players.P1,
+        life: 9,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('SR030')),
+        discard: [],
+        hand: [getCardOrThrow('SR027'), getCardOrThrow('SR025'), mp()],
+      },
+    },
+  };
+  const srOneMpPick = srBot.chooseAction(
+    enshroudOverloadOneMpState,
+    getLegalActions(enshroudOverloadOneMpState, catalog).actions,
+    'P1',
+    makeTestRng(8210),
+    catalog
+  );
+  assert.equal(srOneMpPick.type, 'PLAY_FROM_HAND');
+  if (srOneMpPick.type === 'PLAY_FROM_HAND') {
+    assert.equal(
+      srOneMpPick.handIndex,
+      1,
+      'Expected Sorcerers L4 holding [Enshroud, Overload, MP] to play Overload (idx 1) and keep Enshroud in hand!'
+    );
+  }
+
+  // 3. Reanimators L4 Immortal Mausoleum R (Use): does NOT self-bury its sole Front blocker (Gravedigger 1/3 Living) at 10 HP against enemy attackers!
+  const raBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 4, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const gravedigger =
+    dataset.playableCards.find(
+      (c) => c.faction === 'Reanimators' && c.hasLiving && c.region === 'Front' && (c.hp ?? 0) >= 2
+    ) ?? getCardOrThrow('RA030');
+  const mausoleumState: MatchState = {
+    ...raBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...raBase.players.P1,
+        life: 10,
+        livingBuryDrawsThisTurn: 2, // Living Bury-draws already used this turn (or even at 1/2, sole Front blocker vs attacker must stay!)
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('RA030')),
+        discard: [getCardOrThrow('RA030'), getCardOrThrow('RA030')],
+        hand: [],
+        frontSlots: [makeBoardInstance('c4-ra-blk', gravedigger, 'P1', 'front', 0, true), null, null],
+        backSlots: [makeBoardInstance('c4-ra-maus', getCardOrThrow('RA005'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...raBase.players.P2,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('KG030')),
+        frontSlots: [makeBoardInstance('c4-kg-atk', getCardOrThrow('KG027'), 'P2', 'front', 0, false), null, null],
+      },
+    },
+  };
+  const raBot = createHybridBot({ genome: CHAMPION_GENOME });
+  const mausPick = raBot.chooseAction(
+    mausoleumState,
+    getLegalActions(mausoleumState, catalog).actions,
+    'P1',
+    makeTestRng(8301),
+    catalog
+  );
+  assert.equal(
+    mausPick.type,
+    'ADVANCE_PHASE',
+    `Expected Immortal Mausoleum NOT to self-bury sole Front blocker at 10 HP against enemy Front attacker, got ${mausPick.type}`
+  );
+  // Also verify even when 1 Living draw is still available (`livingBuryDrawsThisTurn: 0`), sole Front blocker vs enemy 4-ATK threat is preserved!
+  const mausoleumWithDrawAvail: MatchState = {
+    ...mausoleumState,
+    players: {
+      ...mausoleumState.players,
+      P1: {
+        ...mausoleumState.players.P1,
+        livingBuryDrawsThisTurn: 0,
+      },
+    },
+  };
+  const mausPick2 = raBot.chooseAction(
+    mausoleumWithDrawAvail,
+    getLegalActions(mausoleumWithDrawAvail, catalog).actions,
+    'P1',
+    makeTestRng(8302),
+    catalog
+  );
+  assert.equal(
+    mausPick2.type,
+    'ADVANCE_PHASE',
+    `Expected Immortal Mausoleum NOT to leave Front empty against enemy attackers by self-burying sole Front blocker, got ${mausPick2.type}`
+  );
+
+  // 4. Gene Hunters (GH3/SR1) `GENE_GR_HAND_TO_HUSK` Engine Protection & Surplus MP Fodder Priority:
+  //    Holding [5x MP, 1x GH009 Replicating Slimalgae]:
+  //    (a) On open board, converts 2 surplus MP cards into Husks (NEVER Replicating Slimalgae!) and lands Replicating Slimalgae!
+  //    (b) On full board (0 open slots), does NOT fire GENE_GR_HAND_TO_HUSK at all!
+  const ghSrBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 1, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 3, Chronites: 0 },
+    { Kingdom: 2, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 2 },
+    'MATCH'
+  );
+  let ghSrOpenCur: MatchState = {
+    ...ghSrBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghSrBase.players.P1,
+        life: 8,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('GH029')),
+        hand: [mp(), mp(), mp(), mp(), mp(), getCardOrThrow('GH009')],
+      },
+      P2: {
+        ...ghSrBase.players.P2,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const ghSrBot = createHybridBot({ genome: CHAMPION_GENOME });
+  for (let step = 0; step < 32 && ghSrOpenCur.stage === 'ACTIVE' && ghSrOpenCur.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(ghSrOpenCur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? ghSrBot.chooseAction(ghSrOpenCur, actions, 'P1', makeTestRng(8400 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (act.type === 'ADVANCE_PHASE') break;
+    ghSrOpenCur = dispatchMatchAction(ghSrOpenCur, act, catalog);
+  }
+  const slimalgaeLanded = [...ghSrOpenCur.players.P1.frontSlots, ...ghSrOpenCur.players.P1.backSlots].some(
+    (b) => b !== null && b.card.id === 'GH009'
+  );
+  assert.equal(
+    slimalgaeLanded,
+    true,
+    'Expected GH3/SR1 holding [5x MP, 1x Replicating Slimalgae] to pitch 2 surplus MP cards into Husks and land Replicating Slimalgae on board'
+  );
+
+  const fullBoardSlots = [0, 1, 2].map((i) =>
+    makeBoardInstance(`c4-gh-f${i}`, getCardOrThrow('GH018'), 'P1', 'front', i, true)
+  );
+  const fullBackSlots = [0, 1, 2].map((i) =>
+    makeBoardInstance(`c4-gh-b${i}`, getCardOrThrow('GH002'), 'P1', 'back', i, true)
+  );
+  const ghSrFullBoardState: MatchState = {
+    ...ghSrBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghSrBase.players.P1,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('GH029')),
+        hand: [mp(), mp(), mp(), mp(), mp(), getCardOrThrow('GH009'), mp(), mp()],
+        frontSlots: fullBoardSlots,
+        backSlots: fullBackSlots,
+      },
+      P2: {
+        ...ghSrBase.players.P2,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const fullBoardHuskActs = getLegalActions(ghSrFullBoardState, catalog).actions.filter(
+    (a) =>
+      a.type === 'ADVANCE_PHASE' ||
+      (a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'GENE_GR_HAND_TO_HUSK')
+  );
+  const fullBoardPick = ghSrBot.chooseAction(
+    ghSrFullBoardState,
+    fullBoardHuskActs,
+    'P1',
+    makeTestRng(8450),
+    catalog
+  );
+  assert.equal(
+    fullBoardPick.type,
+    'ADVANCE_PHASE',
+    'Expected GH3/SR1 with 0 open board slots NOT to fire pointless GENE_GR_HAND_TO_HUSK at Hand(8)'
   );
 });

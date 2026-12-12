@@ -11,6 +11,7 @@ import {
   getEndPhaseHandLimit,
   getHandMpCardsCount,
   getManaBatteryReserveHp,
+  getRowSlotCapacity,
   isBuildingCard,
   isMinionCard,
   isSpellCard,
@@ -57,13 +58,16 @@ import {
 import {
   analyzeAbsorbedGeneStack,
   analyzeSorcererMpNeeds,
+  canReachArenaCostThisTurn,
   computeGeneStarterHuskTarget,
+  countOpenBoardSlotsForRow,
   hasCardGeneEffects,
   hasEndPhaseFrontSelfHuskGene,
   hasHighImpactOblivionTarget,
   hasSpendableArenaTargetThisTurn,
   hostHasPoppableFaceupMinion,
   isAbsorbPopFreeMinionCard,
+  isArenaSelfWipeCrowdRefillFinisher,
   isBoardDrainDrawTwoSpell,
   isCantPlayFromHandCard,
   isConsumeThreeGrowSelfDestructGene,
@@ -83,6 +87,7 @@ import {
   playerWantsGeneHusks,
   playerWantsSorcererMp,
   scoreGeneHostSuitability,
+  scoreOpponentTurnArenaCrowdResource,
 } from './factions';
 import {
   GUIDELINE_GENOME,
@@ -247,6 +252,198 @@ function quickBoardThreat(
   );
 }
 
+function countActiveFrontBlockersForPlayer(state: MatchState, playerId: PlayerId): number {
+  const p = state.players[playerId];
+  let count = 0;
+  for (let i = 0; i < p.frontSlots.length; i++) {
+    const b = p.frontSlots[i];
+    if (!b || isBoardCardInactive(b)) continue;
+    if ((getEffectiveBoardHp(b) ?? 0) <= 0) continue;
+    if (getEffectiveHooksForInstance(b).some((h) => h.doesNotBlockFront)) continue;
+    count += 1;
+  }
+  return count;
+}
+
+function computeOpponentBoardAttackStats(
+  state: MatchState,
+  oppId: PlayerId
+): { totalAtk: number; attackerCount: number } {
+  const oppP = state.players[oppId];
+  let totalAtk = 0;
+  let attackerCount = 0;
+  for (const b of [...oppP.frontSlots, ...oppP.backSlots]) {
+    if (!b || isBoardCardInactive(b)) continue;
+    const atk = getEffectiveBoardAtk(state, oppId, b) ?? 0;
+    if (atk >= 1) {
+      totalAtk += atk;
+      attackerCount += 1;
+    }
+  }
+  return { totalAtk, attackerCount };
+}
+
+function isProtectedNonDuplicateGeneEngineInHand(
+  card: CardDefinition,
+  hand: CardDefinition[],
+  genome: BotGenome
+): boolean {
+  if (card.isMpCard || card.faceState === 'HUSK' || card.faceState === 'VOID') return false;
+  const baseId = (card.originalFace ?? card).id;
+  let copies = 0;
+  for (let i = 0; i < hand.length; i++) {
+    const hc = hand[i];
+    if (!hc.isMpCard && hc.faceState !== 'HUSK' && (hc.originalFace ?? hc).id === baseId) {
+      copies += 1;
+    }
+  }
+  if (copies >= 2) return false;
+  return (
+    isPrimaryOnFieldEngine(card, genome) ||
+    (hasCardGeneEffects(card) && isMandatoryAutoConsumeGene(card))
+  );
+}
+
+/**
+ * Verifies whether firing `GENE_GR_HAND_TO_HUSK` right now has a valid open board slot AND a real
+ * this-turn consumer/deployment sequence (prevents converting sole engines or stranding Husks in a
+ * full 8-card hand before End-phase discard!).
+ */
+function evaluateGeneHandToHuskNeed(
+  state: MatchState,
+  actor: PlayerId,
+  genome: BotGenome
+): { canUse: boolean; priorityScore: number } {
+  if (!playerWantsGeneHusks(state, actor)) {
+    return { canUse: false, priorityScore: -90 };
+  }
+  const p = state.players[actor];
+  if (p.hand.length < 2) {
+    return { canUse: false, priorityScore: -55 };
+  }
+  const openFront = countOpenBoardSlotsForRow(state, actor, 'front');
+  const openBack = countOpenBoardSlotsForRow(state, actor, 'back');
+  const openSlots = openFront + openBack;
+  if (openSlots <= 0) {
+    return { canUse: false, priorityScore: -75 };
+  }
+
+  const controlledBoard = [...p.frontSlots, ...p.backSlots].filter(
+    (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
+  );
+  let expendableBoardUnits = 0;
+  let totalControlledAbsorbUnits = 0;
+  for (const b of controlledBoard) {
+    const u = getAbsorbableUnitCountForInstance(b);
+    totalControlledAbsorbUnits += u;
+    if (
+      b.card.faceState === 'HUSK' ||
+      b.card.faceState === 'DRONE' ||
+      isExpendableEmptyStarterUnit(b)
+    ) {
+      expendableBoardUnits += u;
+    }
+  }
+
+  const handHusks = p.hand.filter((c) => c.faceState === 'HUSK').length;
+  const handMp = getHandMpCardsCount(p);
+  const isSorcL3 = hasFactionAccess(p, 'Sorcerers', 3, undefined, state);
+  const discMp = p.discard.filter((c) => c.isMpCard).length;
+  const safeBat = Math.max(0, getManaBatteryReserveHp(p) - 1);
+  const faceupNonHuskCount = p.hand.filter(
+    (c) => !c.isMpCard && c.faceState !== 'HUSK' && c.faceState !== 'VOID'
+  ).length;
+  const pitchableMpCount = isSorcL3 && faceupNonHuskCount <= 1
+    ? Math.max(0, handMp + discMp + safeBat - 3)
+    : handMp;
+
+  let safeNonMpPitchIndices = 0;
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (c.isMpCard || c.faceState === 'HUSK' || c.faceState === 'VOID') continue;
+    if (!isProtectedNonDuplicateGeneEngineInHand(c, p.hand, genome)) {
+      safeNonMpPitchIndices += 1;
+    }
+  }
+  const totalSafePitchable = pitchableMpCount + safeNonMpPitchIndices;
+  if (totalSafePitchable <= 0) {
+    return { canUse: false, priorityScore: -65 };
+  }
+
+  const hungryAutoConsumeHost = controlledBoard.some((b) => {
+    if (areInstanceGeneEffectsSuppressed(b)) return false;
+    const st = analyzeAbsorbedGeneStack(b);
+    return (
+      (st.mandatoryAutoConsumeCount > 0 && st.safeFuelBuffer === 0) ||
+      (st.consumeThreeGrowGeneCount > 0 && b.absorbedCards.length < 3)
+    );
+  });
+  if (hungryAutoConsumeHost && handHusks === 0 && expendableBoardUnits === 0) {
+    return { canUse: true, priorityScore: 38 };
+  }
+
+  let maxUnmetReachableNeed = 0;
+  let hasReachableAbsorbConsumer = false;
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (c.isMpCard || c.faceState === 'HUSK' || c.faceState === 'VOID') continue;
+    const reqLoyalty = c.l0Override ? 0 : (c.loyaltyLevel ?? 0);
+    if (
+      c.faction !== 'Zal' &&
+      reqLoyalty > 0 &&
+      !hasFactionAccess(p, c.faction, reqLoyalty, undefined, state)
+    ) {
+      continue;
+    }
+    const effCost = getEffectivePlayCost(state, p, c);
+    const reqA = effCost.geneAbsorb;
+    if (reqA <= 0) continue;
+    if (
+      (effCost.kingdomLv !== null && effCost.kingdomLv > p.resources.kingdomLv) ||
+      effCost.sorcererMp > handMp + safeBat ||
+      effCost.machinePower > getTotalAvailableMachinePower(p) ||
+      effCost.arenaCheers > p.resources.arenaCheers ||
+      effCost.arenaBoos > p.resources.arenaBoos
+    ) {
+      continue;
+    }
+    const selfCountedAsSafePitch = !isProtectedNonDuplicateGeneEngineInHand(c, p.hand, genome) ? 1 : 0;
+    const sparePitchForCard = Math.max(0, totalSafePitchable - selfCountedAsSafePitch);
+    const maxDeployableWithHusks =
+      expendableBoardUnits + Math.min(openSlots, handHusks + sparePitchForCard);
+    if (reqA > expendableBoardUnits + handHusks && reqA <= maxDeployableWithHusks) {
+      hasReachableAbsorbConsumer = true;
+      const unmet = reqA - expendableBoardUnits;
+      if (unmet > maxUnmetReachableNeed) maxUnmetReachableNeed = unmet;
+    }
+  }
+
+  const huskPlan = computeGeneStarterHuskTarget(state, actor, controlledBoard);
+  if (
+    hasReachableAbsorbConsumer &&
+    huskPlan.wantedStarters > huskPlan.expendableBoardStarters + huskPlan.handHusks
+  ) {
+    return { canUse: true, priorityScore: 40 };
+  }
+  if (hasReachableAbsorbConsumer && handHusks < Math.min(2, maxUnmetReachableNeed)) {
+    return { canUse: true, priorityScore: 22 };
+  }
+
+  const oppId = otherPlayer(actor);
+  const oppFrontAtk = computeOpponentBoardAttackStats(state, oppId).totalAtk;
+  const ownFrontBlockers = countActiveFrontBlockersForPlayer(state, actor);
+  if (
+    openFront >= 1 &&
+    handHusks === 0 &&
+    ownFrontBlockers === 0 &&
+    oppFrontAtk >= Math.min(p.life, 3)
+  ) {
+    return { canUse: true, priorityScore: 25 };
+  }
+
+  return { canUse: false, priorityScore: -55 };
+}
+
 function preScorePromptCandidate(
   state: MatchState,
   actor: PlayerId,
@@ -335,23 +532,44 @@ function preScorePromptCandidate(
     const threat = quickBoardThreat(state, found.playerId, ref.instanceId, genome);
 
     // Special handling for voluntary own-field Bury prompts (e.g., Immortal Mausoleum R Use):
-    // Strongly prefer Living minions / cheap tokens (unless burying Living would trigger a
-    // Reanimator deck-out reshuffle!), NEVER bury high-value engines or self!
+    // Strongly prefer Living minions (ONLY when a Living Bury-draw is still unused this turn!) or cheap
+    // tokens, NEVER self-burying our sole/needed Front blocker against enemy attackers or core engines!
     if (options?.isOwnFieldBury && !isEnemy) {
       let buryScore = 15 - threat * 1.6;
       const pSelf = state.players[actor];
+      const maxLivingDraws = hasFactionAccess(pSelf, 'Reanimators', 4, undefined, state) ? 2 : 1;
+      const canProcLiving = (pSelf.livingBuryDrawsThisTurn ?? 0) < maxLivingDraws;
       const livingReshuffleRisk =
         w.reanimatorsReshuffleRiskPenalty > 0 &&
         state.activePlayer === actor &&
         pSelf.discard.length >= 8 &&
         pSelf.deck.length <= 2;
       if (inst.card.hasLiving) {
-        buryScore += livingReshuffleRisk
-          ? -30
-          : 28 + w.reanimatorsLivingBuryBonus * 2.5;
+        if (livingReshuffleRisk) {
+          buryScore -= 30;
+        } else if (canProcLiving) {
+          buryScore += 28 + w.reanimatorsLivingBuryBonus * 2.5;
+        } else if (pSelf.life <= 3) {
+          buryScore += 4;
+        }
       }
       if (inst.card.faceState === 'HUSK' || inst.card.faceState === 'DRONE') {
         buryScore += 10;
+      }
+      const ownFrontBlockers = countActiveFrontBlockersForPlayer(state, actor);
+      const { totalAtk: oppTotalAtk, attackerCount: oppAttackerCount } =
+        computeOpponentBoardAttackStats(state, opp);
+      if (
+        inst.row === 'front' &&
+        (getEffectiveBoardHp(inst) ?? 0) > 0 &&
+        oppTotalAtk > 0 &&
+        pSelf.life > 1
+      ) {
+        if (ownFrontBlockers <= 1) {
+          buryScore -= 58;
+        } else if (ownFrontBlockers === 2 && (oppTotalAtk >= 3 || oppAttackerCount >= 2)) {
+          buryScore -= 34;
+        }
       }
       const prior = lookupCardPrior(genome, inst.card);
       if (prior?.boardEngineBonus && prior.boardEngineBonus > 0) {
@@ -1212,13 +1430,19 @@ function preScorePromptAction(
       return cand.ref.row === 'back' ? 48 : -25;
     }
 
-    // Gene Hunters G/R (Use) Convert Hand Card to Husk: pitch duplicate/redundant non-engine cards first,
-    // NEVER pitching our sole playable A1/A2 opener engine or unique Slimalgae / Beever / Researcher / Amorphous Mass!
+    // Gene Hunters G/R (Use) Convert Hand Card to Husk: strongly prefer facedown MP / duplicate starters / excess fodder,
+    // NEVER pitching a non-duplicate primary engine (Replicating Slimalgae, Queen Beever, Roaming Researcher, Gene Converter)!
     if (customHandlerId === 'GENE_RULE_HAND_TO_HUSK') {
       const cand = prompt.candidates.find((c) => c.id === ids[0]);
       if (!cand || cand.ref.kind !== 'HAND_INDEX') return -60;
       const card = p.hand[cand.ref.index];
       if (!card) return -60;
+      if (card.isMpCard) {
+        const handMpNow = getHandMpCardsCount(p);
+        const isSorcL3 = hasFactionAccess(p, 'Sorcerers', 3, undefined, state);
+        const minKeepMp = isSorcL3 ? 3 : 1;
+        return handMpNow > minKeepMp ? 58 : 46;
+      }
       const prior = lookupCardPrior(genome, card);
       const baseId = (card.originalFace ?? card).id;
       const dupCount = p.hand.filter(
@@ -1236,11 +1460,15 @@ function preScorePromptAction(
 
       let protectPenalty = 0;
       if (dupCount >= 2) {
-        protectPenalty -= 14;
+        protectPenalty -= 16;
       } else {
-        if (hasCardGeneEffects(card) && isMandatoryAutoConsumeGene(card)) protectPenalty += 30;
-        if (isPrimaryOnFieldEngine(card, genome)) protectPenalty += 32;
-        if (isAbsorbPopFreeMinionCard(card)) protectPenalty += 22;
+        if (
+          isPrimaryOnFieldEngine(card, genome) ||
+          (hasCardGeneEffects(card) && isMandatoryAutoConsumeGene(card))
+        ) {
+          protectPenalty += 55;
+        }
+        if (isAbsorbPopFreeMinionCard(card)) protectPenalty += 24;
         if (cardEff.includes('absorb all')) protectPenalty += 18;
         if ((prior?.handKeepBonus ?? 0) >= 3.0) protectPenalty += 22;
         if (matchup?.selfWinPlan?.winConCardIds.has(baseId)) protectPenalty += 20;
@@ -1262,6 +1490,11 @@ function preScorePromptAction(
     const isBuryHandCost =
       prompt.continuation.kind === 'PLAY_FROM_HAND_BURY' ||
       (customHandlerId === 'RA_COMPLETE_REANIMATE_COST' && customStep === 'BURY');
+    const isObliterateHandCost = prompt.continuation.kind === 'PLAY_FROM_HAND_OBLITERATE';
+    const obliteratingPlayIdx =
+      prompt.continuation.kind === 'PLAY_FROM_HAND_OBLITERATE'
+        ? prompt.continuation.action.handIndex
+        : -1;
     const isPlayAbsorbCost =
       prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB' ||
       (customHandlerId === 'RA_COMPLETE_REANIMATE_COST' && customStep === 'ABSORB');
@@ -1306,7 +1539,8 @@ function preScorePromptAction(
       const cand = prompt.candidates.find((c) => c.id === id);
       if (!cand) continue;
       if (cand.ref.kind === 'HAND_INDEX') {
-        const card = p.hand[cand.ref.index];
+        const candHandIdx = cand.ref.index;
+        const card = p.hand[candHandIdx];
         if (card) {
           let fodderBonus = 0;
           if (isBuryHandCost) {
@@ -1323,6 +1557,44 @@ function preScorePromptAction(
             }
             if (eff.includes('(dis)') || eff.includes('if this card is buried')) {
               fodderBonus -= 8.0;
+            }
+          }
+          if (isObliterateHandCost) {
+            const eff = (card.effects ?? '').toLowerCase();
+            if (card.isMpCard) {
+              const handMpNow = getHandMpCardsCount(p);
+              const isSorcL3 = hasFactionAccess(p, 'Sorcerers', 3, undefined, state);
+              fodderBonus -= handMpNow > (isSorcL3 ? 3 : 1) ? 14.0 : 4.0;
+            } else {
+              const baseId = (card.originalFace ?? card).id;
+              const remSameCopies = p.hand.filter(
+                (hc, idx) =>
+                  idx !== obliteratingPlayIdx &&
+                  idx !== candHandIdx &&
+                  !hc.isMpCard &&
+                  (hc.originalFace ?? hc).id === baseId
+              ).length;
+              const isCoreDrawOrEngine =
+                isOneShotSelfObliterateDrawSpell(card) ||
+                isBoardDrainDrawTwoSpell(card) ||
+                eff.includes('draw 2') ||
+                isPrimaryOnFieldEngine(card, genome);
+              if (remSameCopies === 0 && isCoreDrawOrEngine) {
+                fodderBonus += 48.0;
+              }
+              if (hasFactionAccess(p, 'Sorcerers', 3, undefined, state)) {
+                const remFaceup = p.hand.filter(
+                  (hc, idx) =>
+                    idx !== obliteratingPlayIdx && idx !== candHandIdx && !hc.isMpCard
+                ).length;
+                const recMp =
+                  getHandMpCardsCount(p) +
+                  p.discard.filter((hc) => hc.isMpCard).length +
+                  Math.max(0, getManaBatteryReserveHp(p) - 1);
+                if (remFaceup === 0 && recMp < 3 && p.deck.length > 0) {
+                  fodderBonus += 45.0;
+                }
+              }
             }
           }
           const prior = lookupCardPrior(genome, card);
@@ -1475,47 +1747,8 @@ function preScoreAction(
       state.activePlayer !== actor &&
       w.arenaOpponentTurnBankBonus > 0
     ) {
-      const declared = getDeclaredFactionCount(p);
-      const totalCrowds = p.backSlots.filter((s) => isCrowdMember(s)).length;
-      const readyCrowds = p.backSlots.filter(
-        (s) => s !== null && isCrowdMember(s) && !s.exhausted
-      ).length;
-      const maxNextTurnCheers = p.resources.arenaCheers + readyCrowds + totalCrowds + 1;
-      const maxNextTurnBoos = p.resources.arenaBoos + readyCrowds + totalCrowds + 1;
-
-      let bestReachableBombColor: 'CHEER' | 'BOO' | null = null;
-      let bestBombCost = 0;
-      let cheerDemand = 0;
-      let booDemand = 0;
-      for (const c of p.hand) {
-        if (c.isMpCard) continue;
-        const parsed = parseCardCost(c, declared);
-        cheerDemand += parsed.arenaCheers + parsed.arenaEitherCheerOrBoo;
-        booDemand += parsed.arenaBoos + parsed.arenaEitherCheerOrBoo;
-        if (
-          parsed.arenaCheers >= 6 &&
-          parsed.arenaCheers <= maxNextTurnCheers &&
-          parsed.arenaCheers > bestBombCost
-        ) {
-          bestBombCost = parsed.arenaCheers;
-          bestReachableBombColor = 'CHEER';
-        }
-        if (
-          parsed.arenaBoos >= 6 &&
-          parsed.arenaBoos <= maxNextTurnBoos &&
-          parsed.arenaBoos > bestBombCost
-        ) {
-          bestBombCost = parsed.arenaBoos;
-          bestReachableBombColor = 'BOO';
-        }
-      }
-      if (bestReachableBombColor) {
-        return action.resource === bestReachableBombColor ? 44 : 18;
-      }
-      if (action.resource === 'CHEER') {
-        return cheerDemand > 0 ? (cheerDemand >= booDemand ? 40 : 34) : 22;
-      }
-      return booDemand > 0 ? (booDemand >= cheerDemand ? 40 : 34) : 22;
+      const tapPlan = scoreOpponentTurnArenaCrowdResource(state, actor);
+      return action.resource === 'CHEER' ? tapPlan.cheerScore : tapPlan.booScore;
     }
 
     const oppOnStack = state.replyChain.items.some((it) => it.actor === opp);
@@ -1824,14 +2057,78 @@ function preScoreAction(
           score += 12;
         }
       }
-      if (isHandBattleDamageFogCard(card) && (action.attachMpHandIndices?.length ?? 0) === 0) {
-        const fogCopies = p.hand.filter((hc) => !hc.isMpCard && isHandBattleDamageFogCard(hc)).length;
-        const oppAtk = oppP.frontSlots.reduce(
-          (sum, b) => sum + (b && !isBoardCardInactive(b) ? (getEffectiveBoardAtk(state, opp, b) ?? 0) : 0),
-          0
+      if (isArenaSelfWipeCrowdRefillFinisher(card)) {
+        const ownHasBigBoss = p.frontSlots.some(
+          (b) => b !== null && !isBoardCardInactive(b) && (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 5
         );
-        if (fogCopies <= 1 && (oppAtk >= 3 || p.life <= 6)) {
-          score -= 16;
+        score += ownHasBigBoss ? -35 : state.phase === 'G' ? 38 : 26;
+      }
+      // Arena 8C / 12B bomb reservation: do NOT cast a cheap 1-7 cost Cheer/Boo filler card first
+      // when an 8C / 12B bomb is reachable right now and spending the filler cost would strand the bomb!
+      if (hasFactionAccess(p, 'Arena', 0, undefined, state)) {
+        const parsedArena = parseCardCost(card, declaredCount);
+        const cardArenaReq =
+          parsedArena.arenaCheers + parsedArena.arenaBoos + parsedArena.arenaEitherCheerOrBoo;
+        if (cardArenaReq > 0 && cardArenaReq < 8) {
+          const controlledArena = [...p.frontSlots, ...p.backSlots].filter(
+            (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
+          );
+          const spendNow = hasSpendableArenaTargetThisTurn(
+            state,
+            actor,
+            controlledArena,
+            matchup?.dangerHpThreshold ?? 4
+          );
+          if (spendNow.hasLiveHighBooBombNow || spendNow.hasLiveHighCheerBombNow) {
+            const simCheers = Math.max(0, p.resources.arenaCheers - parsedArena.arenaCheers);
+            const simBoos = Math.max(0, p.resources.arenaBoos - parsedArena.arenaBoos);
+            const deficitFromCrowds =
+              Math.max(0, parsedArena.arenaCheers - p.resources.arenaCheers) +
+              Math.max(0, parsedArena.arenaBoos - p.resources.arenaBoos) +
+              parsedArena.arenaEitherCheerOrBoo;
+            const simReadyCrowds = Math.max(0, spendNow.readyCrowds - deficitFromCrowds);
+            const simP = {
+              ...p,
+              resources: { ...p.resources, arenaCheers: simCheers, arenaBoos: simBoos },
+            };
+            const stillHasHighBomb = p.hand.some((hc, idx) => {
+              if (idx === action.handIndex || hc.isMpCard) return false;
+              const hcCost = parseCardCost(hc, declaredCount);
+              const totalHc =
+                hcCost.arenaCheers + hcCost.arenaBoos + hcCost.arenaEitherCheerOrBoo;
+              if (totalHc < 8) return false;
+              return canReachArenaCostThisTurn(
+                state,
+                simP,
+                controlledArena,
+                simReadyCrowds,
+                hcCost.arenaCheers,
+                hcCost.arenaBoos,
+                hcCost.arenaEitherCheerOrBoo
+              );
+            });
+            if (!stillHasHighBomb) {
+              score -= 32;
+            }
+          }
+        }
+      }
+      if (isHandBattleDamageFogCard(card)) {
+        const attachNow = action.attachMpHandIndices?.length ?? 0;
+        const safeBatForFog = Math.max(0, getManaBatteryReserveHp(p) - 1);
+        // Never deploy Enshroud onto the board outside Group phase or with < 2 payable Drain MP:
+        // its board ability is `G (Exh): Drain 2` only, whereas keeping it in hand preserves Combat fog!
+        if (state.phase !== 'G' || attachNow + safeBatForFog < 2) {
+          score -= 48;
+        } else if (attachNow === 0) {
+          const fogCopies = p.hand.filter((hc) => !hc.isMpCard && isHandBattleDamageFogCard(hc)).length;
+          const oppAtk = oppP.frontSlots.reduce(
+            (sum, b) => sum + (b && !isBoardCardInactive(b) ? (getEffectiveBoardAtk(state, opp, b) ?? 0) : 0),
+            0
+          );
+          if (fogCopies <= 1 && (oppAtk >= 3 || p.life <= 6)) {
+            score -= 16;
+          }
         }
       }
 
@@ -1932,19 +2229,8 @@ function preScoreAction(
         }
         return spendStatus.canSpendBoo ? 36 : spendStatus.hasCrowdFueledScaler ? 30 : -14;
       }
-      const declared = getDeclaredFactionCount(p);
-      const wantsCheer = p.hand.some((c) => {
-        if (c.isMpCard) return false;
-        const parsed = parseCardCost(c, declared);
-        return parsed.arenaCheers > 0 || parsed.arenaEitherCheerOrBoo > 0;
-      });
-      const wantsBoo = p.hand.some((c) => {
-        if (c.isMpCard) return false;
-        const parsed = parseCardCost(c, declared);
-        return parsed.arenaBoos > 0 || parsed.arenaEitherCheerOrBoo > 0;
-      });
-      if (action.resource === 'CHEER') return wantsCheer ? 38 : 20;
-      return wantsBoo ? 38 : 20;
+      const tapPlan = scoreOpponentTurnArenaCrowdResource(state, actor);
+      return action.resource === 'CHEER' ? tapPlan.cheerScore : tapPlan.booScore;
     }
 
     case 'RETURN_SIDELINED_TO_FRONT':
@@ -1991,13 +2277,42 @@ function preScoreAction(
         }
       }
 
-      // Protect sole Enshroud combat fog in hand when opponent threatens >= 3 Front ATK or our life is low!
+      // Never convert a free 0-cost draw-2 spell (Overload) into 1 MP when an open Back slot can deploy it for 2 draws!
+      if (!dup && isOneShotSelfObliterateDrawSpell(card) && countOpenBoardSlotsForRow(state, actor, 'back') > 0) {
+        return -48;
+      }
+      // Protect sole Enshroud combat fog in hand unless converting it to 1 MP breaks a 0-MP Sorcerers L3+ draw-lock (e.g. unlocking 1MP Overload)!
       if (!dup && isHandBattleDamageFogCard(card)) {
         const oppAtk = oppP.frontSlots.reduce(
           (sum, b) => sum + (b && !isBoardCardInactive(b) ? (getEffectiveBoardAtk(state, opp, b) ?? 0) : 0),
           0
         );
-        if (oppAtk >= 3 || p.life <= 6) return -32;
+        const declared = getDeclaredFactionCount(p);
+        let unlocksOtherMpPlay = false;
+        let unlocksDrawSpell = false;
+        for (let idx = 0; idx < p.hand.length; idx++) {
+          if (idx === action.handIndex) continue;
+          const hc = p.hand[idx];
+          if (hc.isMpCard) continue;
+          const reqMp = parseCardCost(hc, declared).sorcererMp;
+          if (reqMp > handMp + safeBat && reqMp <= handMp + safeBat + 1) {
+            unlocksOtherMpPlay = true;
+            if (isOneShotSelfObliterateDrawSpell(hc) || hc.effects.toLowerCase().includes('draw ')) {
+              unlocksDrawSpell = true;
+            }
+          }
+        }
+        const breaksZeroMpSorcLock =
+          hasFactionAccess(p, 'Sorcerers', 3, undefined, state) &&
+          recoverableMp < 3 &&
+          unlocksDrawSpell &&
+          oppAtk < p.life;
+        if (
+          !breaksZeroMpSorcLock &&
+          (oppAtk >= 3 || p.life <= 6 || (recoverableMp + 1 < 3 && !unlocksOtherMpPlay))
+        ) {
+          return -34;
+        }
       }
 
       // Never strip our last playable non-MP card once we already meet the 3-MP Sorcerers floor!
@@ -2270,46 +2585,7 @@ function preScoreAction(
           return availMp >= 4 ? 34 + earlyBoost : 18 + earlyBoost;
         }
         case 'GENE_GR_HAND_TO_HUSK': {
-          if (!playerWantsGeneHusks(state, actor)) return -90;
-          const declared = getDeclaredFactionCount(p);
-          let maxAbsorbNeed = 0;
-          for (const c of p.hand) {
-            if (c.isMpCard || c.faceState === 'HUSK') continue;
-            const reqA = parseCardCost(c, declared).geneAbsorb;
-            if (reqA > maxAbsorbNeed) maxAbsorbNeed = reqA;
-          }
-          const handHusks = p.hand.filter((c) => c.faceState === 'HUSK').length;
-          const controlledBoard = [...p.frontSlots, ...p.backSlots].filter(
-            (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
-          );
-          const expendableBoardUnits = controlledBoard.filter(
-            (b) =>
-              b.card.faceState === 'HUSK' ||
-              b.card.faceState === 'DRONE' ||
-              isExpendableEmptyStarterUnit(b)
-          ).length;
-          const hungryAutoConsumeHost = controlledBoard.some((b) => {
-            if (areInstanceGeneEffectsSuppressed(b)) return false;
-            const st = analyzeAbsorbedGeneStack(b);
-            return (
-              (st.mandatoryAutoConsumeCount > 0 && st.safeFuelBuffer === 0) ||
-              (st.consumeThreeGrowGeneCount > 0 && b.absorbedCards.length < 3)
-            );
-          });
-          if (hungryAutoConsumeHost && handHusks === 0 && expendableBoardUnits === 0 && p.hand.length >= 2) {
-            return 38;
-          }
-          // Multi-Husk A1/A2 opener bridge (supports 5-ply 2-Husk chain for Turn-1 Slimalgae / Beever / Researcher!):
-          const huskPlan = computeGeneStarterHuskTarget(state, actor, controlledBoard);
-          if (
-            huskPlan.wantedStarters >
-              huskPlan.expendableBoardStarters + huskPlan.handHusks &&
-            p.hand.length >= 2
-          ) {
-            return 40;
-          }
-          const maxWantedHusks = maxAbsorbNeed >= 2 ? Math.min(2, maxAbsorbNeed - expendableBoardUnits) : 1;
-          return maxAbsorbNeed > 0 && handHusks < maxWantedHusks && p.hand.length >= 2 ? 22 : -25;
+          return evaluateGeneHandToHuskNeed(state, actor, genome).priorityScore;
         }
         case 'GENE_GR_ABSORB_BOARD': {
           if (!playerWantsGeneHusks(state, actor)) return -90;
@@ -2486,17 +2762,43 @@ function preScoreAction(
         );
         if (!hasOther) return -50;
       }
-      // Guard against self-burying a core engine building (e.g., Immortal Mausoleum R Use)
-      // when there are no other fodder/Living cards on our field
+      // Guard against self-burying a core engine building or our needed Front blocker (e.g., Immortal Mausoleum R Use)
       if (found && eff.includes('bury 1 from your field')) {
         const otherOwn = [...p.frontSlots, ...p.backSlots].filter(
-          (b) => b !== null && b.instanceId !== found.instance.instanceId && b.controller === actor
+          (b): b is NonNullable<typeof b> =>
+            b !== null && b.instanceId !== found.instance.instanceId && b.controller === actor
         );
-        const hasLivingOrCheap = otherOwn.some(
-          (b) => b!.card.hasLiving || b!.card.faceState === 'HUSK' || b!.card.faceState === 'DRONE'
-        );
-        if (otherOwn.length === 0) return -45;
-        if (hasLivingOrCheap) return 38;
+        if (otherOwn.length === 0) return -48;
+        const maxLivingDraws = hasFactionAccess(p, 'Reanimators', 4, undefined, state) ? 2 : 1;
+        const canProcLiving = (p.livingBuryDrawsThisTurn ?? 0) < maxLivingDraws;
+        const livingReshuffleRisk =
+          w.reanimatorsReshuffleRiskPenalty > 0 && p.discard.length >= 8 && p.deck.length <= 2;
+        const ownFrontBlockers = countActiveFrontBlockersForPlayer(state, actor);
+        const { totalAtk: oppTotalAtk, attackerCount: oppAttackerCount } =
+          computeOpponentBoardAttackStats(state, opp);
+        const hasSafeProfitableTarget = otherOwn.some((b) => {
+          const prior = lookupCardPrior(genome, b.card);
+          if ((prior?.boardEngineBonus ?? 0) >= 2.5) return false;
+          if (
+            b.row === 'front' &&
+            (getEffectiveBoardHp(b) ?? 0) > 0 &&
+            oppTotalAtk > 0 &&
+            p.life > 1
+          ) {
+            if (ownFrontBlockers <= 1) return false;
+            if (ownFrontBlockers === 2 && (oppTotalAtk >= 3 || oppAttackerCount >= 2)) {
+              return false;
+            }
+          }
+          return (
+            (b.card.hasLiving && canProcLiving && !livingReshuffleRisk) ||
+            b.card.faceState === 'HUSK' ||
+            b.card.faceState === 'DRONE' ||
+            (b.currentDur !== null && b.currentDur <= 1) ||
+            (b.card.hasLiving && p.life <= 3 && !livingReshuffleRisk)
+          );
+        });
+        return hasSafeProfitableTarget ? 36 : -48;
       }
       // Pure Zal anti-churn: don't spam optional deck-tutor / draw abilities when already >= 2 cards over End-phase hand limit!
       if (
@@ -3396,12 +3698,17 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             }
           }
 
-          // 1. Gene Hunters 1-card topdeck Husk spiral guard: never convert our ONLY playable card in hand
-          //    into a 0/1 Husk unless feeding a starving mandatory Auto-Consume Gene host or chump-blocking lethal!
+          // 1. Gene Hunters Husk conversion discipline in rollout:
+          //    never fire `GENE_GR_HAND_TO_HUSK` when no open board slot / reachable consumer exists this turn,
+          //    and never convert our ONLY playable card in hand on a 1-card topdeck!
           if (act.type === 'ACTIVATE_FACTION_RULE' && act.ruleId === 'GENE_GR_HAND_TO_HUSK') {
+            const huskNeed = evaluateGeneHandToHuskNeed(fromState, actor, genome);
+            if (!huskNeed.canUse) {
+              s -= 12.5;
+            }
             const fromP = fromState.players[actor];
             const realHand = fromP.hand.filter((c) => !c.isMpCard && c.faceState !== 'HUSK').length;
-            if (realHand <= 1) {
+            if (realHand <= 1 && getHandMpCardsCount(fromP) === 0) {
               const fromBoard = [...fromP.frontSlots, ...fromP.backSlots].filter(
                 (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
               );
@@ -3410,15 +3717,9 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 const st = analyzeAbsorbedGeneStack(b);
                 return st.mandatoryAutoConsumeCount > 0 && st.safeFuelBuffer === 0;
               });
-              const ownBlockers = fromP.frontSlots.filter(
-                (b) => b !== null && !isBoardCardInactive(b) && (getEffectiveBoardHp(b) ?? 0) > 0
-              ).length;
+              const ownBlockers = countActiveFrontBlockersForPlayer(fromState, actor);
               const oppId = otherPlayer(actor);
-              const oppFrontAtk = fromState.players[oppId].frontSlots.reduce(
-                (sum, b) =>
-                  sum + (b && !isBoardCardInactive(b) ? (getEffectiveBoardAtk(fromState, oppId, b) ?? 0) : 0),
-                0
-              );
+              const oppFrontAtk = computeOpponentBoardAttackStats(fromState, oppId).totalAtk;
               const needsEmergencyLethalChump = ownBlockers === 0 && oppFrontAtk >= fromP.life;
               if (!hasStarvingAutoGene && !needsEmergencyLethalChump) {
                 s -= 9.5;
@@ -3521,6 +3822,9 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             const isBoardScoopFinisher = Boolean(
               playedFace?.effects.toLowerCase().includes('absorb all')
             );
+            const isArenaCrowdRefillFinisher = Boolean(
+              playedFace && isArenaSelfWipeCrowdRefillFinisher(playedFace)
+            );
             const countLiveProtectedEngines = (st: MatchState): number => {
               let cnt = 0;
               for (const pid of ['P1', 'P2'] as PlayerId[]) {
@@ -3545,8 +3849,132 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             );
             const beforeEngines = countLiveProtectedEngines(fromState);
             const afterEngines = countLiveProtectedEngines(toState) - (enteredAsPrimary ? 1 : 0);
-            if (afterEngines < beforeEngines) {
+            if (afterEngines < beforeEngines && !isArenaCrowdRefillFinisher) {
               s -= (beforeEngines - afterEngines) * 14.0;
+            }
+
+            // Arena 12B Self-Wipe + Crowd-Refill Finisher (Desperation Dinosaur) & 8C/12B Bomb Reservation:
+            if (isArenaCrowdRefillFinisher) {
+              const fromP = fromState.players[actor];
+              const toP = toState.players[actor];
+              const ownHadBigFrontBoss = fromP.frontSlots.some(
+                (b) =>
+                  b !== null &&
+                  !isBoardCardInactive(b) &&
+                  (getEffectiveBoardAtk(fromState, actor, b) ?? 0) >= 5
+              );
+              if (ownHadBigFrontBoss) {
+                s -= 18.0;
+              } else {
+                const eligibleDiscardForCrowds = toP.discard.filter(
+                  (c) => !c.isMpCard && c.faceState !== 'VOID'
+                ).length;
+                const backCap = getRowSlotCapacity(toState, toP, 'back');
+                const refillCrowds = Math.min(8, backCap, eligibleDiscardForCrowds);
+                const finisherReadyInFront = toP.frontSlots.some(
+                  (b) =>
+                    b !== null &&
+                    !b.exhausted &&
+                    !isBoardCardInactive(b) &&
+                    isArenaSelfWipeCrowdRefillFinisher(b.card)
+                );
+                const attackLocked =
+                  toP.cannotAttackUntilStartOf !== null || toP.kingdomSkippedBattleAndDraw;
+                if (fromState.phase === 'G' && finisherReadyInFront && !attackLocked) {
+                  s +=
+                    refillCrowds *
+                      4.85 *
+                      genome.weights.arenaCrowdWeight *
+                      genome.weights.arenaWeight +
+                    16.5;
+                } else {
+                  s +=
+                    refillCrowds *
+                      3.65 *
+                      genome.weights.arenaCrowdWeight *
+                      genome.weights.arenaWeight +
+                    14.0;
+                }
+              }
+            } else if (
+              playedFace &&
+              !act.asPurityToken &&
+              hasFactionAccess(fromState.players[actor], 'Arena', 0, undefined, fromState)
+            ) {
+              const fromP = fromState.players[actor];
+              const declared = getDeclaredFactionCount(fromP);
+              const pCost = parseCardCost(playedFace, declared);
+              const totalArenaReq =
+                pCost.arenaCheers + pCost.arenaBoos + pCost.arenaEitherCheerOrBoo;
+              if (totalArenaReq > 0 && totalArenaReq < 8) {
+                const dangerHp = matchup?.dangerHpThreshold ?? 4;
+                const spendFrom = hasSpendableArenaTargetThisTurn(
+                  fromState,
+                  actor,
+                  undefined,
+                  dangerHp
+                );
+                if (spendFrom.hasLiveHighBooBombNow || spendFrom.hasLiveHighCheerBombNow) {
+                  const spendTo = hasSpendableArenaTargetThisTurn(
+                    toState,
+                    actor,
+                    undefined,
+                    dangerHp
+                  );
+                  if (
+                    (spendFrom.hasLiveHighBooBombNow && !spendTo.hasLiveHighBooBombNow) ||
+                    (spendFrom.hasLiveHighCheerBombNow && !spendTo.hasLiveHighCheerBombNow)
+                  ) {
+                    s -= 14.5;
+                  }
+                }
+              }
+            }
+
+            // Enshroud board-cast & OB1 draw-spell cannibalization guards in rollout:
+            if (playedFace && !act.asPurityToken) {
+              const fromP = fromState.players[actor];
+              const toP = toState.players[actor];
+              if (isHandBattleDamageFogCard(playedFace)) {
+                const attNow = act.attachMpHandIndices?.length ?? 0;
+                const safeBat = Math.max(0, getManaBatteryReserveHp(fromP) - 1);
+                if (fromState.phase !== 'G' || attNow + safeBat < 2) {
+                  s -= 16.5;
+                }
+              }
+              if (toP.oblivion.length > fromP.oblivion.length) {
+                const newlyOb = toP.oblivion.slice(0, toP.oblivion.length - fromP.oblivion.length);
+                for (const obCard of newlyOb) {
+                  if (obCard.isMpCard) continue;
+                  const obBaseId = (obCard.originalFace ?? obCard).id;
+                  const remCopies = toP.hand.filter(
+                    (hc) => !hc.isMpCard && (hc.originalFace ?? hc).id === obBaseId
+                  ).length;
+                  const obEff = (obCard.effects ?? '').toLowerCase();
+                  if (
+                    remCopies === 0 &&
+                    (isOneShotSelfObliterateDrawSpell(obCard) ||
+                      isBoardDrainDrawTwoSpell(obCard) ||
+                      obEff.includes('draw 2') ||
+                      isPrimaryOnFieldEngine(obCard, genome))
+                  ) {
+                    s -= 16.0;
+                  }
+                }
+                if (hasFactionAccess(toP, 'Sorcerers', 3, undefined, toState)) {
+                  const remFaceup = toP.hand.filter((hc) => !hc.isMpCard).length;
+                  const recMp =
+                    getHandMpCardsCount(toP) +
+                    toP.discard.filter((hc) => hc.isMpCard).length +
+                    Math.max(0, getManaBatteryReserveHp(toP) - 1);
+                  const playedDraws =
+                    isOneShotSelfObliterateDrawSpell(playedFace) ||
+                    playedFace.effects.toLowerCase().includes('draw ');
+                  if (remFaceup === 0 && recMp < 3 && !playedDraws && toP.deck.length > 0) {
+                    s -= 15.0;
+                  }
+                }
+              }
             }
 
             if (isBoardScoopFinisher) {
@@ -3587,8 +4015,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             }
           }
 
-          // 4. Own-field scoop guard in rollout (e.g., Whirling Golem G/R Use when action list <= beamWidth):
-          //    never activate an own-field attach scoop when no expendable Husk/Drone or surplus MP exists!
+          // 4. Own-field scoop & voluntary own-field Bury (Immortal Mausoleum R Use) guards in rollout:
           if (act.type === 'ACTIVATE_BOARD_ABILITY') {
             const abilInst = findBoardInstance(fromState, act.instanceId)?.instance;
             const abilEff = (abilInst?.card.effects ?? '').toLowerCase();
@@ -3610,6 +4037,37 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               );
               if (!hasCheapFodder || abilInst.attachedMp.length >= 2) {
                 s -= 12.0;
+              }
+            }
+            if (abilInst && abilEff.includes('bury 1 from your field')) {
+              const fromP = fromState.players[actor];
+              const oppId = otherPlayer(actor);
+              const frontBefore = countActiveFrontBlockersForPlayer(fromState, actor);
+              const frontAfter = countActiveFrontBlockersForPlayer(toState, actor);
+              const { totalAtk: oppTotalAtk, attackerCount: oppAttackerCount } =
+                computeOpponentBoardAttackStats(fromState, oppId);
+              if (oppTotalAtk > 0 && frontAfter < frontBefore && fromP.life > 1) {
+                if (frontBefore <= 1) {
+                  s -= 16.5;
+                } else if (frontBefore === 2 && (oppTotalAtk >= 3 || oppAttackerCount >= 2)) {
+                  s -= 12.0;
+                }
+              }
+              const drewFromLiving = toState.players[actor].hand.length > fromHandLen;
+              if (!drewFromLiving && fromP.life > 4) {
+                const countExpendableTokens = (st: MatchState): number =>
+                  [...st.players[actor].frontSlots, ...st.players[actor].backSlots].filter(
+                    (b) =>
+                      b !== null &&
+                      b.controller === actor &&
+                      (b.card.faceState === 'HUSK' ||
+                        b.card.faceState === 'DRONE' ||
+                        (b.currentDur !== null && b.currentDur <= 1))
+                  ).length;
+                if (countExpendableTokens(toState) >= countExpendableTokens(fromState)) {
+                  // Buried a real non-token board unit with 0 card draw just for +1 HP above 4 life!
+                  s -= 10.5;
+                }
               }
             }
           }
@@ -3761,6 +4219,19 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 s -= 8.5;
               }
             }
+            if (
+              convCard &&
+              isOneShotSelfObliterateDrawSpell(convCard) &&
+              countOpenBoardSlotsForRow(fromState, actor, 'back') > 0
+            ) {
+              const baseId = (convCard.originalFace ?? convCard).id;
+              const dup =
+                fromP.hand.filter((c) => !c.isMpCard && (c.originalFace ?? c).id === baseId)
+                  .length > 1;
+              if (!dup) {
+                s -= 14.0;
+              }
+            }
             if (convCard && isHandBattleDamageFogCard(convCard)) {
               const fogCopies = fromP.hand.filter(
                 (c) => !c.isMpCard && isHandBattleDamageFogCard(c)
@@ -3771,8 +4242,35 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                   sum + (b && !isBoardCardInactive(b) ? (getEffectiveBoardAtk(fromState, oppId, b) ?? 0) : 0),
                 0
               );
-              if (fogCopies <= 1 && (oppFrontAtk >= 3 || fromP.life <= 6)) {
-                s -= 8.5;
+              const declared = getDeclaredFactionCount(fromP);
+              let unlocksOtherMpPlay = false;
+              let unlocksDrawSpell = false;
+              for (let idx = 0; idx < fromP.hand.length; idx++) {
+                if (idx === act.handIndex) continue;
+                const hc = fromP.hand[idx];
+                if (hc.isMpCard) continue;
+                const reqMp = parseCardCost(hc, declared).sorcererMp;
+                if (reqMp > handMp + safeBat && reqMp <= handMp + safeBat + 1) {
+                  unlocksOtherMpPlay = true;
+                  if (
+                    isOneShotSelfObliterateDrawSpell(hc) ||
+                    hc.effects.toLowerCase().includes('draw ')
+                  ) {
+                    unlocksDrawSpell = true;
+                  }
+                }
+              }
+              const breaksZeroMpSorcLock =
+                hasFactionAccess(fromP, 'Sorcerers', 3, undefined, fromState) &&
+                recMp < 3 &&
+                unlocksDrawSpell &&
+                oppFrontAtk < fromP.life;
+              if (
+                fogCopies <= 1 &&
+                !breaksZeroMpSorcLock &&
+                (oppFrontAtk >= 3 || fromP.life <= 6 || (recMp + 1 < 3 && !unlocksOtherMpPlay))
+              ) {
+                s -= 9.5;
               }
             }
           }
@@ -3815,13 +4313,50 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         if (
           isPrompt &&
           fromState.pendingPrompt?.kind === 'CHOOSE_TARGETS' &&
-          fromState.pendingPrompt.activeOp.op === 'ATTACH_OWN_BOARD_CARDS_TO_SELF' &&
           act.type === 'RESOLVE_EFFECT_PROMPT' &&
           (act.selectedTargetIds?.length ?? 0) > 0
         ) {
-          const pre = preScorePromptAction(fromState, actor, act, cardCatalog, genome, matchup);
-          if (pre < 0) {
-            s -= 10.0;
+          const op = fromState.pendingPrompt.activeOp;
+          const isVoluntaryFieldScoopOrBury =
+            op.op === 'ATTACH_OWN_BOARD_CARDS_TO_SELF' ||
+            (op.op === 'FACTION_CUSTOM' && op.handlerId === 'RA_BURY_OWN_FIELD');
+          if (isVoluntaryFieldScoopOrBury) {
+            const pre = preScorePromptAction(fromState, actor, act, cardCatalog, genome, matchup);
+            if (pre < 0) {
+              s -= 12.0;
+            }
+          }
+        }
+        if (
+          isPrompt &&
+          fromState.pendingPrompt?.kind === 'CHOOSE_COST_CARDS' &&
+          act.type === 'RESOLVE_EFFECT_PROMPT' &&
+          (act.selectedTargetIds?.length ?? 0) > 0
+        ) {
+          const cont = fromState.pendingPrompt.continuation;
+          const fromP = fromState.players[actor];
+          if (cont.kind === 'FACTION_CUSTOM' && cont.handlerId === 'GENE_RULE_HAND_TO_HUSK') {
+            const pickedCand = fromState.pendingPrompt.candidates.find(
+              (c) => c.id === act.selectedTargetIds?.[0]
+            );
+            if (pickedCand && pickedCand.ref.kind === 'HAND_INDEX') {
+              const pitched = fromP.hand[pickedCand.ref.index];
+              if (pitched) {
+                if (pitched.isMpCard) {
+                  const minKeepMp = hasFactionAccess(fromP, 'Sorcerers', 3, undefined, fromState)
+                    ? 3
+                    : 1;
+                  s += getHandMpCardsCount(fromP) > minKeepMp ? 5.5 : 2.5;
+                } else if (isProtectedNonDuplicateGeneEngineInHand(pitched, fromP.hand, genome)) {
+                  s -= 18.0;
+                }
+              }
+            }
+          } else if (cont.kind === 'PLAY_FROM_HAND_OBLITERATE') {
+            const pre = preScorePromptAction(fromState, actor, act, cardCatalog, genome, matchup);
+            if (pre < 0) {
+              s -= 14.0;
+            }
           }
         }
 

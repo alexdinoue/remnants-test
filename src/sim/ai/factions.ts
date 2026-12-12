@@ -606,9 +606,16 @@ export function computeGeneStarterHuskTarget(
     }
   }
 
-  const totalAvailCards = realNonHusk + handHusks;
+  const openSlots =
+    countOpenRegularSlots(state, playerId, 'front') +
+    countOpenRegularSlots(state, playerId, 'back');
+  const handMp = getHandMpCardsCount(p);
+  const minKeepMp = hasFactionAccess(p, 'Sorcerers', 3, undefined, state) ? 3 : 2;
+  const surplusMpForHusk = openSlots > 0 ? Math.max(0, handMp - minKeepMp) : 0;
+
+  const totalAvailCards = realNonHusk + handHusks + surplusMpForHusk;
   let wantedStarters = 0;
-  if (absorbCardCount > 0) {
+  if (absorbCardCount > 0 && openSlots > 0) {
     if (
       minNonScoopAbsorb >= 2 &&
       totalAvailCards >= 3 &&
@@ -632,6 +639,7 @@ export function computeGeneStarterHuskTarget(
       wantedStarters = 1;
     }
   }
+  wantedStarters = Math.min(wantedStarters, expendableBoardStarters + handHusks + openSlots);
 
   return {
     wantedStarters,
@@ -1022,6 +1030,129 @@ export function hasSpendableArenaTargetThisTurn(
   };
 }
 
+export function isArenaSelfWipeCrowdRefillFinisher(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('play crowd members from your discard equal to the damage');
+}
+
+export interface OpponentTurnArenaCrowdPlan {
+  preferred: 'CHEER' | 'BOO' | null;
+  cheerScore: number;
+  booScore: number;
+}
+
+/**
+ * Determines whether opponent-turn `EXHAUST_CROWD_MEMBER` banking should concentrate into `BOO` or `CHEER`
+ * so `12B` Desperation Dinosaur / `8C` Fan Favorite double-tap bomb turns never get starved by a 38/38 tie
+ * or leftover small Cheer pools!
+ */
+export function scoreOpponentTurnArenaCrowdResource(
+  state: MatchState,
+  playerId: PlayerId
+): OpponentTurnArenaCrowdPlan {
+  const p = state.players[playerId];
+  const declared = getDeclaredFactionCount(p);
+  const totalCrowds = p.backSlots.filter((s) => isCrowdMember(s)).length;
+  const readyCrowds = p.backSlots.filter(
+    (s) => s !== null && isCrowdMember(s) && !s.exhausted
+  ).length;
+  const cheers = Math.max(0, p.resources.arenaCheers);
+  const boos = Math.max(0, p.resources.arenaBoos);
+  const arTier = getEffectiveFactionTier(p, 'Arena', state) ?? 0;
+  const maxConv = hasFactionAccess(p, 'Arena', 0, undefined, state)
+    ? arTier >= 2
+      ? 2
+      : 1
+    : 0;
+  const sidelineAllowance = p.hand.length >= 2 ? 1 : 0;
+  const maxNextTurnCheers =
+    cheers + readyCrowds + totalCrowds + sidelineAllowance + Math.min(maxConv, Math.floor(boos / 2));
+  const maxNextTurnBoos =
+    boos + readyCrowds + totalCrowds + sidelineAllowance + Math.min(maxConv, Math.floor(cheers / 2));
+
+  let hasHighBooApex = false;
+  let maxBooBombReq = 0;
+  let bestReachableColor: 'CHEER' | 'BOO' | null = null;
+  let bestBombCost = 0;
+  let bestBombDeficit = Infinity;
+  let cheerDemand = 0;
+  let booDemand = 0;
+  let maxSingleCheer = 0;
+  let maxSingleBoo = 0;
+
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (c.isMpCard) continue;
+    const parsed = parseCardCost(c, declared);
+    cheerDemand += parsed.arenaCheers + parsed.arenaEitherCheerOrBoo;
+    booDemand += parsed.arenaBoos + parsed.arenaEitherCheerOrBoo;
+    if (parsed.arenaCheers > maxSingleCheer) maxSingleCheer = parsed.arenaCheers;
+    if (parsed.arenaBoos > maxSingleBoo) maxSingleBoo = parsed.arenaBoos;
+
+    if (parsed.arenaBoos >= 10 && totalCrowds >= 5) {
+      hasHighBooApex = true;
+      if (parsed.arenaBoos > maxBooBombReq) maxBooBombReq = parsed.arenaBoos;
+    }
+    if (parsed.arenaBoos >= 6 && parsed.arenaBoos <= maxNextTurnBoos) {
+      const def = Math.max(0, parsed.arenaBoos - boos);
+      if (
+        parsed.arenaBoos > bestBombCost ||
+        (parsed.arenaBoos === bestBombCost && def <= bestBombDeficit)
+      ) {
+        bestBombCost = parsed.arenaBoos;
+        bestBombDeficit = def;
+        bestReachableColor = 'BOO';
+      }
+    }
+    if (parsed.arenaCheers >= 6 && parsed.arenaCheers <= maxNextTurnCheers) {
+      const def = Math.max(0, parsed.arenaCheers - cheers);
+      if (
+        parsed.arenaCheers > bestBombCost ||
+        (parsed.arenaCheers === bestBombCost && def < bestBombDeficit)
+      ) {
+        bestBombCost = parsed.arenaCheers;
+        bestBombDeficit = def;
+        bestReachableColor = 'CHEER';
+      }
+    }
+  }
+
+  // Holding a 12B apex finisher with >= 5 Crowds: concentrate floated taps into BOO until 12B is secured!
+  if (hasHighBooApex && boos < maxBooBombReq) {
+    return { preferred: 'BOO', booScore: 46, cheerScore: 18 };
+  }
+  if (bestReachableColor === 'BOO') {
+    return { preferred: 'BOO', booScore: 44, cheerScore: 18 };
+  }
+  if (bestReachableColor === 'CHEER') {
+    return { preferred: 'CHEER', cheerScore: 44, booScore: 18 };
+  }
+
+  const remBooNeed = Math.max(0, booDemand - boos);
+  const remCheerNeed = Math.max(0, cheerDemand - cheers);
+  if (remBooNeed > 0 && (remBooNeed > remCheerNeed || (remBooNeed === remCheerNeed && maxSingleBoo >= maxSingleCheer))) {
+    return { preferred: 'BOO', booScore: 42, cheerScore: cheerDemand > 0 ? 24 : 18 };
+  }
+  if (remCheerNeed > 0) {
+    return { preferred: 'CHEER', cheerScore: 42, booScore: booDemand > 0 ? 24 : 18 };
+  }
+  if (booDemand > 0 && booDemand >= cheerDemand) {
+    return { preferred: 'BOO', booScore: 38, cheerScore: cheerDemand > 0 ? 26 : 20 };
+  }
+  if (cheerDemand > 0) {
+    return { preferred: 'CHEER', cheerScore: 38, booScore: booDemand > 0 ? 26 : 20 };
+  }
+  return { preferred: null, cheerScore: 20, booScore: 20 };
+}
+
+export function countOpenBoardSlotsForRow(
+  state: MatchState,
+  playerId: PlayerId,
+  row: 'front' | 'back'
+): number {
+  return countOpenRegularSlots(state, playerId, row);
+}
+
 function countOpenRegularSlots(
   state: MatchState,
   playerId: PlayerId,
@@ -1270,9 +1401,17 @@ export function evaluateSorcerersEconomy(
   // Never strand ourselves at 0 playable non-MP hand cards AND < 3 recoverable MP (Hand MP + Discard MP + safe Battery)!
   if (hasFactionAccess(p, 'Sorcerers', 3, undefined, state)) {
     const recoverableMp = handMp + discardMp + safeBatteryMp;
-    const hasActiveOverloadOrDraw = board.some(
-      (b) => !isBoardCardInactive(b) && b.card.effects.toLowerCase().includes('draw ')
-    );
+    const hasActiveOverloadOrDraw = board.some((b) => {
+      if (isBoardCardInactive(b) || b.effectsDisabled) return false;
+      if (isOneShotSelfObliterateDrawSpell(b.card)) return true;
+      const bEff = (b.card.effects ?? '').toLowerCase();
+      if (!bEff.includes('draw ')) return false;
+      if (bEff.includes('drain ')) {
+        const reqDrain = Math.max(1, analyzeSorcererMpNeeds(b.card).fixedMinDrain);
+        return b.attachedMp.length + handMp + safeBatteryMp >= reqDrain;
+      }
+      return true;
+    });
     if (faceupCount === 0 && !hasActiveOverloadOrDraw && recoverableMp < 3 && p.deck.length > 0) {
       score -= (3 - recoverableMp) * 7.5;
     }
@@ -1443,23 +1582,20 @@ export function evaluateArenaEconomy(
   if (canSpendThisTurn) {
     const dangerHp = matchup?.dangerHpThreshold ?? 4;
     const spendStatus = hasSpendableArenaTargetThisTurn(state, playerId, board, dangerHp);
-    // Multi-ply bridge: when an 8C / 12B finisher in hand IS reachable THIS turn (`pool + readyCrowds >= 8/12`),
-    // preserve that live threshold (+12.0) so a cheap 2B/3C filler card never steals the banked pool on Ply 1
-    // before the bot finishes tapping its remaining Crowd Members to cast the finisher!
-    if (spendStatus.hasLiveHighBooBombNow) {
-      score += 12.0 + Math.min(boos, 12) * 0.9;
-    } else if (spendStatus.hasLiveHighCheerBombNow) {
-      score += 12.0 + Math.min(cheers, 8) * 0.9;
-    } else if (spendStatus.reservedFloatCrowds > 0) {
+    if (spendStatus.reservedFloatCrowds > 0 && !spendStatus.hasLiveHighBooBombNow && !spendStatus.hasLiveHighCheerBombNow) {
       const preserved = Math.min(readyCrowds, spendStatus.reservedFloatCrowds);
       score += preserved * 4.4;
     }
+    // Keep temporary End-evaporating Cheers/Boos calibrated (1.85 in G/C, 1.45 in R; 1.55 unspendable Combat gain)
+    // so active Arena Combat Cheer gains outscore opponent passive Boo gains AND Crowd taps beat ADVANCE_PHASE,
+    // WITHOUT pricing out 8C Fan Favorite / 12B Desperation Dinosaur casts!
+    const spendRate = state.phase === 'R' ? 1.45 : 1.85;
     if (spendStatus.canSpendAny) {
-      score += alignedCheers * 2.5 + Math.min(excessCheers, 3) * 0.65;
-      score += alignedBoos * 2.5 + Math.min(excessBoos, 3) * 0.65;
+      score += alignedCheers * spendRate + Math.min(excessCheers, 3) * 0.45;
+      score += alignedBoos * spendRate + Math.min(excessBoos, 3) * 0.45;
     } else {
-      score += alignedCheers * 1.75 + Math.min(excessCheers, 3) * 0.45;
-      score += alignedBoos * 1.75 + Math.min(excessBoos, 3) * 0.45;
+      score += alignedCheers * 1.55 + Math.min(excessCheers, 3) * 0.35;
+      score += alignedBoos * 1.55 + Math.min(excessBoos, 3) * 0.35;
       if (wantCheer + wantBoo + wantEither > 0 && spendStatus.reservedFloatCrowds === 0) {
         score += readyCrowds * 2.35;
       }
@@ -1467,12 +1603,29 @@ export function evaluateArenaEconomy(
   } else if (state.activePlayer !== playerId && w.arenaOpponentTurnBankBonus > 0) {
     // Designer guideline: Ebb-and-flow combo rhythm — tapping Crowd Members on opponent's turn
     // banks Cheers/Boos that persist into YOUR upcoming turn while Crowd Members unexhaust at S!
+    // Align directional bonus on >=6-cost bombs with `scoreOpponentTurnArenaCrowdResource` so leftover
+    // small Cheer pools never pull floated Crowd taps away from 12B Boo finishers!
     const highPayoffBoost = maxSingleArenaCost >= 8 ? 1.25 : 1.0;
     const bankRate = w.arenaOpponentTurnBankBonus * 0.55 * highPayoffBoost;
-    const focusPeak = Math.max(alignedCheers, alignedBoos);
-    const concentrationBonus = focusPeak >= 3 ? (focusPeak - 2) * 0.28 : 0;
+    const tapPlan = scoreOpponentTurnArenaCrowdResource(state, playerId);
+    const focusPool =
+      tapPlan.preferred === 'BOO'
+        ? alignedBoos
+        : tapPlan.preferred === 'CHEER'
+          ? alignedCheers
+          : Math.max(alignedCheers, alignedBoos);
+    const directionalBonus =
+      maxSingleArenaCost >= 6
+        ? tapPlan.preferred === 'BOO'
+          ? alignedBoos * 0.42
+          : tapPlan.preferred === 'CHEER'
+            ? alignedCheers * 0.42
+            : 0
+        : 0;
+    const concentrationBonus = focusPool >= 3 ? (focusPool - 2) * 0.28 : 0;
     score +=
       (alignedCheers + alignedBoos) * bankRate +
+      directionalBonus +
       concentrationBonus +
       Math.min(excessCheers + excessBoos, 3) * (bankRate * 0.45);
   }
