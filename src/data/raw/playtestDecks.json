@@ -406,5 +406,85 @@
     "notes": "Zal cards",
     "howToPlay": "Matched L4 Reanimators swapping 8 slots for 3x Materialize (T=1 pitches Reanimate targets to Discard!), 3x 0-cost Zal Guard (Living!), and 2x Zal Eraser (Living!).",
     "category": "Zal & +Zal"
+  },
+  {
+    "index": 52,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:2,GH009:4,GH012:3,GH014:4,GH015:2,GH018:4,GH019:4,GH021:2,GH023:4,GH028:3,GH029:4,GH030:4&l=GH:4&n=GH+L4:+Pure+Cacupine,+Queen+Beever+%26+Researcher+Apex",
+    "name": "GH L4: Pure Cacupine, Queen Beever & Researcher Apex",
+    "notes": "No Zal",
+    "howToPlay": "100% pure Gene Hunters L4 (38.3% Core-15 WR): 12 zero-cost starters (Fodder, Bio Gel, Failed Merge) unlock Turn-1 Rotting Refuse/Cacupine thorns hosts while Queen Beever spawns 2 Husks/turn for Slimalgae and Roaming Researcher.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 53,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:3,AR030:4,CN039:3,GH007:2,GH009:2,GH012:3,GH013:4,GH014:4,GH015:2,GH018:3,GH019:3,GH023:3,SR030:4&l=GH:4&n=GH+L4:+Gene+Converter+Zero-Cost+LR0+Swarm",
+    "name": "GH L4: Gene Converter Zero-Cost LR0 Swarm",
+    "notes": "No Zal",
+    "howToPlay": "No-Zal 7-card Gene Converter engine (31.7% Core-15 WR): 14 zero-cost off-faction LR0 fighters (Lost Crowd Member, Inept Follower, Opening Combatant, Anomaly alpha) each draw 1 off Gene Converter while fueling Absorb chains.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 54,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:4,SR003:4,SR006:4,SR007:4,SR010:2,SR014:3,SR018:4,SR024:3,SR025:4,SR030:4&l=SR:4&n=SR+L4:+20-Spell+Overload,+Mimic+%26+Construct+Arcana",
+    "name": "SR L4: 20-Spell Overload, Mimic & Construct Arcana",
+    "notes": "No Zal",
+    "howToPlay": "Thematic 50%-Spell Sorcerers L4 (45.8% Core-15 WR): 20 Spells (4x Overload, 4x Conjure, 4x Siphon, 3x Implode, 3x Sap Mana, 2x Mimic) stabilized by 0-MP Inept Followers, Mana Batteries, Deconstructors, and scaling Immortal Constructs.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 55,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR006:2,SR007:3,SR012:3,SR014:3,SR016:3,SR018:4,SR024:3,SR025:4,SR030:4&l=SR:4&n=SR+L4:+15-Spell+Overload,+Siphon,+Wraith+%26+Construct",
+    "name": "SR L4: 15-Spell Overload, Siphon, Wraith & Construct",
+    "notes": "No Zal",
+    "howToPlay": "S-Tier Sorcerers L4 Tempo-Spell hybrid (71.7% Core-15 WR): 15 Spells (4x Overload Draw-2 recursion, Siphon, Sap Mana, Implode, Conjure) powering Immortal Construct, Starved Wraith, Deconstructor, and Mana Battery.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 56,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:2,GH009:4,GH012:4,GH014:4,GH018:3,GH019:3,GH028:3,SR001:4,SR002:2,SR016:4,SR018:4,SR020:3&l=GH:3,SR:1&n=Hybrid+GH3%2FSR1:+Queen+Beever,+Deconstructor+%26+Siphon+Splice",
+    "name": "Hybrid GH3/SR1: Queen Beever, Deconstructor & Siphon Splice",
+    "notes": "No Zal",
+    "howToPlay": "Top Gene Hunters attrition build (45.8% Core-15 WR, 2-2 vs Drone Spam): Sorcerers L1 adds Deconstructor building-snipes, Inhibitor ATK-lock, Siphon, and Assistant/Scholar MP draws to Queen Beever + Slimalgae Husk engines.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 57,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH009:4,GH014:4,GH018:4,GH028:4,GH029:3,KG015:3,KG019:3,KG020:4,KG026:4,KG027:3,KG028:4&l=KG:2,GH:2&n=Hybrid+GH2%2FKG2:+Crossbowman,+Sapper+%26+Fungus+Hunters",
+    "name": "Hybrid GH2/KG2: Crossbowman, Sapper & Fungus Hunters",
+    "notes": "No Zal",
+    "howToPlay": "Ranged anti-engine hybrid (42.5% Core-15 WR): Kingdom Archer, Crossbowman, Palisade, and Sapper snipe enemy Collectors and buildings behind 0/6 Rotting Refuse, Carnivorous Fungus, and armored 3/2 Raptortoise.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 58,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:4,GH012:4,GH014:4,GH018:4,GH019:3,GH028:4,GH030:2,KG015:4,KG020:4,KG028:4&l=GH:3,KG:1&n=Hybrid+GH3%2FKG1:+Queen+Beever,+Palisade+%26+Royal+Fungus",
+    "name": "Hybrid GH3/KG1: Queen Beever, Palisade & Royal Fungus",
+    "notes": "No Zal",
+    "howToPlay": "Royal bio-control (35.8% Core-15 / 34.4% Top-8 WR): 0-LV Palisade Shelters Queen Beever and Archer while Scholar cantrips into Slimalgae, Carnivorous Fungus, Raptortoise, and Ultimate Lifeform.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 59,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:4,KG015:2,KG018:3,KG019:2,KG020:4,KG022:3,KG026:4,KG028:4,SR002:3,SR006:4,SR016:4,SR018:3&l=KG:2,SR:2&n=Hybrid+SR2%2FKG2:+Fireball,+Mage,+Crossbowman+%26+Conjure",
+    "name": "Hybrid SR2/KG2: Fireball, Mage, Crossbowman & Conjure",
+    "notes": "No Zal",
+    "howToPlay": "S-Tier Spell-Artillery hybrid (73.3% Core-15 WR, 7-1 vs Even Kingdom): Wizard cross-pays Sorcerer costs while Mage sweeps 1-HP threats, Fireball + Siphon + Crossbowman snipe engines, and Conjure refills hands.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 60,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR017:3,AR018:3,AR025:4,SR001:4,SR002:3,SR006:4,SR008:3,SR012:3,SR016:4,SR018:3,SR030:3&l=SR:2,AR:2&n=Hybrid+SR2%2FAR2:+Maneater,+Enforcer,+Wraith+%26+Conjure",
+    "name": "Hybrid SR2/AR2: Maneater, Enforcer, Wraith & Conjure",
+    "notes": "No Zal",
+    "howToPlay": "S-Tier anti-swarm hybrid (72.5% Core-15 WR): Sorcerers L2 GS tutors Maneater against token swarms while Opening/Tired Combatants generate Boos & Cheers alongside Conjure, Siphon, Enforcer, and Starved Wraith.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 61,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG015:4,KG020:4,KG028:4,SR002:4,SR003:4,SR006:4,SR008:3,SR009:3,SR012:3,SR016:3,SR018:4&l=SR:3,KG:1&n=Hybrid+SR3%2FKG1:+Palisade,+Mana+Battery,+Wraith+%26+Spells",
+    "name": "Hybrid SR3/KG1: Palisade, Mana Battery, Wraith & Spells",
+    "notes": "No Zal",
+    "howToPlay": "A-Tier spell control (56.7% Core-15 WR): 0-LV Palisade + Archer + Scholar stabilize early boards so Mana Battery fuels Conjure Draw-2, Siphon removal, Dispel counters, Enforcer combat-locks, and Starved Wraith.",
+    "category": "Hybrid L2+"
   }
 ]
