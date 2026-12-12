@@ -1,7 +1,11 @@
 # Remnants Balance Opportunities & Structured Patch Proposals (Dec 12)
 
 > **Source Dataset:** **6,960+ `champion` (`Gen-030` + Dec 12 tactical polish) games** across **56 distinct 40-card decks** (15 Core Playtest CSV decks + 41 theorycrafted custom decks across 6 categories, **222 / 270 playable cards** drawn and tracked in live matches; `0 STUCK / 0 ENGINE_ERROR / 0 INVARIANT_VIOLATION`).
-> **Status:** **Proposal & Telemetry Only** — zero live card stats or rules in `src/data/raw/seedTabs.json` have been mutated. Approved items will be applied on a `track/balance-*` branch and merged at an explicit **Balance Patch Sync** checkpoint.
+> **Status:** **Proposal & Telemetry Only** — zero live card stats or rules in `src/data/raw/seedTabs.json` have been mutated.
+> **Designer Review Addendum (Dec 12 Evening):** Following designer review of these initial numbers, see:
+> - `docs/balance/BOT_COACHING_BRIEF_DEC12.md` — Confirms 5 bot-heuristic gaps (`GH` `Gene`-tucking & `GENE_L3_MOVE_ANY`, `Arena` opponent-turn Crowd floating & `>4` Sideline cap explaining `AR019` Dino stranding, `Even Kingdom` `LV7–9` `Firestorm` push, `Reanimators` Bury priority, and anti-meta tech targeting).
+> - `docs/balance/THEORYCRAFT_BALANCE_SKETCHES_DEC12.md` — Updated surgical theorycraft sketches honoring canonical design pillars (**4–5 turn** proactive baseline clock, **`GHR01` intentionally having no `[L2]`/`[L4]` Faction Rules**, **`AR019` Desperation Dinosaur kept at `12B`**, surgical Machines Drone+Ping trims, `KG001` Firestorm options, and `SR015` Lockdown spell-mage rework concepts).
+> - `docs/balance/ANTI_META_TECH_EXPERIMENT_DEC12.md` — Controlled 396-game headless experiment testing 6–8 card anti-meta tech swaps vs. dedicated Anti-S counter-decks.
 
 ---
 
