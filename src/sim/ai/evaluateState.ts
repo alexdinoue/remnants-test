@@ -33,6 +33,7 @@ import {
   isCantPlayFromHandCard,
   isDedicatedTuckGeneCard,
   isDroneDependentPassiveCannon,
+  isExpendableEmptyStarterUnit,
   isHighPriorityInitializeEngine,
   isOneShotSelfObliterateDrawSpell,
 } from './factions';
@@ -278,6 +279,23 @@ function evaluateBoardPresenceForPlayer(
         const effAtk = getEffectiveBoardAtk(state, playerId, inst) ?? 0;
         const rawHp = getEffectiveBoardHp(inst);
         const effHp = rawHp ?? 0;
+
+        // Empty 0-cost 0-ATK textless <=3-HP starter shells (e.g., Bio Gel before any Gene card is tucked underneath):
+        // Has 0 active text until it hosts an absorbed card (unlike A1 0/6 Rotting Refuse, which is excluded!).
+        // Scoring it symmetrically across Back (3.2) and Front (4.4) prevents fake L3 Move loops while allowing
+        // `Rotting Refuse (A1)` / `Carnivorous Fungus (A1)` / `Roaming Researcher (A2)` to absorb empty Bio Gel!
+        if (!inactive && !disabled && effAtk === 0 && isExpendableEmptyStarterUnit(inst)) {
+          presenceScore += inst.row === 'front' ? 4.4 : 3.2;
+          if (inst.row === 'front' && rawHp !== null && effHp > 0 && pid === playerId) {
+            const hooks = getEffectiveHooksForInstance(inst);
+            if (!hooks.some((h) => h.doesNotBlockFront)) {
+              blockingFrontCount += 1;
+              blockingFrontHpSum += effHp;
+              if (effHp < minBlockingFrontHp) minBlockingFrontHp = effHp;
+            }
+          }
+          continue;
+        }
 
         // One-shot self-obliterating draw spells (e.g., Overload `S (Exh): Obliterate this card to draw 2 cards`):
         // Calibrate on-board holding value strictly above its hand+1MP play cost (~6.5) so it is eagerly played in G/R,

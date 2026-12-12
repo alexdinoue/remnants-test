@@ -19,6 +19,7 @@ import {
   gen022Bot,
   gen030Bot,
   gen032Bot,
+  gen035Bot,
   getBotByName,
   guidelineBot,
   heuristicBot,
@@ -48,6 +49,7 @@ import {
   GEN_022_GENOME,
   GEN_030_GENOME,
   GEN_032_GENOME,
+  GEN_035_GENOME,
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
@@ -805,7 +807,8 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
     { genome: GEN_022_GENOME, expectedGen: 22, expectedId: 'gen-022' },
     { genome: GEN_030_GENOME, expectedGen: 30, expectedId: 'gen-030' },
     { genome: GEN_032_GENOME, expectedGen: 32, expectedId: 'gen-032' },
-    { genome: CHAMPION_GENOME, expectedGen: GEN_032_GENOME.generation, expectedId: GEN_032_GENOME.id },
+    { genome: GEN_035_GENOME, expectedGen: 35, expectedId: 'gen-035' },
+    { genome: CHAMPION_GENOME, expectedGen: GEN_035_GENOME.generation, expectedId: GEN_035_GENOME.id },
   ];
 
   for (const { genome, expectedGen, expectedId } of promotedGenomes) {
@@ -822,11 +825,11 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
   // Ordered newest / champion first, excluding heuristic and random
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.id),
-    ['champion', 'gen-030', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
+    ['champion', 'gen-032', 'gen-030', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
   );
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.generation),
-    [CHAMPION_GENOME.generation, 30, 22, 17, 11, 8, 6, 2, 1, 0]
+    [CHAMPION_GENOME.generation, 32, 30, 22, 17, 11, 8, 6, 2, 1, 0]
   );
 
   for (const entry of BOT_LAB_GENERATIONS) {
@@ -839,6 +842,7 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
 
   // Exact generation & legacy alias bindings in getBotByName
   assert.equal(getBotByName('champion'), championBot);
+  assert.equal(getBotByName('gen-035'), gen035Bot);
   assert.equal(getBotByName('gen-032'), gen032Bot);
   assert.equal(getBotByName('gen-030'), gen030Bot);
   assert.equal(getBotByName('gen-022'), gen022Bot);
@@ -2646,5 +2650,429 @@ test('Cycle 1 GH/SR Replay Autopsy Fixes: Anti-Drone-Spam targeting, Overload S 
     topdeckPick.type,
     'ADVANCE_PHASE',
     'Expected 1-card topdeck on empty board NOT to spiral into GENE_GR_HAND_TO_HUSK'
+  );
+});
+
+test('Cycle 2 Wave 2 Replay Autopsy Fixes: LR0 cross-faction guards, empty Bio Gel & heavy-A1/A2 unlock, Gene Converter sequencing & Front cover, and Sorcerers Conjure + Mana Battery anti-brick + T1 Front keep', () => {
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+  const huskDef = (): CardDefinition => makeHuskCardDefinition(getCardOrThrow('GH029'), 'P1');
+
+  // 1a. Incidental Arena LR0 guard: GH4 deck with AR025 Opening Combatant on board in D phase
+  // MUST NOT sideline Gene Converter / Roaming Researcher into a useless Crowd Member!
+  const ghBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 4, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const arenaSplashState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'D',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('GH013'), getCardOrThrow('GH015'), getCardOrThrow('GH029')],
+        frontSlots: [makeBoardInstance('ar-oc', getCardOrThrow('AR025'), 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const arSplashPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    arenaSplashState,
+    getLegalActions(arenaSplashState, catalog).actions,
+    'P1',
+    makeTestRng(6001),
+    catalog
+  );
+  assert.notEqual(
+    arSplashPick.type === 'ACTIVATE_FACTION_RULE' ? arSplashPick.ruleId : arSplashPick.type,
+    'ARENA_D_SIDELINE',
+    'Expected GH4 deck splashing Opening Combatant NOT to sideline cards into useless Arena Crowds'
+  );
+
+  // 1b. Incidental Sorcerers LR0 guard: GH4 deck with SR030 Inept Follower on board
+  // MUST NOT convert Anomaly α or Gene Converter into dead facedown MP!
+  const sorcSplashState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('CN039'), getCardOrThrow('GH013')],
+        frontSlots: [makeBoardInstance('sr-if', getCardOrThrow('SR030'), 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const srSplashActs = getLegalActions(sorcSplashState, catalog).actions.filter(
+    (a) =>
+      a.type === 'ADVANCE_PHASE' ||
+      a.type === 'CONVERT_HAND_CARD_TO_MP' ||
+      a.type === 'CONVERT_BOARD_CARD_TO_MP'
+  );
+  const srSplashPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    sorcSplashState,
+    srSplashActs,
+    'P1',
+    makeTestRng(6002),
+    catalog
+  );
+  assert.equal(
+    srSplashPick.type,
+    'ADVANCE_PHASE',
+    'Expected GH4 deck splashing Inept Follower NOT to convert hand/board cards into dead MP'
+  );
+
+  // 1c. Incidental Gene Hunters LR0 guard: Arena 4 deck with GH029 Fodder on board
+  // MUST NOT flip Event Organizer / Noxious Grappler into 0/1 Husks!
+  const arBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 4, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const ghSplashState: MatchState = {
+    ...arBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('AR025')),
+        hand: [getCardOrThrow('AR021'), getCardOrThrow('AR014')],
+        frontSlots: [makeBoardInstance('gh-fod-sp', getCardOrThrow('GH029'), 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...arBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const ghSplashActs = getLegalActions(ghSplashState, catalog).actions.filter(
+    (a) =>
+      a.type === 'ADVANCE_PHASE' ||
+      (a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'GENE_GR_HAND_TO_HUSK')
+  );
+  const ghSplashPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    ghSplashState,
+    ghSplashActs,
+    'P1',
+    makeTestRng(6003),
+    catalog
+  );
+  assert.equal(
+    ghSplashPick.type,
+    'ADVANCE_PHASE',
+    'Expected Arena 4 deck splashing Fodder NOT to turn Arena cards into Husks'
+  );
+
+  // 2a. Pure GH empty-Bio-Gel unlock: absorbs empty GH030 Bio Gel to deploy Front A1 body instead of bricking!
+  const bioGelUnlockState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 1,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('GH028'), getCardOrThrow('GH014')], // Rotting Refuse (A1), Carnivorous Fungus (A1)
+        backSlots: [makeBoardInstance('gh-biogel', getCardOrThrow('GH030'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const bioGelPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    bioGelUnlockState,
+    getLegalActions(bioGelUnlockState, catalog).actions,
+    'P1',
+    makeTestRng(6010),
+    catalog
+  );
+  assert.equal(
+    bioGelPick.type,
+    'PLAY_FROM_HAND',
+    `Expected GH4 with empty Bio Gel & 0 Husks to absorb empty Bio Gel into a Front A1 play, got ${bioGelPick.type}`
+  );
+
+  // 2b. Pure GH heavy-A1/A2 Turn-1 unlock: empty board with 5 A1/A2 cards fires GENE_GR_HAND_TO_HUSK!
+  const heavyAbsorbT1State: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 1,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [
+          getCardOrThrow('GH028'),
+          getCardOrThrow('GH014'),
+          getCardOrThrow('GH014'),
+          getCardOrThrow('GH018'),
+          getCardOrThrow('GH015'),
+        ],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const heavyT1Pick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    heavyAbsorbT1State,
+    getLegalActions(heavyAbsorbT1State, catalog).actions,
+    'P1',
+    makeTestRng(6011),
+    catalog
+  );
+  assert.equal(
+    heavyT1Pick.type === 'ACTIVATE_FACTION_RULE' ? heavyT1Pick.ruleId : heavyT1Pick.type,
+    'GENE_GR_HAND_TO_HUSK',
+    'Expected GH4 with 5 A1/A2 hand cards on empty board to fire GENE_GR_HAND_TO_HUSK on Turn 1'
+  );
+
+  // 3a. Gene Converter first-play sequencing: plays Gene Converter to Back BEFORE Rotting Refuse / Inept Follower!
+  const converterFirstState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('GH013'), getCardOrThrow('GH028'), getCardOrThrow('SR030')],
+        frontSlots: [
+          makeBoardInstance('husk-1', huskDef(), 'P1', 'front', 0, false),
+          makeBoardInstance('husk-2', huskDef(), 'P1', 'front', 1, false),
+          null,
+        ],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const convFirstPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    converterFirstState,
+    getLegalActions(converterFirstState, catalog).actions,
+    'P1',
+    makeTestRng(6020),
+    catalog
+  );
+  assert.ok(
+    convFirstPick.type === 'PLAY_FROM_HAND' &&
+      convFirstPick.handIndex === 0 &&
+      convFirstPick.row === 'back',
+    `Expected GH4 to deploy Gene Converter (handIndex=0) to Back first before non-GH triggers, got ${JSON.stringify(convFirstPick)}`
+  );
+
+  // 3b. Front-cover discipline: facing 4 ready enemy Front ATK with only 1 Front blocker + 1 Back Husk and 0 refills,
+  // do NOT sacrifice sole Front blocker to leave Gene Converter naked in Back!
+  const bigEnemy = makeBoardInstance('p2-big', getCardOrThrow('KG030'), 'P2', 'front', 0, false);
+  bigEnemy.currentAtk = 4;
+  bigEnemy.currentHp = 4;
+  const exposedConverterState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        life: 8,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('GH013')],
+        frontSlots: [makeBoardInstance('sole-blk', getCardOrThrow('GH029'), 'P1', 'front', 0, false), null, null],
+        backSlots: [makeBoardInstance('back-husk', huskDef(), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        frontSlots: [bigEnemy, null, null],
+      },
+    },
+  };
+  const exposedConvPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    exposedConverterState,
+    getLegalActions(exposedConverterState, catalog).actions.filter(
+      (a) => a.type === 'PLAY_FROM_HAND' || a.type === 'ADVANCE_PHASE'
+    ),
+    'P1',
+    makeTestRng(6021),
+    catalog
+  );
+  assert.notEqual(
+    exposedConvPick.type === 'PLAY_FROM_HAND' ? exposedConvPick.row : 'PASS',
+    'back',
+    'Expected bot NOT to sacrifice its last Front blocker vs 4 enemy Front ATK to leave Gene Converter naked in Back'
+  );
+
+  // 4a. Sorcerers Conjure (SR006): 0-MP unexhausted Conjure on Back + 5 Hand MP loads exact 3 MP onto Conjure
+  // (beating 3 MP -> Draw 1 AND rejecting 1/2 sub-threshold & 4/5 over-attach) AND then fires sr006-exh-conjure (Drain 3 -> Draw 2)!
+  const srBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const conjureBoardState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR001')),
+        hand: [mp(), mp(), mp(), mp(), mp()],
+        backSlots: [makeBoardInstance('sr-conj', getCardOrThrow('SR006'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const conjureStep1 = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    conjureBoardState,
+    getLegalActions(conjureBoardState, catalog).actions,
+    'P1',
+    makeTestRng(6030),
+    catalog
+  );
+  assert.ok(
+    conjureStep1.type === 'ATTACH_MP_BATCH' && conjureStep1.handIndices.length === 3,
+    `Expected Sorcerers to batch-attach 3 MP onto 0-MP Conjure ahead of 3MP->Draw 1, got ${JSON.stringify(conjureStep1)}`
+  );
+  const afterAttachConjure = dispatchMatchAction(conjureBoardState, conjureStep1, catalog);
+  const conjureStep2 = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    afterAttachConjure,
+    getLegalActions(afterAttachConjure, catalog).actions,
+    'P1',
+    makeTestRng(6031),
+    catalog
+  );
+  assert.equal(
+    conjureStep2.type === 'ACTIVATE_BOARD_ABILITY' ? conjureStep2.abilityId : conjureStep2.type,
+    'sr006-exh-conjure',
+    `Expected loaded Conjure[mp=3] to immediately fire sr006-exh-conjure (Drain 3 -> Draw 2), got ${JSON.stringify(conjureStep2)}`
+  );
+
+  // 4b. Strict sub-threshold ban EVEN WITH Mana Battery (SR003 0/4) on board:
+  // Playing Inhibitor (SR020, 1 MP cost, Drain 3) with only 2 Hand MP (1 left after cost) MUST attach 0 MP, NOT 1!
+  const batteryInhibState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR001')),
+        hand: [getCardOrThrow('SR020'), mp(), mp()],
+        frontSlots: [makeBoardInstance('sr-bat', getCardOrThrow('SR003'), 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const batteryInhibPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    batteryInhibState,
+    getLegalActions(batteryInhibState, catalog).actions.filter(
+      (a) => a.type === 'PLAY_FROM_HAND' || a.type === 'ADVANCE_PHASE'
+    ),
+    'P1',
+    makeTestRng(6032),
+    catalog
+  );
+  assert.equal(batteryInhibPick.type, 'PLAY_FROM_HAND');
+  if (batteryInhibPick.type === 'PLAY_FROM_HAND') {
+    assert.equal(
+      batteryInhibPick.attachMpHandIndices?.length ?? 0,
+      0,
+      'Expected Inhibitor (Drain 3) with Mana Battery & only 1 remaining Hand MP to attach 0 MP (never 1 sub-threshold MP)'
+    );
+  }
+
+  // 4c. Turn-1 Front defender keep: with 0 Front defenders on board and [Inhibitor, Conjure, Conjure, mp, mp],
+  // CONVERT_HAND_CARD_TO_MP pitches duplicate Conjure rather than the sole Front Inhibitor!
+  const t1FrontKeepState: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 1,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR001')),
+        hand: [getCardOrThrow('SR020'), getCardOrThrow('SR006'), getCardOrThrow('SR006'), mp(), mp()],
+      },
+      P2: {
+        ...srBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const t1ConvertOnly = getLegalActions(t1FrontKeepState, catalog).actions.filter(
+    (a) => a.type === 'CONVERT_HAND_CARD_TO_MP'
+  );
+  const t1ConvPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    t1FrontKeepState,
+    t1ConvertOnly,
+    'P1',
+    makeTestRng(6033),
+    catalog
+  );
+  assert.ok(
+    t1ConvPick.type === 'CONVERT_HAND_CARD_TO_MP' && t1ConvPick.handIndex !== 0,
+    `Expected Turn-1 CONVERT_HAND_CARD_TO_MP with empty Front to preserve sole Front Inhibitor (idx 0) and convert duplicate Conjure instead, got ${JSON.stringify(t1ConvPick)}`
   );
 });

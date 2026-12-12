@@ -2,28 +2,28 @@
   "version": 1,
   "seed": 20261211,
   "decks": [
-    "playtest-full-gene-hunters",
-    "w1-gh4-researcher-fortress",
-    "w1-gh4-converter-7card-lr0",
-    "w1-gh3-sr1-infinite-husk",
-    "playtest-minion-sorcs",
-    "w1-sr4-spell-artillery",
-    "w1-sr4-puppeted-golem-tempo",
-    "w1-sr2-kg2-battlemage-sapper",
+    "w2-gh3-kg1-beever-palisade",
+    "w2-gh3-sr1-beever-deconstructor",
+    "w2-gh4-beever-bunker-apex",
+    "w2-gh4-converter-zero-turbo",
+    "w2-sr4-spell-construct-artillery",
+    "w2-sr4-construct-wraith-tempo-v2",
+    "w2-sr2-kg2-fireball-crossbow-mages",
+    "w2-sr2-ar2-maneater-spell-gladiators",
     "playtest-drone-spam",
     "playtest-full-machines",
     "playtest-even-kingdom",
     "playtest-arena-ramp"
   ],
-  "championId": "gen-032",
-  "nextGenerationNumber": 35,
+  "championId": "gen-035",
+  "nextGenerationNumber": 38,
   "sparringLeagueIds": [
     "heuristic",
     "gen-000-baseline",
-    "gen-017",
     "gen-022",
     "gen-030",
-    "gen-032"
+    "gen-032",
+    "gen-035"
   ],
   "allParticipantIds": [
     "heuristic",
@@ -36,7 +36,8 @@
     "gen-017",
     "gen-022",
     "gen-030",
-    "gen-032"
+    "gen-032",
+    "gen-035"
   ],
   "eloMatches": [
     {
@@ -171,20 +172,63 @@
       "winsA": 23,
       "winsB": 24,
       "draws": 1
+    },
+    {
+      "playerA": "gen-035",
+      "playerB": "gen-032",
+      "winsA": 53,
+      "winsB": 43,
+      "draws": 0
+    },
+    {
+      "playerA": "gen-035",
+      "playerB": "heuristic",
+      "winsA": 71,
+      "winsB": 22,
+      "draws": 3
+    },
+    {
+      "playerA": "gen-035",
+      "playerB": "gen-000-baseline",
+      "winsA": 26,
+      "winsB": 22,
+      "draws": 0
+    },
+    {
+      "playerA": "gen-035",
+      "playerB": "gen-017",
+      "winsA": 22,
+      "winsB": 26,
+      "draws": 0
+    },
+    {
+      "playerA": "gen-035",
+      "playerB": "gen-022",
+      "winsA": 25,
+      "winsB": 22,
+      "draws": 1
+    },
+    {
+      "playerA": "gen-035",
+      "playerB": "gen-030",
+      "winsA": 25,
+      "winsB": 23,
+      "draws": 0
     }
   ],
   "eloRankings": {
-    "gen-000-baseline": 1494.91,
-    "gen-001-guideline": 1536.27,
-    "gen-002": 1542.13,
-    "gen-006": 1503.47,
-    "gen-008": 1518.96,
-    "gen-011": 1505.26,
-    "gen-017": 1530.55,
-    "gen-022": 1519.74,
-    "gen-030": 1465.16,
-    "gen-032": 1512.5,
-    "heuristic": 1371.04
+    "gen-000-baseline": 1491.45,
+    "gen-001-guideline": 1531.55,
+    "gen-002": 1540.95,
+    "gen-006": 1502.29,
+    "gen-008": 1517.78,
+    "gen-011": 1500.71,
+    "gen-017": 1529.37,
+    "gen-022": 1511.01,
+    "gen-030": 1478.27,
+    "gen-032": 1507.36,
+    "gen-035": 1529.15,
+    "heuristic": 1360.1
   },
   "baselineBenchmark": {
     "label": "initial-league-benchmark",
@@ -16719,6 +16763,1682 @@
         "heuristic": 1371.04
       },
       "elapsedMs": 308744
+    },
+    {
+      "generation": 35,
+      "timestamp": "2026-12-12T17:55:24.161Z",
+      "parentId": "gen-032",
+      "promoted": true,
+      "promotedId": "gen-035",
+      "reason": "Promoted: beat gen-032 55.2% WR on disjoint validation, Elo 1529.2 vs 1507.4, vs heuristic 76.3%.",
+      "screeningGamesPerDeck": 4,
+      "validationGamesPerDeck": 8,
+      "screening": [
+        {
+          "id": "gen-035-m4",
+          "mutationRate": 0.45,
+          "mutationScale": 0.34,
+          "winsVsChamp": 28,
+          "lossesVsChamp": 20,
+          "unresolved": 0,
+          "winRateVsChamp": 0.583,
+          "deadEndPenalty": 70.5,
+          "champDeadEndPenalty": 70.5,
+          "deadEndPenaltyDeltaPer10": 0,
+          "fitness": 58.3,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 9,
+            "machineMaterialHoardTurns": 0,
+            "kingdomOrphanStartLevelUps": 3,
+            "reanimatorReshuffleWipes": 0,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 7
+          },
+          "topWeightDeltas": [
+            {
+              "key": "replyGreedWeight",
+              "before": 0.981,
+              "after": 1.17,
+              "delta": 0.189
+            },
+            {
+              "key": "machinesMaterialHoardPenalty",
+              "before": 2.835,
+              "after": 2.353,
+              "delta": -0.482
+            },
+            {
+              "key": "geneBlindAbsorbPenalty",
+              "before": 3.254,
+              "after": 3.787,
+              "delta": 0.533
+            },
+            {
+              "key": "reanimatorsReshuffleRiskPenalty",
+              "before": 13.678,
+              "after": 15.802,
+              "delta": 2.124
+            },
+            {
+              "key": "sorcerersSpentBlockerMpBonus",
+              "before": 2.6,
+              "after": 2.929,
+              "delta": 0.329
+            },
+            {
+              "key": "search.beamWidth",
+              "before": 8,
+              "after": 9,
+              "delta": 1
+            }
+          ]
+        },
+        {
+          "id": "gen-035-m1",
+          "mutationRate": 0.16,
+          "mutationScale": 0.14,
+          "winsVsChamp": 25,
+          "lossesVsChamp": 23,
+          "unresolved": 0,
+          "winRateVsChamp": 0.521,
+          "deadEndPenalty": 75,
+          "champDeadEndPenalty": 79.5,
+          "deadEndPenaltyDeltaPer10": -0.94,
+          "fitness": 53.51,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 9,
+            "machineMaterialHoardTurns": 0,
+            "kingdomOrphanStartLevelUps": 3,
+            "reanimatorReshuffleWipes": 0,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 8
+          },
+          "topWeightDeltas": [
+            {
+              "key": "machinesInitAccelBonus",
+              "before": 2,
+              "after": 1.789,
+              "delta": -0.211
+            },
+            {
+              "key": "geneBlindAbsorbPenalty",
+              "before": 3.254,
+              "after": 3.565,
+              "delta": 0.311
+            },
+            {
+              "key": "sorcerersCycleLoopPenalty",
+              "before": 6.292,
+              "after": 6.801,
+              "delta": 0.509
+            },
+            {
+              "key": "arenaCrowdWeight",
+              "before": 1.024,
+              "after": 1.105,
+              "delta": 0.081
+            },
+            {
+              "key": "lifeWeight",
+              "before": 0.987,
+              "after": 0.927,
+              "delta": -0.06
+            },
+            {
+              "key": "zalControlTargetBonus",
+              "before": 2.2,
+              "after": 2.3,
+              "delta": 0.1
+            }
+          ]
+        },
+        {
+          "id": "gen-035-m2",
+          "mutationRate": 0.25,
+          "mutationScale": 0.2,
+          "winsVsChamp": 25,
+          "lossesVsChamp": 23,
+          "unresolved": 0,
+          "winRateVsChamp": 0.521,
+          "deadEndPenalty": 84.5,
+          "champDeadEndPenalty": 87.5,
+          "deadEndPenaltyDeltaPer10": -0.62,
+          "fitness": 53.03,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 9,
+            "machineMaterialHoardTurns": 2,
+            "kingdomOrphanStartLevelUps": 3,
+            "reanimatorReshuffleWipes": 0,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 9
+          },
+          "topWeightDeltas": [
+            {
+              "key": "search.beamWidth",
+              "before": 8,
+              "after": 9,
+              "delta": 1
+            },
+            {
+              "key": "mulliganEngineWeight",
+              "before": 6.635,
+              "after": 5.968,
+              "delta": -0.667
+            },
+            {
+              "key": "reanimatorsDiscardPlayableFodderBonus",
+              "before": 3.2,
+              "after": 2.897,
+              "delta": -0.303
+            },
+            {
+              "key": "arenaOpponentTurnBankBonus",
+              "before": 2.2,
+              "after": 2.384,
+              "delta": 0.184
+            },
+            {
+              "key": "arenaBlitzCrowdCap",
+              "before": 2,
+              "after": 2.051,
+              "delta": 0.051
+            },
+            {
+              "key": "machinesInitAccelBonus",
+              "before": 2,
+              "after": 2.046,
+              "delta": 0.046
+            }
+          ]
+        },
+        {
+          "id": "gen-035-m3",
+          "mutationRate": 0.36,
+          "mutationScale": 0.28,
+          "winsVsChamp": 23,
+          "lossesVsChamp": 25,
+          "unresolved": 0,
+          "winRateVsChamp": 0.479,
+          "deadEndPenalty": 85.5,
+          "champDeadEndPenalty": 83,
+          "deadEndPenaltyDeltaPer10": 0.52,
+          "fitness": 47.12,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 11,
+            "machineMaterialHoardTurns": 0,
+            "kingdomOrphanStartLevelUps": 3,
+            "reanimatorReshuffleWipes": 0,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 9
+          },
+          "topWeightDeltas": [
+            {
+              "key": "machinesDroneWeight",
+              "before": 1.35,
+              "after": 1.626,
+              "delta": 0.276
+            },
+            {
+              "key": "chronitesWeight",
+              "before": 1.05,
+              "after": 0.87,
+              "delta": -0.18
+            },
+            {
+              "key": "dangerHpUrgency",
+              "before": 1,
+              "after": 0.876,
+              "delta": -0.124
+            },
+            {
+              "key": "arenaBlitzCrowdCap",
+              "before": 2,
+              "after": 2.219,
+              "delta": 0.219
+            },
+            {
+              "key": "geneBackEnginePlacementBonus",
+              "before": 3,
+              "after": 2.701,
+              "delta": -0.299
+            },
+            {
+              "key": "kingdomWeight",
+              "before": 1.159,
+              "after": 1.044,
+              "delta": -0.115
+            }
+          ]
+        }
+      ],
+      "validationAttempts": [
+        {
+          "candidateId": "gen-035-m4",
+          "gamesPerDeck": 8,
+          "vsChamp": {
+            "wins": 53,
+            "losses": 43,
+            "unresolved": 0,
+            "winRate": 0.552,
+            "candidatePenalty": 116.5,
+            "champPenalty": 136,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 10,
+              "machineMaterialHoardTurns": 1,
+              "kingdomOrphanStartLevelUps": 4,
+              "reanimatorReshuffleWipes": 1,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 14
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 8,
+              "machineMaterialHoardTurns": 4,
+              "kingdomOrphanStartLevelUps": 5,
+              "reanimatorReshuffleWipes": 2,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 16
+            },
+            "perDeck": [
+              {
+                "deckId": "w2-gh3-kg1-beever-palisade",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh3-sr1-beever-deconstructor",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "w2-gh4-beever-bunker-apex",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "w2-gh4-converter-zero-turbo",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr4-spell-construct-artillery",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "w2-sr4-construct-wraith-tempo-v2",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr2-kg2-fireball-crossbow-mages",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "w2-sr2-ar2-maneater-spell-gladiators",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              }
+            ]
+          },
+          "eloBeforeChamp": 1512.5,
+          "hardFailures": 0,
+          "promoted": true,
+          "reason": "Promoted: beat gen-032 55.2% WR on disjoint validation, Elo 1529.2 vs 1507.4, vs heuristic 76.3%.",
+          "vsHeuristic": {
+            "wins": 71,
+            "losses": 22,
+            "unresolved": 3,
+            "winRate": 0.763,
+            "candidatePenalty": 80.5,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 4,
+              "machineMaterialHoardTurns": 1,
+              "kingdomOrphanStartLevelUps": 4,
+              "reanimatorReshuffleWipes": 1,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 10
+            },
+            "perDeck": [
+              {
+                "deckId": "w2-gh3-kg1-beever-palisade",
+                "wins": 7,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.875
+              },
+              {
+                "deckId": "w2-gh3-sr1-beever-deconstructor",
+                "wins": 7,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.875
+              },
+              {
+                "deckId": "w2-gh4-beever-bunker-apex",
+                "wins": 8,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "w2-gh4-converter-zero-turbo",
+                "wins": 4,
+                "losses": 3,
+                "unresolved": 1,
+                "winRate": 0.571
+              },
+              {
+                "deckId": "w2-sr4-spell-construct-artillery",
+                "wins": 5,
+                "losses": 2,
+                "unresolved": 1,
+                "winRate": 0.714
+              },
+              {
+                "deckId": "w2-sr4-construct-wraith-tempo-v2",
+                "wins": 6,
+                "losses": 2,
+                "unresolved": 0,
+                "winRate": 0.75
+              },
+              {
+                "deckId": "w2-sr2-kg2-fireball-crossbow-mages",
+                "wins": 8,
+                "losses": 0,
+                "unresolved": 0,
+                "winRate": 1
+              },
+              {
+                "deckId": "w2-sr2-ar2-maneater-spell-gladiators",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 7,
+                "losses": 1,
+                "unresolved": 0,
+                "winRate": 0.875
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 5,
+                "losses": 2,
+                "unresolved": 1,
+                "winRate": 0.714
+              }
+            ]
+          },
+          "vsLeague": [
+            {
+              "opponentId": "gen-000-baseline",
+              "wins": 26,
+              "losses": 22,
+              "unresolved": 0,
+              "winRate": 0.542,
+              "candidatePenalty": 41.5
+            },
+            {
+              "opponentId": "gen-017",
+              "wins": 22,
+              "losses": 26,
+              "unresolved": 0,
+              "winRate": 0.458,
+              "candidatePenalty": 69
+            },
+            {
+              "opponentId": "gen-022",
+              "wins": 25,
+              "losses": 22,
+              "unresolved": 1,
+              "winRate": 0.532,
+              "candidatePenalty": 59.5
+            },
+            {
+              "opponentId": "gen-030",
+              "wins": 25,
+              "losses": 23,
+              "unresolved": 0,
+              "winRate": 0.521,
+              "candidatePenalty": 72
+            }
+          ],
+          "eloCandidate": 1529.15
+        }
+      ],
+      "topMutatedWeights": [
+        {
+          "key": "replyGreedWeight",
+          "before": 0.981,
+          "after": 1.17,
+          "delta": 0.189
+        },
+        {
+          "key": "machinesMaterialHoardPenalty",
+          "before": 2.835,
+          "after": 2.353,
+          "delta": -0.482
+        },
+        {
+          "key": "geneBlindAbsorbPenalty",
+          "before": 3.254,
+          "after": 3.787,
+          "delta": 0.533
+        },
+        {
+          "key": "reanimatorsReshuffleRiskPenalty",
+          "before": 13.678,
+          "after": 15.802,
+          "delta": 2.124
+        },
+        {
+          "key": "sorcerersSpentBlockerMpBonus",
+          "before": 2.6,
+          "after": 2.929,
+          "delta": 0.329
+        },
+        {
+          "key": "search.beamWidth",
+          "before": 8,
+          "after": 9,
+          "delta": 1
+        },
+        {
+          "key": "machinesWeight",
+          "before": 1.125,
+          "after": 1.004,
+          "delta": -0.121
+        },
+        {
+          "key": "kingdomEarlyLevelBonus",
+          "before": 3.141,
+          "after": 2.884,
+          "delta": -0.257
+        }
+      ],
+      "eloRankings": {
+        "gen-000-baseline": 1491.45,
+        "gen-001-guideline": 1531.55,
+        "gen-002": 1540.95,
+        "gen-006": 1502.29,
+        "gen-008": 1517.78,
+        "gen-011": 1500.71,
+        "gen-017": 1529.37,
+        "gen-022": 1511.01,
+        "gen-030": 1478.27,
+        "gen-032": 1507.36,
+        "gen-035": 1529.15,
+        "heuristic": 1360.1
+      },
+      "elapsedMs": 327045
+    },
+    {
+      "generation": 36,
+      "timestamp": "2026-12-12T17:59:50.538Z",
+      "parentId": "gen-035",
+      "promoted": false,
+      "promotedId": null,
+      "reason": "Rejected: val WR vs champ 48.9% < 52.5% and did not cut dead-end penalty by >=20% (192.0 vs 146.5).",
+      "screeningGamesPerDeck": 4,
+      "validationGamesPerDeck": 8,
+      "screening": [
+        {
+          "id": "gen-036-m2",
+          "mutationRate": 0.25,
+          "mutationScale": 0.2,
+          "winsVsChamp": 24,
+          "lossesVsChamp": 23,
+          "unresolved": 1,
+          "winRateVsChamp": 0.511,
+          "deadEndPenalty": 70.5,
+          "champDeadEndPenalty": 89,
+          "deadEndPenaltyDeltaPer10": -3.85,
+          "fitness": 56.88,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 6,
+            "machineMaterialHoardTurns": 5,
+            "kingdomOrphanStartLevelUps": 2,
+            "reanimatorReshuffleWipes": 1,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 6
+          },
+          "topWeightDeltas": [
+            {
+              "key": "kingdomOrphanSUsePenalty",
+              "before": 15.638,
+              "after": 12.876,
+              "delta": -2.762
+            },
+            {
+              "key": "arenaOpponentTurnBankBonus",
+              "before": 2.2,
+              "after": 2.572,
+              "delta": 0.372
+            },
+            {
+              "key": "selfBoardPreservation",
+              "before": 0.99,
+              "after": 1.136,
+              "delta": 0.146
+            },
+            {
+              "key": "altarLossAvoidance",
+              "before": 1,
+              "after": 1.137,
+              "delta": 0.137
+            },
+            {
+              "key": "arenaWeight",
+              "before": 1.05,
+              "after": 0.947,
+              "delta": -0.103
+            },
+            {
+              "key": "boardWeight",
+              "before": 1.094,
+              "after": 1.178,
+              "delta": 0.084
+            }
+          ]
+        },
+        {
+          "id": "gen-036-m1",
+          "mutationRate": 0.16,
+          "mutationScale": 0.14,
+          "winsVsChamp": 25,
+          "lossesVsChamp": 23,
+          "unresolved": 0,
+          "winRateVsChamp": 0.521,
+          "deadEndPenalty": 72,
+          "champDeadEndPenalty": 70.5,
+          "deadEndPenaltyDeltaPer10": 0.31,
+          "fitness": 51.64,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 1,
+            "machineMaterialHoardTurns": 3,
+            "kingdomOrphanStartLevelUps": 3,
+            "reanimatorReshuffleWipes": 0,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 11
+          },
+          "topWeightDeltas": [
+            {
+              "key": "boardWeight",
+              "before": 1.094,
+              "after": 0.956,
+              "delta": -0.138
+            },
+            {
+              "key": "chronitesFullRowAgePenalty",
+              "before": 10.134,
+              "after": 10.951,
+              "delta": 0.817
+            },
+            {
+              "key": "sorcerersWeight",
+              "before": 1.05,
+              "after": 1.128,
+              "delta": 0.078
+            },
+            {
+              "key": "reanimatorsLivingBuryBonus",
+              "before": 3.89,
+              "after": 3.676,
+              "delta": -0.214
+            },
+            {
+              "key": "arenaWeight",
+              "before": 1.05,
+              "after": 1.01,
+              "delta": -0.04
+            },
+            {
+              "key": "sorcerersCycleLoopPenalty",
+              "before": 6.493,
+              "after": 6.606,
+              "delta": 0.113
+            }
+          ]
+        },
+        {
+          "id": "gen-036-m3",
+          "mutationRate": 0.36,
+          "mutationScale": 0.28,
+          "winsVsChamp": 25,
+          "lossesVsChamp": 23,
+          "unresolved": 0,
+          "winRateVsChamp": 0.521,
+          "deadEndPenalty": 67,
+          "champDeadEndPenalty": 64,
+          "deadEndPenaltyDeltaPer10": 0.63,
+          "fitness": 51.16,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 1,
+            "machineMaterialHoardTurns": 3,
+            "kingdomOrphanStartLevelUps": 4,
+            "reanimatorReshuffleWipes": 0,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 9
+          },
+          "topWeightDeltas": [
+            {
+              "key": "sorcerersEarlyDrawGreed",
+              "before": 3.2,
+              "after": 2.605,
+              "delta": -0.595
+            },
+            {
+              "key": "chronitesWeight",
+              "before": 1.05,
+              "after": 0.855,
+              "delta": -0.195
+            },
+            {
+              "key": "reanimatorsDiscardPlayableFodderBonus",
+              "before": 3.2,
+              "after": 2.715,
+              "delta": -0.485
+            },
+            {
+              "key": "chronitesEarlyDrawBonus",
+              "before": 2.4,
+              "after": 2.067,
+              "delta": -0.333
+            },
+            {
+              "key": "boardWeight",
+              "before": 1.094,
+              "after": 0.943,
+              "delta": -0.151
+            },
+            {
+              "key": "arenaWeight",
+              "before": 1.05,
+              "after": 0.939,
+              "delta": -0.111
+            }
+          ]
+        },
+        {
+          "id": "gen-036-m4",
+          "mutationRate": 0.45,
+          "mutationScale": 0.34,
+          "winsVsChamp": 24,
+          "lossesVsChamp": 24,
+          "unresolved": 0,
+          "winRateVsChamp": 0.5,
+          "deadEndPenalty": 79.5,
+          "champDeadEndPenalty": 74,
+          "deadEndPenaltyDeltaPer10": 1.15,
+          "fitness": 48.28,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 4,
+            "machineMaterialHoardTurns": 4,
+            "kingdomOrphanStartLevelUps": 3,
+            "reanimatorReshuffleWipes": 1,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 9
+          },
+          "topWeightDeltas": [
+            {
+              "key": "mulliganCurveWeight",
+              "before": 6.228,
+              "after": 4.393,
+              "delta": -1.835
+            },
+            {
+              "key": "chronitesWeight",
+              "before": 1.05,
+              "after": 1.244,
+              "delta": 0.194
+            },
+            {
+              "key": "mulliganDeadHighPenalty",
+              "before": 4.8,
+              "after": 4.019,
+              "delta": -0.781
+            },
+            {
+              "key": "zalEngineSetupBonus",
+              "before": 2.313,
+              "after": 2.659,
+              "delta": 0.346
+            },
+            {
+              "key": "reanimatorsWeight",
+              "before": 1.109,
+              "after": 0.947,
+              "delta": -0.162
+            },
+            {
+              "key": "sorcerersEarlyDrawGreed",
+              "before": 3.2,
+              "after": 2.774,
+              "delta": -0.426
+            }
+          ]
+        }
+      ],
+      "validationAttempts": [
+        {
+          "candidateId": "gen-036-m2",
+          "gamesPerDeck": 8,
+          "vsChamp": {
+            "wins": 47,
+            "losses": 48,
+            "unresolved": 1,
+            "winRate": 0.495,
+            "candidatePenalty": 125,
+            "champPenalty": 171,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 5,
+              "machineMaterialHoardTurns": 2,
+              "kingdomOrphanStartLevelUps": 8,
+              "reanimatorReshuffleWipes": 2,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 14
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 8,
+              "machineMaterialHoardTurns": 1,
+              "kingdomOrphanStartLevelUps": 9,
+              "reanimatorReshuffleWipes": 1,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 23
+            },
+            "perDeck": [
+              {
+                "deckId": "w2-gh3-kg1-beever-palisade",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "w2-gh3-sr1-beever-deconstructor",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh4-beever-bunker-apex",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "w2-gh4-converter-zero-turbo",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr4-spell-construct-artillery",
+                "wins": 3,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.375
+              },
+              {
+                "deckId": "w2-sr4-construct-wraith-tempo-v2",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr2-kg2-fireball-crossbow-mages",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr2-ar2-maneater-spell-gladiators",
+                "wins": 3,
+                "losses": 4,
+                "unresolved": 1,
+                "winRate": 0.429
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 3,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.375
+              }
+            ]
+          },
+          "eloBeforeChamp": 1529.15,
+          "hardFailures": 0,
+          "promoted": false,
+          "reason": "Rejected: val WR vs champ 49.5% < 52.5% and did not cut dead-end penalty by >=20% (125.0 vs 171.0)."
+        },
+        {
+          "candidateId": "gen-036-m1",
+          "gamesPerDeck": 8,
+          "vsChamp": {
+            "wins": 46,
+            "losses": 48,
+            "unresolved": 2,
+            "winRate": 0.489,
+            "candidatePenalty": 192,
+            "champPenalty": 146.5,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 10,
+              "machineMaterialHoardTurns": 7,
+              "kingdomOrphanStartLevelUps": 5,
+              "reanimatorReshuffleWipes": 6,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 21
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 7,
+              "machineMaterialHoardTurns": 3,
+              "kingdomOrphanStartLevelUps": 3,
+              "reanimatorReshuffleWipes": 5,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 18
+            },
+            "perDeck": [
+              {
+                "deckId": "w2-gh3-kg1-beever-palisade",
+                "wins": 3,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.375
+              },
+              {
+                "deckId": "w2-gh3-sr1-beever-deconstructor",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh4-beever-bunker-apex",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "w2-gh4-converter-zero-turbo",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr4-spell-construct-artillery",
+                "wins": 3,
+                "losses": 4,
+                "unresolved": 1,
+                "winRate": 0.429
+              },
+              {
+                "deckId": "w2-sr4-construct-wraith-tempo-v2",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr2-kg2-fireball-crossbow-mages",
+                "wins": 5,
+                "losses": 3,
+                "unresolved": 0,
+                "winRate": 0.625
+              },
+              {
+                "deckId": "w2-sr2-ar2-maneater-spell-gladiators",
+                "wins": 3,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.375
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 3,
+                "losses": 4,
+                "unresolved": 1,
+                "winRate": 0.429
+              }
+            ]
+          },
+          "eloBeforeChamp": 1529.15,
+          "hardFailures": 0,
+          "promoted": false,
+          "reason": "Rejected: val WR vs champ 48.9% < 52.5% and did not cut dead-end penalty by >=20% (192.0 vs 146.5)."
+        }
+      ],
+      "topMutatedWeights": [
+        {
+          "key": "kingdomOrphanSUsePenalty",
+          "before": 15.638,
+          "after": 12.876,
+          "delta": -2.762
+        },
+        {
+          "key": "arenaOpponentTurnBankBonus",
+          "before": 2.2,
+          "after": 2.572,
+          "delta": 0.372
+        },
+        {
+          "key": "selfBoardPreservation",
+          "before": 0.99,
+          "after": 1.136,
+          "delta": 0.146
+        },
+        {
+          "key": "altarLossAvoidance",
+          "before": 1,
+          "after": 1.137,
+          "delta": 0.137
+        },
+        {
+          "key": "arenaWeight",
+          "before": 1.05,
+          "after": 0.947,
+          "delta": -0.103
+        },
+        {
+          "key": "boardWeight",
+          "before": 1.094,
+          "after": 1.178,
+          "delta": 0.084
+        }
+      ],
+      "eloRankings": {
+        "gen-000-baseline": 1491.45,
+        "gen-001-guideline": 1531.55,
+        "gen-002": 1540.95,
+        "gen-006": 1502.29,
+        "gen-008": 1517.78,
+        "gen-011": 1500.71,
+        "gen-017": 1529.37,
+        "gen-022": 1511.01,
+        "gen-030": 1478.27,
+        "gen-032": 1507.36,
+        "gen-035": 1529.15,
+        "heuristic": 1360.1
+      },
+      "elapsedMs": 266375
+    },
+    {
+      "generation": 37,
+      "timestamp": "2026-12-12T18:04:49.055Z",
+      "parentId": "gen-035",
+      "promoted": false,
+      "promotedId": null,
+      "reason": "Rejected: val WR vs champ 48.9% < 52.5% and did not cut dead-end penalty by >=20% (226.5 vs 231.0).",
+      "screeningGamesPerDeck": 4,
+      "validationGamesPerDeck": 8,
+      "screening": [
+        {
+          "id": "gen-037-m4",
+          "mutationRate": 0.45,
+          "mutationScale": 0.34,
+          "winsVsChamp": 26,
+          "lossesVsChamp": 22,
+          "unresolved": 0,
+          "winRateVsChamp": 0.542,
+          "deadEndPenalty": 81.5,
+          "champDeadEndPenalty": 90.5,
+          "deadEndPenaltyDeltaPer10": -1.87,
+          "fitness": 57.01,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 8,
+            "machineMaterialHoardTurns": 2,
+            "kingdomOrphanStartLevelUps": 5,
+            "reanimatorReshuffleWipes": 2,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 5
+          },
+          "topWeightDeltas": [
+            {
+              "key": "zalControlTargetBonus",
+              "before": 2.2,
+              "after": 1.584,
+              "delta": -0.616
+            },
+            {
+              "key": "altarLossAvoidance",
+              "before": 1,
+              "after": 1.197,
+              "delta": 0.197
+            },
+            {
+              "key": "geneBlindAbsorbPenalty",
+              "before": 3.787,
+              "after": 4.517,
+              "delta": 0.73
+            },
+            {
+              "key": "replyGreedWeight",
+              "before": 1.17,
+              "after": 1.38,
+              "delta": 0.21
+            },
+            {
+              "key": "geneHuntersWeight",
+              "before": 1.018,
+              "after": 0.891,
+              "delta": -0.127
+            },
+            {
+              "key": "machinesMaterialHoardPenalty",
+              "before": 2.353,
+              "after": 2.087,
+              "delta": -0.266
+            }
+          ]
+        },
+        {
+          "id": "gen-037-m1",
+          "mutationRate": 0.16,
+          "mutationScale": 0.14,
+          "winsVsChamp": 24,
+          "lossesVsChamp": 23,
+          "unresolved": 1,
+          "winRateVsChamp": 0.511,
+          "deadEndPenalty": 83,
+          "champDeadEndPenalty": 83,
+          "deadEndPenaltyDeltaPer10": 0,
+          "fitness": 51.1,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 7,
+            "machineMaterialHoardTurns": 2,
+            "kingdomOrphanStartLevelUps": 5,
+            "reanimatorReshuffleWipes": 2,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 6
+          },
+          "topWeightDeltas": [
+            {
+              "key": "selfBoardPreservation",
+              "before": 0.99,
+              "after": 1.056,
+              "delta": 0.066
+            },
+            {
+              "key": "lifeWeight",
+              "before": 0.987,
+              "after": 0.926,
+              "delta": -0.061
+            },
+            {
+              "key": "lethalUrgency",
+              "before": 0.944,
+              "after": 0.986,
+              "delta": 0.042
+            },
+            {
+              "key": "zalControlTargetBonus",
+              "before": 2.2,
+              "after": 2.264,
+              "delta": 0.064
+            },
+            {
+              "key": "mulliganEngineWeight",
+              "before": 6.635,
+              "after": 6.719,
+              "delta": 0.084
+            }
+          ]
+        },
+        {
+          "id": "gen-037-m2",
+          "mutationRate": 0.25,
+          "mutationScale": 0.2,
+          "winsVsChamp": 25,
+          "lossesVsChamp": 23,
+          "unresolved": 0,
+          "winRateVsChamp": 0.521,
+          "deadEndPenalty": 104,
+          "champDeadEndPenalty": 97,
+          "deadEndPenaltyDeltaPer10": 1.46,
+          "fitness": 49.91,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 8,
+            "machineMaterialHoardTurns": 2,
+            "kingdomOrphanStartLevelUps": 5,
+            "reanimatorReshuffleWipes": 2,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 10
+          },
+          "topWeightDeltas": [
+            {
+              "key": "reanimatorsWeight",
+              "before": 1.109,
+              "after": 0.957,
+              "delta": -0.152
+            },
+            {
+              "key": "zalEngineSetupBonus",
+              "before": 2.313,
+              "after": 2.449,
+              "delta": 0.136
+            },
+            {
+              "key": "machinesMaterialHoardPenalty",
+              "before": 2.353,
+              "after": 2.251,
+              "delta": -0.102
+            },
+            {
+              "key": "boardWeight",
+              "before": 1.094,
+              "after": 1.138,
+              "delta": 0.044
+            },
+            {
+              "key": "sorcerersCycleLoopPenalty",
+              "before": 6.493,
+              "after": 6.752,
+              "delta": 0.259
+            },
+            {
+              "key": "geneBackEnginePlacementBonus",
+              "before": 2.95,
+              "after": 3.015,
+              "delta": 0.065
+            }
+          ]
+        },
+        {
+          "id": "gen-037-m3",
+          "mutationRate": 0.36,
+          "mutationScale": 0.28,
+          "winsVsChamp": 22,
+          "lossesVsChamp": 26,
+          "unresolved": 0,
+          "winRateVsChamp": 0.458,
+          "deadEndPenalty": 112,
+          "champDeadEndPenalty": 91.5,
+          "deadEndPenaltyDeltaPer10": 4.27,
+          "fitness": 39.4,
+          "hardFailures": 0,
+          "metrics": {
+            "sorcererCycleLoops": 15,
+            "machineMaterialHoardTurns": 4,
+            "kingdomOrphanStartLevelUps": 5,
+            "reanimatorReshuffleWipes": 2,
+            "chroniteFullRowAgeWipes": 0,
+            "altarSelfLosses": 0,
+            "selfBoardClearBlunders": 6
+          },
+          "topWeightDeltas": [
+            {
+              "key": "sorcerersSpentBlockerMpBonus",
+              "before": 2.929,
+              "after": 3.71,
+              "delta": 0.781
+            },
+            {
+              "key": "handWeight",
+              "before": 0.905,
+              "after": 1.14,
+              "delta": 0.235
+            },
+            {
+              "key": "selfBoardPreservation",
+              "before": 0.99,
+              "after": 1.141,
+              "delta": 0.151
+            },
+            {
+              "key": "sorcerersEarlyDrawGreed",
+              "before": 3.2,
+              "after": 2.715,
+              "delta": -0.485
+            },
+            {
+              "key": "machinesInitAccelBonus",
+              "before": 1.96,
+              "after": 1.67,
+              "delta": -0.29
+            },
+            {
+              "key": "reanimatorsDiscardPlayableFodderBonus",
+              "before": 3.2,
+              "after": 3.657,
+              "delta": 0.457
+            }
+          ]
+        }
+      ],
+      "validationAttempts": [
+        {
+          "candidateId": "gen-037-m4",
+          "gamesPerDeck": 8,
+          "vsChamp": {
+            "wins": 46,
+            "losses": 48,
+            "unresolved": 2,
+            "winRate": 0.489,
+            "candidatePenalty": 195.5,
+            "champPenalty": 179,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 9,
+              "machineMaterialHoardTurns": 5,
+              "kingdomOrphanStartLevelUps": 6,
+              "reanimatorReshuffleWipes": 3,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 26
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 10,
+              "machineMaterialHoardTurns": 4,
+              "kingdomOrphanStartLevelUps": 5,
+              "reanimatorReshuffleWipes": 4,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 22
+            },
+            "perDeck": [
+              {
+                "deckId": "w2-gh3-kg1-beever-palisade",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh3-sr1-beever-deconstructor",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh4-beever-bunker-apex",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh4-converter-zero-turbo",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr4-spell-construct-artillery",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr4-construct-wraith-tempo-v2",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr2-kg2-fireball-crossbow-mages",
+                "wins": 3,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.375
+              },
+              {
+                "deckId": "w2-sr2-ar2-maneater-spell-gladiators",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 2,
+                "winRate": 0.5
+              }
+            ]
+          },
+          "eloBeforeChamp": 1529.15,
+          "hardFailures": 0,
+          "promoted": false,
+          "reason": "Rejected: val WR vs champ 48.9% < 52.5% and did not cut dead-end penalty by >=20% (195.5 vs 179.0)."
+        },
+        {
+          "candidateId": "gen-037-m1",
+          "gamesPerDeck": 8,
+          "vsChamp": {
+            "wins": 46,
+            "losses": 48,
+            "unresolved": 2,
+            "winRate": 0.489,
+            "candidatePenalty": 226.5,
+            "champPenalty": 231,
+            "candidateMetrics": {
+              "sorcererCycleLoops": 13,
+              "machineMaterialHoardTurns": 2,
+              "kingdomOrphanStartLevelUps": 8,
+              "reanimatorReshuffleWipes": 4,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 29
+            },
+            "champMetrics": {
+              "sorcererCycleLoops": 13,
+              "machineMaterialHoardTurns": 2,
+              "kingdomOrphanStartLevelUps": 8,
+              "reanimatorReshuffleWipes": 4,
+              "chroniteFullRowAgeWipes": 0,
+              "altarSelfLosses": 0,
+              "selfBoardClearBlunders": 30
+            },
+            "perDeck": [
+              {
+                "deckId": "w2-gh3-kg1-beever-palisade",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh3-sr1-beever-deconstructor",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh4-beever-bunker-apex",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-gh4-converter-zero-turbo",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr4-spell-construct-artillery",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr4-construct-wraith-tempo-v2",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "w2-sr2-kg2-fireball-crossbow-mages",
+                "wins": 3,
+                "losses": 5,
+                "unresolved": 0,
+                "winRate": 0.375
+              },
+              {
+                "deckId": "w2-sr2-ar2-maneater-spell-gladiators",
+                "wins": 3,
+                "losses": 3,
+                "unresolved": 2,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-drone-spam",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-full-machines",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-even-kingdom",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              },
+              {
+                "deckId": "playtest-arena-ramp",
+                "wins": 4,
+                "losses": 4,
+                "unresolved": 0,
+                "winRate": 0.5
+              }
+            ]
+          },
+          "eloBeforeChamp": 1529.15,
+          "hardFailures": 0,
+          "promoted": false,
+          "reason": "Rejected: val WR vs champ 48.9% < 52.5% and did not cut dead-end penalty by >=20% (226.5 vs 231.0)."
+        }
+      ],
+      "topMutatedWeights": [
+        {
+          "key": "zalControlTargetBonus",
+          "before": 2.2,
+          "after": 1.584,
+          "delta": -0.616
+        },
+        {
+          "key": "altarLossAvoidance",
+          "before": 1,
+          "after": 1.197,
+          "delta": 0.197
+        },
+        {
+          "key": "geneBlindAbsorbPenalty",
+          "before": 3.787,
+          "after": 4.517,
+          "delta": 0.73
+        },
+        {
+          "key": "replyGreedWeight",
+          "before": 1.17,
+          "after": 1.38,
+          "delta": 0.21
+        },
+        {
+          "key": "geneHuntersWeight",
+          "before": 1.018,
+          "after": 0.891,
+          "delta": -0.127
+        },
+        {
+          "key": "machinesMaterialHoardPenalty",
+          "before": 2.353,
+          "after": 2.087,
+          "delta": -0.266
+        }
+      ],
+      "eloRankings": {
+        "gen-000-baseline": 1491.45,
+        "gen-001-guideline": 1531.55,
+        "gen-002": 1540.95,
+        "gen-006": 1502.29,
+        "gen-008": 1517.78,
+        "gen-011": 1500.71,
+        "gen-017": 1529.37,
+        "gen-022": 1511.01,
+        "gen-030": 1478.27,
+        "gen-032": 1507.36,
+        "gen-035": 1529.15,
+        "heuristic": 1360.1
+      },
+      "elapsedMs": 298515
     }
   ],
   "coachRebenchmarks": [

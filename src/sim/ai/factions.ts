@@ -133,6 +133,7 @@ export function isPrimaryOnFieldEngine(card: CardDefinition, genome?: BotGenome)
   ) {
     return false;
   }
+  if (!card.effects || card.effects.trim().length === 0) return false;
   if (isDedicatedTuckGeneCard(card)) return false;
 
   const script = getCardScript(card);
@@ -266,6 +267,126 @@ export function isOneShotSelfObliterateDrawSpell(card: CardDefinition): boolean 
   if (!isSpellCard(card)) return false;
   const eff = (card.effects ?? '').toLowerCase();
   return eff.includes('obliterate this card') && eff.includes('draw ');
+}
+
+/**
+ * True for repeatable board `Drain K -> Draw 2` spells (e.g., Conjure `G/R (Exh): Drain 3 to draw 2 cards`).
+ */
+export function isBoardDrainDrawTwoSpell(card: CardDefinition): boolean {
+  if (!isSpellCard(card)) return false;
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('drain') &&
+    eff.includes('draw 2') &&
+    !eff.includes('deal ') &&
+    !eff.includes('destroy')
+  );
+}
+
+/**
+ * True for empty (`absorbedCards.length === 0`) 0-cost textless <=1-ATK starter bodies (e.g., Bio Gel, Fodder)
+ * that serve as expendable Absorb starter fuel when no Husks are on the board yet!
+ */
+export function isExpendableEmptyStarterUnit(inst: BoardCardInstance): boolean {
+  if (inst.absorbedCards.length > 0) return false;
+  if (isPrimaryOnFieldEngine(inst.card) || hasCardGeneEffects(inst.card)) return false;
+  if (inst.card.effects && inst.card.effects.trim().length > 0) return false;
+  if ((inst.card.atk ?? 0) > 1 || (inst.card.hp ?? 0) > 3) return false;
+  const c = parseCardCost(inst.card, 1);
+  return (
+    (c.kingdomLv ?? 0) === 0 &&
+    c.sorcererMp === 0 &&
+    c.arenaCheers === 0 &&
+    c.arenaBoos === 0 &&
+    c.arenaEitherCheerOrBoo === 0 &&
+    c.machinePower === 0 &&
+    c.reanimatorBury === 0 &&
+    c.geneAbsorb === 0
+  );
+}
+
+/**
+ * Universal LR0 Cross-Faction Intent Checks:
+ * Prevents decks that splash a 0-cost LR0 off-faction card (e.g., Opening Combatant, Inept Follower, Fodder)
+ * from self-sabotaging by converting real cards into useless Crowd Members, dead MP, or Husks!
+ */
+export function playerWantsSorcererMp(
+  state: MatchState,
+  playerId: PlayerId,
+  controlledBoard?: BoardCardInstance[]
+): boolean {
+  const p = state.players[playerId];
+  if ((p.loyalty.Sorcerers ?? 0) >= 1) return true;
+  const declared = getDeclaredFactionCount(p);
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (c.isMpCard) continue;
+    if (parseCardCost(c, declared).sorcererMp > 0) return true;
+    const needs = analyzeSorcererMpNeeds(c);
+    if (needs.desired > 0 || needs.scalesWithMp) return true;
+  }
+  const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+  for (let i = 0; i < board.length; i++) {
+    const b = board[i];
+    const needs = analyzeSorcererMpNeeds(b.card, {
+      isTransformedMimic: Boolean(b.mimicOriginalCard),
+    });
+    if (needs.desired > 0 || needs.scalesWithMp) return true;
+  }
+  return false;
+}
+
+export function playerWantsArenaCrowds(
+  state: MatchState,
+  playerId: PlayerId,
+  controlledBoard?: BoardCardInstance[]
+): boolean {
+  const p = state.players[playerId];
+  if ((p.loyalty.Arena ?? 0) >= 1) return true;
+  const declared = getDeclaredFactionCount(p);
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (c.isMpCard) continue;
+    const cost = parseCardCost(c, declared);
+    if (cost.arenaCheers > 0 || cost.arenaBoos > 0 || cost.arenaEitherCheerOrBoo > 0) {
+      return true;
+    }
+  }
+  const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+  for (let i = 0; i < board.length; i++) {
+    const eff = (board[i].card.effects ?? '').toLowerCase();
+    if (
+      eff.includes('destroy all newly made cheers and boos') ||
+      eff.includes('pay 8 cheers')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function playerWantsGeneHusks(
+  state: MatchState,
+  playerId: PlayerId,
+  controlledBoard?: BoardCardInstance[]
+): boolean {
+  const p = state.players[playerId];
+  if ((p.loyalty['Gene Hunters'] ?? 0) >= 1) return true;
+  const declared = getDeclaredFactionCount(p);
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (!c.isMpCard && parseCardCost(c, declared).geneAbsorb > 0) return true;
+  }
+  const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+  for (let i = 0; i < board.length; i++) {
+    const b = board[i];
+    if (getCardScript(b.card)?.hooks?.convertsAllControlledCostsToAbsorb) return true;
+    if (!areInstanceGeneEffectsSuppressed(b)) {
+      const st = analyzeAbsorbedGeneStack(b);
+      if (st.mandatoryAutoConsumeCount > 0 || st.repeatableConsumeGeneCount > 0) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -842,6 +963,13 @@ export function evaluateSorcerersEconomy(
   const discardMp = p.discard.filter((c) => c.isMpCard).length;
   const faceupCount = p.hand.length - handMp;
   const board = controlled ?? collectControlledBoardCards(state, playerId);
+  const wantsMp = playerWantsSorcererMp(state, playerId, board);
+  if (!wantsMp) {
+    // Non-Sorcerers deck with incidental LR0 access (e.g. 0-cost Inept Follower splash):
+    // MP cards already contribute 0 in evaluateHandAndDeck, so returning 0 here denies all MP bonus
+    // without making an opponent think stripping an MP card from our hand "helps" us!
+    return 0;
+  }
   const hasSorcL1 = hasFactionAccess(p, 'Sorcerers', 1, undefined, state);
   const hasSorcNeed =
     p.hand.some((c) => !c.isMpCard && cardHasFaction(c, 'Sorcerers')) ||
@@ -936,11 +1064,15 @@ export function evaluateSorcerersEconomy(
       });
       if (mpNeeds.scalesWithMp) {
         score += Math.min(attCount, 6) * 3.8 + Math.max(0, attCount - 6) * 0.8;
-      } else if (mpNeeds.fixedMinDrain >= 2 && attCount + safeBatteryMp < mpNeeds.fixedMinDrain) {
-        // Sub-threshold attached MP (`0 < attCount < fixedMinDrain - safeBatteryMp`) permanently locks out
-        // `ATTACH_MP_BATCH` under SRR01 while remaining unpayable for `Drain K`: award near-zero MP value
-        // (0.2/MP vs 3.55/MP in Hand, plus hard rollout penalty on creating sub-threshold attaches!).
+      } else if (mpNeeds.fixedMinDrain >= 2 && attCount < mpNeeds.fixedMinDrain) {
+        // Sub-threshold attached MP (`0 < attCount < fixedMinDrain`, even if Mana Battery is currently alive!)
+        // permanently locks out `ATTACH_MP_BATCH` under SRR01 once Battery leaves: award near-zero MP value!
         score += attCount * 0.2;
+      } else if (isBoardDrainDrawTwoSpell(inst.card)) {
+        // Pure `Drain 3 -> Draw 2` spells (e.g. Conjure): value attached MP slightly above Discard MP (2.75 > 2.45)
+        // so firing `Drain 3 -> Draw 2` ALWAYS nets a huge positive gain (+7.5) instead of hoarding attached MP!
+        const usefulCap = mpNeeds.desired;
+        score += Math.min(attCount, usefulCap) * 2.75 + Math.max(0, attCount - usefulCap) * 0.45;
       } else if (mpNeeds.desired > 0) {
         const eff = inst.card.effects.toLowerCase();
         const usefulCap = eff.includes('(use)') ? Math.min(mpNeeds.desired + 1, 5) : mpNeeds.desired;
@@ -1031,6 +1163,13 @@ export function evaluateArenaEconomy(
       parsed.arenaEitherCheerOrBoo
     );
     if (singleMax > maxSingleArenaCost) maxSingleArenaCost = singleMax;
+  }
+
+  const wantsCrowds = playerWantsArenaCrowds(state, playerId, board);
+  if (!wantsCrowds) {
+    // Non-Arena deck with incidental LR0 access (e.g. 0-cost Opening Combatant splash in Gene Converter!):
+    // Crowd Members already contribute 0 board presence, so returning 0 Crowd bonus denies sidelining!
+    return score * w.arenaWeight;
   }
 
   // Designer guideline: Blitz Agro wants only 1-3 Crowd Members; Midrange/Ramp wants 6-7 for 8C / 12B turns!
@@ -1436,6 +1575,8 @@ export function evaluateGeneHuntersEconomy(
   const declaredCount = getDeclaredFactionCount(p);
 
   let hasAbsorbPayoffInHand = false;
+  let absorbDemandInHand = 0;
+  let nonGhHandCards = 0;
   let handHusks = 0;
   let realNonHuskHandCards = 0;
   for (let i = 0; i < p.hand.length; i++) {
@@ -1444,21 +1585,41 @@ export function evaluateGeneHuntersEconomy(
       handHusks += 1;
     } else if (!c.isMpCard) {
       realNonHuskHandCards += 1;
+      if (!cardHasFaction(c, 'Gene Hunters')) {
+        nonGhHandCards += 1;
+      }
       if (parseCardCost(c, declaredCount).geneAbsorb > 0) {
         hasAbsorbPayoffInHand = true;
+        absorbDemandInHand += 1;
       }
     }
   }
 
-  const wantsAbsorbFuel = tier >= 1 || hasAbsorbPayoffInHand;
+  const wantsAbsorbFuel = playerWantsGeneHusks(state, playerId, board);
 
   let totalAbsorbUnits = 0;
   let boardHusks = 0;
+  let expendableStartersOnBoard = 0;
+  let hasActiveGeneConverter = false;
   let hasActiveGeneOrConsumeHost = false;
   for (let i = 0; i < board.length; i++) {
     const inst = board[i];
     const inactive = isBoardCardInactive(inst);
     totalAbsorbUnits += getAbsorbableUnitCountForInstance(inst);
+    if (
+      inst.card.faceState === 'HUSK' ||
+      inst.card.faceState === 'DRONE' ||
+      isExpendableEmptyStarterUnit(inst)
+    ) {
+      expendableStartersOnBoard += 1;
+    }
+    if (
+      !inactive &&
+      !inst.effectsDisabled &&
+      Boolean(getCardScript(inst.card)?.hooks?.convertsAllControlledCostsToAbsorb)
+    ) {
+      hasActiveGeneConverter = true;
+    }
 
     if (inst.card.faceState === 'HUSK') {
       boardHusks += 1;
@@ -1598,8 +1759,20 @@ export function evaluateGeneHuntersEconomy(
   if (wantsAbsorbFuel) {
     score += Math.min(totalAbsorbUnits, 8) * 1.35;
     score += Math.min(boardHusks, 3) * 1.9;
+    // Reward landing Gene Converter BEFORE playing remaining 0-cost/converted non-GH cantrip triggers!
+    if (hasActiveGeneConverter && nonGhHandCards > 0) {
+      score += Math.min(nonGhHandCards, 3) * 1.9;
+    }
     if (realNonHuskHandCards > 0 || hasActiveGeneOrConsumeHost) {
-      score += Math.min(handHusks, 2) * 1.1;
+      // 3-ply bridge for heavy A1/A2 opening hands with 0 Husks/starters on field:
+      // value the 1st created Hand Husk strongly enough (3.8) that Ply 1 Hand->Husk + Ply 2 Play Husk unlocks Turn 1-2!
+      const needsStarterHuskUnlock =
+        realNonHuskHandCards >= 3 && absorbDemandInHand >= 2 && expendableStartersOnBoard === 0;
+      if (needsStarterHuskUnlock && handHusks >= 1) {
+        score += 3.8 + Math.min(handHusks - 1, 1) * 1.1;
+      } else {
+        score += Math.min(handHusks, 2) * 1.1;
+      }
     } else {
       score -= handHusks * 1.5;
     }
