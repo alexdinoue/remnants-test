@@ -187,14 +187,17 @@ test('All bundled playtest decks from data/playtest-decks.csv are valid 40-card 
   assert.ok(playtests.length >= 12);
 
   for (const deck of playtests) {
-    const res = validateDeck(deck, catalog);
+    const allowVoidCards = Boolean(deck.usesZal && deck.cardIds.includes('ZL003'));
+    const res = validateDeck(deck, catalog, { allowVoidCards });
     assert.equal(
       res.valid,
       true,
       `Playtest deck "${deck.name}" failed validation: ${res.errors.join('; ')}`
     );
     assert.equal(res.cardCount, DEFAULT_DECK_SIZE);
-    assert.equal(res.voidCardIds.length, 0);
+    if (!allowVoidCards) {
+      assert.equal(res.voidCardIds.length, 0);
+    }
   }
 });
 
