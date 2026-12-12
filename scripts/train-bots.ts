@@ -682,8 +682,12 @@ function main(): void {
   const dataset = createSeedDataset();
   const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
   const playtestDecks = createPlaytestDecks(dataset.playableCards);
-  const allDecks: DeckList[] = [...playtestDecks];
-  const scriptedPlaytestDecks = playtestDecks.filter(
+  const extraDecksArg = typeof args['extra-decks'] === 'string' ? args['extra-decks'].trim() : undefined;
+  const extraDecks: DeckList[] = extraDecksArg
+    ? (JSON.parse(fs.readFileSync(path.resolve(process.cwd(), extraDecksArg), 'utf8')) as DeckList[])
+    : [];
+  const allDecks: DeckList[] = [...playtestDecks, ...extraDecks];
+  const scriptedPlaytestDecks = allDecks.filter(
     (d) => getDeckScriptCoverage(d, catalog).fullyScripted
   );
 

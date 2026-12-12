@@ -1,52 +1,52 @@
 {
   "version": 1,
-  "id": "gen-030",
-  "generation": 30,
-  "parentId": "gen-022",
-  "notes": "Promoted gen 30 from gen-022: val 51.3% vs champ, 72.5% vs heuristic, Elo=1548.6, deadEndPen=21.0 vs 88.0.",
+  "id": "gen-032",
+  "generation": 32,
+  "parentId": "gen-030",
+  "notes": "Promoted gen 32 from gen-030: val 57.0% vs champ, 70.2% vs heuristic, Elo=1512.5, deadEndPen=220.5 vs 285.0.",
   "weights": {
-    "lifeWeight": 1,
-    "oppLifeThreatMult": 1.08,
+    "lifeWeight": 0.987,
+    "oppLifeThreatMult": 0.83,
     "boardWeight": 1.094,
-    "oppBoardThreatMult": 1.08,
-    "handWeight": 0.974,
-    "lethalUrgency": 1.15,
+    "oppBoardThreatMult": 0.975,
+    "handWeight": 0.905,
+    "lethalUrgency": 0.944,
     "dangerHpUrgency": 1,
-    "faceVsBoardAggroBonus": 1,
-    "replyGreedWeight": 0.957,
+    "faceVsBoardAggroBonus": 0.939,
+    "replyGreedWeight": 0.981,
     "altarLossAvoidance": 1,
     "selfBoardPreservation": 0.99,
-    "mulliganCurveWeight": 7.518,
-    "mulliganEngineWeight": 5.5,
+    "mulliganCurveWeight": 6.564,
+    "mulliganEngineWeight": 6.635,
     "mulliganDeadHighPenalty": 4.8,
-    "kingdomWeight": 1.05,
-    "kingdomOrphanSUsePenalty": 18,
+    "kingdomWeight": 1.159,
+    "kingdomOrphanSUsePenalty": 15.638,
     "kingdomEarlyLevelBonus": 3.141,
     "sorcerersWeight": 1.05,
-    "sorcerersEarlyDrawGreed": 3.012,
-    "sorcerersCycleLoopPenalty": 6.5,
+    "sorcerersEarlyDrawGreed": 3.2,
+    "sorcerersCycleLoopPenalty": 6.292,
     "sorcerersSpentBlockerMpBonus": 2.6,
     "arenaWeight": 1.05,
-    "arenaCrowdWeight": 1.05,
+    "arenaCrowdWeight": 1.024,
     "arenaOpponentTurnBankBonus": 2.2,
     "arenaBlitzCrowdCap": 2,
-    "machinesWeight": 1.05,
-    "machinesMaterialHoardPenalty": 2.5,
-    "machinesDroneWeight": 1.4,
-    "machinesInitAccelBonus": 2.2,
+    "machinesWeight": 1.125,
+    "machinesMaterialHoardPenalty": 2.835,
+    "machinesDroneWeight": 1.35,
+    "machinesInitAccelBonus": 2,
     "chronitesWeight": 1.05,
-    "chronitesFullRowAgePenalty": 9.02,
+    "chronitesFullRowAgePenalty": 10.134,
     "chronitesEarlyDrawBonus": 2.4,
-    "reanimatorsWeight": 1.1,
-    "reanimatorsLivingBuryBonus": 3.8,
+    "reanimatorsWeight": 1.109,
+    "reanimatorsLivingBuryBonus": 3.89,
     "reanimatorsDiscardPlayableFodderBonus": 3.2,
-    "reanimatorsReshuffleRiskPenalty": 14,
-    "geneHuntersWeight": 1.05,
+    "reanimatorsReshuffleRiskPenalty": 13.678,
+    "geneHuntersWeight": 1.018,
     "geneBackEnginePlacementBonus": 3,
-    "geneBlindAbsorbPenalty": 3.5,
-    "geneHuskPopoutInsurance": 2.2,
-    "zalWeight": 1,
-    "zalEngineSetupBonus": 2.4,
+    "geneBlindAbsorbPenalty": 3.254,
+    "geneHuskPopoutInsurance": 1.799,
+    "zalWeight": 0.719,
+    "zalEngineSetupBonus": 2.313,
     "zalControlTargetBonus": 2.2
   },
   "search": {
@@ -58,7 +58,7 @@
   },
   "cardPriors": {
     "altar of desire": {
-      "boardEngineBonus": 1.5,
+      "boardEngineBonus": 1.748,
       "handKeepBonus": 0.5,
       "mulliganPriority": -3,
       "avoidSelfLossRisk": true
@@ -76,10 +76,10 @@
     "chronite guide": {
       "boardEngineBonus": 3.8,
       "handKeepBonus": 2.4,
-      "mulliganPriority": 8
+      "mulliganPriority": 8.338
     },
     "collector": {
-      "boardEngineBonus": 6.5,
+      "boardEngineBonus": 7.101,
       "handKeepBonus": 3.4,
       "mulliganPriority": 11.5
     },
@@ -89,48 +89,48 @@
       "mulliganPriority": 6.5
     },
     "cursed ritualist": {
-      "boardEngineBonus": 4.072,
-      "handKeepBonus": 2.2,
-      "mulliganPriority": 6.5
+      "boardEngineBonus": 3.477,
+      "handKeepBonus": 2.411,
+      "mulliganPriority": 7.773
     },
     "drone cannon": {
-      "boardEngineBonus": 4.2,
+      "boardEngineBonus": 3.412,
       "handKeepBonus": 2.311,
       "mulliganPriority": 6
     },
     "gene converter": {
-      "boardEngineBonus": 6.84,
-      "handKeepBonus": 3.2,
+      "boardEngineBonus": 5.731,
+      "handKeepBonus": 2.774,
       "mulliganPriority": 10.212,
       "fragileBackEngine": true
     },
     "immortal construct": {
       "boardEngineBonus": 4.5,
-      "handKeepBonus": 2.2,
-      "mulliganPriority": 5.339
+      "handKeepBonus": 1.708,
+      "mulliganPriority": 6.544
     },
     "immortal mausoleum": {
       "boardEngineBonus": 7.093,
-      "handKeepBonus": 3.2,
+      "handKeepBonus": 3.017,
       "mulliganPriority": 10
     },
     "jumpstart": {
       "boardEngineBonus": 3.5,
       "handKeepBonus": 3.2,
-      "mulliganPriority": 12
+      "mulliganPriority": 12.989
     },
     "mana battery": {
-      "boardEngineBonus": 5.5,
-      "handKeepBonus": 3.4,
+      "boardEngineBonus": 5.351,
+      "handKeepBonus": 2.696,
       "mulliganPriority": 11
     },
     "overload": {
-      "boardEngineBonus": 4.5,
+      "boardEngineBonus": 4.445,
       "handKeepBonus": 2.539,
       "mulliganPriority": 9.5
     },
     "quarry": {
-      "boardEngineBonus": 4.5,
+      "boardEngineBonus": 3.811,
       "handKeepBonus": 2.513,
       "mulliganPriority": 8.5
     },
@@ -141,8 +141,8 @@
       "mulliganPriority": -5
     },
     "repair spire": {
-      "boardEngineBonus": 5.5,
-      "handKeepBonus": 2.8,
+      "boardEngineBonus": 6.644,
+      "handKeepBonus": 3.086,
       "mulliganPriority": 9.5
     },
     "roaming researcher": {
@@ -152,8 +152,8 @@
       "fragileBackEngine": true
     },
     "wealth": {
-      "boardEngineBonus": 4.8,
-      "handKeepBonus": 2.8,
+      "boardEngineBonus": 4.605,
+      "handKeepBonus": 2.347,
       "mulliganPriority": 8.5
     }
   },

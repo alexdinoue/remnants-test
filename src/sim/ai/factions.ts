@@ -9,7 +9,9 @@ import {
   getManaBatteryReserveHp,
   getRowSlotCapacity,
   instHasFaction,
+  isBuildingCard,
   isMinionCard,
+  isSpellCard,
   parseCardCost,
   parseKingdomLevelCost,
 } from '../../engine/factions';
@@ -113,6 +115,181 @@ export function isDedicatedTuckGeneCard(card: CardDefinition): boolean {
     return true;
   }
   return isMandatoryAutoConsumeGene(card) || isRepeatableConsumeGene(card);
+}
+
+/**
+ * True for standalone on-field value/control/resource engines (e.g., Gene Converter, Roaming Researcher,
+ * Consumption Cube, Violent Bunker, Creature Launcher, Deconstructor, Collector, Recycler, Pylon,
+ * Mana Battery, Immortal Mausoleum, Keep) that MUST stay on the field and never be carelessly eaten
+ * as generic `PLAY_FROM_HAND_ABSORB` fodder!
+ */
+export function isPrimaryOnFieldEngine(card: CardDefinition, genome?: BotGenome): boolean {
+  if (
+    card.isMpCard ||
+    card.faceState === 'HUSK' ||
+    card.faceState === 'DRONE' ||
+    card.faceState === 'CROWD_MEMBER' ||
+    card.faceState === 'VOID'
+  ) {
+    return false;
+  }
+  if (isDedicatedTuckGeneCard(card)) return false;
+
+  const script = getCardScript(card);
+  if (script?.hooks?.convertsAllControlledCostsToAbsorb) return true;
+  const eff = (card.effects ?? '').toLowerCase();
+  if (
+    (eff.includes('convert') && eff.includes('gene hunters')) ||
+    (eff.includes('search your deck') && eff.includes('absorb')) ||
+    (eff.includes('highest stat') && eff.includes('absorb')) ||
+    eff.includes('would damage a building') ||
+    (eff.includes('initialize') &&
+      (eff.includes('draw ') || eff.includes('power') || eff.includes('drone') || eff.includes('repair')))
+  ) {
+    return true;
+  }
+  if (
+    isBuildingCard(card) &&
+    (Boolean(script?.abilities && script.abilities.length > 0) || Boolean(script?.phaseAuto))
+  ) {
+    return true;
+  }
+  if (genome) {
+    const prior = lookupCardPrior(genome, card);
+    if ((prior?.boardEngineBonus ?? 0) >= 3.5) return true;
+  }
+  return false;
+}
+
+export interface SorcererMpNeeds {
+  /** Optimal attached MP ceiling when playing or batch-attaching */
+  desired: number;
+  /** Minimum fixed Drain cost (`>= 2` means attaching `1..fixedMinDrain-1` permanently bricks under SRR01!) */
+  fixedMinDrain: number;
+  /** True when board stats/survival scale continuously with attached MP (e.g., Immortal Construct) */
+  scalesWithMp: boolean;
+  /** True for Mimic-style Front-copy spells (which attach `HP - 1` MP from Hand on activation, wanting 0 pre-attached MP!) */
+  isUntransformedCopySpell: boolean;
+}
+
+/**
+ * Exact Sorcerers attached-MP analyzer obeying SRR01 (`ATTACH_MP_BATCH` only legal at `0` attached MP)
+ * and the engine truth that non-Construct Sorcerers cards stay Active at `0` attached MP!
+ */
+export function analyzeSorcererMpNeeds(
+  card: CardDefinition,
+  options?: { isTransformedMimic?: boolean; opponentHasBuilding?: boolean }
+): SorcererMpNeeds {
+  const script = getCardScript(card);
+  const eff = (card.effects ?? '').toLowerCase();
+
+  const isCopySpell =
+    !options?.isTransformedMimic &&
+    (Boolean(
+      script?.abilities?.some((a) => a.ops.some((op) => op.op === 'MIMIC_CHOOSE_FRONT_CARD'))
+    ) ||
+      eff.includes('choose a card with hp in any front'));
+  if (isCopySpell) {
+    return {
+      desired: 0,
+      fixedMinDrain: 0,
+      scalesWithMp: false,
+      isUntransformedCopySpell: true,
+    };
+  }
+
+  // Conditional Building-damage Drain 1 (e.g., Deconstructor): only needs 1 MP when facing Buildings
+  if (eff.includes('would damage a building')) {
+    const wantBldgMp = options?.opponentHasBuilding ?? false;
+    return {
+      desired: wantBldgMp ? 1 : 0,
+      fixedMinDrain: 0,
+      scalesWithMp: false,
+      isUntransformedCopySpell: false,
+    };
+  }
+
+  // True MP-scaling constructs (Immortal Construct `isInactive` at 0 MP / X+1 stats, or explicit per-MP stat scaling)
+  const scalesWithMp =
+    Boolean(script?.hooks?.isInactive) ||
+    /set\s+atk\s+and\s+hp\s+equal|for\s+each\s+(?:attached\s+)?mp|equal\s+to\s+(?:the\s+number\s+of\s+)?attached\s+mp/i.test(
+      eff
+    );
+  const upToDrainNums = Array.from(eff.matchAll(/drain\s+up\s+to\s+(\d+)/gi)).map((m) =>
+    parseInt(m[1], 10)
+  );
+  const fixedDrainNums = Array.from(eff.matchAll(/drain\s+(\d+)/gi)).map((m) =>
+    parseInt(m[1], 10)
+  );
+
+  if (scalesWithMp) {
+    return {
+      desired: Math.max(5, ...upToDrainNums, ...fixedDrainNums),
+      fixedMinDrain: 0,
+      scalesWithMp: true,
+      isUntransformedCopySpell: false,
+    };
+  }
+
+  if (upToDrainNums.length > 0) {
+    return {
+      desired: Math.max(...upToDrainNums, ...fixedDrainNums),
+      fixedMinDrain: 1,
+      scalesWithMp: false,
+      isUntransformedCopySpell: false,
+    };
+  }
+
+  if (fixedDrainNums.length > 0) {
+    return {
+      desired: Math.max(...fixedDrainNums),
+      fixedMinDrain: Math.min(...fixedDrainNums),
+      scalesWithMp: false,
+      isUntransformedCopySpell: false,
+    };
+  }
+
+  // Non-Drain Sorcerers Minions, Buildings, & Spells (Assistant, Efficient Scholar, Mana Battery,
+  // Puppeted Golem, Mana Leech, Starved Wraith, Overload, Regenerate) stay 100% Active at 0 attached MP!
+  return {
+    desired: 0,
+    fixedMinDrain: 0,
+    scalesWithMp: false,
+    isUntransformedCopySpell: false,
+  };
+}
+
+/**
+ * True for one-shot self-obliterating board draw spells (e.g., Overload `S (Exh): Obliterate this card to draw 2 cards`).
+ */
+export function isOneShotSelfObliterateDrawSpell(card: CardDefinition): boolean {
+  if (!isSpellCard(card)) return false;
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('obliterate this card') && eff.includes('draw ');
+}
+
+/**
+ * True for 0-ATK passive Drone-sacrificing artillery buildings (e.g., 0/4 Drone Cannon) that deal 0 damage
+ * once the opponent's 1/1 Drones and Collectors are cleared!
+ */
+export function isDroneDependentPassiveCannon(inst: BoardCardInstance): boolean {
+  if ((inst.card.atk ?? 0) > 0 || (inst.currentAtk ?? 0) > 0) return false;
+  const eff = (inst.card.effects ?? '');
+  return /destroy\s+(?:1|a|an|one)(?:\s+of\s+your)?\s+drone/i.test(eff);
+}
+
+/**
+ * True for high-priority Initialize resource/draw/spawner engines (e.g., 0/2 Collector `+3P & Draw 1`, Recycler, Pylon)
+ * — explicitly excluding passive Drone-consuming cannons!
+ */
+export function isHighPriorityInitializeEngine(inst: BoardCardInstance): boolean {
+  if (isBoardCardInactive(inst) || inst.effectsDisabled) return false;
+  if (isDroneDependentPassiveCannon(inst)) return false;
+  const eff = (inst.card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('initialize') &&
+    (eff.includes('draw ') || eff.includes('power') || eff.includes('drone'))
+  );
 }
 
 export function isSelfFuelingGeneHost(inst: BoardCardInstance): boolean {
@@ -670,18 +847,28 @@ export function evaluateSorcerersEconomy(
     p.hand.some((c) => !c.isMpCard && cardHasFaction(c, 'Sorcerers')) ||
     board.some((b) => instHasFaction(b, 'Sorcerers'));
 
-  // Hand MP buffer: builds cleanly up to 5 MP while preserving playable non-MP cards in hand
-  if (handMp === 0 && hasSorcNeed) {
+  let totalAttachedMp = 0;
+  for (let i = 0; i < board.length; i++) {
+    totalAttachedMp += board[i].attachedMp.length;
+  }
+
+  // Hand MP buffer: builds cleanly to 3 recoverable MP (the Sorcerers L3 draw floor & core spell threshold),
+  // then tapers 4th-6th MP when `faceupCount <= 1` so Turn 1 never converts its entire spell hand into MP!
+  if (handMp === 0 && (!hasSorcL1 || discardMp === 0) && totalAttachedMp === 0 && hasSorcNeed) {
     score -= 3.5;
-  } else if (handMp <= 4) {
+  } else if (handMp <= 3) {
     score += handMp * 3.55;
+  } else if (handMp === 4) {
+    score += 10.65 + (faceupCount >= 2 ? 3.45 : faceupCount === 1 ? 1.9 : 1.1);
   } else if (handMp === 5) {
-    score += 14.2 + (faceupCount >= 2 ? 3.35 : 1.2);
+    const fourth = faceupCount >= 2 ? 3.45 : faceupCount === 1 ? 1.9 : 1.1;
+    score += 10.65 + fourth + (faceupCount >= 2 ? 3.1 : 1.05);
   } else if (handMp <= 7) {
-    const midRate = faceupCount >= 2 ? 1.8 : 0.9;
-    score += 17.55 + (handMp - 5) * midRate;
+    const baseFive = faceupCount >= 2 ? 17.2 : faceupCount === 1 ? 13.6 : 12.8;
+    const midRate = faceupCount >= 2 ? 1.7 : 0.75;
+    score += baseFive + (handMp - 5) * midRate;
   } else {
-    score += 21.15 + (handMp - 7) * 0.25;
+    score += 20.6 + (handMp - 7) * 0.25;
   }
 
   // Sorcerers L1 D (Auto) returns ALL MP cards in Discard to Hand every Draw phase:
@@ -691,15 +878,20 @@ export function evaluateSorcerersEconomy(
     score += Math.min(discardMp, 6) * 2.45 + Math.max(0, discardMp - 6) * 0.4;
   }
 
-  // Encourage keeping at least 1-2 playable non-MP cards in hand (rewards 3MP->Draw when empty)
+  // Encourage keeping playable non-MP spells/minions in hand (rewards 3MP -> Draw 1 when empty-handed!)
   if (faceupCount === 0 && handMp >= 2) {
-    score -= 3.8;
+    score -= 4.0;
+  } else if (faceupCount === 1 && handMp >= 4) {
+    score -= 1.8;
   }
 
   // Designer guideline: T1-T4 Sorcerers greed for draw & card flow while growing MP.
   // Count live board deployments + recoverable Discard MP alongside Hand so playing cards on T1-T4 isn't penalized!
   if (w.sorcerersEarlyDrawGreed > 0 && state.turnNumber <= 4) {
-    const activeFlow = Math.min(p.hand.length + (hasSorcL1 ? discardMp : 0) + board.length, 8);
+    const activeFlow = Math.min(
+      p.hand.length + (hasSorcL1 ? discardMp : 0) + board.length + totalAttachedMp,
+      8
+    );
     score += activeFlow * (w.sorcerersEarlyDrawGreed * 0.4);
     if (handMp + (hasSorcL1 ? discardMp : 0) >= 3 && p.deck.length >= 6) {
       score += w.sorcerersEarlyDrawGreed * 0.35;
@@ -726,27 +918,36 @@ export function evaluateSorcerersEconomy(
     }
   }
 
-  // Attached MP on active Drain / MP-scaling board units + recursion loop check
+  const oppId: PlayerId = playerId === 'P1' ? 'P2' : 'P1';
+  const oppHasBuilding = [...state.players[oppId].frontSlots, ...state.players[oppId].backSlots].some(
+    (b) => b !== null && isBuildingCard(b.card)
+  );
+
+  // Attached MP on active Drain / MP-scaling board units + sub-threshold SRR01 anti-brick check
   for (let i = 0; i < board.length; i++) {
     const inst = board[i];
     if (isBoardCardInactive(inst)) continue;
 
     const attCount = inst.attachedMp.length;
     if (attCount > 0) {
-      const eff = inst.card.effects.toLowerCase();
-      const scalesWithMp =
-        eff.includes('attached mp') || eff.includes('mp attached') || eff.includes('each mp');
-      const drainMatches = Array.from(eff.matchAll(/drain\s+(?:up\s+to\s+)?(\d+)/gi)).map((m) =>
-        parseInt(m[1], 10)
-      );
-      if (scalesWithMp) {
+      const mpNeeds = analyzeSorcererMpNeeds(inst.card, {
+        isTransformedMimic: Boolean(inst.mimicOriginalCard),
+        opponentHasBuilding: oppHasBuilding,
+      });
+      if (mpNeeds.scalesWithMp) {
         score += Math.min(attCount, 6) * 3.8 + Math.max(0, attCount - 6) * 0.8;
-      } else if (drainMatches.length > 0) {
-        const maxDrain = Math.max(...drainMatches);
-        const usefulCap = eff.includes('(use)') ? Math.min(maxDrain + 1, 5) : maxDrain;
-        score += Math.min(attCount, usefulCap) * 3.8 + Math.max(0, attCount - usefulCap) * 1.1;
+      } else if (mpNeeds.fixedMinDrain >= 2 && attCount + safeBatteryMp < mpNeeds.fixedMinDrain) {
+        // Sub-threshold attached MP (`0 < attCount < fixedMinDrain - safeBatteryMp`) permanently locks out
+        // `ATTACH_MP_BATCH` under SRR01 while remaining unpayable for `Drain K`: award near-zero MP value
+        // (0.2/MP vs 3.55/MP in Hand, plus hard rollout penalty on creating sub-threshold attaches!).
+        score += attCount * 0.2;
+      } else if (mpNeeds.desired > 0) {
+        const eff = inst.card.effects.toLowerCase();
+        const usefulCap = eff.includes('(use)') ? Math.min(mpNeeds.desired + 1, 5) : mpNeeds.desired;
+        score += Math.min(attCount, usefulCap) * 3.8 + Math.max(0, attCount - usefulCap) * 0.65;
       } else {
-        score += Math.min(attCount, 3) * 0.7;
+        // Non-Drain minions & untransformed Mimic do not benefit from trapping Hand MP!
+        score += Math.min(attCount, 3) * 0.45;
       }
     }
 
@@ -1236,12 +1437,16 @@ export function evaluateGeneHuntersEconomy(
 
   let hasAbsorbPayoffInHand = false;
   let handHusks = 0;
+  let realNonHuskHandCards = 0;
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
     if (c.faceState === 'HUSK') {
       handHusks += 1;
-    } else if (!c.isMpCard && parseCardCost(c, declaredCount).geneAbsorb > 0) {
-      hasAbsorbPayoffInHand = true;
+    } else if (!c.isMpCard) {
+      realNonHuskHandCards += 1;
+      if (parseCardCost(c, declaredCount).geneAbsorb > 0) {
+        hasAbsorbPayoffInHand = true;
+      }
     }
   }
 
@@ -1249,6 +1454,7 @@ export function evaluateGeneHuntersEconomy(
 
   let totalAbsorbUnits = 0;
   let boardHusks = 0;
+  let hasActiveGeneOrConsumeHost = false;
   for (let i = 0; i < board.length; i++) {
     const inst = board[i];
     const inactive = isBoardCardInactive(inst);
@@ -1322,17 +1528,32 @@ export function evaluateGeneHuntersEconomy(
       if (inst.absorbedCards.length > 0) {
         const geneSuppressed = areInstanceGeneEffectsSuppressed(inst);
         const stack = analyzeAbsorbedGeneStack(inst);
+        if (!geneSuppressed && (stack.activeGeneCount > 0 || stack.repeatableConsumeGeneCount > 0)) {
+          hasActiveGeneOrConsumeHost = true;
+        }
         for (let j = 0; j < inst.absorbedCards.length; j++) {
           const entry = inst.absorbedCards[j];
           if (entry.faceDownHusk) {
             score += wantsAbsorbFuel ? 1.35 : 0.3;
           } else {
-            const isGene = Boolean(entry.allEffectsAsGene) || hasCardGeneEffects(entry.card);
-            if (isGene) {
+            const isStolenEnemy = entry.originalOwner !== playerId;
+            const isDedicatedGene =
+              Boolean(entry.allEffectsAsGene) || isDedicatedTuckGeneCard(entry.card);
+            const isSwallowedOwnPrimaryEngine =
+              !isStolenEnemy && isPrimaryOnFieldEngine(entry.card, genome);
+            if (isStolenEnemy || isDedicatedGene) {
               score += geneSuppressed ? -2.4 : 4.8;
+            } else if (isSwallowedOwnPrimaryEngine) {
+              // Never reward swallowing our own live Gene Converter / Researcher / Cube / Deconstructor!
+              score += 0.4;
+            } else if (hasCardGeneEffects(entry.card)) {
+              score += geneSuppressed ? -1.6 : 2.1;
             } else {
-              // Non-GH decks with incidental LR0 access (e.g. 1x 0-cost GH vanilla) must NOT cannibalize own minions!
-              score += wantsAbsorbFuel ? 3.3 : 0.25;
+              // Non-GH decks with incidental LR0 access must NOT cannibalize own minions;
+              // GH board-scoop finishers ("absorb all cards") value absorbed mass (3.2), while normal hosts
+              // score generic absorbed non-Gene fodder on par with a Husk (1.35) so live minions aren't eaten!
+              const hostIsBoardScoopFinisher = eff.includes('absorb all');
+              score += wantsAbsorbFuel ? (hostIsBoardScoopFinisher ? 3.3 : 1.35) : 0.25;
             }
           }
         }
@@ -1376,8 +1597,12 @@ export function evaluateGeneHuntersEconomy(
 
   if (wantsAbsorbFuel) {
     score += Math.min(totalAbsorbUnits, 8) * 1.35;
-    score += Math.min(handHusks, 2) * 1.1;
     score += Math.min(boardHusks, 3) * 1.9;
+    if (realNonHuskHandCards > 0 || hasActiveGeneOrConsumeHost) {
+      score += Math.min(handHusks, 2) * 1.1;
+    } else {
+      score -= handHusks * 1.5;
+    }
   } else {
     // Non-Gene decks with incidental LR0 access shouldn't turn good cards into Husks
     score -= handHusks * 1.8;

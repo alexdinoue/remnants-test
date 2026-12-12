@@ -18,6 +18,7 @@ import {
   gen017Bot,
   gen022Bot,
   gen030Bot,
+  gen032Bot,
   getBotByName,
   guidelineBot,
   heuristicBot,
@@ -46,6 +47,7 @@ import {
   GEN_017_GENOME,
   GEN_022_GENOME,
   GEN_030_GENOME,
+  GEN_032_GENOME,
   GUIDELINE_GENOME,
   WEIGHT_BOUNDS,
   mutateGenome,
@@ -802,7 +804,8 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
     { genome: GEN_017_GENOME, expectedGen: 17, expectedId: 'gen-017' },
     { genome: GEN_022_GENOME, expectedGen: 22, expectedId: 'gen-022' },
     { genome: GEN_030_GENOME, expectedGen: 30, expectedId: 'gen-030' },
-    { genome: CHAMPION_GENOME, expectedGen: GEN_030_GENOME.generation, expectedId: GEN_030_GENOME.id },
+    { genome: GEN_032_GENOME, expectedGen: 32, expectedId: 'gen-032' },
+    { genome: CHAMPION_GENOME, expectedGen: GEN_032_GENOME.generation, expectedId: GEN_032_GENOME.id },
   ];
 
   for (const { genome, expectedGen, expectedId } of promotedGenomes) {
@@ -819,11 +822,11 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
   // Ordered newest / champion first, excluding heuristic and random
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.id),
-    ['champion', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
+    ['champion', 'gen-030', 'gen-022', 'gen-017', 'gen-011', 'gen-008', 'gen-006', 'gen-002', 'guideline', 'baseline']
   );
   assert.deepEqual(
     BOT_LAB_GENERATIONS.map((entry) => entry.generation),
-    [CHAMPION_GENOME.generation, 22, 17, 11, 8, 6, 2, 1, 0]
+    [CHAMPION_GENOME.generation, 30, 22, 17, 11, 8, 6, 2, 1, 0]
   );
 
   for (const entry of BOT_LAB_GENERATIONS) {
@@ -836,6 +839,7 @@ test('Static JSON promoted genomes & BOT_LAB_GENERATIONS registry resolve cleanl
 
   // Exact generation & legacy alias bindings in getBotByName
   assert.equal(getBotByName('champion'), championBot);
+  assert.equal(getBotByName('gen-032'), gen032Bot);
   assert.equal(getBotByName('gen-030'), gen030Bot);
   assert.equal(getBotByName('gen-022'), gen022Bot);
   assert.equal(getBotByName('gen-017'), gen017Bot);
@@ -1262,7 +1266,13 @@ test('Coach Pass 3: Sap Mana caps Drain attach to preserve Sorcerers L3+ 3-MP fl
     `Expected Full Gene Hunters 2-ply sequencer to spawn free Husk fodder first or play Ultimate Lifeform, got ${ghFirst.type}`
   );
   const ghPlayOrPass = ghActs.filter((a) => a.type === 'PLAY_FROM_HAND' || a.type === 'ADVANCE_PHASE');
-  const ghPlay = bot.chooseAction(ghState, ghPlayOrPass, 'P1', makeTestRng(808), catalog);
+  const ghPlay = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    ghState,
+    ghPlayOrPass,
+    'P1',
+    makeTestRng(808),
+    catalog
+  );
   assert.equal(ghPlay.type, 'PLAY_FROM_HAND');
   if (ghPlay.type === 'PLAY_FROM_HAND') {
     assert.equal(ghPlay.row, 'front', 'Expected Ultimate Lifeform to play into Front row');
@@ -2256,5 +2266,385 @@ test('Dec 12 Balance Coaching #2-#4 (Arena Float, Kingdom LV7-9 & Firestorm, Ant
   assert.ok(
     mimicState.players.P1.frontSlots.some((s) => s?.card.id === 'RA019'),
     `Expected SR010 Mimic to copy enemy 6/6 RA019 Front boss over own weak Front unit, got ${mimicState.players.P1.frontSlots.map((s) => s?.card.id).join(',')}`
+  );
+});
+
+test('Cycle 1 GH/SR Replay Autopsy Fixes: Anti-Drone-Spam targeting, Overload S (Exh) activation, SRR01 sub-threshold anti-brick & 0-MP non-Drain discipline, Turn-1 spell preservation & Mimic clock, Gene Converter self-absorb guard, and 1-card Husk spiral stop', () => {
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+
+  // 1. Anti-Drone-Spam Combat & Damage Targeting:
+  //    - 2/2 attacker facing [1/1 Drone, 1/1 Drone] in Front + [0/4 Drone Cannon] kills 1/1 Drones instead of chipping 0/4 Drone Cannon!
+  //    - Deconstructor snipes 0/2 Collector over passive 0/4 Zal Home!
+  const srVsMcBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const scholar1 = makeBoardInstance('sr-s1', getCardOrThrow('SR016'), 'P1', 'front', 0, false);
+  const scholar2 = makeBoardInstance('sr-s2', getCardOrThrow('SR016'), 'P1', 'front', 1, false);
+  const droneCannonCard =
+    dataset.playableCards.find(
+      (c) => c.faction === 'Machines' && /destroy\s+1\s+drone/i.test(c.effects)
+    ) ?? getCardOrThrow('MC004');
+  const enemyCannon = makeBoardInstance('mc-can', droneCannonCard, 'P2', 'front', 0, false);
+  const enemyDrone1 = makeBoardInstance(
+    'mc-d1',
+    makeDroneCardDefinition(getCardOrThrow('MC030'), 'P2'),
+    'P2',
+    'front',
+    1,
+    false
+  );
+  const enemyDrone2 = makeBoardInstance(
+    'mc-d2',
+    makeDroneCardDefinition(getCardOrThrow('MC030'), 'P2'),
+    'P2',
+    'front',
+    2,
+    false
+  );
+  const antiSwarmCombat: MatchState = {
+    ...srVsMcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srVsMcBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR030')),
+        frontSlots: [scholar1, scholar2, null],
+      },
+      P2: {
+        ...srVsMcBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('MC030')),
+        frontSlots: [enemyCannon, enemyDrone1, enemyDrone2],
+      },
+    },
+  };
+  const bot1 = createHybridBot({ genome: CHAMPION_GENOME });
+  const { actions: cActs } = getLegalActions(antiSwarmCombat, catalog);
+  const cPick = bot1.chooseAction(antiSwarmCombat, cActs, 'P1', makeTestRng(5100), catalog);
+  assert.equal(cPick.type, 'DECLARE_ATTACK');
+  if (cPick.type === 'DECLARE_ATTACK') {
+    assert.notEqual(
+      cPick.targetInstanceId,
+      'mc-can',
+      'Expected 2/2 attacker to clear 1/1 Drones first rather than attacking 0/4 Drone Cannon'
+    );
+  }
+
+  // Deconstructor prioritizes 0/2 Collector over 0/4 Zal Home
+  const decon: MatchState['players']['P1']['frontSlots'][number] = {
+    ...makeBoardInstance('sr-dec2', getCardOrThrow('SR018'), 'P1', 'front', 0, false),
+    attachedMp: [mp()],
+  };
+  const zalHome = makeBoardInstance('zl-home', getCardOrThrow('ZL008'), 'P2', 'back', 0, false);
+  const collector = makeBoardInstance('mc-col2', getCardOrThrow('MC001'), 'P2', 'back', 1, false);
+  let deconVsCol: MatchState = {
+    ...srVsMcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srVsMcBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR030')),
+        discard: [mp(), mp(), mp()],
+        frontSlots: [decon, null, null],
+      },
+      P2: {
+        ...srVsMcBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('MC030')),
+        backSlots: [zalHome, collector, null],
+      },
+    },
+  };
+  const botDec = createHybridBot({ genome: CHAMPION_GENOME });
+  const decAct = botDec.chooseAction(
+    deconVsCol,
+    getLegalActions(deconVsCol, catalog).actions,
+    'P1',
+    makeTestRng(5120),
+    catalog
+  );
+  deconVsCol = dispatchMatchAction(deconVsCol, decAct, catalog);
+  for (let i = 0; i < 6 && deconVsCol.stage === 'ACTIVE'; i++) {
+    if (deconVsCol.pendingPrompt) {
+      const { actor: pa, actions: pActs } = getLegalActions(deconVsCol, catalog);
+      if (!pa || pActs.length === 0) break;
+      deconVsCol = dispatchMatchAction(
+        deconVsCol,
+        botDec.chooseAction(deconVsCol, pActs, pa, makeTestRng(5130 + i), catalog),
+        catalog
+      );
+    } else if (deconVsCol.replyChain.active) {
+      deconVsCol = dispatchMatchAction(
+        deconVsCol,
+        { type: 'PASS_PRIORITY', player: deconVsCol.priorityPlayer },
+        catalog
+      );
+    } else {
+      break;
+    }
+  }
+  assert.equal(
+    deconVsCol.players.P2.backSlots[1],
+    null,
+    'Expected Deconstructor to assassinate 0/2 Collector over 0/4 Zal Home'
+  );
+
+  // 2. Sorcerers Bug A: SR025 Overload activates `S (Exh): Obliterate self -> Draw 2` in Start phase!
+  const overloadInst = makeBoardInstance('sr-ov', getCardOrThrow('SR025'), 'P1', 'back', 0, false);
+  const overloadStartState: MatchState = {
+    ...srVsMcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'S',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srVsMcBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR016')),
+        hand: [mp(), mp(), mp()],
+        backSlots: [overloadInst, null, null],
+      },
+      P2: {
+        ...srVsMcBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('MC030')),
+      },
+    },
+  };
+  const ovPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    overloadStartState,
+    getLegalActions(overloadStartState, catalog).actions,
+    'P1',
+    makeTestRng(5200),
+    catalog
+  );
+  assert.equal(
+    ovPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected Overload to activate S (Exh): Obliterate self -> Draw 2 in Start phase instead of sitting unactivated, got ${ovPick.type}`
+  );
+
+  // 3. Sorcerers Bug B:
+  //    - Non-Drain SR016 Efficient Scholar & untransformed SR010 Mimic attach 0 MP on play!
+  //    - Fixed `Drain 3` SR006 Conjure played when only 1 spare MP remains attaches 0 MP (NOT 1 bricked MP)!
+  const scholarHandState: MatchState = {
+    ...srVsMcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srVsMcBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR016')),
+        hand: [getCardOrThrow('SR016'), mp(), mp(), mp(), mp()],
+      },
+      P2: {
+        ...srVsMcBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('MC030')),
+      },
+    },
+  };
+  const schPlays = getLegalActions(scholarHandState, catalog).actions.filter(
+    (a) => a.type === 'PLAY_FROM_HAND' || a.type === 'ADVANCE_PHASE'
+  );
+  const schPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    scholarHandState,
+    schPlays,
+    'P1',
+    makeTestRng(5300),
+    catalog
+  );
+  assert.equal(schPick.type, 'PLAY_FROM_HAND');
+  if (schPick.type === 'PLAY_FROM_HAND') {
+    assert.equal(
+      schPick.attachMpHandIndices?.length ?? 0,
+      0,
+      'Expected non-Drain Efficient Scholar to attach 0 MP on play'
+    );
+  }
+
+  const conjureSubThresholdState: MatchState = {
+    ...scholarHandState,
+    players: {
+      ...scholarHandState.players,
+      P1: {
+        ...scholarHandState.players.P1,
+        discard: [mp(), mp()],
+        // SR006 Conjure costs 1 MP and requires Drain 3; with only 2 Hand MP, only 1 spare MP remains (< 3)!
+        hand: [getCardOrThrow('SR006'), getCardOrThrow('SR014'), mp(), mp()],
+      },
+    },
+  };
+  const conjPlays = getLegalActions(conjureSubThresholdState, catalog).actions.filter(
+    (a) => (a.type === 'PLAY_FROM_HAND' && a.handIndex === 0) || a.type === 'ADVANCE_PHASE'
+  );
+  const conjPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    conjureSubThresholdState,
+    conjPlays,
+    'P1',
+    makeTestRng(5350),
+    catalog
+  );
+  if (conjPick.type === 'PLAY_FROM_HAND') {
+    assert.equal(
+      conjPick.attachMpHandIndices?.length ?? 0,
+      0,
+      'Expected Conjure (Drain 3) with < 3 spare MP to attach 0 MP instead of permanently bricking at 1 MP under SRR01'
+    );
+  }
+
+  // 4. Sorcerers Bug C:
+  //    - Does NOT convert last non-MP spell (SR014 Implode) into MP when already holding >= 3 MP!
+  //    - Copies a 1/2 Front minion with SR010 Mimic when controlling 0 Front ATK to establish a win clock!
+  const lastSpellState: MatchState = {
+    ...scholarHandState,
+    players: {
+      ...scholarHandState.players,
+      P1: {
+        ...scholarHandState.players.P1,
+        hand: [getCardOrThrow('SR014'), mp(), mp(), mp()],
+      },
+    },
+  };
+  const convOrPass = getLegalActions(lastSpellState, catalog).actions.filter(
+    (a) => a.type === 'CONVERT_HAND_CARD_TO_MP' || a.type === 'ADVANCE_PHASE'
+  );
+  const lastSpellPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    lastSpellState,
+    convOrPass,
+    'P1',
+    makeTestRng(5400),
+    catalog
+  );
+  assert.equal(
+    lastSpellPick.type,
+    'ADVANCE_PHASE',
+    'Expected Sorcerers at 3 MP not to pitch its last spell (Implode) into excess MP'
+  );
+
+  const mimicClockState: MatchState = {
+    ...scholarHandState,
+    players: {
+      P1: {
+        ...scholarHandState.players.P1,
+        discard: [mp(), mp(), mp()],
+        hand: [getCardOrThrow('SR014'), mp(), mp()],
+        frontSlots: [null, null, null],
+        backSlots: [makeBoardInstance('sr-mim2', getCardOrThrow('SR010'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...scholarHandState.players.P2,
+        frontSlots: [makeBoardInstance('gh-fod', getCardOrThrow('GH029'), 'P2', 'front', 0, false), null, null], // 1/2 Front minion
+      },
+    },
+  };
+  const mimClockPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    mimicClockState,
+    getLegalActions(mimicClockState, catalog).actions.filter(
+      (a) => a.type === 'ACTIVATE_BOARD_ABILITY' || a.type === 'ADVANCE_PHASE'
+    ),
+    'P1',
+    makeTestRng(5450),
+    catalog
+  );
+  assert.equal(
+    mimClockPick.type === 'ACTIVATE_BOARD_ABILITY' ? mimClockPick.abilityId : mimClockPick.type,
+    'sr010-use-mimic',
+    'Expected Mimic with 0 friendly Front ATK to copy a 1/2 Front minion to establish a win clock'
+  );
+
+  // 5 & 6. Gene Hunters Bug A & Bug B:
+  //    - Never absorbs lone live GH013 Gene Converter on board just to pay A1/A2 for an off-faction minion!
+  //    - Never turns last hand card (GH014 Carnivorous Fungus) into a 0/1 Husk on an empty board via GENE_GR_HAND_TO_HUSK!
+  const ghBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 4, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const loneConverterState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('SR001')], // Assistant converted to A1/A2 by Gene Converter
+        backSlots: [makeBoardInstance('gh- lone-conv', getCardOrThrow('GH013'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const convSelfEatPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    loneConverterState,
+    getLegalActions(loneConverterState, catalog).actions,
+    'P1',
+    makeTestRng(5500),
+    catalog
+  );
+  assert.notEqual(
+    convSelfEatPick.type,
+    'PLAY_FROM_HAND',
+    'Expected bot NOT to sacrifice its lone live Gene Converter to pay Assistant Absorb cost'
+  );
+
+  const oneCardTopdeckState: MatchState = {
+    ...ghBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghBase.players.P1,
+        life: 10,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('GH029')),
+        hand: [getCardOrThrow('GH014')], // 1-card topdeck Carnivorous Fungus (A1)
+      },
+      P2: {
+        ...ghBase.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const topdeckActs = getLegalActions(oneCardTopdeckState, catalog).actions.filter(
+    (a) =>
+      a.type === 'ADVANCE_PHASE' ||
+      (a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'GENE_GR_HAND_TO_HUSK')
+  );
+  const topdeckPick = createHybridBot({ genome: CHAMPION_GENOME }).chooseAction(
+    oneCardTopdeckState,
+    topdeckActs,
+    'P1',
+    makeTestRng(5550),
+    catalog
+  );
+  assert.equal(
+    topdeckPick.type,
+    'ADVANCE_PHASE',
+    'Expected 1-card topdeck on empty board NOT to spiral into GENE_GR_HAND_TO_HUSK'
   );
 });

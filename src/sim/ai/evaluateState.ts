@@ -31,6 +31,10 @@ import {
   evaluatePlayerFactionEconomies,
   hasCardGeneEffects,
   isCantPlayFromHandCard,
+  isDedicatedTuckGeneCard,
+  isDroneDependentPassiveCannon,
+  isHighPriorityInitializeEngine,
+  isOneShotSelfObliterateDrawSpell,
 } from './factions';
 import {
   GUIDELINE_GENOME,
@@ -228,6 +232,15 @@ function evaluateBoardPresenceForPlayer(
   const playerAttackLocked =
     p.cannotAttackUntilStartOf !== null || p.kingdomSkippedBattleAndDraw;
   const preserveMult = 1 + genome.weights.selfBoardPreservation * 0.25;
+  let activeDroneCount = 0;
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const bp = state.players[pid];
+    for (const s of [...bp.frontSlots, ...bp.backSlots]) {
+      if (s && s.controller === playerId && s.card.faceState === 'DRONE' && !isBoardCardInactive(s)) {
+        activeDroneCount += 1;
+      }
+    }
+  }
 
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const bp = state.players[pid];
@@ -265,6 +278,14 @@ function evaluateBoardPresenceForPlayer(
         const effAtk = getEffectiveBoardAtk(state, playerId, inst) ?? 0;
         const rawHp = getEffectiveBoardHp(inst);
         const effHp = rawHp ?? 0;
+
+        // One-shot self-obliterating draw spells (e.g., Overload `S (Exh): Obliterate this card to draw 2 cards`):
+        // Calibrate on-board holding value strictly above its hand+1MP play cost (~6.5) so it is eagerly played in G/R,
+        // and strictly below 2 drawn cards (~10.5+) so it ALWAYS activates in Start phase instead of sitting unactivated!
+        if (!inactive && !disabled && isOneShotSelfObliterateDrawSpell(inst.card)) {
+          presenceScore += 7.3;
+          continue;
+        }
 
         // Base body & stats value (Drone tokens already receive Machines swarm bonus in factions.ts,
         // so calibrate their raw body value realistically so 1-2 Drones trade into real cards/engines!)
@@ -315,8 +336,14 @@ function evaluateBoardPresenceForPlayer(
           if (script) {
             const abilityCount = script.abilities?.length ?? 0;
             hasBoardAbilities = abilityCount > 0;
-            if (abilityCount > 0) cardScore += Math.min(abilityCount, 2) * 1.45;
+            if (abilityCount > 0) {
+              cardScore += Math.min(abilityCount, 2) * 1.45;
+            }
             if (script.phaseAuto) cardScore += 2.6;
+          }
+          if (isHighPriorityInitializeEngine(inst) && effHp <= 2) {
+            // Fragile Initialize draw/power generators (e.g. 0/2 Collector) are prime board engines
+            cardScore += 3.6;
           }
           // Data-driven genome board engine prior (protects Immortal Mausoleum, Collector, Repair Spire, etc.)
           // Pure Gene-only engines (e.g., Replicating Slimalgae) do NOT activate while sitting untucked on field;
@@ -343,7 +370,11 @@ function evaluateBoardPresenceForPlayer(
                   cardScore += 2.6;
                 }
               }
-              if (genePart || entry.allEffectsAsGene || hasCardGeneEffects(entry.card)) {
+              if (
+                entry.allEffectsAsGene ||
+                entry.originalOwner !== playerId ||
+                isDedicatedTuckGeneCard(entry.card)
+              ) {
                 const gPrior = lookupCardPrior(genome, entry.card);
                 if (gPrior?.boardEngineBonus && gPrior.boardEngineBonus > 0) {
                   cardScore += gPrior.boardEngineBonus * preserveMult;
