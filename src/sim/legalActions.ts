@@ -270,9 +270,65 @@ export function getLegalActions(
       }
 
       case 'CHOOSE_TARGETS': {
-        const maxPerSize = prompt.title.toLowerCase().includes('total hp =') ? 24 : 12;
+        const titleLow = prompt.title.toLowerCase();
+        // Ordered 2-card duel selection ("Choose 2 Cards to Duel" — 1st attacks 2nd):
+        // Enumerate ordered cross-controller `[ownFighter, enemyTarget]` pairs FIRST so neither P1 nor P2
+        // gets truncated to friendly-only pairs or reversed attacker order on crowded boards!
+        if (
+          prompt.minTargets === 2 &&
+          prompt.maxTargets === 2 &&
+          titleLow.includes('cards to duel')
+        ) {
+          const ownCands: PromptCandidate[] = [];
+          const oppCands: PromptCandidate[] = [];
+          for (const c of prompt.candidates) {
+            if (c.ref.kind === 'BOARD_CARD') {
+              const found = findBoardInstance(state, c.ref.instanceId);
+              if (found && found.instance.controller === actor) {
+                ownCands.push(c);
+                continue;
+              }
+            }
+            oppCands.push(c);
+          }
+          if (ownCands.length > 0 && oppCands.length > 0) {
+            for (const ownC of ownCands) {
+              for (const oppC of oppCands) {
+                if (actions.length >= 36) break;
+                actions.push({
+                  type: 'RESOLVE_EFFECT_PROMPT',
+                  player: actor,
+                  selectedTargetIds: [ownC.id, oppC.id],
+                });
+              }
+              if (actions.length >= 36) break;
+            }
+            return { actor, actions };
+          }
+        }
+
+        // Multi-target EXHAUST_TARGET (e.g., exhaust up to 3 <= 1 HP minions): place unexhausted enemy
+        // targets ahead of friendly/already-exhausted minions so pure-enemy subsets are always enumerated!
+        let orderedCandidates = prompt.candidates;
+        if (prompt.activeOp.op === 'EXHAUST_TARGET' && prompt.maxTargets >= 2) {
+          orderedCandidates = [...prompt.candidates].sort((a, b) => {
+            const rank = (c: PromptCandidate): number => {
+              if (c.ref.kind !== 'BOARD_CARD') return 2;
+              const f = findBoardInstance(state, c.ref.instanceId);
+              if (!f) return 3;
+              if (f.instance.controller !== actor) {
+                return f.instance.exhausted ? 1 : 0;
+              }
+              return 4;
+            };
+            return rank(a) - rank(b);
+          });
+        }
+
+        const maxPerSize =
+          titleLow.includes('total hp =') || prompt.activeOp.op === 'EXHAUST_TARGET' ? 24 : 12;
         const idSubsets = enumerateCandidateIdSubsets(
-          prompt.candidates,
+          orderedCandidates,
           prompt.minTargets,
           prompt.maxTargets,
           maxPerSize

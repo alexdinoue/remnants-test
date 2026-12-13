@@ -36,6 +36,7 @@ import {
   isDroneDependentPassiveCannon,
   isExpendableEmptyStarterUnit,
   isHighPriorityInitializeEngine,
+  isOneShotCostDiscountTokenSpell,
   isOneShotSelfObliterateDrawSpell,
 } from './factions';
 import {
@@ -306,6 +307,27 @@ function evaluateBoardPresenceForPlayer(
           continue;
         }
 
+        // One-shot self-destroying `-1` avg-cost token spells (`Generator Spell`):
+        // Calibrate below `pendingCostReduction` (+2.8) so bots eagerly crack them BEFORE `T+1`/`T+2` plays!
+        if (!inactive && !disabled && isOneShotCostDiscountTokenSpell(inst.card)) {
+          presenceScore += 1.6;
+          continue;
+        }
+
+        // Spent 0-DUR `(Play)`-only spells sitting on board awaiting End-phase cleanup have zero live presence!
+        if (isSpellCard(inst.card) && inst.currentDur !== null && inst.currentDur <= 0) {
+          const spScript = getCardScript(inst.card);
+          const hasLiveSpellBody =
+            !disabled &&
+            (Boolean(spScript?.abilities?.length) ||
+              Boolean(spScript?.phaseAuto) ||
+              Object.keys(spScript?.hooks ?? {}).length > 0);
+          if (!hasLiveSpellBody) {
+            presenceScore += 0.05;
+            continue;
+          }
+        }
+
         // Discount temporary until-next-Start absorb stats (`ulTempAtk` / `ulTempHp`) when the unit
         // is exhausted, in Regroup/End phase, or in Back row and CANNOT swing before reverting at Start phase!
         const tempAbsAtk = inst.customCounters?.ulTempAtk ?? 0;
@@ -436,7 +458,7 @@ function evaluateBoardPresenceForPlayer(
           if (!inst.exhausted) {
             cardScore += hasBoardAbilities ? 0.85 : 0.2;
           } else if (inst.lockedUntilStartOfPlayer !== null || inst.lockedUntilEndOfPlayer != null) {
-            cardScore -= 0.7;
+            cardScore -= 0.7 + Math.min(effAtk, 5) * 0.45;
           }
         }
 
@@ -654,28 +676,42 @@ function evaluateHandAndDeck(
   state: MatchState,
   playerId: PlayerId,
   genome: BotGenome,
-  winPlan?: DeckWinPlan
+  winPlan?: DeckWinPlan,
+  viewerId: PlayerId = playerId
 ): number {
   const p = state.players[playerId];
   let score = 0;
 
   // Hand count (non-MP) with diminishing returns above end-phase hand limit
+  // Strictly respect hidden information: never peek at unrevealed opponent hand cards!
   const handLimit = getEndPhaseHandLimit(p, state);
   let nonMpCount = 0;
   let handQuality = 0;
+  let hiddenDiversityCredit = 0;
   const seenIds = new Set<string>();
+  const isViewerOwner = playerId === viewerId;
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
     if (c.isMpCard) continue;
     nonMpCount += 1;
-    seenIds.add(c.id);
-    handQuality += computeHandCardValue(c, state, playerId, genome, winPlan);
+    if (isViewerOwner || Boolean(c.revealedInHand)) {
+      seenIds.add(c.id);
+      handQuality += computeHandCardValue(c, state, playerId, genome, winPlan);
+    } else {
+      handQuality += 3.6;
+      hiddenDiversityCredit += 0.24;
+    }
   }
 
   const withinLimit = Math.min(nonMpCount, handLimit);
   const overLimit = Math.max(0, nonMpCount - handLimit);
   // Base card advantage + modest card quality & unique-card diversity tie-breaker
-  score += withinLimit * 2.1 + overLimit * 0.5 + handQuality * 0.28 + seenIds.size * 0.3;
+  score +=
+    withinLimit * 2.1 +
+    overLimit * 0.5 +
+    handQuality * 0.28 +
+    seenIds.size * 0.3 +
+    hiddenDiversityCredit;
 
   return score;
 }
@@ -809,8 +845,23 @@ export function evaluateState(
     }
   }
 
-  // Opponent's immediate lethal threat against us
-  if (!p.preventBattleDamageUntilStart && oppBoard.readyFrontAtkSum > 0) {
+  // Opponent's immediate lethal & incoming pre-combat attack pressure against us
+  const oppAttackLocked =
+    oppP.cannotAttackUntilStartOf !== null ||
+    oppP.cannotAttackTargetPlayerUntilStartOf?.blockedTargetPlayer === actor ||
+    oppP.kingdomSkippedBattleAndDraw;
+  const oppCanFightSoon =
+    !oppAttackLocked &&
+    state.activePlayer === opp &&
+    (state.phase === 'S' ||
+      state.phase === 'D' ||
+      state.phase === 'G' ||
+      state.phase === 'C' ||
+      (state.phase === 'R' && oppP.extraCombatPhasesQueued > 0));
+  if (!p.preventBattleDamageUntilStart && !oppAttackLocked && oppBoard.readyFrontAtkSum > 0) {
+    if (oppCanFightSoon) {
+      score -= Math.min(oppBoard.readyFrontAtkSum, p.life) * 1.25;
+    }
     const oppThreatMult = state.activePlayer === opp ? 1.0 : 0.7;
     if (ownBoard.blockingFrontCount === 0) {
       if (oppBoard.readyFrontAtkSum >= p.life) {
@@ -848,8 +899,8 @@ export function evaluateState(
 
   // 5. Hand, Win-Con Protection, & Exact Deck-Out Horizon Survival
   score +=
-    (evaluateHandAndDeck(state, actor, genome, matchup?.selfWinPlan) -
-      evaluateHandAndDeck(state, opp, genome)) *
+    (evaluateHandAndDeck(state, actor, genome, matchup?.selfWinPlan, actor) -
+      evaluateHandAndDeck(state, opp, genome, undefined, actor)) *
     w.handWeight;
 
   const ownDeckSurvival = computeDeckSurvivalStatus(state, actor, ownBoard.controlled.length);

@@ -65,16 +65,16 @@ function getDesiredSorcererAttachMp(card: CardDefinition, availMp: number): numb
     return 0;
   }
   if (nm === 'dispel' || nm === 'implode') return Math.min(availMp, 5);
-  if (nm === 'mana destruction' || nm === 'lockdown' || nm === 'void anchor') {
+  if (nm === 'mana destruction' || nm === 'void anchor') {
     return Math.min(availMp, 4);
   }
-  if (nm === 'conjure' || nm === 'numb' || nm === 'inhibitor' || nm === 'repeater' || nm === 'regenerate') {
+  if (nm === 'conjure' || nm === 'inhibitor' || nm === 'repeater' || nm === 'regenerate') {
     return Math.min(availMp, 3);
   }
-  if (nm === 'siphon' || nm === 'enforcer' || nm === 'reforger' || nm === 'sap mana' || nm === 'enshroud') {
+  if (nm === 'siphon' || nm === 'enforcer' || nm === 'reforger' || nm === 'sap mana' || nm === 'enshroud' || nm === 'lockdown') {
     return Math.min(availMp, 2);
   }
-  if (nm === 'assistant' || nm === 'mana leech' || nm === 'starved wraith' || nm === 'puppeted golem') {
+  if (nm === 'assistant' || nm === 'mana leech' || nm === 'starved wraith' || nm === 'puppeted golem' || nm === 'numb') {
     return Math.min(availMp, 1);
   }
   const eff = card.effects.toLowerCase();

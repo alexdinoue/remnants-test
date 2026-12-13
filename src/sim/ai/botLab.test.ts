@@ -4051,3 +4051,786 @@ test('Cycle 4 Multi-Faction Polish: Desperation Dinosaur 12B cast & BOO/bomb pri
     'Expected GH3/SR1 with 0 open board slots NOT to fire pointless GENE_GR_HAND_TO_HUSK at Hand(8)'
   );
 });
+
+test('Post-Patch-1 Zal & Sorcerers Tactical Coaching: Zal Arena duel, Subjugate/Stall, Discount sequencing, Outlaw/Manipulate/Monolith, Watchtower+Acquire, Merchant, Lockdown/Numb', () => {
+  const dataset = createSeedDataset();
+  const catalog = new Map(dataset.playableCards.map((c) => [c.id, c]));
+  const getCardOrThrow = (id: string): CardDefinition => {
+    const c = catalog.get(id);
+    assert.ok(c, `Missing card ${id}`);
+    return c!;
+  };
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR030'), isMpCard: true });
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+
+  // 1. Zal Arena (`ZL019`) C (Exh) NEVER duels two friendly cards — even when P1 controls 5+ HP cards!
+  //    Instead pairs `[own Efficient Scholar (1/2), enemy Collector (0/2)]` to bounce/kill Collector cleanly!
+  const zalSrBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const collectorCard =
+    dataset.playableCards.find(
+      (c) => c.faction === 'Machines' && c.name.toLowerCase() === 'collector'
+    ) ?? getCardOrThrow('MC005');
+  let arenaDuelState: MatchState = {
+    ...zalSrBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zalSrBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR030')),
+        frontSlots: [
+          makeBoardInstance('za-own-f0', getCardOrThrow('SR016'), 'P1', 'front', 0, false),
+          makeBoardInstance('za-own-f1', getCardOrThrow('SR001'), 'P1', 'front', 1, false),
+          makeBoardInstance('za-own-f2', getCardOrThrow('SR018'), 'P1', 'front', 2, true),
+        ],
+        backSlots: [
+          makeBoardInstance('za-arena', getCardOrThrow('ZL019'), 'P1', 'back', 0, false),
+          makeBoardInstance('za-own-b1', getCardOrThrow('ZL020'), 'P1', 'back', 1, false),
+          null,
+        ],
+      },
+      P2: {
+        ...zalSrBase.players.P2,
+        deck: Array.from({ length: 15 }, () => collectorCard),
+        backSlots: [
+          makeBoardInstance('za-opp-col', collectorCard, 'P2', 'back', 0, false),
+          null,
+          null,
+        ],
+      },
+    },
+  };
+  for (let step = 0; step < 10 && arenaDuelState.phase === 'C'; step++) {
+    const { actor, actions } = getLegalActions(arenaDuelState, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(arenaDuelState, actions, 'P1', makeTestRng(9100 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (
+      arenaDuelState.pendingPrompt?.kind === 'CHOOSE_TARGETS' &&
+      arenaDuelState.pendingPrompt.title.toLowerCase().includes('cards to duel') &&
+      act.type === 'RESOLVE_EFFECT_PROMPT'
+    ) {
+      const pickedIds = act.selectedTargetIds ?? [];
+      assert.equal(pickedIds.length, 2, 'Expected Zal Arena duel prompt to select 2 targets');
+      assert.equal(
+        pickedIds.some((id) => id.includes('za-opp-col')),
+        true,
+        `Expected Zal Arena duel to target enemy Collector rather than two friendly cards, got ${pickedIds.join(',')}`
+      );
+      assert.equal(
+        pickedIds[0].includes('za-own-'),
+        true,
+        `Expected first duel card to be own fighter, got ${pickedIds.join(',')}`
+      );
+    }
+    if (act.type === 'ADVANCE_PHASE') break;
+    arenaDuelState = dispatchMatchAction(arenaDuelState, act, catalog);
+  }
+  assert.equal(
+    arenaDuelState.players.P2.backSlots.some((b) => b?.instanceId === 'za-opp-col'),
+    false,
+    'Expected Zal Arena C (Exh) duel to remove/bounce enemy Collector off P2 field'
+  );
+
+  // 2. Turn-1 Pure Zal (`usesZal: true`, T=0) going first vs empty opponent board:
+  //    Holding `[ZL026 Stall, ZL029 Subjugate, ZL012 Zal Mystic]`, casts `Subjugate` (`P2.extraDiscardCostUntilStartOf === 'P1'`)
+  //    and HOLDS `Stall` (never burning Stall on Turn 1 against 0 ATK)!
+  const pureZalBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  let t1ZalCur: MatchState = {
+    ...pureZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 1,
+    fastSim: true,
+    players: {
+      P1: {
+        ...pureZalBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('ZL012')),
+        hand: [getCardOrThrow('ZL026'), getCardOrThrow('ZL029'), getCardOrThrow('ZL012'), getCardOrThrow('ZL020')],
+      },
+      P2: {
+        ...pureZalBase.players.P2,
+        deck: Array.from({ length: 20 }, () => collectorCard),
+        hand: [collectorCard, collectorCard, collectorCard, collectorCard],
+      },
+    },
+  };
+  for (let step = 0; step < 12 && t1ZalCur.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(t1ZalCur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(t1ZalCur, actions, 'P1', makeTestRng(9200 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (act.type === 'ADVANCE_PHASE') break;
+    t1ZalCur = dispatchMatchAction(t1ZalCur, act, catalog);
+  }
+  assert.equal(
+    t1ZalCur.players.P2.extraDiscardCostUntilStartOf,
+    'P1',
+    'Expected Turn-1 Pure Zal to proactively cast Subjugate against 4-card Machines opponent!'
+  );
+  assert.equal(
+    [...t1ZalCur.players.P1.frontSlots, ...t1ZalCur.players.P1.backSlots].some(
+      (b) => b !== null && b.card.id === 'ZL026'
+    ),
+    false,
+    'Expected Turn-1 Pure Zal NEVER to waste Stall against 0 opponent ATK!'
+  );
+
+  // 3. Discount Sequencing (`0`-cost `Zal Mystic` -> `Zal Monolith (T+2)`) + Smart Stolen Off-Faction Discard Priority:
+  //    Pure Zal (`T=0`) holding `[ZL012 Zal Mystic (T=0), ZL017 Zal Monolith (T+2), MC020 stolen L3 Machine, ZL028 Outlaw, ZL022 Materialize]`
+  //    plays `Zal Mystic` FIRST (reducing Building avg cost by 1 so `Zal Monolith` costs only 1 discard instead of 2!),
+  //    and pitches the unplayable stolen off-faction `L3` Machine card while preserving `Outlaw` & `Materialize`!
+  const stolenL3Machine =
+    dataset.playableCards.find(
+      (c) => c.faction === 'Machines' && (c.loyaltyLevel ?? 0) >= 3
+    ) ?? collectorCard;
+  let discountCur: MatchState = {
+    ...pureZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...pureZalBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('ZL004')),
+        hand: [
+          getCardOrThrow('ZL017'), // Zal Monolith (T+2 = 2 discards without Mystic, 1 with Mystic!)
+          getCardOrThrow('ZL012'), // Zal Mystic (T = 0 cost -> -1 Building avg cost + Draw 1!)
+          { ...stolenL3Machine, originalOwner: 'P2' },
+          getCardOrThrow('ZL028'), // Outlaw
+          getCardOrThrow('ZL022'), // Materialize
+        ],
+      },
+      P2: {
+        ...pureZalBase.players.P2,
+        deck: Array.from({ length: 20 }, () => collectorCard),
+      },
+    },
+  };
+  let mysticPlayedStep = -1;
+  let monolithPlayedStep = -1;
+  for (let step = 0; step < 18 && discountCur.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(discountCur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(discountCur, actions, 'P1', makeTestRng(9310 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (act.type === 'PLAY_FROM_HAND') {
+      const playedId = discountCur.players.P1.hand[act.handIndex]?.id;
+      if (playedId === 'ZL012' && mysticPlayedStep === -1) mysticPlayedStep = step;
+      if (playedId === 'ZL017' && monolithPlayedStep === -1) monolithPlayedStep = step;
+    }
+    if (act.type === 'ADVANCE_PHASE') break;
+    discountCur = dispatchMatchAction(discountCur, act, catalog);
+  }
+  assert.equal(
+    mysticPlayedStep >= 0 && monolithPlayedStep > mysticPlayedStep,
+    true,
+    `Expected Pure Zal to sequence 0-cost Zal Mystic (step ${mysticPlayedStep}) BEFORE Zal Monolith (step ${monolithPlayedStep})!`
+  );
+  assert.equal(
+    [...discountCur.players.P1.frontSlots, ...discountCur.players.P1.backSlots].some(
+      (b) => b !== null && b.card.id === 'ZL017'
+    ),
+    true,
+    'Expected Zal Monolith to be deployed after Zal Mystic discount'
+  );
+  assert.equal(
+    discountCur.players.P2.discard.some((c) => c.id === stolenL3Machine.id),
+    true,
+    'Expected stolen unplayable off-faction L3 Machine card to be pitched first as discard cost (returning to P2 discard)'
+  );
+
+  // Also verify Generator Spell (`ZAL_GENERATOR_SPELL`) cracks BEFORE `Outlaw (T+1)` so Outlaw costs 0 discards!
+  const genTokenCard: CardDefinition = {
+    ...getCardOrThrow('ZL018'),
+    id: 'ZAL_GENERATOR_SPELL',
+    name: 'Generator Spell',
+    faction: 'Zal',
+    loyaltyLevel: null,
+    type: 'Spell',
+    cost: '0',
+    spd: 0,
+    atk: null,
+    hp: null,
+    dur: null,
+    region: 'Back',
+    effects: 'G/R (Use): Destroy this card to reduce the average cost of the next card you play this turn by 1.',
+    hasLiving: false,
+  };
+  const genTokenSeqState: MatchState = {
+    ...pureZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...pureZalBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('ZL004')),
+        hand: [getCardOrThrow('ZL028'), getCardOrThrow('ZL029')],
+        backSlots: [makeBoardInstance('zal-gen-tok', genTokenCard, 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...pureZalBase.players.P2,
+        deck: Array.from({ length: 18 }, () => collectorCard),
+      },
+    },
+  };
+  const genFirstPick = bot.chooseAction(
+    genTokenSeqState,
+    getLegalActions(genTokenSeqState, catalog).actions,
+    'P1',
+    makeTestRng(9350),
+    catalog
+  );
+  assert.equal(
+    genFirstPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected Pure Zal holding [Outlaw (T+1), Subjugate (T+1)] to crack Generator Spell (-1 avg cost) BEFORE casting Outlaw/Subjugate, got ${genFirstPick.type}`
+  );
+
+  // 4. `Outlaw` names opponent's L4 faction, `Manipulate E (Exh)` forces `KINGDOM_S_LEVEL_UP` (never `MACHINES_S_GENERATE`),
+  //    and `Zal Monolith` places in `Front` vs L4 attackers and `Back` vs Sorcerers spells!
+  let outlawCur: MatchState = {
+    ...pureZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...pureZalBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 18 }, () => getCardOrThrow('ZL004')),
+        hand: [getCardOrThrow('ZL028'), { ...stolenL3Machine, originalOwner: 'P2' }],
+      },
+      P2: {
+        ...pureZalBase.players.P2,
+        deck: Array.from({ length: 18 }, () => collectorCard),
+      },
+    },
+  };
+  for (let step = 0; step < 10 && outlawCur.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(outlawCur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(outlawCur, actions, 'P1', makeTestRng(9400 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (act.type === 'ADVANCE_PHASE') break;
+    outlawCur = dispatchMatchAction(outlawCur, act, catalog);
+  }
+  assert.equal(
+    (outlawCur.players.P2.suppressedFactionTiers ?? []).some(
+      (s) => s.faction === 'Machines' && s.tier === 4
+    ),
+    true,
+    'Expected Outlaw to name opponent L4 faction (Machines)!'
+  );
+
+  // Manipulate E (Exh) vs Kingdom [L2] / Machines [L2] opponent: forces `KINGDOM_S_LEVEL_UP`!
+  const kgMcOppBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 2, Sorcerers: 0, Machines: 2, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  let manipEndCur: MatchState = {
+    ...kgMcOppBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'E',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgMcOppBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        backSlots: [makeBoardInstance('zal-manip', getCardOrThrow('ZL030'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...kgMcOppBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  for (let step = 0; step < 8 && manipEndCur.phase === 'E' && manipEndCur.activePlayer === 'P1'; step++) {
+    const { actor, actions } = getLegalActions(manipEndCur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(manipEndCur, actions, 'P1', makeTestRng(9420 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (act.type === 'ADVANCE_PHASE') break;
+    manipEndCur = dispatchMatchAction(manipEndCur, act, catalog);
+  }
+  assert.equal(
+    manipEndCur.players.P2.forcedOpponentRuleActivation?.ruleId,
+    'KINGDOM_S_LEVEL_UP',
+    `Expected Manipulate E (Exh) to force KINGDOM_S_LEVEL_UP (never MACHINES_S_GENERATE), got ${manipEndCur.players.P2.forcedOpponentRuleActivation?.ruleId}`
+  );
+
+  // Zal Monolith row placement: Front vs L4 Kingdom attacker, Back vs L4 Sorcerers!
+  const l4KgAttacker =
+    dataset.playableCards.find(
+      (c) => c.faction === 'Kingdom' && (c.loyaltyLevel ?? 0) >= 3 && (c.atk ?? 0) >= 3
+    ) ?? getCardOrThrow('KG027');
+  const monolithVsL4AtkState: MatchState = {
+    ...createInitialMatchState(
+      { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+      { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+      'MATCH'
+    ),
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+  };
+  monolithVsL4AtkState.players.P1 = {
+    ...monolithVsL4AtkState.players.P1,
+    usesZal: true,
+    pendingCostReduction: { amount: 2, filter: 'ANY' },
+    deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+    hand: [getCardOrThrow('ZL017')],
+  };
+  monolithVsL4AtkState.players.P2 = {
+    ...monolithVsL4AtkState.players.P2,
+    deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+    frontSlots: [makeBoardInstance('opp-l4-kg', l4KgAttacker, 'P2', 'front', 0, false), null, null],
+  };
+  const monoFrontPick = bot.chooseAction(
+    monolithVsL4AtkState,
+    getLegalActions(monolithVsL4AtkState, catalog).actions,
+    'P1',
+    makeTestRng(9440),
+    catalog
+  );
+  assert.equal(monoFrontPick.type, 'PLAY_FROM_HAND');
+  if (monoFrontPick.type === 'PLAY_FROM_HAND') {
+    assert.equal(
+      monoFrontPick.row,
+      'front',
+      'Expected Zal Monolith to deploy in Front (-1 ATK to L3/L4) against L4 Kingdom attacker!'
+    );
+  }
+
+  // 5. `Zal Watchtower S (Exh)` reveals opponent hand when `2 - myDeclared <= 0`, and `Acquire` steals the revealed L4 bomb!
+  const twoFacZalBase = createInitialMatchState(
+    { Kingdom: 2, Sorcerers: 2, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const watchtowerStartState: MatchState = {
+    ...twoFacZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'S',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...twoFacZalBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR030')),
+        hand: [getCardOrThrow('ZL027'), mp(), mp()],
+        backSlots: [makeBoardInstance('wt-s', getCardOrThrow('ZL020'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...twoFacZalBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        hand: [getCardOrThrow('KG030'), l4KgAttacker],
+      },
+    },
+  };
+  const wtPick = bot.chooseAction(
+    watchtowerStartState,
+    getLegalActions(watchtowerStartState, catalog).actions,
+    'P1',
+    makeTestRng(9501),
+    catalog
+  );
+  assert.equal(
+    wtPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    'Expected 2-faction Zal Watchtower (where E deals 0 DMG) to fire S (Exh) to reveal opponent hand!'
+  );
+
+  // Acquire steals the revealed L4 bomb over an unrevealed card or facedown MP:
+  let acquireRevealCur: MatchState = {
+    ...pureZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...pureZalBase.players.P1,
+        usesZal: true,
+        pendingCostReduction: { amount: 1, filter: 'ANY' },
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        hand: [getCardOrThrow('ZL027')],
+      },
+      P2: {
+        ...pureZalBase.players.P2,
+        deck: Array.from({ length: 15 }, () => collectorCard),
+        hand: [
+          mp(),
+          { ...collectorCard, revealedInHand: false },
+          { ...stolenL3Machine, revealedInHand: true },
+        ],
+      },
+    },
+  };
+  for (let step = 0; step < 10 && acquireRevealCur.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(acquireRevealCur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(acquireRevealCur, actions, 'P1', makeTestRng(9510 + step), catalog)
+        : actions[0];
+    if (act.type === 'ADVANCE_PHASE') break;
+    acquireRevealCur = dispatchMatchAction(acquireRevealCur, act, catalog);
+  }
+  assert.equal(
+    acquireRevealCur.players.P1.hand.some((c) => c.id === stolenL3Machine.id),
+    true,
+    'Expected Acquire to steal the publicly revealed high-loyalty playmaker over MP / hidden cards!'
+  );
+
+  // 6. `Zal Merchant` Two-Mode Activation:
+  //    - Mode A: Cheats own non-`(Play)` `Zal Monolith (T+2)` at `-1` avg cost while refusing to skip `(Play)` on `Zal Eraser` / `Subjugate`!
+  //    - Mode B: Disrupts a publicly revealed opponent `Subjugate` (`0` remaining cost, `0` DUR spell fizzles without `(Play)`)!
+  let merchantModeACur: MatchState = {
+    ...pureZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...pureZalBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        hand: [
+          getCardOrThrow('ZL011'), // Zal Eraser (beneficial (Play) — MUST NOT skip!)
+          getCardOrThrow('ZL017'), // Zal Monolith (T+2, NO (Play) — cheat for 1 discard!)
+          { ...stolenL3Machine, originalOwner: 'P2' }, // 1 fodder card for remaining cost
+        ],
+        frontSlots: [makeBoardInstance('zal-merc', getCardOrThrow('ZL005'), 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...pureZalBase.players.P2,
+        deck: Array.from({ length: 15 }, () => collectorCard),
+      },
+    },
+  };
+  for (let step = 0; step < 10 && merchantModeACur.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(merchantModeACur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(merchantModeACur, actions, 'P1', makeTestRng(9600 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (act.type === 'ADVANCE_PHASE') break;
+    merchantModeACur = dispatchMatchAction(merchantModeACur, act, catalog);
+  }
+  assert.equal(
+    [...merchantModeACur.players.P1.frontSlots, ...merchantModeACur.players.P1.backSlots].some(
+      (b) => b !== null && b.card.id === 'ZL017'
+    ),
+    true,
+    'Expected Zal Merchant Mode A to cheat non-(Play) Zal Monolith onto board at -1 avg cost!'
+  );
+
+  // When holding ONLY beneficial `(Play)` cards (`Subjugate`, `Zal Eraser`) and opponent has 0 revealed cards,
+  // Zal Merchant refuses to skip `(Play)` via Merchant!
+  const merchantHoldPlayState: MatchState = {
+    ...pureZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...pureZalBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        hand: [getCardOrThrow('ZL029')], // only Subjugate
+        frontSlots: [makeBoardInstance('zal-merc-2', getCardOrThrow('ZL005'), 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...pureZalBase.players.P2,
+        deck: Array.from({ length: 15 }, () => collectorCard),
+      },
+    },
+  };
+  const mercRefusePick = bot.chooseAction(
+    merchantHoldPlayState,
+    getLegalActions(merchantHoldPlayState, catalog).actions,
+    'P1',
+    makeTestRng(9620),
+    catalog
+  );
+  assert.notEqual(
+    mercRefusePick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    'Expected Zal Merchant NEVER to cheat own Subjugate without its (Play) effect!'
+  );
+
+  // Mode B: Opponent has a revealed `Subjugate (T+1)` (`0` remaining cost after `-1` avg at `T=0`), P1 has empty hand -> Merchant fizzles opponent's Subjugate!
+  let merchantModeBCur: MatchState = {
+    ...pureZalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...pureZalBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        hand: [],
+        frontSlots: [makeBoardInstance('zal-merc-b', getCardOrThrow('ZL005'), 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...pureZalBase.players.P2,
+        deck: Array.from({ length: 15 }, () => collectorCard),
+        hand: [{ ...getCardOrThrow('ZL029'), originalOwner: 'P2', revealedInHand: true }],
+      },
+    },
+  };
+  for (let step = 0; step < 8 && merchantModeBCur.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(merchantModeBCur, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(merchantModeBCur, actions, 'P1', makeTestRng(9630 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    if (act.type === 'ADVANCE_PHASE') break;
+    merchantModeBCur = dispatchMatchAction(merchantModeBCur, act, catalog);
+  }
+  assert.equal(
+    merchantModeBCur.players.P2.hand.length,
+    0,
+    'Expected Zal Merchant Mode B to strip revealed Subjugate out of P2 hand without its (Play) trigger!'
+  );
+  assert.equal(
+    merchantModeBCur.players.P1.extraDiscardCostUntilStartOf,
+    null,
+    'Expected Subjugate forced via Zal Merchant NOT to apply its (Play) discard tax to P1!'
+  );
+
+  // 7. Patch 1 Reworked `SR015 Lockdown` (`(Hand)` Cancel & Silence) & `SR013 Numb` (`(Exh): Drain 1` tap 3x <=1 HP minions):
+  //    - 7a: P2 plays `Collector` onto Reply Chain -> P1 fires `Lockdown (Hand)` and cancels/silences `Collector` (never own Assistant)!
+  const srVsMcBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  let lockdownReplyState: MatchState = {
+    ...srVsMcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srVsMcBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR030')),
+        hand: [getCardOrThrow('SR015'), mp(), mp(), mp()],
+        frontSlots: [makeBoardInstance('p1-asst', getCardOrThrow('SR001'), 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...srVsMcBase.players.P2,
+        resources: { ...srVsMcBase.players.P2.resources, machineMaterial: 4, machinePower: 4 },
+        deck: Array.from({ length: 15 }, () => collectorCard),
+        hand: [collectorCard],
+      },
+    },
+  };
+  // P2 plays Collector and passes priority -> opens Reply Window for P1!
+  lockdownReplyState = dispatchMatchAction(
+    lockdownReplyState,
+    { type: 'PLAY_FROM_HAND', player: 'P2', handIndex: 0, row: 'back', slotIndex: 0 },
+    catalog
+  );
+  if (lockdownReplyState.priorityPlayer === 'P2') {
+    lockdownReplyState = dispatchMatchAction(
+      lockdownReplyState,
+      { type: 'PASS_PRIORITY', player: 'P2' },
+      catalog
+    );
+  }
+  assert.equal(lockdownReplyState.replyChain.active, true);
+  assert.equal(lockdownReplyState.priorityPlayer, 'P1');
+  const p1LockdownReplyPick = bot.chooseAction(
+    lockdownReplyState,
+    getLegalActions(lockdownReplyState, catalog).actions,
+    'P1',
+    makeTestRng(9701),
+    catalog
+  );
+  assert.equal(
+    p1LockdownReplyPick.type,
+    'ACTIVATE_HAND_ABILITY',
+    `Expected Sorcerers bot to respond to incoming Collector with Lockdown (Hand), got ${p1LockdownReplyPick.type}`
+  );
+  lockdownReplyState = dispatchMatchAction(lockdownReplyState, p1LockdownReplyPick, catalog);
+  for (let step = 0; step < 10 && (lockdownReplyState.replyChain.active || lockdownReplyState.pendingPrompt !== null); step++) {
+    const { actor, actions } = getLegalActions(lockdownReplyState, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(lockdownReplyState, actions, 'P1', makeTestRng(9710 + step), catalog)
+        : { type: 'PASS_PRIORITY' as const, player: 'P2' as const };
+    lockdownReplyState = dispatchMatchAction(lockdownReplyState, act, catalog);
+  }
+  const silencedCollector = lockdownReplyState.players.P2.backSlots[0];
+  assert.equal(
+    Boolean(silencedCollector?.effectsDisabled),
+    true,
+    'Expected incoming Collector to enter silenced (`effectsDisabled: true`) after Lockdown (Hand)!'
+  );
+  assert.equal(
+    Boolean(lockdownReplyState.players.P1.frontSlots[0]?.effectsDisabled),
+    false,
+    'Expected Lockdown (Hand) NEVER to self-silence own Assistant!'
+  );
+
+  //    - 7b: P1 controls `SR013 Numb` on Back with 1 attached MP during P2's Combat phase while P2 has 3 ready 1/1 Drones:
+  //      P2 passes/acts or in Reply Window -> P1 fires `Numb (Exh)` and exhausts all 3 enemy 1/1 Drones (leaving own 1/1 Assistant unexhausted)!
+  const droneCard: CardDefinition = {
+    ...collectorCard,
+    name: 'Drone',
+    type: 'Minion',
+    atk: 1,
+    hp: 1,
+    dur: null,
+    effects: '',
+    faceState: 'DRONE',
+  };
+  const numbInst = {
+    ...makeBoardInstance('p1-numb', getCardOrThrow('SR013'), 'P1', 'back', 0, false),
+    attachedMp: [mp()],
+  };
+  let numbReplyState: MatchState = {
+    ...srVsMcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P2',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    replyChain: {
+      ...srVsMcBase.replyChain,
+      active: true,
+      items: [
+        {
+          id: 'dummy-opp-stack',
+          kind: 'ACTIVATE_FACTION_RULE',
+          actor: 'P2',
+          ruleId: 'MACHINES_G_EXHAUST_FOR_POWER',
+          label: 'Machines G',
+          spd: 0,
+        },
+      ],
+    },
+    players: {
+      P1: {
+        ...srVsMcBase.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('SR030')),
+        hand: [mp(), mp(), mp()],
+        frontSlots: [makeBoardInstance('p1-asst-n', getCardOrThrow('SR001'), 'P1', 'front', 0, false), null, null],
+        backSlots: [numbInst, null, null],
+      },
+      P2: {
+        ...srVsMcBase.players.P2,
+        deck: Array.from({ length: 15 }, () => collectorCard),
+        frontSlots: [
+          makeBoardInstance('p2-dr-0', droneCard, 'P2', 'front', 0, false),
+          makeBoardInstance('p2-dr-1', droneCard, 'P2', 'front', 1, false),
+          makeBoardInstance('p2-dr-2', droneCard, 'P2', 'front', 2, false),
+        ],
+      },
+    },
+  };
+  const numbReplyPick = bot.chooseAction(
+    numbReplyState,
+    getLegalActions(numbReplyState, catalog).actions,
+    'P1',
+    makeTestRng(9750),
+    catalog
+  );
+  assert.equal(
+    numbReplyPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected Sorcerers bot to fire Numb (Exh) against 3 ready 1/1 enemy Drones, got ${numbReplyPick.type}`
+  );
+  numbReplyState = dispatchMatchAction(numbReplyState, numbReplyPick, catalog);
+  for (let step = 0; step < 12 && (numbReplyState.replyChain.active || numbReplyState.pendingPrompt !== null); step++) {
+    const { actor, actions } = getLegalActions(numbReplyState, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(numbReplyState, actions, 'P1', makeTestRng(9760 + step), catalog)
+        : actions.find((a) => a.type === 'PASS_PRIORITY') ?? actions[0];
+    numbReplyState = dispatchMatchAction(numbReplyState, act, catalog);
+  }
+  const tappedEnemyDrones = numbReplyState.players.P2.frontSlots.filter(
+    (b) => b !== null && b.exhausted
+  ).length;
+  assert.equal(
+    tappedEnemyDrones,
+    3,
+    `Expected Numb (Exh) to exhaust all 3 enemy 1/1 Drones, got ${tappedEnemyDrones}`
+  );
+  assert.equal(
+    Boolean(numbReplyState.players.P1.frontSlots[0]?.exhausted),
+    false,
+    'Expected Numb (Exh) NEVER to tap own friendly 1/1 Assistant!'
+  );
+});

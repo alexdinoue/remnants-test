@@ -422,6 +422,69 @@ export const GUIDELINE_GENOME: BotGenome = {
       handKeepBonus: 2.8,
       mulliganPriority: 3.5,
     },
+    lockdown: {
+      boardEngineBonus: 3.2,
+      handKeepBonus: 2.6,
+      mulliganPriority: 4.5,
+    },
+    numb: {
+      boardEngineBonus: 2.4,
+      handKeepBonus: 2.2,
+      mulliganPriority: 4.5,
+    },
+    // Zal core disruption, discount, & draw engines
+    subjugate: {
+      boardEngineBonus: 1.5,
+      handKeepBonus: 3.0,
+      mulliganPriority: 8.5,
+    },
+    outlaw: {
+      boardEngineBonus: 4.2,
+      handKeepBonus: 2.8,
+      mulliganPriority: 7.5,
+      fragileBackEngine: true,
+    },
+    manipulate: {
+      boardEngineBonus: 4.5,
+      handKeepBonus: 2.8,
+      mulliganPriority: 6.5,
+      fragileBackEngine: true,
+    },
+    'zal monolith': {
+      boardEngineBonus: 4.6,
+      handKeepBonus: 2.8,
+      mulliganPriority: 6.5,
+    },
+    'zal generator': {
+      boardEngineBonus: 4.8,
+      handKeepBonus: 3.0,
+      mulliganPriority: 9.0,
+      fragileBackEngine: true,
+    },
+    'zal home': {
+      boardEngineBonus: 4.4,
+      handKeepBonus: 2.6,
+      mulliganPriority: 8.5,
+      fragileBackEngine: true,
+    },
+    'zal monument': {
+      boardEngineBonus: 4.4,
+      handKeepBonus: 2.6,
+      mulliganPriority: 7.0,
+      fragileBackEngine: true,
+    },
+    materialize: {
+      boardEngineBonus: 3.6,
+      handKeepBonus: 3.2,
+      mulliganPriority: 9.5,
+      fragileBackEngine: true,
+    },
+    'zal mystic': {
+      boardEngineBonus: 1.8,
+      handKeepBonus: 2.4,
+      mulliganPriority: 8.5,
+      fragileBackEngine: true,
+    },
     // Machines core early setup engines
     jumpstart: {
       boardEngineBonus: 3.5,

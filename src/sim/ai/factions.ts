@@ -24,6 +24,7 @@ import {
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
+  otherPlayer,
 } from '../../engine/reducer';
 import { getDeclaredFactionCount } from '../../engine/zal';
 import type {
@@ -110,6 +111,94 @@ export function isOblivionToHandRetrieveSpell(card: CardDefinition): boolean {
 export function isHandBattleDamageFogCard(card: CardDefinition): boolean {
   const eff = (card.effects ?? '').toLowerCase();
   return eff.includes('(hand)') && eff.includes('prevent') && eff.includes('battle damage');
+}
+
+export function isOneShotCostDiscountTokenSpell(card: CardDefinition): boolean {
+  if (!isSpellCard(card)) return false;
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('destroy this card') &&
+    (eff.includes('average cost') || eff.includes('avg cost'))
+  );
+}
+
+export function isZalSubjugateCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('must discard a card in addition to any other costs');
+}
+
+export function isZalStallCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes("can't attack you or your cards") ||
+    eff.includes('can’t attack you or your cards')
+  );
+}
+
+export function isZalOutlawCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('prevent all l4 faction rule');
+}
+
+export function isZalMonolithCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('lower the atk of all l3 and l4 cards by 1');
+}
+
+export function isZalArenaCard(card: CardDefinition): boolean {
+  if (getCardScript(card)?.hooks?.blocksOwnNaturalAttacks) return true;
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('unexhaust two cards with hp') && eff.includes('attack each other');
+}
+
+export function isZalWatchtowerCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('reveal x cards in an opponent');
+}
+
+export function isZalAcquireCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('put into your hand a card in an opponent');
+}
+
+export function isZalMerchantCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('without triggering its (play) effects') &&
+    eff.includes('reveal a card in a hand')
+  );
+}
+
+export function isZalMysticCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('lower the average cost of buildings by 1');
+}
+
+export function isZalManipulateCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('gain the effects of an opponent') && eff.includes('faction rule');
+}
+
+export function isSorcerersSilenceLockdownCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('cancel and prevent the effects of a minion or building');
+}
+
+export function isSorcerersMultiExhaustNumbCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('exhaust up to 3 minions with 1 or less hp');
+}
+
+export function isUnplayableOffFactionCard(
+  state: MatchState,
+  player: PlayerState,
+  card: CardDefinition
+): boolean {
+  if (card.isMpCard || card.faceState === 'HUSK' || card.faceState === 'VOID') return false;
+  if (card.faction === 'Zal' || card.l0Override) return false;
+  const reqTier = card.loyaltyLevel ?? 0;
+  if (reqTier <= 0) return false;
+  return !hasFactionAccess(player, card.faction, reqTier, undefined, state);
 }
 
 export function hasHighImpactOblivionTarget(p: PlayerState): boolean {
@@ -2298,25 +2387,59 @@ export function evaluateZalEconomy(
   _matchup?: MatchupContext
 ): number {
   const p = state.players[playerId];
+  const opp = otherPlayer(playerId);
+  const oppP = state.players[opp];
+  const board = controlled ?? collectControlledBoardCards(state, playerId);
   const hasZalPresence =
     p.usesZal ||
     p.allFactionsL0 ||
     p.pendingCostReduction !== null ||
     p.buildingCostReductionUntilStartOf !== null ||
+    oppP.extraDiscardCostUntilStartOf === playerId ||
+    (oppP.suppressedFactionTiers?.length ?? 0) > 0 ||
+    oppP.cannotAttackTargetPlayerUntilStartOf?.blockedTargetPlayer === playerId ||
+    oppP.forcedOpponentRuleActivation?.controller === playerId ||
+    board.some((b) => b.card.faction === 'Zal') ||
     p.hand.some((c) => c.faction === 'Zal' || c.faceState === 'VOID' || c.l0Override);
   if (!hasZalPresence) return 0;
 
   const w = genome.weights;
   let score = 0;
-  const board = controlled ?? collectControlledBoardCards(state, playerId);
+  const oppBoard = collectControlledBoardCards(state, opp);
+
+  let oppTotalAtk = 0;
+  let oppHighLoyaltyAttackers = 0;
+  for (let i = 0; i < oppBoard.length; i++) {
+    const ob = oppBoard[i];
+    if (isBoardCardInactive(ob)) continue;
+    const atk = getEffectiveBoardAtk(state, opp, ob) ?? 0;
+    if (atk > 0) {
+      oppTotalAtk += atk;
+      if ((ob.card.loyaltyLevel ?? 0) >= 3) {
+        oppHighLoyaltyAttackers += 1;
+      }
+    }
+  }
 
   let hasPurityGranter = false;
+  let hasZalMerchant = false;
   let activeZalEngines = 0;
   for (let i = 0; i < board.length; i++) {
     const inst = board[i];
     if (inst.effectsDisabled || isBoardCardInactive(inst)) continue;
     if (inst.customFlags?.grantsPurityTokenPlay) {
       hasPurityGranter = true;
+    }
+    if (isZalMerchantCard(inst.card)) {
+      hasZalMerchant = true;
+    }
+    if (isZalMonolithCard(inst.card)) {
+      if (inst.row === 'front' && oppHighLoyaltyAttackers > 0) {
+        score += 4.5 + Math.min(oppHighLoyaltyAttackers, 2) * 1.5;
+      } else if (inst.row === 'back') {
+        const oppIsNonZal = getDeclaredFactionCount(oppP) > 0;
+        score += oppIsNonZal ? 3.5 : 1.0;
+      }
     }
     if (inst.card.faction === 'Zal') {
       const eff = inst.card.effects.toLowerCase();
@@ -2329,11 +2452,13 @@ export function evaluateZalEconomy(
   let voidInHand = 0;
   let l0Overrides = 0;
   let zalHandCards = 0;
+  let holdingAcquire = false;
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
     if (c.faceState === 'VOID') voidInHand += 1;
     if (c.l0Override) l0Overrides += 1;
     if (c.faction === 'Zal' && !c.isMpCard) zalHandCards += 1;
+    if (isZalAcquireCard(c)) holdingAcquire = true;
   }
 
   if (hasPurityGranter) {
@@ -2353,6 +2478,67 @@ export function evaluateZalEconomy(
     score += 3.5;
   }
   score += Math.min(l0Overrides, 4) * 1.1;
+
+  // Tax opponent handplays (`Subjugate` extra discard cost until our next Start phase)
+  if (oppP.extraDiscardCostUntilStartOf === playerId) {
+    const oppIsFloodFaction =
+      (oppP.loyalty.Machines ?? 0) >= 2 ||
+      (oppP.loyalty.Chronites ?? 0) >= 2 ||
+      (oppP.loyalty['Gene Hunters'] ?? 0) >= 2 ||
+      (oppP.loyalty.Reanimators ?? 0) >= 2 ||
+      (oppP.loyalty.Kingdom ?? 0) >= 2;
+    score +=
+      11.5 +
+      (state.turnNumber <= 3 ? 4.5 : 1.5) +
+      (oppIsFloodFaction ? 4.0 : 0) +
+      Math.min(oppP.hand.length, 5) * 0.9;
+  }
+
+  // Suppressed opponent L4/L3 faction rules (`Outlaw`)
+  if (oppP.suppressedFactionTiers && oppP.suppressedFactionTiers.length > 0) {
+    for (let i = 0; i < oppP.suppressedFactionTiers.length; i++) {
+      const sup = oppP.suppressedFactionTiers[i];
+      if (sup.tier === 4 && (oppP.loyalty[sup.faction] ?? 0) >= 4) {
+        score += 12.5 - ((p.loyalty[sup.faction] ?? 0) >= 4 ? 10.0 : 0);
+      } else if (sup.tier === 3 && (oppP.loyalty[sup.faction] ?? 0) >= 3) {
+        score += 9.5 - ((p.loyalty[sup.faction] ?? 0) >= 3 ? 8.0 : 0);
+      }
+    }
+  }
+
+  // Active attack lock on opponent (`Stall`) — only valuable when opponent actually fields real ATK!
+  if (oppP.cannotAttackTargetPlayerUntilStartOf?.blockedTargetPlayer === playerId) {
+    if (oppTotalAtk >= 2) {
+      score += 8.5 + Math.min(oppTotalAtk, 8) * 0.7;
+    }
+  }
+
+  // Forced opponent faction rule (`Manipulate E (Exh)`): reward disruptive rules, penalize gifting upside!
+  if (oppP.forcedOpponentRuleActivation?.controller === playerId) {
+    const forcedId = oppP.forcedOpponentRuleActivation.ruleId;
+    if (
+      forcedId === 'MACHINES_S_GENERATE' ||
+      forcedId === 'MACHINES_E_DISCARD_DRONE' ||
+      forcedId === 'KINGDOM_E_DISCARD_LEVEL' ||
+      forcedId === 'CHRONITES_C_PAST_ATTACK'
+    ) {
+      score -= 9.5;
+    } else if (forcedId === 'KINGDOM_S_LEVEL_UP') {
+      score += 9.5;
+    } else {
+      score += 5.5;
+    }
+  }
+
+  // Publicly revealed cards in opponent's hand (`Zal Watchtower S (Exh)` -> `Acquire` / `Zal Merchant`)
+  let revealedOppCards = 0;
+  for (let i = 0; i < oppP.hand.length; i++) {
+    if (oppP.hand[i].revealedInHand) revealedOppCards += 1;
+  }
+  if (revealedOppCards > 0) {
+    const perReveal = holdingAcquire || hasZalMerchant ? 1.35 : 0.35;
+    score += Math.min(revealedOppCards, 4) * perReveal;
+  }
 
   // Tax efficiency: fewer declared factions reduces Zal T costs
   if (zalHandCards > 0) {
