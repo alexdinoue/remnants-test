@@ -7,6 +7,7 @@ import {
 import { hasFactionAccess } from '../../engine/factionAccess';
 import {
   getEndPhaseHandLimit,
+  cardHasFaction,
   instHasFaction,
   isBuildingCard,
   isMinionCard,
@@ -37,10 +38,18 @@ import {
   isDroneDependentPassiveCannon,
   isExpendableEmptyStarterUnit,
   isHighPriorityInitializeEngine,
+  isMerchantCheatPayoffCard,
   isOneShotCostDiscountTokenSpell,
   isOneShotSelfObliterateDrawSpell,
   isUnplayableOffFactionCard,
+  isZalArenaCard,
+  isZalCellCard,
   isZalChimeraCard,
+  isZalManipulateCard,
+  isZalMerchantCard,
+  isZalMirrorCard,
+  isZalMonolithCard,
+  isZalPurityCard,
 } from './factions';
 import {
   GUIDELINE_GENOME,
@@ -181,11 +190,45 @@ export function computeHandCardValue(
     }
   }
 
-  // Reward currently playable curve cards, slightly penalize stranded high-cost cards
+  // Zal Merchant anti-pitch hand value: protect the 1st in-hand copy of Zal Merchant so T/discard costs
+  // never pitch our primary cost-cheat engine on Turn 1 before it deploys!
+  if (isZalMerchantCard(card)) {
+    const boardMerchants = [...p.frontSlots, ...p.backSlots].filter(
+      (b) => b !== null && b.controller === actor && !isBoardCardInactive(b) && isZalMerchantCard(b.card)
+    ).length;
+    const handMerchants = p.hand.filter((hc) => !hc.isMpCard && isZalMerchantCard(hc)).length;
+    const hasHandCheatPayoff = p.hand.some((hc) => hc !== card && isMerchantCheatPayoffCard(hc));
+    if (boardMerchants === 0 && handMerchants <= 1) {
+      val += hasHandCheatPayoff ? 2.6 : 1.8;
+    } else if (boardMerchants <= 1 && hasHandCheatPayoff) {
+      val += 1.4;
+    }
+  }
+
+  // Reward currently playable curve cards; protect the sole in-hand copy of high-LV Kingdom payoffs
+  // (Keep LV6, Noble LV6, Castle, Firestorm) in declared Kingdom L2+ shells from early Zal discard taxes!
   if (parsed.kingdomLv !== null) {
-    if (parsed.kingdomLv <= p.resources.kingdomLv) val += 1.0;
-    else if (parsed.kingdomLv === p.resources.kingdomLv + 1) val += 0.5;
-    else if (parsed.kingdomLv > p.resources.kingdomLv + 2) val -= 0.7;
+    if (parsed.kingdomLv <= p.resources.kingdomLv) {
+      val += 1.0;
+    } else if (parsed.kingdomLv === p.resources.kingdomLv + 1) {
+      val += 0.5;
+    } else if (parsed.kingdomLv > p.resources.kingdomLv + 2) {
+      const isDeclaredKingdomCore = (p.loyalty.Kingdom ?? 0) >= 2;
+      const baseId = (card.originalFace ?? card).id;
+      const sameInHand = p.hand.filter(
+        (hc) => !hc.isMpCard && (hc.originalFace ?? hc).id === baseId
+      ).length;
+      const sameOnBoard = [...p.frontSlots, ...p.backSlots].some(
+        (b) => b !== null && b.controller === actor && (b.card.originalFace ?? b.card).id === baseId
+      );
+      const isHighKingdomPayoffOrEngine =
+        parsed.kingdomLv >= 5 || (parsed.kingdomLv >= 4 && (prior?.boardEngineBonus ?? 0) >= 3.5);
+      if (isDeclaredKingdomCore && isHighKingdomPayoffOrEngine && sameInHand <= 1 && !sameOnBoard) {
+        val = Math.max(val, 5.4);
+      } else {
+        val -= 0.7;
+      }
+    }
   }
 
   return val;
@@ -381,12 +424,28 @@ function evaluateBoardPresenceForPlayer(
           ? scoredAtk * 2.1 + scoredHp * 1.15
           : scoredAtk * 2.55 + scoredHp * 1.65;
 
-        // Remaining DUR value (Chronites / Spells / finite Buildings)
+        // Remaining DUR value (Chronites / Spells / finite Buildings) + imminent DUR<=1 expiry discount on
+        // high-value continuous engines (so +1/+2 DUR extensions via Tax Collector / Extend & Zal Cell blinks are valued!)
         if (inst.currentDur !== null) {
           if (instHasFaction(inst, 'Chronites')) {
             cardScore += Math.min(inst.currentDur, 4) * 0.65;
           } else if (isSpellCard(inst.card) || isBuildingCard(inst.card)) {
             cardScore += Math.min(inst.currentDur, 4) * 0.55;
+          }
+          if (!inactive && !disabled && inst.currentDur <= 1) {
+            const isCriticalFiniteEngine =
+              (isZalPurityCard(inst.card) &&
+                (Object.values(p.loyalty).every((v) => v <= 1) ||
+                  p.hand.some(
+                    (hc) => hc.faceState === 'VOID' || isUnplayableOffFactionCard(state, p, hc)
+                  ))) ||
+              (isZalMirrorCard(inst.card) && inst.copiedEffectCard !== null) ||
+              isZalManipulateCard(inst.card) ||
+              isZalArenaCard(inst.card) ||
+              isZalMonolithCard(inst.card);
+            if (isCriticalFiniteEngine) {
+              cardScore -= 3.6;
+            }
           }
         }
 
@@ -552,6 +611,19 @@ function evaluateBoardPresenceForPlayer(
         // Attached MP general presence (Drain/scaling synergy also scored in Sorcerers economy)
         if (inst.attachedMp.length > 0 && !inactive) {
           cardScore += Math.min(inst.attachedMp.length, 6) * 0.35;
+        }
+
+        // Zal Cell blink preservation: allied Purity or damaged allied minion safely tucked until next Start!
+        if (!inactive && !disabled && isZalCellCard(inst.card) && inst.banishedUnder.length > 0) {
+          for (const bEntry of inst.banishedUnder) {
+            if (bEntry.originalOwner === playerId) {
+              if (isZalPurityCard(bEntry.card)) {
+                cardScore += 13.5;
+              } else {
+                cardScore += 7.5;
+              }
+            }
+          }
         }
 
         presenceScore += cardScore;

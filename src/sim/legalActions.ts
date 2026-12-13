@@ -292,17 +292,29 @@ export function getLegalActions(
             }
             oppCands.push(c);
           }
-          if (ownCands.length > 0 && oppCands.length > 0) {
+          if ((ownCands.length > 0 && oppCands.length > 0) || oppCands.length >= 2) {
             for (const ownC of ownCands) {
               for (const oppC of oppCands) {
-                if (actions.length >= 36) break;
+                if (actions.length >= 24) break;
                 actions.push({
                   type: 'RESOLVE_EFFECT_PROMPT',
                   player: actor,
                   selectedTargetIds: [ownC.id, oppC.id],
                 });
               }
-              if (actions.length >= 36) break;
+              if (actions.length >= 24) break;
+            }
+            if (oppCands.length >= 2) {
+              for (let i = 0; i < oppCands.length && actions.length < 42; i++) {
+                for (let j = 0; j < oppCands.length && actions.length < 42; j++) {
+                  if (i === j) continue;
+                  actions.push({
+                    type: 'RESOLVE_EFFECT_PROMPT',
+                    player: actor,
+                    selectedTargetIds: [oppCands[i].id, oppCands[j].id],
+                  });
+                }
+              }
             }
             return { actor, actions };
           }
@@ -390,8 +402,23 @@ export function getLegalActions(
               ? Math.max(prompt.minTargets, minReachLen)
               : prompt.minTargets;
 
+          // Place Husks / Drones / non-Crowd fodder ahead of unexhausted Crowd Members so subset caps
+          // never hide non-Crowd Absorb combinations in Arena + Gene Hunters hybrids!
+          const orderedAbsorbCandidates = [...prompt.candidates].sort((a, b) => {
+            const rank = (c: PromptCandidate): number => {
+              if (c.ref.kind !== 'BOARD_CARD') return 3;
+              const f = findBoardInstance(state, c.ref.instanceId);
+              if (!f) return 4;
+              const inst = f.instance;
+              if (inst.card.faceState === 'HUSK' || inst.card.faceState === 'DRONE') return 0;
+              if (isCrowdMember(inst)) return inst.exhausted ? 2 : 5;
+              return 1;
+            };
+            return rank(a) - rank(b);
+          });
+
           const idSubsets = enumerateCandidateIdSubsets(
-            prompt.candidates,
+            orderedAbsorbCandidates,
             effectiveMin,
             prompt.maxTargets,
             10

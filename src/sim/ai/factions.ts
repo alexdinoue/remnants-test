@@ -203,6 +203,44 @@ export function isZalBarracksCard(card: CardDefinition): boolean {
   return eff.includes('top card of your discard') && eff.includes('1 atk 2 hp');
 }
 
+export function isZalCellCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('banish a minion under this card') &&
+    eff.includes('start of your next turn, return')
+  );
+}
+
+/**
+ * True when `card` is a natural Mode-A cheat payoff for `Zal Merchant` (`-1` avg cost without `(Play)`):
+ * non-`(Play)` Zal buildings/engines, textless or non-`(Play)` midrange bodies (`Lonely Visage` 1B->0,
+ * `Rotting Refuse` A1->0, `Starved Wraith` 3MP->2MP, `Battery` 1M->0M), or `Chronites` dual-face cards.
+ */
+export function isMerchantCheatPayoffCard(card: CardDefinition): boolean {
+  if (!card || card.isMpCard || card.faceState === 'VOID' || card.faceState === 'HUSK') return false;
+  if (isCantPlayFromHandCard(card) || isZalMerchantCard(card)) return false;
+  if (isSpellCard(card) && (card.dur === 0 || card.dur === null)) return false;
+  if (cardHasFaction(card, 'Chronites') && Boolean(card.linkedCardId)) return true;
+  const script = getCardScript(card);
+  const hasOnPlay = Boolean(script?.onPlay && script.onPlay.length > 0);
+  const eff = (card.effects ?? '').toLowerCase();
+  const isDownsideOrAgingOnlyOnPlay =
+    eff.includes('(play): exhaust this card') ||
+    eff.includes('(play): if this card was played via aging') ||
+    eff.includes('(play): unexhaust this card. gain 2 dur if this card was aged') ||
+    eff.includes('more than 1 hp or more than 1 dur, destroy this card') ||
+    eff.includes('obliterate a card with 2 or less hp');
+  if (hasOnPlay && !isDownsideOrAgingOnlyOnPlay) return false;
+  const costStr = (card.cost ?? '').trim();
+  if (!costStr || costStr === '0' || costStr === '—') return false;
+  return (
+    isBuildingCard(card) ||
+    (card.atk ?? 0) + (card.hp ?? 0) >= 4 ||
+    Boolean(script?.abilities?.length) ||
+    Boolean(script?.phaseAuto)
+  );
+}
+
 /**
  * Exact maximum 1-to-1 bipartite matching between active controlled board cards (plus optional
  * extra cards being sequenced onto the field, e.g. Chimera + a 0-cost non-Zal ally) and the
@@ -1430,7 +1468,7 @@ export function evaluateKingdomEconomy(
       if (cardLv === lv - 1) prevLvMatches += 1;
     } else if (cardLv === lv + 1) {
       score += 0.9;
-    } else if (cardLv > lv + 2) {
+    } else if (cardLv > lv + 2 && !isDeclaredKingdomCore) {
       score -= 0.7;
     }
   }
@@ -2538,6 +2576,13 @@ export function evaluateZalEconomy(
     if (inst.effectsDisabled || isBoardCardInactive(inst)) continue;
     if (inst.customFlags?.grantsPurityTokenPlay) {
       hasPurityGranter = true;
+    }
+    if (
+      isZalCellCard(inst.card) &&
+      inst.banishedUnder.some((be) => be.originalOwner === playerId && isZalPurityCard(be.card))
+    ) {
+      hasPurityGranter = true;
+      activeZalEngines += 1;
     }
     if (isZalMerchantCard(inst.card)) {
       hasZalMerchant = true;

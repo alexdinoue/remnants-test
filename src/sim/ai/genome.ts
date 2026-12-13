@@ -518,10 +518,15 @@ export const GUIDELINE_GENOME: BotGenome = {
       fragileBackEngine: true,
     },
     'zal merchant': {
-      boardEngineBonus: 3.8,
-      handKeepBonus: 2.5,
-      mulliganPriority: 7.0,
+      boardEngineBonus: 4.4,
+      handKeepBonus: 3.4,
+      mulliganPriority: 9.0,
       fragileBackEngine: true,
+    },
+    noble: {
+      boardEngineBonus: 4.4,
+      handKeepBonus: 3.0,
+      mulliganPriority: 5.0,
     },
     'zal watchtower': {
       boardEngineBonus: 3.8,

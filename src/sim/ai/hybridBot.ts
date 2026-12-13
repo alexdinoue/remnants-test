@@ -94,6 +94,7 @@ import {
   isHandBattleDamageFogCard,
   isHighPriorityInitializeEngine,
   isMandatoryAutoConsumeGene,
+  isMerchantCheatPayoffCard,
   isOblivionToHandRetrieveSpell,
   isOneShotCostDiscountTokenSpell,
   isOneShotSelfObliterateDrawSpell,
@@ -106,6 +107,7 @@ import {
   isZalAcquireCard,
   isZalArenaCard,
   isZalBarracksCard,
+  isZalCellCard,
   isZalChimeraCard,
   isZalManipulateCard,
   isZalMerchantCard,
@@ -256,30 +258,40 @@ function quickBoardThreat(
       ? 9.0
       : 0;
 
-  // Anti-Drone-Spam Target Priority Rule:
+  // Anti-Drone-Spam & Front Zal Monolith 0-ATK Token Rule:
   // 1. Fragile Initialize draw/power engines (e.g., 0/2 Collector `+3P & Draw 1`, Recycler) are Target Priority #1!
-  // 2. Passive 0-ATK Drone-sacrificing cannons (e.g., 0/4 Drone Cannon) deal 0 damage once Drones are cleared;
-  //    deprioritize them while killable 1/1 Drones or <=2 HP Initialize engines remain on the opponent's field!
+  // 2. Passive 0-ATK Drone-sacrificing cannons (e.g., Drone Cannon) deal 0 damage once live Drones are cleared;
+  //    deprioritize them ONLY while >=1-ATK Drones or <=2 HP Initialize engines remain on the opponent's field!
+  // 3. Once Front Zal Monolith blanks 1/1 Drones to harmless 0/1s (`atk <= 0`), NEVER waste Monument/Watchtower pings on 0-ATK tokens!
+  const isZeroAtkHarmlessToken =
+    atk <= 0 &&
+    inst.absorbedCards.length === 0 &&
+    inst.attachedMp.length === 0 &&
+    (inst.card.faceState === 'DRONE' ||
+      inst.card.faceState === 'HUSK' ||
+      (abilityBonus <= 0 && priorBonus <= 0 && (inst.card.effects ?? '').trim() === ''));
   let antiSwarmDelta = 0;
-  if (isHighPriorityInitializeEngine(inst)) {
+  if (isZeroAtkHarmlessToken) {
+    antiSwarmDelta -= 4.0;
+  } else if (isHighPriorityInitializeEngine(inst)) {
     antiSwarmDelta += hp <= 2 ? 14.0 : 8.0;
   } else if (isDroneDependentPassiveCannon(inst)) {
     const ownerP = state.players[owner];
-    const hasDronesOrCollectors = [...ownerP.frontSlots, ...ownerP.backSlots].some(
+    const hasLiveDronesOrCollectors = [...ownerP.frontSlots, ...ownerP.backSlots].some(
       (b) =>
         b !== null &&
         b.instanceId !== inst.instanceId &&
         !isBoardCardInactive(b) &&
-        (b.card.faceState === 'DRONE' ||
+        ((b.card.faceState === 'DRONE' && (getEffectiveBoardAtk(state, owner, b) ?? 0) >= 1) ||
           (isHighPriorityInitializeEngine(b) && (getEffectiveBoardHp(b) ?? 99) <= 2))
     );
-    if (hasDronesOrCollectors) {
+    if (hasLiveDronesOrCollectors) {
       antiSwarmDelta -= 9.5;
     }
   }
 
   return Math.max(
-    1,
+    0.5,
     2 +
       atk * 2.2 +
       hp * 1.2 +
@@ -483,22 +495,100 @@ function evaluateGeneHandToHuskNeed(
   return { canUse: false, priorityScore: -55 };
 }
 
+function isZeroAtkBlankTokenOrVanilla(
+  state: MatchState,
+  ownerId: PlayerId,
+  inst: BoardCardInstance
+): boolean {
+  const effAtk = getEffectiveBoardAtk(state, ownerId, inst) ?? 0;
+  if (effAtk > 0 || inst.absorbedCards.length > 0 || inst.attachedMp.length > 0) return false;
+  if (inst.card.faceState === 'DRONE' || inst.card.faceState === 'HUSK') return true;
+  const effCard = inst.copiedEffectCard ?? inst.card;
+  const script = getCardScript(effCard);
+  return (
+    !inst.effectsDisabled &&
+    !Boolean(script?.abilities?.length) &&
+    !Boolean(script?.phaseAuto) &&
+    Object.keys(script?.hooks ?? {}).length === 0 &&
+    (effCard.effects ?? '').trim() === ''
+  );
+}
+
+function scoreEnemyBounceValueInArenaDuel(
+  state: MatchState,
+  enemyInst: BoardCardInstance,
+  enemyAtk: number,
+  enemyThreat: number
+): number {
+  const hasOnPlay = Boolean(getCardScript(enemyInst.card)?.onPlay?.length);
+  const stackLossBonus =
+    enemyInst.absorbedCards.length * 10 +
+    enemyInst.attachedMp.length * 6 +
+    (enemyInst.card.faceState === 'DRONE' ||
+    enemyInst.card.faceState === 'HUSK' ||
+    Boolean(enemyInst.customFlags?.isPurityToken)
+      ? 10
+      : 0) +
+    (enemyAtk > (enemyInst.card.atk ?? 0) ? (enemyAtk - (enemyInst.card.atk ?? 0)) * 4 : 0);
+  const oppDecl = getDeclaredFactionCount(state.players[enemyInst.controller]);
+  const replayCost = estimateMultiResourceCost(enemyInst.card, oppDecl);
+  const cheapEtbReplayPenalty =
+    hasOnPlay && stackLossBonus === 0 && replayCost <= 1 ? 18 : hasOnPlay && stackLossBonus === 0 ? 8 : 0;
+  return enemyThreat * 2.3 + stackLossBonus + Math.min(replayCost, 4) * 2.5 - cheapEtbReplayPenalty;
+}
+
 function scoreZalArenaDuelPair(
   state: MatchState,
   actor: PlayerId,
-  ownInst: BoardCardInstance,
-  enemyInst: BoardCardInstance,
+  firstInst: BoardCardInstance,
+  secondInst: BoardCardInstance,
   sourceInstanceId: string | null | undefined,
   genome: BotGenome
 ): number {
-  if (ownInst.controller !== actor || enemyInst.controller === actor) {
-    return -200;
+  if (firstInst.instanceId === secondInst.instanceId) return -200;
+  // Never pit two friendly cards against each other, and never let enemy attack us unless we initiate for bounce
+  if (firstInst.controller === actor && secondInst.controller === actor) return -200;
+  if (firstInst.controller !== actor && secondInst.controller === actor) return -200;
+
+  // Mode B: Enemy-vs-Enemy Pit Brawl (`[enemyA, enemyB]`) — zero recoil to our board!
+  if (firstInst.controller !== actor && secondInst.controller !== actor) {
+    const rawAtkA = getEffectiveBoardAtk(state, firstInst.controller, firstInst);
+    const atkA = firstInst.currentAtk === null ? 1 : (rawAtkA ?? 0);
+    const hpA = getEffectiveBoardHp(firstInst) ?? 0;
+    const rawAtkB = getEffectiveBoardAtk(state, secondInst.controller, secondInst);
+    const atkB = secondInst.currentAtk === null ? 1 : (rawAtkB ?? 0);
+    const hpB = getEffectiveBoardHp(secondInst) ?? 0;
+    if (hpA <= 0 || hpB <= 0) return -200;
+    const killsB = atkA >= hpB;
+    const killsA = atkB >= hpA;
+    if (!killsA && !killsB && atkA < 2 && atkB < 2) {
+      // Two low-ATK walls chipping 0-1 non-lethal damage is pointless
+      return -45;
+    }
+    const threatA = quickBoardThreat(state, firstInst.controller, firstInst.instanceId, genome);
+    const threatB = quickBoardThreat(state, secondInst.controller, secondInst.instanceId, genome);
+    let enemyBrawlScore = 40;
+    if (killsB) {
+      enemyBrawlScore += scoreEnemyBounceValueInArenaDuel(state, secondInst, atkB, threatB);
+    } else {
+      enemyBrawlScore += atkA * 4.5;
+    }
+    if (killsA) {
+      enemyBrawlScore += scoreEnemyBounceValueInArenaDuel(state, firstInst, atkA, threatA);
+    } else {
+      enemyBrawlScore += atkB * 4.5;
+    }
+    return enemyBrawlScore;
   }
+
+  // Mode A: Own Fighter (`firstInst`) attacks Enemy Target (`secondInst`)
+  const ownInst = firstInst;
+  const enemyInst = secondInst;
   const ownRawAtk = getEffectiveBoardAtk(state, actor, ownInst);
-  const ownAtk = ownRawAtk === null ? 1 : ownRawAtk;
+  const ownAtk = ownInst.currentAtk === null ? 1 : (ownRawAtk ?? 0);
   const ownHp = getEffectiveBoardHp(ownInst) ?? 0;
   const enemyRawAtk = getEffectiveBoardAtk(state, enemyInst.controller, enemyInst);
-  const enemyAtk = enemyRawAtk === null ? 1 : enemyRawAtk;
+  const enemyAtk = enemyInst.currentAtk === null ? 1 : (enemyRawAtk ?? 0);
   const enemyHp = getEffectiveBoardHp(enemyInst) ?? 0;
   if (ownHp <= 0 || enemyHp <= 0) return -200;
 
@@ -510,60 +600,71 @@ function scoreZalArenaDuelPair(
     !isZalArenaCard(ownInst.card) &&
     Boolean(getCardScript(ownInst.card)?.onPlay?.length) &&
     (ownInst.card.atk ?? 0) <= 2;
-  const enemyCheapReplayPenalty =
-    Boolean(getCardScript(enemyInst.card)?.onPlay?.length) &&
-    (enemyInst.card.loyaltyLevel ?? 0) <= 1 &&
-    enemyAtk <= 1 &&
-    enemyInst.absorbedCards.length === 0 &&
-    enemyInst.attachedMp.length === 0
-      ? 6
-      : 0;
 
   const killsEnemy = ownAtk >= enemyHp;
   const ownSurvives = ownHp > enemyAtk;
+  // HARD GUARD: NEVER duel 0-ATK Zal Arena (or any 0-ATK non-ETB card) into an enemy with >= 2 HP!
+  if ((isSourceSelf || (ownInst.card.atk ?? 0) === 0) && !killsEnemy && !ownHasPlayBounce) {
+    return -85;
+  }
+  if (isSourceSelf && ownHp - enemyAtk < 2) {
+    return -70;
+  }
+  if (isZeroAtkBlankTokenOrVanilla(state, enemyInst.controller, enemyInst) && !ownHasPlayBounce) {
+    return -55;
+  }
+
+  const enemyBounceVal = scoreEnemyBounceValueInArenaDuel(state, enemyInst, enemyAtk, enemyThreat);
+  const unexhaustDoubleStrikeBonus = ownInst.exhausted && ownAtk >= 2 ? 14 : 0;
   const zeroAtkSnipeBonus =
     ownAtk === 1 && killsEnemy && ownSurvives && (isSourceSelf || (ownInst.card.atk ?? 0) === 0)
-      ? 10
+      ? 8
       : 0;
   const damagedPlayBounceBonus =
     ownHasPlayBounce &&
     ownInst.maxHp !== null &&
     ownInst.currentHp !== null &&
     ownInst.currentHp < ownInst.maxHp
-      ? 10
+      ? 12
       : 0;
 
   if (killsEnemy && ownSurvives) {
     return (
-      82 +
-      enemyThreat * 2.5 +
+      64 +
+      enemyBounceVal +
+      unexhaustDoubleStrikeBonus +
       zeroAtkSnipeBonus -
-      enemyCheapReplayPenalty -
-      ownAtk * 0.35
+      ownAtk * 0.25
     );
   }
   if (killsEnemy && !ownSurvives) {
-    if (isSourceSelf) return -65;
+    if (isSourceSelf) return -75;
     if (ownHasPlayBounce) {
-      return 76 + enemyThreat * 2.4 + damagedPlayBounceBonus - enemyCheapReplayPenalty;
+      return 68 + enemyBounceVal + damagedPlayBounceBonus;
     }
-    if (enemyThreat >= ownThreat - 1.5) {
-      return 58 + (enemyThreat - ownThreat) * 2.4 - enemyCheapReplayPenalty;
+    if (enemyThreat >= ownThreat - 1.0) {
+      return 48 + (enemyThreat - ownThreat) * 2.4;
     }
-    return -35;
+    return -40;
   }
   if (!killsEnemy && !ownSurvives) {
     if (isSourceSelf) return -95;
     if (ownHasPlayBounce) {
-      return 44 + ownAtk * 2.5 + damagedPlayBounceBonus + (!enemyInst.exhausted ? 6 : 0);
+      return 52 + ownAtk * 2.5 + damagedPlayBounceBonus + (enemyAtk >= ownHp ? 8 : 0);
     }
-    return -78;
+    return -82;
   }
-  // Both survive (`!killsEnemy && ownSurvives`): chips `ownAtk` damage and exhausts `enemyInst`!
-  if (ownAtk >= 1 || !enemyInst.exhausted) {
-    return 32 + ownAtk * 4.5 + (!enemyInst.exhausted ? 8 : 0) + enemyThreat * 0.4;
+  // Both survive (`!killsEnemy && ownSurvives`): only worthwhile with a real >=2 ATK fighter!
+  if (ownAtk >= 2) {
+    return (
+      34 +
+      ownAtk * 4.8 +
+      unexhaustDoubleStrikeBonus -
+      enemyAtk * 1.8 +
+      enemyThreat * 0.4
+    );
   }
-  return -25;
+  return -35;
 }
 
 function findBestZalArenaDuelScore(
@@ -582,12 +683,28 @@ function findBestZalArenaDuelScore(
       else enemyUnits.push(b);
     }
   }
-  if (ownUnits.length === 0 || enemyUnits.length === 0) return -200;
+  if (enemyUnits.length === 0) return -200;
   let best = -200;
   for (const o of ownUnits) {
     for (const e of enemyUnits) {
       const s = scoreZalArenaDuelPair(state, actor, o, e, sourceInstanceId, genome);
       if (s > best) best = s;
+    }
+  }
+  if (enemyUnits.length >= 2) {
+    for (let i = 0; i < enemyUnits.length; i++) {
+      for (let j = 0; j < enemyUnits.length; j++) {
+        if (i === j) continue;
+        const s = scoreZalArenaDuelPair(
+          state,
+          actor,
+          enemyUnits[i],
+          enemyUnits[j],
+          sourceInstanceId,
+          genome
+        );
+        if (s > best) best = s;
+      }
     }
   }
   return best;
@@ -1297,14 +1414,28 @@ function scoreZalMerchantSingleFace(
       totalHandCostCards;
     if (totalRemainingPaid > 0) return -70;
     if (!hasOnPlay) return -90;
-    if (isSpellCard(card) && (card.dur === 0 || card.dur === null)) {
-      return 64 + estimateMultiResourceCost(card, getDeclaredFactionCount(oppP)) * 6;
+    if (isSpellCard(card)) {
+      const hasOngoingSpellEngine =
+        Boolean(script?.abilities && script.abilities.length > 0) || Boolean(script?.phaseAuto);
+      if (card.dur === 0 || card.dur === null || !hasOngoingSpellEngine) {
+        return 66 + estimateMultiResourceCost(card, getDeclaredFactionCount(oppP)) * 6;
+      }
+      // Even on finite-DUR `(Play)` spells like Materialize / Strengthen, stripping their initial `(Play)` saves 1 trigger!
+      if (eff.includes('(play): draw') || eff.includes('(play): increase') || eff.includes('give prize')) {
+        return 56;
+      }
+    }
+    // Minions whose combat threat comes from `(Play)` (e.g. `Zal Noble` 0/2 gaining +3 ATK on `(Play)` -> bricks as 0/2!)
+    const isPlayDependentZeroAtkBrick =
+      (card.atk ?? 0) === 0 && eff.includes('(play):') && eff.includes('gain') && eff.includes('atk');
+    if (isPlayDependentZeroAtkBrick) {
+      return 68;
     }
     const bodyStats = (card.atk ?? 0) + (card.hp ?? 0);
     const hasBoardPresence =
       Boolean(script?.abilities && script.abilities.length > 0) || Boolean(script?.phaseAuto);
     if (bodyStats <= 3 && !hasBoardPresence) {
-      return 52;
+      return 54;
     }
     return -90;
   }
@@ -1443,6 +1574,7 @@ function isProtectedUniqueZalControlOrEngineInHand(
   return (
     isZalPurityCard(card) ||
     isZalChimeraCard(card) ||
+    isZalMerchantCard(card) ||
     isZalSubjugateCard(card) ||
     isZalOutlawCard(card) ||
     isZalManipulateCard(card) ||
@@ -1475,6 +1607,8 @@ function preScorePromptCandidate(
     isExhaustTargetPrompt?: boolean;
     isSilenceOrFreezePrompt?: boolean;
     isFreezeAlso?: boolean;
+    isPositiveDurModifyPrompt?: boolean;
+    isZalCellBanishPrompt?: boolean;
     dealDamageAmount?: number;
     buildingBonusDamage?: boolean;
     sourceInstanceId?: string | null;
@@ -1701,12 +1835,68 @@ function preScorePromptCandidate(
       return silenceBonus;
     }
 
+    if (options?.isPositiveDurModifyPrompt) {
+      if (isEnemy || inst.currentDur === null || isBoardCardInactive(inst) || inst.effectsDisabled) {
+        return -85;
+      }
+      if (getEffectiveHooksForInstance(inst).some((h) => h.immuneToAllCardEffects)) {
+        return -120;
+      }
+      const effCard = inst.copiedEffectCard ?? inst.card;
+      const isCritZalEngine =
+        isZalPurityCard(inst.card) ||
+        (isZalMirrorCard(inst.card) && inst.copiedEffectCard !== null) ||
+        isZalManipulateCard(effCard) ||
+        isZalArenaCard(effCard) ||
+        isZalMonolithCard(effCard);
+      const isLiveEngine =
+        isCritZalEngine ||
+        isPrimaryOnFieldEngine(effCard, genome) ||
+        Boolean(getCardScript(effCard)?.phaseAuto) ||
+        Boolean(getCardScript(effCard)?.abilities?.length);
+      if (inst.currentDur <= 1) {
+        return (isCritZalEngine ? 74 : isLiveEngine ? 56 : 26) + threat * 0.8;
+      }
+      if (inst.currentDur === 2) {
+        return (isCritZalEngine ? 46 : isLiveEngine ? 34 : 14) + threat * 0.5;
+      }
+      return 10 + threat * 0.3;
+    }
+
+    if (options?.isZalCellBanishPrompt) {
+      if (getEffectiveHooksForInstance(inst).some((h) => h.immuneToAllCardEffects)) {
+        return -120;
+      }
+      if (isEnemy) {
+        if (isZeroAtkBlankTokenOrVanilla(state, opp, inst)) return -35;
+        const enemyAtk = getEffectiveBoardAtk(state, opp, inst) ?? 0;
+        return 36 + threat * 1.5 + enemyAtk * 4.0;
+      }
+      // Friendly blink at End phase: save an expiring DUR=1 Experiment: Purity or heavily damaged non-stacked minion!
+      if (
+        !isBoardCardInactive(inst) &&
+        inst.absorbedCards.length === 0 &&
+        inst.attachedMp.length === 0
+      ) {
+        if (isZalPurityCard(inst.card) && inst.currentDur !== null && inst.currentDur <= 1) {
+          return 62;
+        }
+        const missHp =
+          inst.maxHp !== null && inst.currentHp !== null ? inst.maxHp - inst.currentHp : 0;
+        if (missHp >= 2 && (inst.card.hp ?? 0) >= 3) {
+          return 44 + missHp * 3;
+        }
+      }
+      return -75 - threat;
+    }
+
     if (harmful) {
       const controlFocus = isEnemy && threat >= 10 ? w.zalControlTargetBonus * 2.0 : 0;
       let enemyTargetBonus = 0;
       if (isEnemy) {
+        const isHarmlessZeroAtkToken = isZeroAtkBlankTokenOrVanilla(state, opp, inst);
         if (options?.isExhaustTargetPrompt) {
-          if (inst.exhausted) {
+          if (inst.exhausted || isHarmlessZeroAtkToken) {
             enemyTargetBonus -= 38;
           } else {
             const enemyAtk = getEffectiveBoardAtk(state, opp, inst) ?? 0;
@@ -1717,10 +1907,15 @@ function preScorePromptCandidate(
           enemyTargetBonus += 38;
         }
         if (options?.dealDamageAmount && options.dealDamageAmount > 0) {
-          const effHp = getEffectiveBoardHp(inst);
-          if (effHp !== null && effHp > 0 && effHp <= options.dealDamageAmount) {
-            // Reward exact/lethal kills across multi-step damage barrages (e.g., 3, 2, 1)
-            enemyTargetBonus += 22 - Math.max(0, options.dealDamageAmount - effHp) * 3.5;
+          if (isHarmlessZeroAtkToken) {
+            // Never waste Monument / Watchtower pings on 0-ATK Drones blanked by Front Zal Monolith!
+            enemyTargetBonus -= 24;
+          } else {
+            const effHp = getEffectiveBoardHp(inst);
+            if (effHp !== null && effHp > 0 && effHp <= options.dealDamageAmount) {
+              // Reward exact/lethal kills across multi-step damage barrages (e.g., 3, 2, 1)
+              enemyTargetBonus += 22 - Math.max(0, options.dealDamageAmount - effHp) * 3.5;
+            }
           }
         }
       }
@@ -2150,8 +2345,11 @@ function preScorePromptAction(
           (getEffectiveBoardHp(b) ?? 0) > 0 &&
           !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects)
       );
-      const hasEnemyOneHpKill = oppUnits.some((b) => (getEffectiveBoardHp(b) ?? 99) <= 1);
-      const hasAnyEnemyHpTarget = oppUnits.length > 0;
+      const oppMeaningfulUnits = oppUnits.filter(
+        (b) => !isZeroAtkBlankTokenOrVanilla(state, opp, b)
+      );
+      const hasEnemyOneHpKill = oppMeaningfulUnits.some((b) => (getEffectiveBoardHp(b) ?? 99) <= 1);
+      const hasAnyEnemyHpTarget = oppMeaningfulUnits.length > 0;
       const unblockedReadyAtk =
         countActiveFrontBlockersForPlayer(state, opp) === 0
           ? getReadyFrontAtkSum(state, actor)
@@ -2448,6 +2646,11 @@ function preScorePromptAction(
         prompt.candidates.some((c) => c.ref.kind === 'DISCARD_INDEX'));
     const dealDamageAmount =
       prompt.activeOp.op === 'DEAL_DAMAGE' ? prompt.activeOp.amount : undefined;
+    const isPositiveDurModifyPrompt =
+      prompt.activeOp.op === 'MODIFY_DUR' && prompt.activeOp.delta > 0;
+    const isZalCellBanishPrompt = Boolean(
+      prompt.context.sourceCard && isZalCellCard(prompt.context.sourceCard)
+    );
     const srcEffLower = (prompt.context.sourceCard?.effects ?? '').toLowerCase();
     const srcInst = prompt.context.sourceInstanceId
       ? findBoardInstance(state, prompt.context.sourceInstanceId)?.instance
@@ -2479,6 +2682,8 @@ function preScorePromptAction(
         isExhaustTargetPrompt,
         isSilenceOrFreezePrompt,
         isFreezeAlso,
+        isPositiveDurModifyPrompt,
+        isZalCellBanishPrompt,
         dealDamageAmount,
         buildingBonusDamage,
         sourceInstanceId: prompt.context.sourceInstanceId,
@@ -2597,10 +2802,16 @@ function preScorePromptAction(
           return -78;
         }
         if (
+          isCrowdMember(inst) &&
+          playerWantsArenaCrowds(state, actor)
+        ) {
+          return inst.exhausted ? -42 : -76;
+        }
+        if (
           inst.card.faceState === 'HUSK' ||
           inst.card.faceState === 'DRONE' ||
           isExpendableEmptyStarterUnit(inst) ||
-          (inst.currentDur !== null && inst.currentDur <= 1)
+          (inst.currentDur !== null && inst.currentDur <= 1 && !isCrowdMember(inst))
         ) {
           return 68 + Math.min(inst.absorbedCards.length, 4) * 4;
         }
@@ -2990,6 +3201,15 @@ function preScorePromptAction(
                 fodderBonus -= 9.0;
               } else if (isProtectedUniqueZalControlOrEngineInHand(card, p.hand)) {
                 fodderBonus += 26.0;
+              } else if (
+                (p.loyalty.Kingdom ?? 0) >= 2 &&
+                cardHasFaction(card, 'Kingdom') &&
+                ((parseKingdomLevelCost(card.cost) ?? 0) >= 5 ||
+                  ((parseKingdomLevelCost(card.cost) ?? 0) >= 4 &&
+                    (lookupCardPrior(genome, card)?.boardEngineBonus ?? 0) >= 3.5))
+              ) {
+                // Protect the sole in-hand copy of Keep / Noble / Castle / Firestorm from early Zal discard tax!
+                fodderBonus += 24.0;
               }
               if (isCantPlayFromHandCard(card)) {
                 fodderBonus -= 18.0;
@@ -3043,6 +3263,16 @@ function preScorePromptAction(
             stack.activeGeneCount > 0 && !isGeneHostVulnerable(inst);
           const isLivePrimaryEngine =
             !isBoardCardInactive(inst) && isPrimaryOnFieldEngine(inst.card, genome);
+          const isCrowdRampProtected =
+            isPlayAbsorbCost && isCrowdMember(inst) && playerWantsArenaCrowds(state, actor);
+          const crowdCountNow = p.backSlots.filter((b) => isCrowdMember(b)).length;
+          const crowdAbsorbPenalty = isCrowdRampProtected
+            ? !inst.exhausted
+              ? 38.0
+              : crowdCountNow <= 5
+                ? 18.0
+                : 4.0
+            : 0;
           const isHealthyFighter =
             !isHusk &&
             !isDrone &&
@@ -3063,8 +3293,9 @@ function preScorePromptAction(
                 (isLivePrimaryEngine ? 42.0 : 0) +
                 (isHealthyActiveGeneHost ? 36.0 : 0) +
                 (isUnsafeConsumeThreeTuck ? 52.0 : 0) +
-                (isHealthyFighter ? 14.0 : 0)
-              : 0;
+                (isHealthyFighter ? 14.0 : 0) +
+                crowdAbsorbPenalty
+              : crowdAbsorbPenalty;
           costPenalty += isHusk
             ? 0.5
             : isSafeConsumeThreeTuck
@@ -3804,6 +4035,44 @@ function preScoreAction(
           }
         }
       }
+      if (isZalMerchantCard(card)) {
+        const boardMerchants = [...p.frontSlots, ...p.backSlots].filter(
+          (b) => b !== null && b.controller === actor && !isBoardCardInactive(b) && isZalMerchantCard(b.card)
+        ).length;
+        const hasCheatTargetInHand = p.hand.some(
+          (hc, idx) => idx !== action.handIndex && isMerchantCheatPayoffCard(hc)
+        );
+        if (boardMerchants === 0) {
+          score += (action.row === 'back' ? 16 : 6) + (hasCheatTargetInHand ? 12 : 0);
+        } else if (boardMerchants === 1 && hasCheatTargetInHand) {
+          score += action.row === 'back' ? 10 : 4;
+        }
+      }
+      // Spell/card +DUR extenders (`Tax Collector`, `Extend`): boost when an active critical engine is at DUR <= 1!
+      if (
+        getCardScript(card)?.onPlay?.some((o) => o.op === 'MODIFY_DUR' && o.delta > 0)
+      ) {
+        const extendsSpellsOnly = getCardScript(card)?.onPlay?.some(
+          (o) => o.op === 'MODIFY_DUR' && o.filter === 'ANY_SPELL'
+        );
+        const hasExpiringCritEngine = [...p.frontSlots, ...p.backSlots].some((b) => {
+          if (!b || b.controller !== actor || isBoardCardInactive(b) || b.effectsDisabled) return false;
+          if (b.currentDur === null || b.currentDur > 1) return false;
+          if (getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects)) return false;
+          if (extendsSpellsOnly && !isSpellCard(b.card)) return false;
+          const effC = b.copiedEffectCard ?? b.card;
+          return (
+            isZalPurityCard(b.card) ||
+            (isZalMirrorCard(b.card) && b.copiedEffectCard !== null) ||
+            isZalManipulateCard(effC) ||
+            isZalArenaCard(effC) ||
+            isPrimaryOnFieldEngine(effC, genome)
+          );
+        });
+        if (hasExpiringCritEngine) {
+          score += 22;
+        }
+      }
       if (isZalMirrorCard(card)) {
         const bestCopy = findBestMirrorCopyAllyScore(state, actor, null, genome);
         if (bestCopy >= 18) {
@@ -3889,10 +4158,28 @@ function preScoreAction(
       if (state.activePlayer === actor) {
         const dangerHp = matchup?.dangerHpThreshold ?? 4;
         const spendStatus = hasSpendableArenaTargetThisTurn(state, actor, undefined, dangerHp);
-        // Do NOT prematurely tap Crowd Members on our own turn when even full tapping cannot
-        // afford any Cheer/Boo play this phase (or when remaining Crowds are reserved to lock in
-        // next turn's 8C / 12B double-tap bomb!) — float them into the opponent's turn!
-        if (!spendStatus.canSpendAny) return -28;
+        if (!spendStatus.canSpendAny) {
+          // Exception: if hand holds an `A#` Gene card whose Absorb cost would otherwise eat an unexhausted
+          // Crowd Member, OR we have Arena [L3] End-phase Cheer/Boo draw, tapping first banks the resource/draw!
+          const nonCrowdAbsorb = [...p.frontSlots, ...p.backSlots].reduce(
+            (acc, b) =>
+              acc +
+              (b && b.controller === actor && !isBoardCardInactive(b) && !isCrowdMember(b)
+                ? getAbsorbableUnitCountForInstance(b)
+                : 0),
+            0
+          );
+          const hasHungryAbsorbInHand = p.hand.some(
+            (hc) =>
+              !hc.isMpCard &&
+              hc.faceState !== 'VOID' &&
+              parseCardCost(hc, getDeclaredFactionCount(p)).geneAbsorb > nonCrowdAbsorb
+          );
+          if (hasHungryAbsorbInHand) {
+            return 34;
+          }
+          return -28;
+        }
         if (action.resource === 'CHEER') {
           return spendStatus.canSpendCheer ? 36 : spendStatus.hasCrowdFueledScaler ? 30 : -14;
         }
@@ -4661,35 +4948,132 @@ function preScoreAction(
         }
       }
 
-      // Zal Arena C (Exh): ONLY fire when a profitable `[ownFighter, enemyTarget]` duel exists!
-      if (found && isZalArenaCard(found.instance.card)) {
+      const effFoundCard = found
+        ? (found.instance.copiedEffectCard ?? found.instance.card)
+        : undefined;
+
+      // Zal Arena C (Exh): sequence natural Combat attacks FIRST so ready >=2 ATK fighters swing naturally
+      // and then get UNEXHAUSTED by Zal Arena for a second attack!
+      if (found && effFoundCard && isZalArenaCard(effFoundCard)) {
+        const hasReadyNaturalAttacker =
+          state.phase === 'C' &&
+          (getReadyFrontAtkSum(state, actor) >= 2 ||
+            (hasFactionAccess(p, 'Chronites', 2, undefined, state) &&
+              p.backSlots.some(
+                (b) =>
+                  b !== null &&
+                  !b.exhausted &&
+                  !isBoardCardInactive(b) &&
+                  (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 2
+              )));
         const bestDuel = findBestZalArenaDuelScore(state, actor, found.instance.instanceId, genome);
-        return bestDuel >= 30 ? 54 + Math.min(20, (bestDuel - 30) * 0.35) : -65;
+        if (bestDuel < 30) return -68;
+        if (hasReadyNaturalAttacker) return 18;
+        return 54 + Math.min(20, (bestDuel - 30) * 0.35);
       }
 
-      // Zal Monument C (Exh): Deal 1 DMG to card OR Discard 1 -> 1 DMG to player!
-      if (found && isZalMonumentCard(found.instance.card) && state.phase === 'C') {
-        const oppHasKillableOrHp = [...oppP.frontSlots, ...oppP.backSlots].some(
+      // Zal Monument G (Exh) Loot Gate vs C (Exh) Ping/Burn:
+      // NOTE: Both G (Exh) and C (Exh) tap the SAME Monument — firing G (Exh) forfeits C (Exh) 1-DMG ping/burn!
+      if (found && effFoundCard && isZalMonumentCard(effFoundCard)) {
+        if (state.phase === 'G') {
+          if (p.hand.length === 0 || p.deck.length <= 1) return -75;
+          const oppHasOneHpMeaningfulKill = [...oppP.frontSlots, ...oppP.backSlots].some(
+            (b) =>
+              b !== null &&
+              (getEffectiveBoardHp(b) ?? 99) === 1 &&
+              !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects) &&
+              !isZeroAtkBlankTokenOrVanilla(state, opp, b)
+          );
+          if (oppHasOneHpMeaningfulKill || oppP.life <= 5) {
+            return -62;
+          }
+          const hasZomblightOnBoard = [...p.frontSlots, ...p.backSlots].some((b) => {
+            if (!b || b.controller !== actor || isBoardCardInactive(b)) return false;
+            return b.absorbedCards.some((a) =>
+              Boolean(
+                getCardScript(a.card)?.gene?.abilities?.some((ab) =>
+                  ab.label.toLowerCase().includes('zomblight')
+                )
+              )
+            );
+          });
+          const hasGenuineLootFodder = p.hand.some((hc) => {
+            if (isUnplayableOffFactionCard(state, p, hc)) return true;
+            if (hc.faceState === 'VOID') {
+              return ![...p.frontSlots, ...p.backSlots].some(
+                (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
+              );
+            }
+            if (isCantPlayFromHandCard(hc)) return true;
+            if (isZalMirrorCard(hc) && hasZomblightOnBoard) return true;
+            const bId = (hc.originalFace ?? hc).id;
+            const activeSameUniqueOnBoard =
+              hc.type.toLowerCase().includes('unique') &&
+              [...p.frontSlots, ...p.backSlots].some(
+                (b) =>
+                  b !== null &&
+                  b.controller === actor &&
+                  !isBoardCardInactive(b) &&
+                  (b.card.originalFace ?? b.card).id === bId &&
+                  (b.currentDur === null || b.currentDur >= 2)
+              );
+            if (activeSameUniqueOnBoard) return true;
+            return (
+              p.hand.length >= 4 &&
+              computeHandCardValue(hc, state, actor, genome, matchup?.selfWinPlan) < 2.2
+            );
+          });
+          const hasDiscardPayoff =
+            hasFactionAccess(p, 'Sorcerers', 3, undefined, state) ||
+            hasFactionAccess(p, 'Reanimators', 1, undefined, state);
+          return hasGenuineLootFodder || (hasDiscardPayoff && p.hand.length >= 4) ? 46 : -58;
+        }
+        if (state.phase === 'C') {
+          const oppHasKillableOrHp = [...oppP.frontSlots, ...oppP.backSlots].some(
+            (b) =>
+              b !== null &&
+              (getEffectiveBoardHp(b) ?? 0) > 0 &&
+              !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects) &&
+              !isZeroAtkBlankTokenOrVanilla(state, opp, b)
+          );
+          const unblockedReady =
+            countActiveFrontBlockersForPlayer(state, opp) === 0
+              ? getReadyFrontAtkSum(state, actor)
+              : 0;
+          const playerBurnGood =
+            p.hand.length >= 1 &&
+            (oppP.life <= 1 ||
+              (unblockedReady > 0 && oppP.life <= unblockedReady + 1) ||
+              p.hand.length >= 2 ||
+              hasFactionAccess(p, 'Sorcerers', 3, undefined, state));
+          return oppHasKillableOrHp || playerBurnGood ? 52 : -40;
+        }
+      }
+
+      // Zal Cell E (Exh): banish high-threat enemy minion until next Start, OR blink expiring DUR=1 Purity!
+      if (found && effFoundCard && isZalCellCard(effFoundCard) && state.phase === 'E') {
+        const hasValuableEnemyMinion = [...oppP.frontSlots, ...oppP.backSlots].some(
           (b) =>
             b !== null &&
-            (getEffectiveBoardHp(b) ?? 0) > 0 &&
-            !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects)
+            isMinionCard(b.card) &&
+            !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects) &&
+            !isZeroAtkBlankTokenOrVanilla(state, opp, b) &&
+            ((getEffectiveBoardAtk(state, opp, b) ?? 0) >= 2 || isPrimaryOnFieldEngine(b.card, genome))
         );
-        const unblockedReady =
-          countActiveFrontBlockersForPlayer(state, opp) === 0
-            ? getReadyFrontAtkSum(state, actor)
-            : 0;
-        const playerBurnGood =
-          p.hand.length >= 1 &&
-          (oppP.life <= 1 ||
-            (unblockedReady > 0 && oppP.life <= unblockedReady + 1) ||
-            p.hand.length >= 2 ||
-            hasFactionAccess(p, 'Sorcerers', 3, undefined, state));
-        return oppHasKillableOrHp || playerBurnGood ? 52 : -40;
+        const hasExpiringPurityToBlink = [...p.frontSlots, ...p.backSlots].some(
+          (b) =>
+            b !== null &&
+            b.controller === actor &&
+            !isBoardCardInactive(b) &&
+            isZalPurityCard(b.card) &&
+            b.currentDur !== null &&
+            b.currentDur <= 1
+        );
+        return hasValuableEnemyMinion || hasExpiringPurityToBlink ? 54 : -48;
       }
 
       // Zal Teleporter E (Exh): offensive cross-row stranding / Back-engine pull!
-      if (found && isZalTeleporterCard(found.instance.card) && state.phase === 'E') {
+      if (found && effFoundCard && isZalTeleporterCard(effFoundCard) && state.phase === 'E') {
         const bestTp = findBestZalTeleporterScore(state, actor, genome);
         return bestTp >= 42 ? 56 : -48;
       }
@@ -4716,7 +5100,7 @@ function preScoreAction(
       // Zal Watchtower S (Exh) vs E (Exh):
       // Reveal opponent's hand at `S` when `2 - myDeclared <= 0` (`E` deals 0 DMG anyway!),
       // OR whenever holding/controlling `Acquire` (`D Use: Discard 1`) or `Zal Merchant` against unrevealed opponent cards!
-      if (found && isZalWatchtowerCard(found.instance.card)) {
+      if (found && effFoundCard && isZalWatchtowerCard(effFoundCard)) {
         if (state.phase === 'S') {
           const oppDecl = getDeclaredFactionCount(oppP);
           const oppUnrevealed = oppP.hand.filter((c) => !c.revealedInHand && !c.isMpCard).length;
@@ -4766,7 +5150,7 @@ function preScoreAction(
       }
 
       // Patch 2 Acquire D (Use) — Discard 1 to steal 1 opponent hand card (opponent may Draw 1):
-      if (found && isZalAcquireCard(found.instance.card) && state.phase === 'D') {
+      if (found && effFoundCard && isZalAcquireCard(effFoundCard) && state.phase === 'D') {
         if (oppP.hand.length === 0 || p.hand.length < 1) return -65;
         const unplayableStolen = p.hand.filter((c) =>
           isUnplayableOffFactionCard(state, p, c)
@@ -4786,7 +5170,7 @@ function preScoreAction(
 
       // Patch 2 Outlaw R (Exh) — Discard 1 to suppress named faction's L3 rules:
       // Fire against L3+ Machines / Sorcerers / Arena / Reanimators / Gene Hunters (NEVER Kingdom or Chronites)!
-      if (found && isZalOutlawCard(found.instance.card) && state.phase === 'R') {
+      if (found && effFoundCard && isZalOutlawCard(effFoundCard) && state.phase === 'R') {
         const named = found.instance.customStringFlags?.outlawFaction as
           | NonZalFactionId
           | undefined;
@@ -4809,9 +5193,9 @@ function preScoreAction(
       }
 
       // Patch 2 Manipulate Double-`E (Exh)` (`Gain` vs `Force`):
-      if (found && isZalManipulateCard(found.instance.card)) {
+      if (found && effFoundCard && isZalManipulateCard(effFoundCard)) {
         if (state.phase === 'E') {
-          const script = getCardScript(found.instance.card);
+          const script = getCardScript(effFoundCard);
           const matchedAbil = script?.abilities?.find((ab) => ab.abilityId === action.abilityId);
           const isGainMode = Boolean(matchedAbil?.label.toLowerCase().includes('gain'));
           const bestGain = computeBestManipulateGainScore(state, actor, found.instance);
@@ -4827,7 +5211,7 @@ function preScoreAction(
 
       // Zal Merchant G/R (Use): ONLY activate when at least one Mode A (own non-`(Play)` cheat, including Chronites L2 Future face!)
       // or Mode B (revealed 0-remaining-cost opponent `(Play)` disruption) candidate scores >= 48!
-      if (found && isZalMerchantCard(found.instance.card)) {
+      if (found && effFoundCard && isZalMerchantCard(effFoundCard)) {
         let bestMerchantCand = -100;
         for (const pid of ['P1', 'P2'] as PlayerId[]) {
           const hp = state.players[pid].hand;
@@ -5934,6 +6318,30 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               }
             }
 
+            // Protect unexhausted/needed Arena Crowd Members from being cannibalized for Gene `A#` play costs!
+            if (
+              playedFace &&
+              !act.asPurityToken &&
+              playerWantsArenaCrowds(fromState, actor) &&
+              parseCardCost(playedFace, getDeclaredFactionCount(fromState.players[actor])).geneAbsorb > 0
+            ) {
+              const fromP = fromState.players[actor];
+              const toP = toState.players[actor];
+              const readyCrowdsBefore = fromP.backSlots.filter(
+                (b) => b !== null && isCrowdMember(b) && !b.exhausted
+              ).length;
+              const readyCrowdsAfter = toP.backSlots.filter(
+                (b) => b !== null && isCrowdMember(b) && !b.exhausted
+              ).length;
+              const totalCrowdsBefore = fromP.backSlots.filter((b) => isCrowdMember(b)).length;
+              const totalCrowdsAfter = toP.backSlots.filter((b) => isCrowdMember(b)).length;
+              if (readyCrowdsAfter < readyCrowdsBefore) {
+                s -= (readyCrowdsBefore - readyCrowdsAfter) * 13.5;
+              } else if (totalCrowdsAfter < totalCrowdsBefore && totalCrowdsBefore <= 5) {
+                s -= (totalCrowdsBefore - totalCrowdsAfter) * 6.5;
+              }
+            }
+
             // Enshroud board-cast & OB1 draw-spell cannibalization & Zal tactical guards in rollout:
             if (playedFace && !act.asPurityToken) {
               const fromP = fromState.players[actor];
@@ -6174,12 +6582,35 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 s -= 10.5;
               }
             }
-            if (abilInst && isZalArenaCard(abilInst.card)) {
-              if (findBestZalArenaDuelScore(fromState, actor, abilInst.instanceId, genome) < 25) {
+            const effAbilCard = abilInst
+              ? (abilInst.copiedEffectCard ?? abilInst.card)
+              : undefined;
+            if (abilInst && effAbilCard && isZalArenaCard(effAbilCard)) {
+              if (findBestZalArenaDuelScore(fromState, actor, abilInst.instanceId, genome) < 30) {
                 s -= 16.0;
+              } else if (
+                fromState.phase === 'C' &&
+                (getReadyFrontAtkSum(fromState, actor) >= 2 ||
+                  (hasFactionAccess(fromState.players[actor], 'Chronites', 2, undefined, fromState) &&
+                    fromState.players[actor].backSlots.some(
+                      (b) =>
+                        b !== null &&
+                        !b.exhausted &&
+                        !isBoardCardInactive(b) &&
+                        (getEffectiveBoardAtk(fromState, actor, b) ?? 0) >= 2
+                    )))
+              ) {
+                // Swing natural >=2 ATK attackers first, THEN unexhaust them with Zal Arena!
+                s -= 6.5;
               }
             }
-            if (abilInst && isZalAcquireCard(abilInst.card) && fromState.phase === 'D') {
+            if (abilInst && effAbilCard && isZalMonumentCard(effAbilCard) && fromState.phase === 'G') {
+              const preG = preScoreAction(fromState, actor, act, cardCatalog, genome, matchup);
+              if (preG < 0) {
+                s -= 15.0;
+              }
+            }
+            if (abilInst && effAbilCard && isZalAcquireCard(effAbilCard) && fromState.phase === 'D') {
               const fromP = fromState.players[actor];
               const oppPFrom = fromState.players[otherPlayer(actor)];
               const unplayableStolen = fromP.hand.filter((c) =>
@@ -6204,7 +6635,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 s -= 14.0;
               }
             }
-            if (abilInst && isZalOutlawCard(abilInst.card) && fromState.phase === 'R') {
+            if (abilInst && effAbilCard && isZalOutlawCard(effAbilCard) && fromState.phase === 'R') {
               const fromP = fromState.players[actor];
               const oppPFrom = fromState.players[otherPlayer(actor)];
               const named = abilInst.customStringFlags?.outlawFaction as
@@ -6229,8 +6660,8 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 s -= 15.0;
               }
             }
-            if (abilInst && isZalManipulateCard(abilInst.card) && fromState.phase === 'E') {
-              const script = getCardScript(abilInst.card);
+            if (abilInst && effAbilCard && isZalManipulateCard(effAbilCard) && fromState.phase === 'E') {
+              const script = getCardScript(effAbilCard);
               const matchedAb = script?.abilities?.find((ab) => ab.abilityId === act.abilityId);
               const isGainMode = Boolean(matchedAb?.label.toLowerCase().includes('gain'));
               const bestGain = computeBestManipulateGainScore(fromState, actor, abilInst);
@@ -6249,7 +6680,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 }
               }
             }
-            if (abilInst && isZalTeleporterCard(abilInst.card) && fromState.phase === 'E') {
+            if (abilInst && effAbilCard && isZalTeleporterCard(effAbilCard) && fromState.phase === 'E') {
               if (findBestZalTeleporterScore(fromState, actor, genome) < 42) {
                 s -= 14.0;
               }
@@ -6642,6 +7073,20 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                     s += 6.5;
                   } else if (isProtectedUniqueZalControlOrEngineInHand(pitched, fromP.hand)) {
                     s -= 8.5;
+                  } else if (
+                    (fromP.loyalty.Kingdom ?? 0) >= 2 &&
+                    cardHasFaction(pitched, 'Kingdom') &&
+                    ((parseKingdomLevelCost(pitched.cost) ?? 0) >= 5 ||
+                      ((parseKingdomLevelCost(pitched.cost) ?? 0) >= 4 &&
+                        (lookupCardPrior(genome, pitched)?.boardEngineBonus ?? 0) >= 3.5))
+                  ) {
+                    const pBaseId = (pitched.originalFace ?? pitched).id;
+                    const pCopies = fromP.hand.filter(
+                      (hc) => !hc.isMpCard && (hc.originalFace ?? hc).id === pBaseId
+                    ).length;
+                    if (pCopies <= 1) {
+                      s -= 7.5;
+                    }
                   }
                 }
               }

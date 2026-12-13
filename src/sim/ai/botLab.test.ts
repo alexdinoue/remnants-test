@@ -5643,3 +5643,613 @@ test('Balance Patch 2 Zal Full-Faction Overhaul Coaching: Chimera sequencing/ant
     `Expected Experiment: Mirror to copy active Zal Barracks (ZL018), got ${tutoredMirror?.copiedEffectCard?.id}`
   );
 });
+
+test('Balance Patch 2 Round 2 Zal Replay Autopsy Coaching: Merchant anti-pitch + Lonely Visage/opponent Noble cheat, Zal Arena natural-first + enemy-vs-enemy + anti-0-ATK self-duel, Monument G-loot gate + anti-0-ATK Drone ping, Kingdom Keep/Noble protection, Arena Crowd absorb protection, and Tax Collector/Zal Cell DUR preservation', () => {
+  const dataset = createSeedDataset();
+  const catalog = new Map(dataset.playableCards.map((c) => [c.id, c]));
+  const getCardOrThrow = (id: string): CardDefinition => {
+    const c = catalog.get(id);
+    assert.ok(c, `Missing card ${id}`);
+    return c!;
+  };
+  const findByNameOrThrow = (name: string): CardDefinition => {
+    const c = dataset.playableCards.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    assert.ok(c, `Missing card named "${name}"`);
+    return c!;
+  };
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+
+  const resolveBotSteps = (st: MatchState, seedBase: number): MatchState => {
+    let cur = st;
+    for (
+      let step = 0;
+      step < 14 && (cur.replyChain.active || cur.pendingPrompt !== null);
+      step++
+    ) {
+      const { actor, actions } = getLegalActions(cur, catalog);
+      if (!actor || actions.length === 0) break;
+      const act =
+        actor === 'P1'
+          ? bot.chooseAction(cur, actions, 'P1', makeTestRng(seedBase + step), catalog)
+          : actions.find((a) => a.type === 'PASS_PRIORITY') ?? actions[0];
+      cur = dispatchMatchAction(cur, act, catalog);
+    }
+    return cur;
+  };
+
+  const zeroBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+
+  // 1a. Zal Merchant Anti-Pitch: paying 1 discard cost for Materialize (`T` in 1-faction shell) NEVER pitches sole Zal Merchant!
+  const oneFacBase = createInitialMatchState(
+    { Kingdom: 1, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  let merchantKeepState: MatchState = {
+    ...oneFacBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 1,
+    fastSim: true,
+    players: {
+      P1: {
+        ...oneFacBase.players.P1,
+        usesZal: true,
+        hand: [
+          getCardOrThrow('ZL022'), // Materialize (cost T = 1 discard)
+          getCardOrThrow('ZL005'), // Sole Zal Merchant — MUST NOT pitch!
+          getCardOrThrow('ZL004'), // Zal Guard dup 1
+          getCardOrThrow('ZL004'), // Zal Guard dup 2
+        ],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+      },
+      P2: {
+        ...oneFacBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const playMatAct = getLegalActions(merchantKeepState, catalog).actions.find(
+    (a) => a.type === 'PLAY_FROM_HAND' && a.handIndex === 0
+  );
+  assert.ok(playMatAct, 'Expected Materialize PLAY_FROM_HAND to be legal');
+  merchantKeepState = resolveBotSteps(
+    dispatchMatchAction(merchantKeepState, playMatAct!, catalog),
+    10100
+  );
+  assert.equal(
+    merchantKeepState.players.P1.hand.some((c) => c.id === 'ZL005'),
+    true,
+    'Expected sole Zal Merchant (ZL005) to be preserved in hand instead of pitched to Materialize T cost!'
+  );
+
+  // 1b. Zal Merchant Mode A (`Lonely Visage` 1B -> 0 free 2/5) & Mode B (revealed opponent `Zal Noble` bricked as 0/2)!
+  const lonelyVisage = findByNameOrThrow('Lonely Visage');
+  let merchantVisageState: MatchState = {
+    ...zeroBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zeroBase.players.P1,
+        usesZal: true,
+        hand: [lonelyVisage],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        backSlots: [makeBoardInstance('zm-vis', getCardOrThrow('ZL005'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...zeroBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const visagePick = bot.chooseAction(
+    merchantVisageState,
+    getLegalActions(merchantVisageState, catalog).actions,
+    'P1',
+    makeTestRng(10120),
+    catalog
+  );
+  assert.equal(
+    visagePick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected Zal Merchant to cheat 1B Lonely Visage onto Front for 0 Boos, got ${visagePick.type}`
+  );
+  merchantVisageState = resolveBotSteps(
+    dispatchMatchAction(merchantVisageState, visagePick, catalog),
+    10125
+  );
+  assert.equal(
+    merchantVisageState.players.P1.frontSlots.some((b) => b?.card.id === lonelyVisage.id),
+    true,
+    'Expected Lonely Visage (2/5) to enter Front for free via Zal Merchant!'
+  );
+
+  let merchantBrickNobleState: MatchState = {
+    ...zeroBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zeroBase.players.P1,
+        usesZal: true,
+        hand: [],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        backSlots: [makeBoardInstance('zm-nob', getCardOrThrow('ZL005'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...zeroBase.players.P2,
+        usesZal: true,
+        hand: [{ ...getCardOrThrow('ZL010'), revealedInHand: true, originalOwner: 'P2' }],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+      },
+    },
+  };
+  const brickNoblePick = bot.chooseAction(
+    merchantBrickNobleState,
+    getLegalActions(merchantBrickNobleState, catalog).actions,
+    'P1',
+    makeTestRng(10140),
+    catalog
+  );
+  assert.equal(
+    brickNoblePick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected Zal Merchant in Regroup to force-play opponent's revealed Zal Noble without (Play) +3 ATK, got ${brickNoblePick.type}`
+  );
+  merchantBrickNobleState = resolveBotSteps(
+    dispatchMatchAction(merchantBrickNobleState, brickNoblePick, catalog),
+    10145
+  );
+  const brickedOppNoble = [
+    ...merchantBrickNobleState.players.P2.frontSlots,
+    ...merchantBrickNobleState.players.P2.backSlots,
+  ].find((b) => b?.card.id === 'ZL010');
+  assert.equal(
+    brickedOppNoble?.currentAtk,
+    0,
+    `Expected force-played opponent Zal Noble to enter as a 0-ATK brick, got ${brickedOppNoble?.currentAtk}`
+  );
+
+  // 2a. Zal Arena (`ZL019`) REFUSES to self-duel its 0/5 body into 0/6 Rotting Refuse!
+  const rottingRefuse = findByNameOrThrow('Rotting Refuse');
+  const arenaVsRefuseState: MatchState = {
+    ...zeroBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zeroBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        backSlots: [makeBoardInstance('za-self', getCardOrThrow('ZL019'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...zeroBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        frontSlots: [makeBoardInstance('enemy-refuse', rottingRefuse, 'P2', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const arenaVsRefusePick = bot.chooseAction(
+    arenaVsRefuseState,
+    getLegalActions(arenaVsRefuseState, catalog).actions,
+    'P1',
+    makeTestRng(10160),
+    catalog
+  );
+  assert.equal(
+    arenaVsRefusePick.type,
+    'ADVANCE_PHASE',
+    'Expected Zal Arena NEVER to waste C (Exh) ramming its 0/5 body into 0/6 Rotting Refuse!'
+  );
+
+  // 2b. Zal Arena sequences natural >=2 ATK attack FIRST, then unexhausts our 3/5 Zal Noble for a 2nd strike!
+  const nobleFighter = {
+    ...makeBoardInstance('own-zl-noble', getCardOrThrow('ZL010'), 'P1', 'front', 0, false),
+    currentAtk: 3,
+    currentHp: 5,
+    maxHp: 5,
+  };
+  const arenaNatFirstState: MatchState = {
+    ...zeroBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zeroBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        frontSlots: [nobleFighter, null, null],
+        backSlots: [makeBoardInstance('za-seq', getCardOrThrow('ZL019'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...zeroBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+        frontSlots: [makeBoardInstance('e- wall', rottingRefuse, 'P2', 'front', 0, false), null, null],
+      },
+    },
+  };
+  const firstCombatPick = bot.chooseAction(
+    arenaNatFirstState,
+    getLegalActions(arenaNatFirstState, catalog).actions,
+    'P1',
+    makeTestRng(10175),
+    catalog
+  );
+  assert.equal(
+    firstCombatPick.type,
+    'DECLARE_ATTACK',
+    `Expected 3/5 Zal Noble to swing naturally FIRST before tapping Zal Arena to unexhaust, got ${firstCombatPick.type}`
+  );
+
+  // 2c. Zal Arena Enemy-vs-Enemy Pit Brawl (`[enemyA, enemyB]`): forces two enemy attackers to kill-bounce each other!
+  const enemy32Card =
+    dataset.playableCards.find(
+      (c) =>
+        c.faction === 'Kingdom' &&
+        (c.atk ?? 0) >= 3 &&
+        (c.hp ?? 0) <= 3 &&
+        !(c.effects ?? '').toLowerCase().includes('(play)')
+    ) ?? getCardOrThrow('KG027');
+  let arenaEnemyBrawlState: MatchState = {
+    ...zeroBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zeroBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        backSlots: [makeBoardInstance('za-brawl', getCardOrThrow('ZL019'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...zeroBase.players.P2,
+        deck: Array.from({ length: 15 }, () => enemy32Card),
+        frontSlots: [
+          makeBoardInstance('en-a', enemy32Card, 'P2', 'front', 0, false),
+          makeBoardInstance('en-b', enemy32Card, 'P2', 'front', 1, false),
+          null,
+        ],
+      },
+    },
+  };
+  const brawlPick = bot.chooseAction(
+    arenaEnemyBrawlState,
+    getLegalActions(arenaEnemyBrawlState, catalog).actions,
+    'P1',
+    makeTestRng(10190),
+    catalog
+  );
+  assert.equal(
+    brawlPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected Zal Arena to pit two enemy 3/2 attackers against each other, got ${brawlPick.type}`
+  );
+  arenaEnemyBrawlState = resolveBotSteps(
+    dispatchMatchAction(arenaEnemyBrawlState, brawlPick, catalog),
+    10195
+  );
+  assert.equal(
+    arenaEnemyBrawlState.players.P1.backSlots[0]?.currentHp,
+    5,
+    'Expected Zal Arena to take 0 recoil damage by pitting enemyA vs enemyB!'
+  );
+  assert.equal(
+    arenaEnemyBrawlState.players.P2.frontSlots.filter(Boolean).length,
+    0,
+    'Expected both enemy 3/2 attackers to kill-bounce each other in the pit!'
+  );
+
+  // 3a & 4. Zal Monument G (Exh) Loot Gate + High-LV Kingdom Keep/Noble Protection:
+  const kg3Base = createInitialMatchState(
+    { Kingdom: 3, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const keepLv6 = getCardOrThrow('KG011');
+  const nobleLv6 = findByNameOrThrow('Noble');
+  const monumentNoLootState: MatchState = {
+    ...kg3Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kg3Base.players.P1,
+        usesZal: true,
+        resources: { ...kg3Base.players.P1.resources, kingdomLv: 3 },
+        hand: [keepLv6, nobleLv6],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        backSlots: [makeBoardInstance('zm-gate', getCardOrThrow('ZL016'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...kg3Base.players.P2,
+        life: 5,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const noLootPick = bot.chooseAction(
+    monumentNoLootState,
+    getLegalActions(monumentNoLootState, catalog).actions.filter(
+      (a) => a.type === 'ACTIVATE_BOARD_ABILITY' || a.type === 'ADVANCE_PHASE'
+    ),
+    'P1',
+    makeTestRng(10210),
+    catalog
+  );
+  assert.equal(
+    noLootPick.type,
+    'ADVANCE_PHASE',
+    'Expected Zal Monument G (Exh) NOT to tap out and loot away Keep/Noble before Combat!'
+  );
+
+  // 4b. Paying Zal Monument `T+1` (`Discard 2` in 1-faction Kingdom:3 at LV2) preserves Keep (LV6) over 2x Peasant!
+  let keepProtectState: MatchState = {
+    ...kg3Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kg3Base.players.P1,
+        usesZal: true,
+        resources: { ...kg3Base.players.P1.resources, kingdomLv: 2 },
+        hand: [getCardOrThrow('ZL016'), keepLv6, getCardOrThrow('KG030'), getCardOrThrow('KG030')],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+      },
+      P2: {
+        ...kg3Base.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const playMonuAct = getLegalActions(keepProtectState, catalog).actions.find(
+    (a) => a.type === 'PLAY_FROM_HAND' && a.handIndex === 0 && a.row === 'back'
+  );
+  assert.ok(playMonuAct, 'Expected Zal Monument PLAY_FROM_HAND to be legal');
+  keepProtectState = resolveBotSteps(
+    dispatchMatchAction(keepProtectState, playMonuAct!, catalog),
+    10220
+  );
+  assert.equal(
+    keepProtectState.players.P1.hand.some((c) => c.id === 'KG011'),
+    true,
+    'Expected sole Keep (LV6) to be protected from Turn-2 Zal Monument discard tax over duplicate Peasants!'
+  );
+
+  // 3b. Anti-0-ATK Drone Ping Under Front Zal Monolith: Watchtower E (Exh) snipes 2-HP Collector instead of 0/1 Drone!
+  const vsMcBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const droneToken = makeDroneCardDefinition(getCardOrThrow('MC003'), 'P2');
+  const collectorCard = findByNameOrThrow('Collector');
+  let antiZeroDronePingState: MatchState = {
+    ...vsMcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'E',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...vsMcBase.players.P1,
+        usesZal: true,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        frontSlots: [makeBoardInstance('front-mono', getCardOrThrow('ZL017'), 'P1', 'front', 0, false), null, null],
+        backSlots: [makeBoardInstance('wt-ping', getCardOrThrow('ZL020'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...vsMcBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('MC003')),
+        frontSlots: [
+          makeBoardInstance('zero-dr-0', droneToken, 'P2', 'front', 0, false),
+          makeBoardInstance('zero-dr-1', droneToken, 'P2', 'front', 1, false),
+          null,
+        ],
+        backSlots: [makeBoardInstance('enemy-coll', collectorCard, 'P2', 'back', 0, false), null, null],
+      },
+    },
+  };
+  const wtPingPick = bot.chooseAction(
+    antiZeroDronePingState,
+    getLegalActions(antiZeroDronePingState, catalog).actions,
+    'P1',
+    makeTestRng(10240),
+    catalog
+  );
+  assert.equal(wtPingPick.type, 'ACTIVATE_BOARD_ABILITY');
+  antiZeroDronePingState = resolveBotSteps(
+    dispatchMatchAction(antiZeroDronePingState, wtPingPick, catalog),
+    10245
+  );
+  assert.equal(
+    antiZeroDronePingState.players.P2.backSlots[0],
+    null,
+    'Expected Watchtower E (Exh) under Front Zal Monolith to destroy Collector instead of pinging 0-ATK blanked Drones!'
+  );
+
+  // 5. Arena Crowd Member Protection from Gene A# Absorb Costs (`AR3/GH1` holding Connected Combatant + Rotting Refuse):
+  const ar3Gh1Base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 3, 'Gene Hunters': 1, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const crowdCard: CardDefinition = { ...getCardOrThrow('AR021'), faceState: 'CROWD_MEMBER' };
+  const huskCard = makeHuskCardDefinition(getCardOrThrow('GH030'), 'P1');
+  let crowdAbsorbState: MatchState = {
+    ...ar3Gh1Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ar3Gh1Base.players.P1,
+        hand: [rottingRefuse, getCardOrThrow('AR020')],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('AR021')),
+        frontSlots: [makeBoardInstance('own-husk-0', huskCard, 'P1', 'front', 0, false), null, null],
+        backSlots: [
+          makeBoardInstance('own-cm-0', crowdCard, 'P1', 'back', 0, false),
+          makeBoardInstance('own-cm-1', crowdCard, 'P1', 'back', 1, false),
+          null,
+        ],
+      },
+      P2: {
+        ...ar3Gh1Base.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const playRefuseAct = getLegalActions(crowdAbsorbState, catalog).actions.find(
+    (a) => a.type === 'PLAY_FROM_HAND' && a.handIndex === 0
+  );
+  assert.ok(playRefuseAct, 'Expected Rotting Refuse (A1) PLAY_FROM_HAND to be legal');
+  crowdAbsorbState = resolveBotSteps(
+    dispatchMatchAction(crowdAbsorbState, playRefuseAct!, catalog),
+    10260
+  );
+  const survivingCrowds = crowdAbsorbState.players.P1.backSlots.filter(
+    (b) => b !== null && b.card.faceState === 'CROWD_MEMBER'
+  ).length;
+  assert.equal(
+    survivingCrowds,
+    2,
+    `Expected Rotting Refuse (A1) to absorb Husk and preserve both unexhausted Crowd Members, got ${survivingCrowds}`
+  );
+
+  // 6a. Tax Collector (`KG029`) `(Play): +1 DUR to a spell` targets expiring DUR=1 Experiment: Purity (`ZL003`)!
+  let taxDurState: MatchState = {
+    ...oneFacBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...oneFacBase.players.P1,
+        usesZal: true,
+        hand: [
+          getCardOrThrow('KG029'), // Tax Collector
+          { ...getCardOrThrow('MC003'), faceState: 'VOID', originalFace: getCardOrThrow('MC003') },
+        ],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG030')),
+        backSlots: [
+          makeBoardInstance('mat-dur3', getCardOrThrow('ZL022'), 'P1', 'back', 0, false),
+          {
+            ...makeBoardInstance('pur-dur1', getCardOrThrow('ZL003'), 'P1', 'back', 1, false),
+            currentDur: 1,
+            customFlags: { grantsPurityTokenPlay: true },
+          },
+          null,
+        ],
+      },
+      P2: {
+        ...oneFacBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const playTaxAct = getLegalActions(taxDurState, catalog).actions.find(
+    (a) => a.type === 'PLAY_FROM_HAND' && a.handIndex === 0
+  );
+  assert.ok(playTaxAct, 'Expected Tax Collector PLAY_FROM_HAND to be legal');
+  taxDurState = resolveBotSteps(dispatchMatchAction(taxDurState, playTaxAct!, catalog), 10280);
+  const extendedPurity = taxDurState.players.P1.backSlots.find((b) => b?.instanceId === 'pur-dur1');
+  assert.equal(
+    extendedPurity?.currentDur,
+    2,
+    `Expected Tax Collector +1 DUR to extend expiring DUR=1 Experiment: Purity to DUR 2, got ${extendedPurity?.currentDur}`
+  );
+
+  // 6b. Zal Cell (`ZL015`) `E (Exh)` blinks expiring DUR=1 Experiment: Purity (`ZL003`) at End phase!
+  let cellBlinkState: MatchState = {
+    ...zeroBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'E',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zeroBase.players.P1,
+        usesZal: true,
+        hand: [{ ...getCardOrThrow('MC003'), faceState: 'VOID', originalFace: getCardOrThrow('MC003') }],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        frontSlots: [makeBoardInstance('zl-cell', getCardOrThrow('ZL015'), 'P1', 'front', 0, false), null, null],
+        backSlots: [
+          {
+            ...makeBoardInstance('pur-blink', getCardOrThrow('ZL003'), 'P1', 'back', 0, false),
+            currentDur: 1,
+            customFlags: { grantsPurityTokenPlay: true },
+          },
+          null,
+          null,
+        ],
+      },
+      P2: {
+        ...zeroBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const cellPick = bot.chooseAction(
+    cellBlinkState,
+    getLegalActions(cellBlinkState, catalog).actions,
+    'P1',
+    makeTestRng(10300),
+    catalog
+  );
+  assert.equal(
+    cellPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected Zal Cell E (Exh) to blink expiring DUR=1 Experiment: Purity, got ${cellPick.type}`
+  );
+  cellBlinkState = resolveBotSteps(dispatchMatchAction(cellBlinkState, cellPick, catalog), 10305);
+  assert.equal(
+    cellBlinkState.players.P1.frontSlots[0]?.banishedUnder[0]?.card.id,
+    'ZL003',
+    'Expected expiring DUR=1 Experiment: Purity to be tucked safely under Zal Cell across End phase!'
+  );
+});
