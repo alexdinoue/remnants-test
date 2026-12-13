@@ -53,6 +53,13 @@ export function EffectPromptPanel({
 
         <p className="text-xs text-[#CBD5E1]">{prompt.description}</p>
 
+        {prompt.title === '0-DUR Chronites Flip Order' && (
+          <p className="rounded border border-[#A78BFA]/35 bg-[#0F172A]/70 px-2.5 py-1.5 text-[11px] leading-snug text-[#DDD6FE]">
+            Batch check: each 0-DUR Chronite present when this check started flips once in your
+            chosen order (a reverse face with 0 DUR will not flip again during this check).
+          </p>
+        )}
+
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {prompt.options.map((opt, idx) => (
             <button

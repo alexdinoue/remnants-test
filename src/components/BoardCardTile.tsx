@@ -245,12 +245,25 @@ export function BoardCardTile({
 
   const { artUrl, transform: artTransform } = resolveCardArtTransform(inst.card, artOverrides);
   const hoverDisplayCard = buildDisplayCardForMatchFace(inst.card);
+  const noHpFrontNoBlock =
+    !inactive && row === 'front' && statDiff.hp.current === null && !face.isTokenFace;
   const hoverCaption = face.underlyingName
     ? `Underlying: ${face.underlyingName}`
-    : statDiff.tooltipSummary || null;
+    : inactive
+      ? 'Inactive: occupies slot & targetable/attackable; effects off & does not block Front'
+      : noHpFrontNoBlock
+        ? 'No HP: cannot be attacked in combat & does not block Front'
+        : statDiff.tooltipSummary || null;
   const tileTitleLines: string[] = [
     `${face.displayName}${face.underlyingName ? ` (${face.underlyingName})` : ''}`,
   ];
+  if (inactive) {
+    tileTitleLines.push(
+      'Inactive: occupies slot & can be targeted/attacked, but card effects are off and cannot attack or block Front'
+    );
+  } else if (noHpFrontNoBlock) {
+    tileTitleLines.push('No HP: cannot be targeted in combat and does not block Front attacks');
+  }
   if (statDiff.tooltipSummary) {
     tileTitleLines.push(statDiff.tooltipSummary);
   }
@@ -318,8 +331,8 @@ export function BoardCardTile({
         aria-label={`${player.name} ${rowLabel} ${isNonSlot ? 'Non-Slot' : `Slot ${slotIndex + 1}`} — ${face.displayName}${
           hasActivatableEffect ? ' (Effect Activatable)' : ''
         }${canCrowdExhaust ? ' (Crowd Member Ready)' : ''}${canAttackNow ? ' (Ready to Attack)' : ''}${
-          slotLocked ? ' (Locked)' : ''
-        }`}
+          inactive ? (row === 'front' ? ' (Inactive — No Block)' : ' (Inactive)') : noHpFrontNoBlock ? ' (No Block)' : ''
+        }${slotLocked ? ' (Locked)' : ''}`}
         title={tileTitle}
         className="relative z-10 w-full flex-1 p-2 text-left flex flex-col justify-between gap-1 cursor-pointer focus-visible:outline-offset-[-2px]"
       >
@@ -355,7 +368,14 @@ export function BoardCardTile({
             {face.tokenBadge ? `${face.tokenBadge} (${cardTypeLabel})` : cardTypeLabel}
             {cardIsUnique && <span className="text-[#FDE68A]"> · Unique</span>}
             {!face.isTokenFace && inst.card.linkedCardId ? ` · ↔${inst.card.linkedCardId}` : ''} ·{' '}
-            {inactive ? 'Inactive' : inst.exhausted ? 'Exh' : 'Ready'}
+            {inactive
+              ? row === 'front'
+                ? 'Inactive · No Block'
+                : 'Inactive'
+              : inst.exhausted
+                ? 'Exh'
+                : 'Ready'}
+            {noHpFrontNoBlock ? ' · No Block' : ''}
             {inst.customFlags?.sidelinedOpponentCard ? ' · Sidelined' : ''}
             {inst.card.hasLiving && !face.isTokenFace ? ' · Living' : ''}
             {inst.effectsDisabled ? ' · Negated' : ''}

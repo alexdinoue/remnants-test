@@ -177,7 +177,19 @@ export function InlineCardDrawer({
                 {' · '}
                 {inst.card.faction} L{inst.card.loyaltyLevel ?? 0}
                 {' · '}
-                {inactive ? 'Inactive' : inst.exhausted ? 'Exhausted' : 'Ready'}
+                {inactive
+                  ? boardEntry.row === 'front'
+                    ? 'Inactive · No Block'
+                    : 'Inactive'
+                  : inst.exhausted
+                    ? 'Exhausted'
+                    : 'Ready'}
+                {!inactive &&
+                boardEntry.row === 'front' &&
+                statDiff.hp.current === null &&
+                !face.isTokenFace
+                  ? ' · No Block'
+                  : ''}
               </span>
             </div>
 
@@ -228,6 +240,27 @@ export function InlineCardDrawer({
                 )}
               </span>
             </div>
+
+            {inactive && (
+              <p className="rounded border border-[#64748B]/70 bg-[#1E293B]/80 px-2.5 py-1.5 text-[11px] leading-snug text-[#CBD5E1]">
+                <span className="font-semibold text-[#F8FAFC]">Inactive:</span> Occupies slot &amp;
+                can be targeted, buffed, attacked, and destroyed, but card effects are off and it
+                cannot attack, activate abilities, or block Front.
+              </p>
+            )}
+
+            {!inactive &&
+              boardEntry.row === 'front' &&
+              statDiff.hp.current === null &&
+              !face.isTokenFace && (
+                <p className="rounded border border-[#475569]/70 bg-[#1E293B]/65 px-2.5 py-1 text-[11px] leading-snug text-[#CBD5E1]">
+                  <span className="font-semibold text-[#E2E8F0]">
+                    No HP — Does not block Front attacks:
+                  </span>{' '}
+                  Cannot be targeted in standard combat and never blocks attacks against Back cards
+                  or Players.
+                </p>
+              )}
 
             {(inst.attachedMp.length > 0 ||
               inst.card.faction === 'Sorcerers' ||

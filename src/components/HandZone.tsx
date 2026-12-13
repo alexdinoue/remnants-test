@@ -320,7 +320,7 @@ export function HandZone({
             <>
               <span aria-hidden="true" className="text-[#475569]">·</span>
               <span
-                title="Orphaned inactive cards set aside until End phase Step 31"
+                title="Orphaned non-MP inactive cards set aside until destroyed at End phase Step 31"
                 className="text-[#FCD34D]"
               >
                 Orphans <span className="font-mono tabular-nums font-semibold">{player.orphans.length}</span>

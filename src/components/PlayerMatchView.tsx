@@ -1165,6 +1165,16 @@ export function PlayerMatchView({
                 >
                   Oblivion ({oppPlayer.oblivion.length})
                 </button>
+                {oppPlayer.orphans.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openZoneDrawer(oppSeat, 'discard')}
+                    title="Orphaned non-MP inactive cards set aside until destroyed at End phase Step 31"
+                    className="rounded border border-[#F59E0B]/50 bg-[#D97706]/15 px-2 py-0.5 font-mono tabular-nums text-[#FDE68A] cursor-pointer"
+                  >
+                    Orphans ({oppPlayer.orphans.length})
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1983,6 +1993,7 @@ export function PlayerMatchView({
                     <button
                       type="button"
                       onClick={() => openZoneDrawer(viewerSeat, 'discard')}
+                      title="Orphaned non-MP inactive cards set aside until destroyed at End phase Step 31"
                       className="rounded border border-[#F59E0B]/50 bg-[#D97706]/15 px-2 py-0.5 font-mono tabular-nums text-[#FDE68A] cursor-pointer"
                     >
                       Orphans ({viewerPlayer.orphans.length})
@@ -2649,7 +2660,7 @@ export function PlayerMatchView({
                         {zp.orphans.length > 0 && (
                           <div className="rounded-md border border-[#F59E0B]/40 bg-[#0F172A] p-2.5 space-y-1">
                             <p className="font-mono text-[10px] font-semibold text-[#FCD34D]">
-                              Orphans ({zp.orphans.length} — discarded at End)
+                              Orphans ({zp.orphans.length} — destroyed at End)
                             </p>
                             <ul className="space-y-0.5">
                               {zp.orphans.map((c, i) => (

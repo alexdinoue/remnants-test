@@ -20,6 +20,11 @@
 4. **Public-Knowledge Cardbacks & Tokens:** Respect `src/engine/projection.ts` (`isHiddenCard`) — flipped cardbacks, MP cards, and hand/board tokens display their public original face; only normal unrevealed opponent hand cards and redacted deck cards show `/cards/SLEEVE.svg`.
 
 ## Current Baseline
+- **Dec 13 Canonical Rulings UI Alignment (`PlayerMatchView.tsx`, `RulesHarnessView.tsx`, `HandZone.tsx`, `BoardCardTile.tsx`, `InlineCardDrawer.tsx`, `EffectPromptPanel.tsx`):**
+  - Orphans zone labels & tooltips updated across `PlayerMatchView.tsx`, `RulesHarnessView.tsx`, and `HandZone.tsx` (`Orphans (... — destroyed at End)` / `Orphaned non-MP inactive cards set aside until destroyed at End phase Step 31`).
+  - Unattached slot-occupying inactive cards (e.g. dormant `0/2` Immortal Construct) explicitly surface `Inactive · No Block` on Front `BoardCardTile.tsx` tiles/tooltips and a clear status callout in `InlineCardDrawer.tsx` (`Occupies slot & can be targeted, buffed, attacked, and destroyed, but card effects are off and it cannot attack, activate abilities, or block Front`, strictly preserving zero art preview in `InlineCardDrawer.tsx`).
+  - Active No-HP Front cards (`HP: —`, e.g. Zal Monument / Zal Monolith) surface `· No Block` on Front `BoardCardTile.tsx` tiles and `No HP — Does not block Front attacks` in `InlineCardDrawer.tsx`.
+  - `EffectPromptPanel.tsx` displays a single-pass batch helper note on `0-DUR Chronites Flip Order` prompts.
 - **Scalable 50+ Deck Selector Palette (`DeckSelectorPicker.tsx` + `deckCatalogFilter.ts`):**
   - Replaces long plain `<select>` dropdowns across `PlayLobby.tsx` (Solo vs Bot, Watch AI vs AI, and Online 1v1 seats), `DeckBuilderView.tsx` (Official & Saved Deck switcher), and `DeckSetupPanel.tsx` (`Lab / Harness` P1 & P2 seats).
   - Supports instant multi-term search, Archetype category filter pills (`All Decks`, `My Custom`, `Original 15`, `Pure L4`, `Hybrids`, `Zal / Void`, `Wacky / Rogue`), Faction filter pills (`KG`, `SR`, `MC`, `RA`, `AR`, `GH`, `CN`, `Zal`), 1-click `Random` within active filters, color-coded Loyalty & `Zal (T=#)` / `Void / Purity (ZL003)` badges, strategy previews, and `allowVoidCards` validation support for intentional Zal Void Card decks.

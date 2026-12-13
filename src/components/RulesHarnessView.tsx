@@ -2180,7 +2180,7 @@ export function RulesHarnessView({
                         {p.orphans.length > 0 && (
                           <div className="space-y-1 border-b border-[#334155]/70 pb-1.5">
                             <p className="font-mono text-[10px] text-[#FCD34D]">
-                              Orphans (discarded at End):
+                              Orphans (destroyed at End):
                             </p>
                             <ul className="space-y-0.5 max-h-24 overflow-y-auto">
                               {p.orphans.map((c, i) => (
