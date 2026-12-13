@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSeedDataset } from '../data/tabs';
 import { getEffectiveBoardAtk, makeBoardInstance } from './board';
-import { destroyBoardCard, obliterateBoardCard } from './damage';
+import { destroyBoardCard, getEngineOpsApi, obliterateBoardCard } from './damage';
 import { getEffectiveFactionTier } from './factionAccess';
 import { createEmptyLoyalty } from './factions';
+import { enterStartPhase } from './phases';
+import { reanimateCardFromDiscard } from './reanimators';
 import { createInitialMatchState, dispatchMatchAction } from './reducer';
 import type { CardDefinition, LoyaltyAllocation, MatchState, PlayerId } from './types';
 
@@ -112,17 +114,18 @@ test('Canon Ruling #1 & #2: KG017 Mercenary resets 0 HP -> 1 HP on save; KG001 F
   );
   // Pick small-1 for 2 DMG (kills it -> 1 destroy)
   s2 = dispatchMatchAction(s2, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:small-1'] }, catalog);
-  // Skip 1 DMG (if any) & Spell destroy -> final burn prompt MUST allow re-targeting big-1 OR player!
+  // Skip 1 DMG (if any) & Spell destroy -> final burn prompt targets up to 1 card (may re-target big-1, never a player; optional skip allowed)
   assert.equal(s2.pendingPrompt?.kind, 'CHOOSE_TARGETS');
   assert.equal(s2.pendingPrompt.activeOp.op, 'DEAL_DAMAGE');
   assert.equal(s2.pendingPrompt.activeOp.amount, 1);
+  assert.equal(s2.pendingPrompt.minTargets, 0, 'Firestorm final burn is optional ("up to 1 card")');
   assert.ok(
     s2.pendingPrompt.candidates.some((c) => c.id === 'board:big-1'),
     'Firestorm final burn MAY re-target a previously targeted card (big-1)'
   );
   assert.ok(
-    s2.pendingPrompt.candidates.some((c) => c.id === 'player:P2'),
-    'Firestorm final burn MAY target a player'
+    !s2.pendingPrompt.candidates.some((c) => c.id === 'player:P2'),
+    'Firestorm normal E (Exh) final burn targets up to 1 card (cannot target a player)'
   );
   s2 = dispatchMatchAction(s2, { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:big-1'] }, catalog);
   assert.equal(s2.players.P2.backSlots[0]?.currentHp, 2, 'Final 1 DMG hit previously targeted big-1 (3 -> 2 HP)');
@@ -606,4 +609,326 @@ test('Canon Rulings #17, #19, #20, #21: ZL003 Purity keeps declared Loyalty, GH0
   const handCountBefore = s21.players.P1.hand.length;
   s21 = destroyBoardCard(s21, 'P1', 'front', 0, 'P2', 'destroy repurposer');
   assert.equal(s21.players.P1.hand.length, handCountBefore, 'GH025 Gene excluded Zal card as non-faction');
+});
+
+test('Balance Patch 1 (Dec 13): MC013 heal 2 (no Initialize), RA022 Play Draw 1 & RA011 HP check, GH019 Back placement, SR015 stack effect cancel, and universal ZL029 Subjugate outside-field discard tax + on-field exemptions', () => {
+  // 1) MC013 Defender: no Initialize on Play, and S (Auto) heals up to 2 missing HP without inflating maxHp
+  let sDef = makeActiveState(
+    { ...createEmptyLoyalty(), Machines: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const damagedDef = makeBoardInstance('def-1', cardById('MC013', 'P1'), 'P1', 'front', 0, false, {
+    currentHp: 1,
+    maxHp: 4,
+  });
+  sDef = {
+    ...sDef,
+    players: {
+      ...sDef.players,
+      P1: {
+        ...sDef.players.P1,
+        deck: [cardById('MC030', 'P1'), cardById('MC030', 'P1')],
+        frontSlots: [damagedDef, null, null, null, null],
+      },
+    },
+  };
+  sDef = enterStartPhase(sDef, 'P1', 3, catalog);
+  assert.equal(sDef.players.P1.frontSlots[0]?.currentHp, 3, 'MC013 S (Auto) healed 2 missing HP (1/4 -> 3/4)');
+  assert.equal(sDef.players.P1.frontSlots[0]?.maxHp, 4, 'MC013 S (Auto) preserved maxHp = 4');
+  sDef = enterStartPhase(sDef, 'P1', 4, catalog);
+  assert.equal(sDef.players.P1.frontSlots[0]?.currentHp, 4, 'MC013 S (Auto) capped heal at maxHp (3/4 -> 4/4)');
+
+  // 2) RA022 Wandering Spirit (atk: null, hp: null, dur: 3): (Play): Draw 1, and NOT eligible for RA011 Summoning Stone (ATK + HP <= 3 requires HP stat!)
+  let sRa = makeActiveState(
+    { ...createEmptyLoyalty(), Reanimators: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'R'
+  );
+  const stone = makeBoardInstance('ra11-1', cardById('RA011', 'P1'), 'P1', 'back', 0, false);
+  sRa = {
+    ...sRa,
+    players: {
+      ...sRa.players,
+      P1: {
+        ...sRa.players.P1,
+        backSlots: [stone, null, null, null, null],
+        discard: [cardById('RA022', 'P1')],
+      },
+    },
+  };
+  const blockedStone = dispatchMatchAction(
+    sRa,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'ra11-1', abilityId: 'ra011-r-reanimate' },
+    catalog
+  );
+  assert.ok(blockedStone.lastError, 'RA011 Summoning Stone must reject HP-less RA022 Wandering Spirit');
+
+  // Playing RA022 draws 1 on (Play) and enters with 3 DUR & null HP
+  let sRaPlay = makeActiveState(
+    { ...createEmptyLoyalty(), Reanimators: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  sRaPlay = {
+    ...sRaPlay,
+    players: {
+      ...sRaPlay.players,
+      P1: {
+        ...sRaPlay.players.P1,
+        hand: [cardById('RA022', 'P1'), cardById('RA020', 'P1')],
+        deck: [cardById('RA020', 'P1'), cardById('RA020', 'P1')],
+      },
+    },
+  };
+  sRaPlay = dispatchMatchAction(
+    sRaPlay,
+    {
+      type: 'PLAY_FROM_HAND',
+      player: 'P1',
+      handIndex: 0,
+      row: 'front',
+      slotIndex: 0,
+      buryCostIndices: [1],
+    },
+    catalog
+  );
+  sRaPlay = passBoth(sRaPlay);
+  assert.equal(sRaPlay.players.P1.frontSlots[0]?.card.id, 'RA022');
+  assert.equal(sRaPlay.players.P1.frontSlots[0]?.currentHp, null);
+  assert.equal(sRaPlay.players.P1.frontSlots[0]?.currentDur, 3);
+  assert.equal(sRaPlay.players.P1.hand.length, 1, 'RA022 (Play): Draw 1 drew 1 card');
+
+  // 3) GH019 Queen Beever (Region: Any): legal in Back row & G (Use) works from Back
+  let sGh = makeActiveState(
+    { ...createEmptyLoyalty(), 'Gene Hunters': 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const fodderHusk = makeBoardInstance(
+    'gh-fod',
+    { ...cardById('GH029', 'P1'), faceState: 'HUSK', atk: 0, hp: 1, dur: 1 },
+    'P1',
+    'front',
+    0,
+    false
+  );
+  const fodderHusk2 = makeBoardInstance(
+    'gh-fod2',
+    { ...cardById('GH030', 'P1'), faceState: 'HUSK', atk: 0, hp: 1, dur: 1 },
+    'P1',
+    'front',
+    1,
+    false
+  );
+  sGh = {
+    ...sGh,
+    players: {
+      ...sGh.players,
+      P1: {
+        ...sGh.players.P1,
+        frontSlots: [fodderHusk, fodderHusk2, null, null, null],
+        hand: [cardById('GH019', 'P1')],
+        deck: [cardById('GH029', 'P1'), cardById('GH030', 'P1')],
+      },
+    },
+  };
+  sGh = dispatchMatchAction(
+    sGh,
+    {
+      type: 'PLAY_FROM_HAND',
+      player: 'P1',
+      handIndex: 0,
+      row: 'back',
+      slotIndex: 0,
+      absorbTargetInstanceIds: ['gh-fod', 'gh-fod2'],
+    },
+    catalog
+  );
+  assert.equal(sGh.lastError, null, 'GH019 Queen Beever (Region: Any) plays legally into Back row');
+  sGh = passBoth(sGh);
+  assert.equal(sGh.players.P1.backSlots[0]?.card.id, 'GH019');
+
+  // 4) SR015 Lockdown (Hand) cancels a board Minion/Building's activated effect on the Reply Chain & silences it
+  let sLock = makeActiveState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    'G'
+  );
+  const oppScholar = makeBoardInstance('sr18-1', cardById('SR018', 'P2'), 'P2', 'back', 0, false); // Deconstructor G/R (Use): Deal 1 DMG
+  sLock = {
+    ...sLock,
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    players: {
+      ...sLock.players,
+      P1: { ...sLock.players.P1, hand: [cardById('SR015', 'P1')] },
+      P2: { ...sLock.players.P2, backSlots: [oppScholar, null, null, null, null] },
+    },
+  };
+  sLock = dispatchMatchAction(
+    sLock,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P2', instanceId: 'sr18-1', abilityId: 'sr018-use-ping' },
+    catalog
+  );
+  sLock = dispatchMatchAction(sLock, { type: 'PASS_PRIORITY', player: 'P2' }, catalog);
+  sLock = dispatchMatchAction(
+    sLock,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'sr015-hand-lockdown' },
+    catalog
+  );
+  assert.equal(sLock.lastError, null);
+  sLock = passBoth(sLock);
+  assert.equal(sLock.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  sLock = dispatchMatchAction(
+    sLock,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:sr18-1'] },
+    catalog
+  );
+  assert.equal(sLock.pendingPrompt, null, 'Canceled SR018 ping never opened its damage target prompt');
+  assert.equal(sLock.players.P1.life, 10, 'P1 took 0 damage from canceled SR018 ability');
+  assert.equal(sLock.players.P2.backSlots[0]?.effectsDisabled, true, 'SR018 silenced until P1 next Start');
+
+  // 5) ZL029 Subjugate universal outside-the-field +1 discard tax & exemptions:
+  let sSub = makeActiveState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Machines: 4 },
+    'G'
+  );
+  sSub = {
+    ...sSub,
+    players: {
+      ...sSub.players,
+      P2: {
+        ...sSub.players.P2,
+        extraDiscardCostUntilStartOf: 'P1',
+        blockCostReductionUntilStartOf: null,
+        activePayDiscount: { amount: 2, filter: 'ANY', sourceName: 'Wealth' }, // Cost reductions ARE allowed!
+        resources: {
+          ...sSub.players.P2.resources,
+          machinePower: 20,
+          arenaCheers: 5,
+          arenaBoos: 5,
+        },
+        deck: [cardById('MC030', 'P2'), cardById('MC030', 'P2'), cardById('MC030', 'P2')],
+        discard: [cardById('MC030', 'P2')],
+      },
+    },
+  };
+
+  // 5a) Free Reanimate under Subjugate fails at 0 hand cards, succeeds & discards 1 when 1 hand card exists
+  const blockedFreeReanim = reanimateCardFromDiscard(
+    sSub,
+    'P2',
+    'P2',
+    0,
+    { free: true },
+    catalog,
+    getEngineOpsApi()
+  );
+  assert.equal(blockedFreeReanim.players.P2.frontSlots[0], null, 'Free Reanimate blocked at 0 hand cards under Subjugate');
+
+  const withOneHand: MatchState = {
+    ...sSub,
+    players: {
+      ...sSub.players,
+      P2: { ...sSub.players.P2, hand: [cardById('AR030', 'P2')] },
+    },
+  };
+  const paidFreeReanim = reanimateCardFromDiscard(
+    withOneHand,
+    'P2',
+    'P2',
+    0,
+    { free: true },
+    catalog,
+    getEngineOpsApi()
+  );
+  assert.equal(paidFreeReanim.players.P2.frontSlots[0]?.card.id, 'MC030', 'Free Reanimate succeeded after paying 1 discard');
+  assert.equal(paidFreeReanim.players.P2.hand.length, 0, 'Subjugate consumed 1 hand card for free Reanimate');
+  assert.equal(paidFreeReanim.players.P2.discard[0]?.id, 'AR030', 'Discarded hand card went to Discard');
+
+  // 5b) MC020 Emergency Protocol under Subjugate: each Drone played from deck or hand consumes 1 remaining hand card
+  let sEp: MatchState = {
+    ...sSub,
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    players: {
+      ...sSub.players,
+      P2: {
+        ...sSub.players.P2,
+        // After MC020 itself is played + 1 card discarded for MC020, give P2 3 remaining cards [H1, H2, H3]:
+        // - Deck-top Drone #1 discards H1 (2 left: [H2, H3])
+        // - Hand Drone #1 (H2) discards H3 (0 left -> stops!) => total 2 Drones deployed, 0 left in hand!
+        hand: [
+          cardById('MC020', 'P2'),
+          cardById('AR030', 'P2'),
+          cardById('AR030', 'P2'),
+          cardById('AR030', 'P2'),
+          cardById('AR030', 'P2'),
+        ],
+      },
+    },
+  };
+  sEp = dispatchMatchAction(
+    sEp,
+    {
+      type: 'PLAY_FROM_HAND',
+      player: 'P2',
+      handIndex: 0,
+      row: 'back',
+      slotIndex: 0,
+      discardCostIndices: [1],
+    },
+    catalog
+  );
+  assert.equal(sEp.lastError, null);
+  sEp = passBoth(sEp);
+  const epDrones = sEp.players.P2.frontSlots.filter((s) => s?.card.faceState === 'DRONE');
+  assert.equal(
+    epDrones.length,
+    2,
+    'Under Subjugate with 3 remaining hand cards, MC020 deployed 1 deck Drone (-1 discard) + 1 hand Drone (-1 discard)'
+  );
+  assert.equal(sEp.players.P2.hand.length, 0);
+
+  // 5c) Exempt already-on-field Arena Headline: Headlining an on-board Crowd Member with 0 hand cards succeeds!
+  const crowdOnBoard = makeBoardInstance(
+    'cm-onboard',
+    { ...cardById('AR030', 'P2'), faceState: 'CROWD_MEMBER' },
+    'P2',
+    'back',
+    5,
+    false
+  );
+  let sHead: MatchState = {
+    ...sSub,
+    phase: 'D',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    players: {
+      ...sSub.players,
+      P2: {
+        ...sSub.players.P2,
+        loyalty: { ...createEmptyLoyalty(), Arena: 4 },
+        hand: [], // 0 cards in hand!
+        backSlots: [null, null, null, null, null, crowdOnBoard],
+      },
+    },
+  };
+  sHead = dispatchMatchAction(
+    sHead,
+    { type: 'ACTIVATE_FACTION_RULE', player: 'P2', ruleId: 'ARENA_D_HEADLINE' },
+    catalog
+  );
+  assert.equal(sHead.lastError, null, 'Already-on-board Headline is exempt from Subjugate outside-field discard tax');
+  sHead = passBoth(sHead);
+  if (sHead.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    sHead = dispatchMatchAction(
+      sHead,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['board:cm-onboard'] },
+      catalog
+    );
+  }
+  assert.equal(sHead.players.P2.frontSlots[0]?.card.id, 'AR030', 'Crowd Member Headlined with 0 hand cards under Subjugate');
 });

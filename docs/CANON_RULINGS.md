@@ -38,12 +38,12 @@ This document records confirmed canonical rulings and card-wording errata agreed
 
 ## Confirmed Card Wordings & Errata
 
-1. **`KG001` Firestorm (Optional Spell Destruction & Distinct Targets — `#2`)**
-   - **Canon wording:** `E (Exh): Target up to 3 cards to deal 3, 2, then 1 damage to, then you may target a different card of type spell and destroy it. Deal 1 DMG to a target for each card destroyed by this card this turn`
+1. **`KG001` Firestorm (Pay 1, Optional Spell Destruction & Up-to-1-Card Final Hit — `#2` & Balance Patch 1)**
+   - **Canon wording:** `(Hand): You may Pay 1 to then play this card, but you must target yourself for the final DMG effect and then destroy this card if you do so` / `E (Exh): Target up to 3 cards to deal 3, 2, then 1 damage to, then you may target a different card of type spell and destroy it. Deal 1 DMG to up to 1 card for each card destroyed by this card this turn`
    - **Rulings:**
      - Targeting a different Spell to destroy is **optional** (`you may`).
      - If you choose more than one target across the 3 DMG, 2 DMG, 1 DMG, and optional Spell destroy steps, **all chosen targets must be different**.
-     - The **final 1 DMG per destroyed card** can target **any legal target with HP** (including a previously targeted card OR a player), except when played via Firestorm's `(Hand): Pay 2` ability where you must target yourself and then destroy Firestorm.
+     - On normal `E (Exh)`, the **final 1 DMG per destroyed card** is optional and targets **up to 1 card with HP** (including a previously targeted card, **never a player**). When played via Firestorm's `(Hand): Pay 1` ability, you must target yourself for the final DMG effect and then destroy Firestorm.
 
 2. **`KG017` Mercenary (0-HP Survival Middle Ground — `#1`)**
    - **Ruling:** When Mercenary pays 2 LV to prevent leaving the field after dropping to `0 HP` (or below), its HP is reset to **`1 HP`**. Non-destroy removals (such as Obliterate) still allow its save.
@@ -123,9 +123,19 @@ This document records confirmed canonical rulings and card-wording errata agreed
       - `CN034` Chosen Chronite (`HP = DUR`) is immediately destroyed by `0 HP` whenever its `DUR` is `0` on the field.
       - `KG022` Mage triggers 2 damage **to the card it battles** upon entering battle (before simultaneous ATK exchange).
 
+19. **Balance Patch 1 Rulings & Card Reworks (Dec 13 — `docs/balance/BALANCE_PATCH_1_DEC13.md`)**
+    - **`SR015` Lockdown (`L3`, `1MP`, `SPD 2` Rework):**
+      - `(Hand): Obliterate this card to immediately cancel and prevent the effects of a minion or building until your next Start phase. Repliable` — cancels any pending stack/Reply Chain effect of the targeted Minion/Building (or causes an incoming Minion/Building on the Reply Chain to enter play silenced without triggering `(Play)`) and sets `effectsDisabled` until the caster's next Start phase.
+      - `G/R (Exh): Drain 2 to prevent a minion or building from triggering or activating any of its effects and prevent it from unexhausting until your next Start phase. Can’t target the same card twice in a row` — tracks the last targeted board instance on that `Lockdown` instance so consecutive activations cannot pick the same card.
+    - **`SR013` Numb:** Keeps `(Hand)`; replaces `G/R (Exh)` mark/Drain 3 with plain `(Exh): Drain 1 to exhaust up to 3 minions with 1 or less HP. Repliable` (usable in any phase at `SPD 2`).
+    - **`ZL029` Subjugate (`Cost: T+1`, `DUR: 0`):**
+      - No longer blocks cost reductions or cost replacements (`Pay`, `Gene Converter`, `Embalmed King`, `ZL005`, etc. apply normally).
+      - Instead, until the caster's next Start phase, opponents must **discard 1 card from hand in addition to any other costs each time they play a card onto the field from outside the field** — including normal/free hand plays (`Cost 0`, `Purity` `1/1`, `KG001` `(Hand)`), `Reanimate` (`free: true` included), `Herald` to `FIELD` from outside the field (`forFree: true` included), `MC007` Repair Spire banish-to-field replay, `SR006` Conjure `D (Obl)`, `ZL005` Zal Merchant, and facedown/overlay plays from outside the field (`Drone` from deck/hand/discard, `Husk` from deck/hand/orphans/Consume, `Clown`/`Crowd Member` from discard, `ZL013` Zal Barracks, `ZL018` Zal Generator). If `0` cards remain in hand to discard, that card cannot be played.
+      - Cards **already on the field** (`Age`/`Revert`, Arena `Headline` of an already-on-board Crowd Member, in-place on-field `Replay`/`CN051` flicker) are exempt.
+    - **Additional Balance Patch 1 Updates:** `MC004` Drone Cannon `0/3`; `MC013` Defender `S (Auto): Heal up to 2 missing HP` (no `Initialize`); `MC002` Jumpstart `1P`; `MC006` Firewall `6P` / `1` pre-battle damage; `MC020` Emergency Protocol `7P` / `1` deck-top Drone; `GH019` Queen Beever `Region: Any`; `RA022` Wandering Spirit `—/—` `DUR 3` with `(Play): Draw 1` (excluded from `RA011` Summoning Stone `ATK + HP <= 3` which requires an `HP` stat); `RA020` Lonely Visage `2/5`.
+
 ---
 
 ## Planned Reworks / Open Design Discussions
 
-- **`SR015` Lockdown:** Flagged for future rework (underpowered card + moving away from exact slot-number targeting like `#1` vs `#3`).
 - **`CN019` Accelerate & `CN020` Decelerate:** Flagged for future mini-rework (`0 DUR` timing vs. post-flip granted `(Use)` abilities).

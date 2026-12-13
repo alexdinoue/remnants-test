@@ -1,12 +1,235 @@
 import {
+  findBoardInstance,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   removeFromShelterLists,
   revertCardToOriginalFace,
+  updateBoardInstance,
 } from '../board';
 import { getReserveMpForPlayer } from '../costs';
-import { getRowSlotCapacity } from '../factions';
-import type { BoardCardInstance, CardScriptDefinition, PlayerId, StackItem } from '../types';
+import { collectTargetCandidates } from '../effects';
+import {
+  getRowSlotCapacity,
+  instIsBuilding,
+  instIsMinion,
+  isBuildingCard,
+  isMinionCard,
+} from '../factions';
+import { recomputeChimeraRuleSuppression } from '../zal';
+import type {
+  BoardCardInstance,
+  CardScriptDefinition,
+  CustomOpHandler,
+  MatchState,
+  PlayerId,
+  PromptCandidate,
+  StackItem,
+} from '../types';
+
+function collectMinionOrBuildingBoardCandidates(
+  state: MatchState,
+  actor: PlayerId,
+  sourceCard: BoardCardInstance['card'],
+  sourceInstanceId: string | null,
+  excludeInstanceId?: string | null
+): PromptCandidate[] {
+  return collectTargetCandidates(
+    state,
+    'ANY_BOARD_CARD',
+    {
+      actor,
+      sourceCard,
+      sourceInstanceId,
+      isActivatable: true,
+    }
+  ).filter((cand) => {
+    if (cand.ref.kind !== 'BOARD_CARD') return false;
+    if (excludeInstanceId && cand.ref.instanceId === excludeInstanceId) return false;
+    const found = findBoardInstance(state, cand.ref.instanceId);
+    if (!found || isBoardCardInactive(found.instance)) return false;
+    return instIsMinion(found.instance) || instIsBuilding(found.instance);
+  });
+}
+
+function collectStackMinionOrBuildingPlayCandidates(
+  items: StackItem[]
+): PromptCandidate[] {
+  const out: PromptCandidate[] = [];
+  for (const it of items) {
+    if (it.kind !== 'PLAY_CARD') continue;
+    if (!isMinionCard(it.card) && !isBuildingCard(it.card)) continue;
+    if (it.playModeFlags?.asPurityToken) continue;
+    out.push({
+      id: `stack:${it.id}`,
+      label: `${it.card.name} (Incoming ${it.card.type} on Reply Chain)`,
+      sublabel: `Cancel & prevent effects until your next Start phase`,
+      ref: { kind: 'STACK_ITEM', stackItemId: it.id },
+    });
+  }
+  return out;
+}
+
+function applyTemporarySilenceToBoardInstance(
+  state: MatchState,
+  targetInstanceId: string,
+  expiresOnStartOf: PlayerId,
+  options?: { lockUnexhaust?: boolean }
+): MatchState {
+  const found = findBoardInstance(state, targetInstanceId);
+  if (!found) return state;
+  let next = updateBoardInstance(state, targetInstanceId, (inst) => {
+    const permanentlyDisabled =
+      inst.effectsDisabled && !inst.customStringFlags?.effectsDisabledUntilStartOf;
+    return {
+      ...inst,
+      effectsDisabled: true,
+      lockedUntilStartOfPlayer: options?.lockUnexhaust
+        ? expiresOnStartOf
+        : inst.lockedUntilStartOfPlayer,
+      customStringFlags: permanentlyDisabled
+        ? inst.customStringFlags
+        : {
+            ...inst.customStringFlags,
+            effectsDisabledUntilStartOf: expiresOnStartOf,
+          },
+    };
+  });
+  next = recomputeChimeraRuleSuppression(next, found.instance.controller);
+  return next;
+}
+
+export const SORCERERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
+  SR015_HAND_SILENCE: {
+    run: ({ state, op, remainingOps, context, api }) => {
+      const stackCands = collectStackMinionOrBuildingPlayCandidates(state.resolutionQueue);
+      const boardCands = collectMinionOrBuildingBoardCandidates(
+        state,
+        context.actor,
+        context.sourceCard,
+        null
+      );
+      const candidates = [...stackCands, ...boardCands];
+      return api.promptZoneSelection(
+        state,
+        op,
+        remainingOps,
+        context,
+        candidates,
+        'no legal Minion or Building to cancel and silence.',
+        {
+          title: `${context.sourceCard.name} (Hand) — Cancel & Silence Minion or Building`,
+          description:
+            'Choose a Minion or Building (on the Reply Chain or on the field) to cancel and prevent its effects until your next Start phase.',
+        }
+      ).state;
+    },
+    applyTargets: ({ state, refs, context, api }) => {
+      const ref = refs[0];
+      if (!ref) return state;
+      let next = state;
+
+      if (ref.kind === 'STACK_ITEM') {
+        const idx = next.resolutionQueue.findIndex((it) => it.id === ref.stackItemId);
+        if (idx === -1) return next;
+        const targetItem = next.resolutionQueue[idx];
+        if (targetItem.kind !== 'PLAY_CARD') return next;
+        const updatedQueue = next.resolutionQueue.map((it, i) =>
+          i === idx && it.kind === 'PLAY_CARD'
+            ? { ...it, effectsDisabledUntilStartOf: context.actor }
+            : it
+        );
+        next = { ...next, resolutionQueue: updatedQueue };
+        return api.pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} (Hand): canceled and prevented ${targetItem.card.name}'s effects until ${next.players[context.actor].name}'s next Start phase!`
+        );
+      }
+
+      if (ref.kind === 'BOARD_CARD') {
+        const found = findBoardInstance(next, ref.instanceId);
+        if (!found) return next;
+        const canceledCount = next.resolutionQueue.filter(
+          (it) => it.kind === 'ACTIVATE_CARD_EFFECT' && it.sourceInstanceId === ref.instanceId
+        ).length;
+        if (canceledCount > 0) {
+          next = {
+            ...next,
+            resolutionQueue: next.resolutionQueue.filter(
+              (it) => !(it.kind === 'ACTIVATE_CARD_EFFECT' && it.sourceInstanceId === ref.instanceId)
+            ),
+          };
+        }
+        next = applyTemporarySilenceToBoardInstance(next, ref.instanceId, context.actor);
+        return api.pushEvent(
+          next,
+          context.actor,
+          'EFFECT',
+          `${context.sourceCard.name} (Hand): ${
+            canceledCount > 0 ? `canceled ${canceledCount} pending effect(s) and ` : ''
+          }prevented ${found.instance.card.name}'s effects until ${next.players[context.actor].name}'s next Start phase!`
+        );
+      }
+
+      return next;
+    },
+  },
+
+  SR015_EXH_SILENCE_FREEZE: {
+    run: ({ state, op, remainingOps, context, api }) => {
+      const selfInst = context.sourceInstanceId
+        ? findBoardInstance(state, context.sourceInstanceId)?.instance ?? null
+        : null;
+      const lastTargetId = selfInst?.customStringFlags?.lockdownLastTargetId ?? null;
+      const candidates = collectMinionOrBuildingBoardCandidates(
+        state,
+        context.actor,
+        context.sourceCard,
+        context.sourceInstanceId,
+        lastTargetId
+      );
+      return api.promptZoneSelection(
+        state,
+        op,
+        remainingOps,
+        context,
+        candidates,
+        'no legal Minion or Building target (cannot target the same card twice in a row).',
+        {
+          title: `${context.sourceCard.name} G/R (Exh) — Silence & Freeze Minion or Building`,
+          description:
+            'Choose a Minion or Building to prevent its effects and prevent it from unexhausting until your next Start phase.',
+        }
+      ).state;
+    },
+    applyTargets: ({ state, refs, context, api }) => {
+      const ref = refs[0];
+      if (!ref || ref.kind !== 'BOARD_CARD') return state;
+      const found = findBoardInstance(state, ref.instanceId);
+      if (!found) return state;
+      let next = applyTemporarySilenceToBoardInstance(state, ref.instanceId, context.actor, {
+        lockUnexhaust: true,
+      });
+      if (context.sourceInstanceId && findBoardInstance(next, context.sourceInstanceId)) {
+        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+          ...inst,
+          customStringFlags: {
+            ...inst.customStringFlags,
+            lockdownLastTargetId: ref.instanceId,
+          },
+        }));
+      }
+      return api.pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name} G/R (Exh): prevented ${found.instance.card.name}'s effects and prevented it from unexhausting until ${next.players[context.actor].name}'s next Start phase!`
+      );
+    },
+  },
+};
 
 /**
  * Self-contained Sorcerers card definitions (all 29 non-textless Sorcerers cards; SR030 Essence is textless).
@@ -220,6 +443,9 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         activationType: 'OBL',
         allowedPhases: ['D'],
         preValidate: ({ state, playerId }) => {
+          if (hasOutsideFieldPlayDiscardTax(state, playerId) && state.players[playerId].hand.length < 1) {
+            return 'Requires 1 card in hand to discard to play Conjure from outside the field.';
+          }
           const openBack = state.players[playerId].backSlots.findIndex((s) => s === null);
           return openBack === -1 ? 'Conjure D (Obl) requires an open Back slot.' : null;
         },
@@ -698,8 +924,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
     cardId: 'SR013',
     // Numb:
     // (Hand): Obliterate this card to exhaust a card and prevent it from unexhausting until your next Start phase. Repliable
-    // (Auto): When a marked card would unexhaust, you may [(Use): Drain 3 to prevent it from unexhausting, then reset all this card's marks]
-    // G/R (Exh): Mark and exhaust a card
+    // (Exh): Drain 1 to exhaust up to 3 minions with 1 or less HP. Repliable
     abilities: [
       {
         abilityId: 'sr013-hand-numb',
@@ -719,56 +944,28 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
       },
       {
         abilityId: 'sr013-exh-mark',
-        label: 'G/R (Exh): Mark and exhaust a card',
+        label: '(Exh): Drain 1 MP → Exhaust up to 3 minions with ≤ 1 HP (Re)',
         activationType: 'EXH',
-        allowedPhases: ['G', 'R'],
+        allowedPhases: ['S', 'D', 'G', 'C', 'R', 'E'],
+        repliable: true,
+        minAttachedMp: 1,
         ops: [
-          { op: 'EXHAUST_TARGET', filter: 'ANY_BOARD_CARD', maxTargets: 1, markBySource: true },
+          {
+            op: 'DRAIN_EXACT',
+            amount: 1,
+            thenOps: [
+              {
+                op: 'EXHAUST_TARGET',
+                filter: 'ANY_MINION',
+                maxHp: 1,
+                minTargets: 0,
+                maxTargets: 3,
+              },
+            ],
+          },
         ],
       },
     ],
-    hooks: {
-      onMarkedCardWouldUnexhaust: ({ state, self, owner, markedTarget }) => {
-        const availDrain = self.attachedMp.length + getReserveMpForPlayer(state.players[owner]);
-        if (availDrain < 3 || state.pendingPrompt) return null;
-        return {
-          ...state,
-          pendingPrompt: {
-            kind: 'CHOOSE_OPTION',
-            player: owner,
-            title: `Numb (Auto) — Prevent ${markedTarget.card.name} from Unexhausting?`,
-            description: `Marked card ${markedTarget.card.name} is about to unexhaust. Drain 3 MP from Numb to keep it exhausted and reset all of Numb's marks?`,
-            options: [
-              {
-                label: `Drain 3 MP → Keep ${markedTarget.card.name} Exhausted & Reset Marks`,
-                ops: [
-                  {
-                    op: 'NUMB_KEEP_EXHAUSTED',
-                    numbInstanceId: self.instanceId,
-                    targetInstanceId: markedTarget.instanceId,
-                  },
-                ],
-              },
-              {
-                label: `Allow ${markedTarget.card.name} to Unexhaust`,
-                ops: [
-                  {
-                    op: 'NUMB_ALLOW_UNEXHAUST',
-                    targetInstanceId: markedTarget.instanceId,
-                  },
-                ],
-              },
-            ],
-            remainingOps: [],
-            context: {
-              actor: owner,
-              sourceCard: self.card,
-              sourceInstanceId: self.instanceId,
-            },
-          },
-        };
-      },
-    },
   },
 
   SR014: {
@@ -810,16 +1007,67 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
   SR015: {
     cardId: 'SR015',
     // Lockdown:
-    // G/R (Exh): Drain 1 to mark a slot until the start of your next turn (Drain 4 if targeted same slot last turn)
-    // (Auto): Cards can't be played into, attack from, or leave the field from the marked slot via card/faction rule effects
+    // (Hand): Obliterate this card to immediately cancel and prevent the effects of a minion or building until your next Start phase. Repliable
+    // G/R (Exh): Drain 2 to prevent a minion or building from triggering or activating any of its effects and prevent it from unexhausting until your next Start phase. Can't target the same card twice in a row
     abilities: [
       {
+        abilityId: 'sr015-hand-lockdown',
+        label: '(Hand): Obliterate → Cancel & Prevent Minion/Building Effects Until Your Next Start (Re)',
+        activationType: 'HAND',
+        allowedPhases: ['S', 'D', 'G', 'C', 'R', 'E'],
+        repliable: true,
+        handCost: 'OBLITERATE_SELF',
+        preValidate: ({ state, playerId, card }) => {
+          const stackCands = collectStackMinionOrBuildingPlayCandidates(state.replyChain.items);
+          if (stackCands.length > 0) return null;
+          const boardCands = collectMinionOrBuildingBoardCandidates(state, playerId, card, null);
+          return boardCands.length > 0
+            ? null
+            : 'No legal Minion or Building to cancel and silence.';
+        },
+        ops: [
+          {
+            op: 'FACTION_CUSTOM',
+            handlerId: 'SR015_HAND_SILENCE',
+            label: 'Cancel & Silence Minion or Building',
+          },
+        ],
+      },
+      {
         abilityId: 'sr015-exh-lockdown',
-        label: 'G/R (Exh): Drain 1 (or 4 repeat) → Lock a Board Slot',
+        label: 'G/R (Exh): Drain 2 MP → Silence & Freeze Minion/Building Until Your Next Start',
         activationType: 'EXH',
         allowedPhases: ['G', 'R'],
-        minAttachedMp: 1,
-        ops: [{ op: 'LOCKDOWN_MARK_SLOT' }],
+        minAttachedMp: 2,
+        preValidate: ({ state, playerId, card, sourceInstanceId }) => {
+          const selfInst = sourceInstanceId
+            ? findBoardInstance(state, sourceInstanceId)?.instance ?? null
+            : null;
+          const lastTargetId = selfInst?.customStringFlags?.lockdownLastTargetId ?? null;
+          const cands = collectMinionOrBuildingBoardCandidates(
+            state,
+            playerId,
+            card,
+            sourceInstanceId ?? null,
+            lastTargetId
+          );
+          return cands.length > 0
+            ? null
+            : 'No legal Minion or Building target (cannot target the same card twice in a row).';
+        },
+        ops: [
+          {
+            op: 'DRAIN_EXACT',
+            amount: 2,
+            thenOps: [
+              {
+                op: 'FACTION_CUSTOM',
+                handlerId: 'SR015_EXH_SILENCE_FREEZE',
+                label: 'Silence & Freeze Minion or Building',
+              },
+            ],
+          },
+        ],
       },
     ],
   },

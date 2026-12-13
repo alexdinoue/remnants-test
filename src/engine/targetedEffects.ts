@@ -19,12 +19,14 @@ import {
   getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
+  payOutsideFieldPlayDiscardTax,
   pushEvent,
   removeFromShelterLists,
   revertCardToOriginalFace,
@@ -2071,9 +2073,21 @@ export function applyTargetedEffectOp(
         if (idx < 0 || idx >= p.discard.length) continue;
         const picked = p.discard[idx];
         if (picked.faceState === 'VOID') continue;
+        if (hasOutsideFieldPlayDiscardTax(next, context.actor) && p.hand.length === 0) break;
         const remDiscard = p.discard.filter((_, i) => i !== idx);
+        const afterPop: MatchState = {
+          ...next,
+          players: {
+            ...next.players,
+            [context.actor]: { ...p, discard: remDiscard },
+          },
+        };
+        const taxPaid = payOutsideFieldPlayDiscardTax(afterPop, context.actor, context.sourceCard.name);
+        if (!taxPaid.paid) break;
+        next = taxPaid.state;
+        const taxedP = next.players[context.actor];
         const { nextSlots, slotIndex } = findOrExpandOverflowSlot(next, context.actor, 'back');
-        const arenaL2 = hasFactionAccess(p, 'Arena', 2, undefined, next);
+        const arenaL2 = hasFactionAccess(taxedP, 'Arena', 2, undefined, next);
         const inst = makeBoardInstance(
           `inst-${next.nextInstanceSeq}`,
           {
@@ -2094,7 +2108,7 @@ export function applyTargetedEffectOp(
           nextInstanceSeq: next.nextInstanceSeq + 1,
           players: {
             ...next.players,
-            [context.actor]: { ...p, discard: remDiscard, backSlots: nextSlots },
+            [context.actor]: { ...taxedP, backSlots: nextSlots },
           },
         };
         next = pushEvent(
@@ -2244,6 +2258,7 @@ export function payHeadlineCrowdMemberCost(
   const revealedCard: CardDefinition = { ...inst.card, faceState: 'NORMAL' };
   const paidRes = detachAndPayBoardPlayCosts(state, actorId, revealedCard, {
     excludeAbsorbInstanceId: inst.instanceId,
+    fromOutsideField: false,
   });
   let next = paidRes.state;
   if (paidRes.absorbedEntries.length > 0 && findBoardInstance(next, inst.instanceId)) {

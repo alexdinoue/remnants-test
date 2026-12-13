@@ -3,10 +3,12 @@ import {
   findBoardInstance,
   findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
+  payOutsideFieldPlayDiscardTax,
   pushEvent,
   sendCardToDiscard,
   updateBoardInstance,
@@ -386,14 +388,32 @@ export function deployDroneFromCard(
     };
   }
 
-  const p = state.players[playerId];
-  const { nextSlots, slotIndex } = findOrExpandOverflowSlot(state, playerId, 'front');
+  const taxPaid = payOutsideFieldPlayDiscardTax(
+    state,
+    playerId,
+    options?.reason ?? 'play as Drone'
+  );
+  if (!taxPaid.paid) {
+    return {
+      state: pushEvent(
+        state,
+        playerId,
+        'INFO',
+        `${state.players[playerId].name} has no cards in hand to discard — could not play ${baseCard.name} as a Drone.`
+      ),
+      instance: null,
+    };
+  }
+
+  const baseState = taxPaid.state;
+  const p = baseState.players[playerId];
+  const { nextSlots, slotIndex } = findOrExpandOverflowSlot(baseState, playerId, 'front');
   const machinesL3 = hasFactionAccess(p, 'Machines', 3);
   const exhausted = options?.exhausted !== undefined ? options.exhausted : !machinesL3;
   const droneCard = makeDroneCardDefinition(baseCard, baseCard.originalOwner ?? playerId);
 
   const inst = makeBoardInstance(
-    `inst-${state.nextInstanceSeq}`,
+    `inst-${baseState.nextInstanceSeq}`,
     droneCard,
     playerId,
     'front',
@@ -408,10 +428,10 @@ export function deployDroneFromCard(
   nextSlots[slotIndex] = inst;
 
   let next: MatchState = {
-    ...state,
-    nextInstanceSeq: state.nextInstanceSeq + 1,
+    ...baseState,
+    nextInstanceSeq: baseState.nextInstanceSeq + 1,
     players: {
-      ...state.players,
+      ...baseState.players,
       [playerId]: {
         ...p,
         frontSlots: nextSlots,
@@ -447,6 +467,17 @@ export function playTopDeckAsDrone(
         playerId,
         'INFO',
         `${p.name} has an empty deck — could not create a Drone from the top of deck.`
+      ),
+      instance: null,
+    };
+  }
+  if (hasOutsideFieldPlayDiscardTax(state, playerId) && p.hand.length === 0) {
+    return {
+      state: pushEvent(
+        state,
+        playerId,
+        'INFO',
+        `${p.name} has no cards in hand to discard — could not play deck top as a Drone.`
       ),
       instance: null,
     };
@@ -954,6 +985,14 @@ export function resolveDiscardCardAsDroneAtIndex(
   const target = p.discard[discardIndex];
   if (!canConvertCardToDrone(target)) {
     return pushEvent(state, playerId, 'ERROR', `GA #67: ${target.name} cannot become a Drone.`);
+  }
+  if (hasOutsideFieldPlayDiscardTax(state, playerId) && p.hand.length === 0) {
+    return pushEvent(
+      state,
+      playerId,
+      'INFO',
+      `${p.name} has no cards in hand to discard — could not play ${target.name} from Discard as a Drone.`
+    );
   }
   const nextDiscard = p.discard.filter((_, i) => i !== discardIndex);
   const popped: MatchState = {

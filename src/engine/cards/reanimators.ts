@@ -574,8 +574,8 @@ export const REANIMATORS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         if (payload.maxHp !== undefined && (c.hp === null || c.hp > payload.maxHp)) return false;
         if (payload.exactHp !== undefined && c.hp !== payload.exactHp) return false;
         if (payload.maxSumAtkHp !== undefined) {
-          if (c.hp === null && c.atk === null) return false;
-          if ((c.atk ?? 0) + (c.hp ?? 0) > payload.maxSumAtkHp) return false;
+          if (c.hp === null) return false;
+          if ((c.atk ?? 0) + c.hp > payload.maxSumAtkHp) return false;
         }
         return true;
       };
@@ -2504,8 +2504,8 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
           const hasTarget = state.players[playerId].discard.some(
             (c) =>
               !c.isMpCard &&
-              (c.hp !== null || c.atk !== null) &&
-              (c.atk ?? 0) + (c.hp ?? 0) <= 3 &&
+              c.hp !== null &&
+              (c.atk ?? 0) + c.hp <= 3 &&
               canReanimateCard(state, playerId, c).legal
           );
           return hasTarget ? null : 'No eligible card (ATK + HP <= 3) in Discard to Reanimate.';
@@ -2915,8 +2915,10 @@ export const REANIMATORS_CARDS: Record<string, CardScriptDefinition> = {
   RA022: {
     cardId: 'RA022',
     // Wandering Spirit:
+    // (Play): Draw 1
     // R (Auto): Draw 1, then let your opponent Return a card to their hand
     // E (Use): Bury 2 from the top of your deck, then transfer control of this card to your opponent and move it to an empty Front slot on their field
+    onPlay: [{ op: 'DRAW_CARDS', count: 1, target: 'actor' }],
     phaseAuto: {
       R: [
         { op: 'DRAW_CARDS', count: 1, target: 'actor' },

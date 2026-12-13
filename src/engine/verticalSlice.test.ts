@@ -1165,8 +1165,8 @@ test('Kingdom fixes: KG001 Firestorm LV9 Pay 2 check, KG002 Barrier protects Pla
     { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'kg001-hand-pay2-play' },
     catalog
   );
-  assert.equal(s1.players.P1.backSlots[0], null, 'Firestorm Pay 2 fails at LV 6 (requires LV 7)');
-  assert.match(s1.lastError ?? '', /LV 7/i);
+  assert.equal(s1.players.P1.backSlots[0], null, 'Firestorm Pay 1 fails at LV 6 (requires LV 8)');
+  assert.match(s1.lastError ?? '', /LV 8/i);
 
   s1 = {
     ...s1,
@@ -1175,7 +1175,7 @@ test('Kingdom fixes: KG001 Firestorm LV9 Pay 2 check, KG002 Barrier protects Pla
       ...s1.players,
       P1: {
         ...s1.players.P1,
-        resources: { ...s1.players.P1.resources, kingdomLv: 7 },
+        resources: { ...s1.players.P1.resources, kingdomLv: 8 },
       },
     },
   };
@@ -1185,7 +1185,7 @@ test('Kingdom fixes: KG001 Firestorm LV9 Pay 2 check, KG002 Barrier protects Pla
     catalog
   );
   s1 = passBoth(s1);
-  assert.equal(s1.players.P1.backSlots[0]?.card.id, 'KG001', 'Firestorm Pay 2 succeeds at LV 7');
+  assert.equal(s1.players.P1.backSlots[0]?.card.id, 'KG001', 'Firestorm Pay 1 succeeds at LV 8');
   assert.equal(s1.players.P1.backSlots[0]?.firestormSelfFinalHit, true);
 
   // 2) KG002 Barrier protects linked Player from opponent non-damage card effects (SR029 Mana Destruction)
@@ -1800,8 +1800,26 @@ test('Sorcerers SR013 Numb (Hand lock & Exh mark/Drain 3), SR015 Lockdown (Drain
   assert.equal(s13.players.P2.frontSlots[0]?.exhausted, true);
   assert.equal(s13.players.P2.frontSlots[0]?.lockedUntilStartOfPlayer, 'P1');
 
-  // Board Numb marks Man-At-Arms
+  // Board Numb (Exh, Repliable, any phase): Drain 1 MP -> exhaust up to 3 minions with <= 1 HP
   s13 = placeSandboxCard(s13, 'P1', 'SR013', 'back', 0);
+  s13 = placeSandboxCard(s13, 'P2', 'KG030', 'front', 2);
+  const essenceId = s13.players.P2.frontSlots[2]!.instanceId;
+  // Damage Man-At-Arms and Peasant down to 1 HP so both qualify while >1 HP Knight does not
+  s13 = {
+    ...s13,
+    phase: 'C',
+    players: {
+      ...s13.players,
+      P2: {
+        ...s13.players.P2,
+        frontSlots: s13.players.P2.frontSlots.map((c) =>
+          c?.instanceId === maaId || c?.instanceId === essenceId
+            ? { ...c, currentHp: 1, exhausted: false }
+            : c
+        ),
+      },
+    },
+  };
   const numbId = s13.players.P1.backSlots[0]!.instanceId;
   s13 = {
     ...s13,
@@ -1811,7 +1829,7 @@ test('Sorcerers SR013 Numb (Hand lock & Exh mark/Drain 3), SR015 Lockdown (Drain
         ...s13.players.P1,
         backSlots: s13.players.P1.backSlots.map((c) =>
           c?.instanceId === numbId
-            ? { ...c, attachedMp: Array.from({ length: 3 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
+            ? { ...c, attachedMp: [{ ...cardById('SR030'), isMpCard: true }] }
             : c
         ),
       },
@@ -1823,33 +1841,97 @@ test('Sorcerers SR013 Numb (Hand lock & Exh mark/Drain 3), SR015 Lockdown (Drain
     catalog
   );
   s13 = passBoth(s13);
+  assert.equal(s13.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.ok(
+    !s13.pendingPrompt.candidates.some((c) => c.id === `board:${knId}`),
+    'Numb (Exh) excludes minions with > 1 HP'
+  );
   s13 = dispatchMatchAction(
     s13,
-    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${maaId}`] },
+    {
+      type: 'RESOLVE_EFFECT_PROMPT',
+      player: 'P1',
+      selectedTargetIds: [`board:${maaId}`, `board:${essenceId}`],
+    },
     catalog
   );
-  assert.ok(s13.players.P2.frontSlots[1]?.markedByInstanceIds.includes(numbId));
+  assert.equal(s13.players.P2.frontSlots[1]?.exhausted, true, '1-HP MAA exhausted by Numb (Exh)');
+  assert.equal(s13.players.P2.frontSlots[2]?.exhausted, true, '1-HP Essence exhausted by Numb (Exh)');
+  assert.equal(s13.players.P1.backSlots[0]?.attachedMp.length, 0, 'Numb Drained 1 MP');
 
-  // Advance P1 -> E -> P2 Start: Knight stays exhausted (locked until P1's next Start), MAA triggers Numb Drain 3 prompt!
+  // Advance P1 -> E -> P2 Start: Hand-numbed Knight stays exhausted (locked until P1's next Start), while MAA & Essence unexhaust normally!
   s13 = { ...s13, phase: 'E' };
   s13 = dispatchMatchAction(s13, { type: 'ADVANCE_PHASE' }, catalog); // P1 E -> P2 S
   assert.equal(s13.activePlayer, 'P2');
   assert.equal(s13.phase, 'S');
   assert.equal(s13.players.P2.frontSlots[0]?.exhausted, true, 'Hand-numbed Knight stays exhausted on P2 Start');
-  assert.equal(s13.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Marked MAA prompts Numb Drain 3 to keep exhausted');
-  s13 = dispatchMatchAction(
-    s13,
-    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+  assert.equal(s13.players.P2.frontSlots[1]?.exhausted, false, 'MAA unexhausted normally on P2 Start');
+
+  // 2) SR015 Lockdown rework: (Hand) cancels/prevents incoming or board Minion/Building effects until next Start;
+  // G/R (Exh) Drain 2 silences & freezes Minion/Building until next Start and cannot target the same card twice in a row!
+  let s15: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    mode: 'MATCH',
+    phase: 'G',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    players: {
+      ...base.players,
+      P1: {
+        ...base.players.P1,
+        hand: [cardById('SR015')],
+        deck: [cardById('SR030'), cardById('SR030')],
+      },
+      P2: {
+        ...base.players.P2,
+        resources: { ...base.players.P2.resources, kingdomLv: 6 },
+        hand: [cardById('KG011')], // Keep: (Play) Draw 1 + passive +2 ATK to textless Front minions
+        deck: [cardById('KG030'), cardById('KG030')],
+      },
+    },
+  };
+  s15 = placeSandboxCard(s15, 'P2', 'KG030', 'front', 0); // Peasant 1/2
+  // P2 plays KG011 Keep from hand -> opens Reply Chain; P1 replies with SR015 (Hand) Obliterate!
+  s15 = dispatchMatchAction(
+    s15,
+    { type: 'PLAY_FROM_HAND', player: 'P2', handIndex: 0, row: 'back', slotIndex: 0 },
     catalog
   );
-  assert.equal(s13.players.P2.frontSlots[1]?.exhausted, true, 'Numb Drained 3 MP to keep MAA exhausted');
-  assert.deepEqual(s13.players.P2.frontSlots[1]?.markedByInstanceIds, [], 'Numb reset all its marks');
-  assert.equal(s13.players.P1.backSlots[0]?.attachedMp.length, 0);
+  s15 = dispatchMatchAction(s15, { type: 'PASS_PRIORITY', player: 'P2' }, catalog);
+  s15 = dispatchMatchAction(
+    s15,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'sr015-hand-lockdown' },
+    catalog
+  );
+  assert.equal(s15.lastError, null);
+  s15 = passBoth(s15);
+  // Single candidate (incoming Keep on stack) auto-resolves or prompts; resolve if prompted
+  if (s15.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    const stackCand = s15.pendingPrompt.candidates.find((c) => c.id.startsWith('stack:'))!;
+    s15 = dispatchMatchAction(
+      s15,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [stackCand.id] },
+      catalog
+    );
+  }
+  assert.equal(s15.players.P1.oblivion.some((c) => c.id === 'SR015'), true, 'SR015 obliterated from hand');
+  const keepOnBoard = s15.players.P2.backSlots[0]!;
+  assert.equal(keepOnBoard.card.id, 'KG011', 'Keep still entered the board');
+  assert.equal(keepOnBoard.effectsDisabled, true, 'Keep entered with effectsDisabled until P1 next Start');
+  assert.equal(s15.players.P2.hand.length, 0, 'Keep (Play): Draw 1 was canceled');
 
-  // 2) SR015 Lockdown: Drain 1 locks slot (blocks play/attack); repeating same slot next turn costs Drain 4
-  let s15: MatchState = { ...base, phase: 'G' };
+  // Advance P2 -> P1 Start: Keep silence expires on P1 Start!
+  s15 = { ...s15, phase: 'E', activePlayer: 'P2', priorityPlayer: 'P2' };
+  s15 = dispatchMatchAction(s15, { type: 'ADVANCE_PHASE' }, catalog); // P2 E -> P1 S
+  assert.equal(s15.players.P2.backSlots[0]?.effectsDisabled, false, 'Lockdown silence expired at P1 Start phase');
+
+  // Now test SR015 G/R (Exh): Drain 2 silences + freezes target, and cannot target the same card twice in a row
+  s15 = { ...s15, mode: 'SANDBOX', phase: 'G', activePlayer: 'P1', priorityPlayer: 'P1' };
   s15 = placeSandboxCard(s15, 'P1', 'SR015', 'back', 0);
   const lockId = s15.players.P1.backSlots[0]!.instanceId;
+  const keepId = s15.players.P2.backSlots[0]!.instanceId;
+  const peasantId = s15.players.P2.frontSlots[0]!.instanceId;
   s15 = {
     ...s15,
     players: {
@@ -1858,8 +1940,14 @@ test('Sorcerers SR013 Numb (Hand lock & Exh mark/Drain 3), SR015 Lockdown (Drain
         ...s15.players.P1,
         backSlots: s15.players.P1.backSlots.map((c) =>
           c?.instanceId === lockId
-            ? { ...c, attachedMp: Array.from({ length: 5 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
+            ? { ...c, attachedMp: Array.from({ length: 4 }, () => ({ ...cardById('SR030'), isMpCard: true })) }
             : c
+        ),
+      },
+      P2: {
+        ...s15.players.P2,
+        frontSlots: s15.players.P2.frontSlots.map((c) =>
+          c?.instanceId === peasantId ? { ...c, exhausted: true } : c
         ),
       },
     },
@@ -1870,40 +1958,37 @@ test('Sorcerers SR013 Numb (Hand lock & Exh mark/Drain 3), SR015 Lockdown (Drain
     catalog
   );
   s15 = passBoth(s15);
-  assert.equal(s15.pendingPrompt?.kind, 'CHOOSE_TARGETS');
   s15 = dispatchMatchAction(
     s15,
-    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['slot:P2:front:0'] },
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${peasantId}`] },
     catalog
   );
-  assert.equal(isSlotLocked(s15, 'P2', 'front', 0), true, 'P2 Front #1 is now locked');
-  assert.equal(s15.players.P1.backSlots[0]?.attachedMp.length, 4, 'First Lockdown drained 1 MP (5 -> 4)');
-  // Playing into locked slot is blocked
-  const playBlocked = dispatchMatchAction(
-    { ...s15, activePlayer: 'P2', priorityPlayer: 'P2' },
-    { type: 'PLAY_CARD', player: 'P2', card: cardById('KG025'), row: 'front', slotIndex: 0, bypassCostChecks: true },
-    catalog
-  );
-  assert.match(playBlocked.lastError ?? '', /slot is locked/i);
+  assert.equal(s15.players.P2.frontSlots[0]?.effectsDisabled, true);
+  assert.equal(s15.players.P2.frontSlots[0]?.lockedUntilStartOfPlayer, 'P1');
+  assert.equal(s15.players.P1.backSlots[0]?.attachedMp.length, 2, 'Lockdown G/R (Exh) Drained 2 MP (4 -> 2)');
 
-  // Advance to P1's next turn -> slot unlocks & moves to lastTurnLockedSlots -> locking same slot again drains 4 MP!
-  s15 = { ...s15, activePlayer: 'P2', priorityPlayer: 'P2', phase: 'E' };
-  s15 = dispatchMatchAction(s15, { type: 'ADVANCE_PHASE' }, catalog); // P2 E -> P1 S
-  assert.equal(isSlotLocked(s15, 'P2', 'front', 0), false, 'Lock expired on P1 Start');
-  s15 = { ...s15, phase: 'G' };
+  // Unexhaust Lockdown and activate again -> peasantId MUST be excluded ("Can't target the same card twice in a row")!
+  s15 = dispatchMatchAction(s15, { type: 'TOGGLE_EXHAUST', player: 'P1', row: 'back', slotIndex: 0 }, catalog);
   s15 = dispatchMatchAction(
     s15,
     { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: lockId, abilityId: 'sr015-exh-lockdown' },
     catalog
   );
   s15 = passBoth(s15);
+  assert.equal(s15.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(
+    s15.pendingPrompt.candidates.some((c) => c.id === `board:${peasantId}`),
+    false,
+    'Peasant excluded from consecutive Lockdown activation'
+  );
   s15 = dispatchMatchAction(
     s15,
-    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['slot:P2:front:0'] },
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${keepId}`] },
     catalog
   );
-  assert.equal(isSlotLocked(s15, 'P2', 'front', 0), true);
-  assert.equal(s15.players.P1.backSlots[0]?.attachedMp.length, 0, 'Repeat Lockdown on same slot drained 4 MP (4 -> 0)');
+  assert.equal(s15.players.P2.backSlots[0]?.instanceId, keepId);
+  assert.equal(s15.players.P2.backSlots[0]?.effectsDisabled, true, 'Second consecutive Lockdown targeted Keep (excluding Peasant)');
+  assert.equal(s15.players.P1.backSlots[0]?.attachedMp.length, 0, 'Second Lockdown Drained remaining 2 MP');
 
   // 3) SR016 Efficient Scholar only triggers MP recovery when IT destroys a card (not when another spell does)
   let s16: MatchState = {
@@ -2643,18 +2728,23 @@ test('Optional target skipping: KG001 Firestorm stops at 1 or 2 targets & skips 
     catalog
   );
 
-  // Step 4: Final 1 DMG per destroyed card prompts ANY_TARGET (card or player; canon ruling #2)
-  assert.equal(sFs.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Firestorm final burn prompts any target (card or player)');
+  // Step 4: Final 1 DMG per destroyed card prompts up to 1 card (ANY_BOARD_CARD, optional; cannot target players)
+  assert.equal(sFs.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'Firestorm final burn prompts up to 1 card');
   assert.equal(sFs.pendingPrompt.activeOp.op, 'DEAL_DAMAGE');
+  assert.equal(sFs.pendingPrompt.minTargets, 0, 'Firestorm final burn can be skipped so own Peasant is spared');
+  assert.equal(
+    sFs.pendingPrompt.candidates.some((c) => c.id.startsWith('player:')),
+    false,
+    'Firestorm normal E (Exh) final burn cannot target players'
+  );
   sFs = dispatchMatchAction(
     sFs,
-    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['player:P2'] },
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [] },
     catalog
   );
-  assert.equal(sFs.pendingPrompt, null, 'Firestorm resolved completely after final burn');
-  assert.equal(sFs.players.P1.frontSlots[0]?.currentHp, 2, 'Own Peasant (1/2) untouched');
+  assert.equal(sFs.pendingPrompt, null, 'Firestorm resolved completely after skipping optional final burn');
+  assert.equal(sFs.players.P1.frontSlots[0]?.currentHp, 2, 'Own Peasant (1/2) untouched when skipping final burn');
   assert.equal(sFs.players.P1.backSlots[1]?.card.id, 'KG007', 'Own Wealth preserved when skipping spell destroy');
-  assert.equal(sFs.players.P2.life, 9, 'Firestorm final burn dealt exactly 1 DMG for 1 destroyed card');
 
   // 2) KG022 Mage ("up to 3 minions in Front"): can skip (0 targets) or stop at 1 target
   const mage = makeBoardInstance('p1-mage', cardById('KG022'), 'P1', 'front', 0, false);

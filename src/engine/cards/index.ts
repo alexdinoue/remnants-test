@@ -15,7 +15,7 @@ import { KINGDOM_CARDS } from './kingdom';
 import { MACHINES_CARDS, MACHINES_CUSTOM_OPS } from './machines';
 import { OTHER_FACTION_CARDS } from './otherFactions';
 import { REANIMATORS_CARDS, REANIMATORS_CUSTOM_OPS } from './reanimators';
-import { SORCERERS_CARDS } from './sorcerers';
+import { SORCERERS_CARDS, SORCERERS_CUSTOM_OPS } from './sorcerers';
 import { ZAL_CARDS, ZAL_CUSTOM_OPS } from './zal';
 
 /**
@@ -41,6 +41,7 @@ export const CUSTOM_OP_REGISTRY: Record<string, CustomOpHandler> = {
   ...REANIMATORS_CUSTOM_OPS,
   ...MACHINES_CUSTOM_OPS,
   ...GENE_HUNTERS_CUSTOM_OPS,
+  ...SORCERERS_CUSTOM_OPS,
   ...ZAL_CUSTOM_OPS,
 };
 

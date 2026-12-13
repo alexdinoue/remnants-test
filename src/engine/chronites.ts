@@ -7,12 +7,14 @@ import {
   getCardOwner,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
+  payOutsideFieldPlayDiscardTax,
   pushEvent,
   removeFromShelterLists,
   revertCardToOriginalFace,
@@ -80,6 +82,7 @@ export interface HeraldCardOptions {
   reason?: string;
   actor?: PlayerId;
   fromInstanceId?: string;
+  fromOnField?: boolean;
   targetRow?: BoardRow;
   targetSlotIndex?: number;
   exhausted?: boolean;
@@ -107,12 +110,14 @@ export function detachAndPayBoardPlayCosts(
   options?: {
     cnDiscount?: number;
     excludeAbsorbInstanceId?: string;
+    fromOutsideField?: boolean;
   }
 ): { state: MatchState; absorbedEntries: AbsorbedCardEntry[] } {
   const api = getEngineOpsApi();
   const actor = state.players[actorId];
   const effCost = getEffectivePlayCost(state, actor, card, {
     cnDiscount: options?.cnDiscount,
+    fromOutsideField: options?.fromOutsideField,
   });
   let next = state;
 
@@ -623,6 +628,7 @@ export function heraldCardWithResult(
       }
     }
 
+    const fromOutsideField = !options?.fromInstanceId && !options?.fromOnField;
     if (!isFree) {
       const check = validateCardPlay(reverted, fieldPlayer, precomputedDestRow, 0, {
         state: next,
@@ -642,6 +648,16 @@ export function heraldCardWithResult(
           heralded: false,
         };
       }
+    } else if (fromOutsideField && hasOutsideFieldPlayDiscardTax(next, owner) && fieldPlayer.hand.length < 1) {
+      return {
+        state: pushEvent(
+          next,
+          owner,
+          'ERROR',
+          `Cannot Herald ${reverted.name} to field: requires 1 card in hand to discard to play from outside the field.`
+        ),
+        heralded: false,
+      };
     }
   }
 
@@ -821,14 +837,26 @@ export function heraldCardWithResult(
     }
 
     case 'FIELD': {
+      const fromOutsideField = !options?.fromInstanceId && !options?.fromOnField;
       let paidAbsorbedEntries: AbsorbedCardEntry[] = [];
       if (!isFree) {
         const paid = detachAndPayBoardPlayCosts(next, owner, reverted, {
           cnDiscount: options?.cnDiscount,
           excludeAbsorbInstanceId: options?.fromInstanceId,
+          fromOutsideField,
         });
         next = paid.state;
         paidAbsorbedEntries = paid.absorbedEntries;
+      } else if (fromOutsideField) {
+        const taxPaid = payOutsideFieldPlayDiscardTax(
+          next,
+          owner,
+          options?.reason ?? `Herald ${reverted.name}`
+        );
+        if (!taxPaid.paid) {
+          return { state: next, heralded: false };
+        }
+        next = taxPaid.state;
       }
 
       const fieldPlayer = next.players[owner];

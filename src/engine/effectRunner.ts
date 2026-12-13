@@ -18,12 +18,14 @@ import {
   getCardAverageCost,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
+  payOutsideFieldPlayDiscardTax,
   pushEvent,
   revertCardToOriginalFace,
   sendCardToDiscard,
@@ -786,7 +788,7 @@ export function runEffectOps(
             next,
             context.actor,
             'ERROR',
-            `${context.sourceCard.name} (Hand) Pay 2 failed: cost reductions are currently blocked → sent to Discard.`
+            `${context.sourceCard.name} (Hand) Pay 1 failed: cost reductions are currently blocked → sent to Discard.`
           );
           break;
         }
@@ -800,23 +802,40 @@ export function runEffectOps(
             next,
             context.actor,
             'ERROR',
-            `${context.sourceCard.name} (Hand) Pay 2 failed: no open unlocked Back slot → sent to Discard.`
+            `${context.sourceCard.name} (Hand) Pay 1 failed: no open unlocked Back slot → sent to Discard.`
           );
           break;
         }
         const baseLv = parseKingdomLevelCost(context.sourceCard.cost) ?? 9;
         const extraPay = computePayDiscountForCard(actor, context.sourceCard);
-        const effLv = Math.max(0, baseLv - (2 + extraPay));
+        const effLv = Math.max(0, baseLv - (1 + extraPay));
         if (effLv > actor.resources.kingdomLv) {
           next = sendCardToDiscard(next, context.actor, context.sourceCard);
           next = pushEvent(
             next,
             context.actor,
             'ERROR',
-            `${context.sourceCard.name} (Hand) Pay 2 requires Kingdom LV ${effLv} (current LV: ${actor.resources.kingdomLv}) → sent to Discard.`
+            `${context.sourceCard.name} (Hand) Pay 1 requires Kingdom LV ${effLv} (current LV: ${actor.resources.kingdomLv}) → sent to Discard.`
           );
           break;
         }
+        const fsTax = payOutsideFieldPlayDiscardTax(
+          next,
+          context.actor,
+          `${context.sourceCard.name} (Hand) Pay 1`
+        );
+        if (!fsTax.paid) {
+          next = sendCardToDiscard(next, context.actor, context.sourceCard);
+          next = pushEvent(
+            next,
+            context.actor,
+            'ERROR',
+            `${context.sourceCard.name} (Hand) Pay 1 failed: requires 1 card in hand to discard to play from outside the field → sent to Discard.`
+          );
+          break;
+        }
+        next = fsTax.state;
+        const taxedActor = next.players[context.actor];
         const inst = makeBoardInstance(
           `inst-${next.nextInstanceSeq}`,
           context.sourceCard,
@@ -826,7 +845,7 @@ export function runEffectOps(
           false,
           { firestormSelfFinalHit: true }
         );
-        const nextBack = [...actor.backSlots];
+        const nextBack = [...taxedActor.backSlots];
         nextBack[openBack] = inst;
         next = {
           ...next,
@@ -835,14 +854,14 @@ export function runEffectOps(
           players: {
             ...next.players,
             [context.actor]: {
-              ...actor,
+              ...taxedActor,
               backSlots: nextBack,
               activePayDiscount:
-                actor.activePayDiscount &&
-                doesCardMatchPayFilter(context.sourceCard, actor.activePayDiscount.filter)
+                taxedActor.activePayDiscount &&
+                doesCardMatchPayFilter(context.sourceCard, taxedActor.activePayDiscount.filter)
                   ? null
-                  : actor.activePayDiscount,
-              playedMaxKingdomLvThisTurn: Math.max(actor.playedMaxKingdomLvThisTurn, baseLv),
+                  : taxedActor.activePayDiscount,
+              playedMaxKingdomLvThisTurn: Math.max(taxedActor.playedMaxKingdomLvThisTurn, baseLv),
             },
           },
         };
@@ -855,7 +874,7 @@ export function runEffectOps(
           next,
           context.actor,
           'RESOLVE',
-          `${context.sourceCard.name} entered Back Slot ${liveInst.slotIndex + 1} via (Hand) Pay 2 (final barrage hit targets ${actor.name} & destroys self)!`
+          `${context.sourceCard.name} entered Back Slot ${liveInst.slotIndex + 1} via (Hand) Pay 1 (final barrage hit targets ${taxedActor.name} & destroys self)!`
         );
         const oppId = otherPlayer(context.actor);
         const allWatchers = collectSortedActiveBoardInstances(next).filter(
@@ -1443,6 +1462,15 @@ export function runEffectOps(
           );
           break;
         }
+        if (hasOutsideFieldPlayDiscardTax(next, context.actor) && actor.hand.length < 1) {
+          next = pushEvent(
+            next,
+            context.actor,
+            'ERROR',
+            `${context.sourceCard.name} D (Obl): requires 1 card in hand to discard to play from outside the field.`
+          );
+          break;
+        }
         const obIdx =
           op.oblivionIndex >= 0 &&
           op.oblivionIndex < actor.oblivion.length &&
@@ -1450,7 +1478,15 @@ export function runEffectOps(
             ? op.oblivionIndex
             : actor.oblivion.findIndex((c) => c.id === context.sourceCard.id);
         if (obIdx === -1) break;
-        const card = { ...actor.oblivion[obIdx], isMpCard: false };
+        const oblTax = payOutsideFieldPlayDiscardTax(
+          next,
+          context.actor,
+          `${context.sourceCard.name} D (Obl)`
+        );
+        if (!oblTax.paid) break;
+        next = oblTax.state;
+        const taxedOblActor = next.players[context.actor];
+        const card = { ...taxedOblActor.oblivion[obIdx], isMpCard: false };
         const freshInst = makeBoardInstance(
           `inst-${next.nextInstanceSeq}`,
           card,
@@ -1459,7 +1495,7 @@ export function runEffectOps(
           openBack,
           false
         );
-        const nextBack = [...actor.backSlots];
+        const nextBack = [...taxedOblActor.backSlots];
         nextBack[openBack] = freshInst;
         next = {
           ...next,
@@ -1468,8 +1504,8 @@ export function runEffectOps(
           players: {
             ...next.players,
             [context.actor]: {
-              ...actor,
-              oblivion: actor.oblivion.filter((_, idx) => idx !== obIdx),
+              ...taxedOblActor,
+              oblivion: taxedOblActor.oblivion.filter((_, idx) => idx !== obIdx),
               backSlots: nextBack,
             },
           },
@@ -2151,9 +2187,12 @@ export function runEffectOps(
           {
             attachedMp: item.attachedMpOnPlay ? [...item.attachedMpOnPlay] : [],
             absorbedCards: item.absorbedOnPlay ? [...item.absorbedOnPlay] : [],
-            effectsDisabled: asPurity,
+            effectsDisabled: asPurity || Boolean(item.effectsDisabledUntilStartOf),
             firestormSelfFinalHit: Boolean(item.firestormSelfFinalHit),
             customFlags: item.playModeFlags?.free ? { playedForFree: true } : {},
+            customStringFlags: item.effectsDisabledUntilStartOf
+              ? { effectsDisabledUntilStartOf: item.effectsDisabledUntilStartOf }
+              : {},
           }
         );
         targetSlots[resolvedSlotIndex] = inst;
@@ -2250,6 +2289,7 @@ export function runEffectOps(
         if (
           !item.playModeFlags?.skipPlayEffects &&
           !asPurity &&
+          !inst.effectsDisabled &&
           script?.onPlay &&
           script.onPlay.length > 0 &&
           !next.pendingPrompt
@@ -3347,7 +3387,10 @@ export function runEffectOps(
         }
 
         let candidates = collectTargetCandidates(next, filter, context, {
-          maxHp: op.op === 'DESTROY_TARGET' ? op.maxHp : undefined,
+          maxHp:
+            op.op === 'DESTROY_TARGET' || op.op === 'EXHAUST_TARGET'
+              ? op.maxHp
+              : undefined,
           requireDurStat: op.op === 'MODIFY_DUR',
           requireHpStat:
             op.op === 'DEAL_DAMAGE' ||

@@ -3,10 +3,12 @@ import {
   findAllControlledUniqueConflicts,
   findBoardInstance,
   findOrExpandOverflowSlot,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
+  payOutsideFieldPlayDiscardTax,
   pushEvent,
   removeFromShelterLists,
   updateBoardInstance,
@@ -916,8 +918,27 @@ export function playCardAsClownFromDiscard(
 
   const rawCard = p.discard[discardIndex];
   if (rawCard.faceState === 'VOID') return state;
+  if (hasOutsideFieldPlayDiscardTax(state, playerId) && p.hand.length === 0) {
+    return pushEvent(
+      state,
+      playerId,
+      'INFO',
+      `${p.name} has no cards in hand to discard — could not play ${rawCard.name} from discard as a Clown.`
+    );
+  }
   const nextDiscard = p.discard.filter((_, i) => i !== discardIndex);
-  const { nextSlots: nextFront, slotIndex } = findOrExpandOverflowSlot(state, playerId, 'front');
+  const afterPop: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [playerId]: { ...p, discard: nextDiscard },
+    },
+  };
+  const taxPaid = payOutsideFieldPlayDiscardTax(afterPop, playerId, 'play as Clown');
+  if (!taxPaid.paid) return state;
+  const taxedState = taxPaid.state;
+  const taxedP = taxedState.players[playerId];
+  const { nextSlots: nextFront, slotIndex } = findOrExpandOverflowSlot(taxedState, playerId, 'front');
 
   const clownCard: CardDefinition = {
     ...rawCard,
@@ -932,7 +953,7 @@ export function playCardAsClownFromDiscard(
   };
 
   const inst = makeBoardInstance(
-    `inst-${state.nextInstanceSeq}`,
+    `inst-${taxedState.nextInstanceSeq}`,
     clownCard,
     playerId,
     'front',
@@ -951,13 +972,12 @@ export function playCardAsClownFromDiscard(
   nextFront[slotIndex] = inst;
 
   const next: MatchState = {
-    ...state,
-    nextInstanceSeq: state.nextInstanceSeq + 1,
+    ...taxedState,
+    nextInstanceSeq: taxedState.nextInstanceSeq + 1,
     players: {
-      ...state.players,
+      ...taxedState.players,
       [playerId]: {
-        ...p,
-        discard: nextDiscard,
+        ...taxedP,
         frontSlots: nextFront,
       },
     },

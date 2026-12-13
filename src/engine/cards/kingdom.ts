@@ -1,5 +1,6 @@
 import {
   findOrExpandOverflowSlot,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   normalizePlayerBoardSlots,
@@ -84,30 +85,33 @@ function boardAllyHasEffectTextForKeep(state: MatchState, ally: BoardCardInstanc
 export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
   KG001: {
     cardId: 'KG001',
-    // (Hand): Pay 2 to play this card (target yourself for final DMG + destroy self)
-    // E (Exh): 3, 2, 1 DMG to up to 3 cards, destroy a different Spell, deal 1 DMG per destroyed card
+    // (Hand): Pay 1 to play this card (target yourself for final DMG + destroy self)
+    // E (Exh): 3, 2, 1 DMG to up to 3 cards, destroy a different Spell, deal 1 DMG to up to 1 card per destroyed card
     abilities: [
       {
         abilityId: 'kg001-hand-pay2-play',
-        label: '(Hand): Pay 2 → Play Firestorm (Self-DMG final hit & destroy)',
+        label: '(Hand): Pay 1 → Play Firestorm (Self-DMG final hit & destroy)',
         activationType: 'HAND',
         allowedPhases: ['G', 'R'],
         handCost: 'NONE',
         preValidate: ({ state, playerId, payDiscount }) => {
           const actor = state.players[playerId];
           if (actor.blockCostReductionUntilStartOf !== null) {
-            return 'Firestorm (Hand) Pay 2 is blocked while cost reductions are prevented.';
+            return 'Firestorm (Hand) Pay 1 is blocked while cost reductions are prevented.';
+          }
+          if (hasOutsideFieldPlayDiscardTax(state, playerId) && actor.hand.length < 2) {
+            return 'Requires discarding 1 other card from hand to play Firestorm from outside the field.';
           }
           const backCap = getRowSlotCapacity(state, actor, 'back');
           const openBack = actor.backSlots.findIndex(
             (s, idx) => idx < backCap && s === null && !isSlotLocked(state, playerId, 'back', idx)
           );
           if (openBack === -1) {
-            return 'Firestorm (Hand) Pay 2 requires an open unlocked Back slot.';
+            return 'Firestorm (Hand) Pay 1 requires an open unlocked Back slot.';
           }
-          const effLv = Math.max(0, 9 - (2 + payDiscount));
+          const effLv = Math.max(0, 9 - (1 + payDiscount));
           if (effLv > actor.resources.kingdomLv) {
-            return `Firestorm (Hand) Pay 2 requires Kingdom LV ${effLv} (current LV: ${actor.resources.kingdomLv}).`;
+            return `Firestorm (Hand) Pay 1 requires Kingdom LV ${effLv} (current LV: ${actor.resources.kingdomLv}).`;
           }
           return null;
         },
@@ -136,7 +140,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
               next,
               context.actor,
               burnAmt,
-              'Firestorm (Final Barrage — Pay 2 Self-Target)',
+              'Firestorm (Final Barrage — Pay 1 Self-Target)',
               context.actor
             ).state;
           } else {
@@ -146,8 +150,8 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
                 {
                   op: 'DEAL_DAMAGE',
                   amount: burnAmt,
-                  filter: 'ANY_TARGET',
-                  minTargets: 1,
+                  filter: 'ANY_BOARD_CARD',
+                  minTargets: 0,
                   maxTargets: 1,
                 },
               ],
@@ -168,7 +172,7 @@ export const KINGDOM_CARDS: Record<string, CardScriptDefinition> = {
               stillFs.row,
               stillFs.slotIndex,
               'SYSTEM',
-              'Firestorm Pay 2 self-destruction'
+              'Firestorm Pay 1 self-destruction'
             );
           }
         }

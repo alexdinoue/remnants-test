@@ -5,11 +5,13 @@ import {
   findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
+  payOutsideFieldPlayDiscardTax,
   removeFromShelterLists,
   revertCardToOriginalFace,
   sendCardToDiscard,
@@ -156,6 +158,7 @@ const gh009OnAbsorbedOrphanedOrConsumed: NonNullable<
   for (let i = 0; i < 2; i++) {
     const p = next.players[hostController];
     if (p.deck.length === 0) break;
+    if (hasOutsideFieldPlayDiscardTax(next, hostController) && p.hand.length === 0) break;
     const [top, ...rest] = p.deck;
     if (top.faceState === 'VOID') break;
     const open = findOpenUnlockedSlot(next, hostController, ['front', 'back']);
@@ -1194,10 +1197,21 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       );
       if (freshIdx === -1) return res.state;
       const zCard = freshP.discard[freshIdx];
-      const nextDisc = freshP.discard.filter((_, i) => i !== freshIdx);
+      const taxPaid = payOutsideFieldPlayDiscardTax(
+        res.state,
+        context.actor,
+        'Gene G (Use): Zomblight'
+      );
+      if (!taxPaid.paid) return res.state;
+      const taxedP = taxPaid.state.players[context.actor];
+      const taxedIdx = taxedP.discard.findIndex(
+        (c) => cardMatchesName(c, 'Zomblight') && c.faceState !== 'HUSK'
+      );
+      if (taxedIdx === -1) return taxPaid.state;
+      const nextDisc = taxedP.discard.filter((_, i) => i !== taxedIdx);
       const next: MatchState = {
-        ...res.state,
-        players: { ...res.state.players, [context.actor]: { ...freshP, discard: nextDisc } },
+        ...taxPaid.state,
+        players: { ...taxPaid.state.players, [context.actor]: { ...taxedP, discard: nextDisc } },
       };
       const slot2 = findOpenUnlockedSlot(next, context.actor, ['front', 'back']);
       if (!slot2) return next;
@@ -1762,7 +1776,11 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         });
       });
       const openSlot = findOpenUnlockedSlot(state, fieldOwner, ['front', 'back']);
-      if (validHandCands.length === 0 || !openSlot) {
+      if (
+        validHandCands.length === 0 ||
+        !openSlot ||
+        (hasOutsideFieldPlayDiscardTax(state, fieldOwner) && ownerP.hand.length < 2)
+      ) {
         // Cannot play a card as Husk -> obliterate GH008 gene source & destroy host!
         let next = state;
         const absIdx = found.instance.absorbedCards.findIndex((a) => !a.faceDownHusk && a.card.id === 'GH008');
@@ -2696,7 +2714,12 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         }
         return acc + open;
       }, 0);
-      const maxPlay = Math.min(2, p.deck.length, maxSlots);
+      const maxPlay = Math.min(
+        2,
+        p.deck.length,
+        maxSlots,
+        hasOutsideFieldPlayDiscardTax(state, context.actor) ? p.hand.length : 2
+      );
       if (maxPlay <= 0) return state;
       const options: Array<{ label: string; ops: EffectOp[] }> = [];
       for (let n = maxPlay; n >= 0; n--) {
@@ -2730,6 +2753,7 @@ export const GENE_HUNTERS_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       for (let i = 0; i < count; i++) {
         const p = next.players[context.actor];
         if (p.deck.length === 0) break;
+        if (hasOutsideFieldPlayDiscardTax(next, context.actor) && p.hand.length === 0) break;
         const [top, ...rest] = p.deck;
         if (top.faceState === 'VOID') break;
         const open = findOpenUnlockedSlot(next, context.actor, ['front', 'back']);

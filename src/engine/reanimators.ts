@@ -716,6 +716,15 @@ export function canReanimateCard(
     return { legal: false, reason: `No open unlocked slot for ${card.name}.`, slot: null };
   }
 
+  const extraDiscardTax = player.extraDiscardCostUntilStartOf !== null ? 1 : 0;
+  if (options?.free && extraDiscardTax > 0 && player.hand.length < extraDiscardTax) {
+    return {
+      legal: false,
+      reason: `Requires ${extraDiscardTax} card(s) in hand to discard to play from outside the field.`,
+      slot,
+    };
+  }
+
   // Check alternate Bury cost hook (e.g. Embalmed King)
   let altBuryCost: number | null = null;
   if (!options?.free) {
@@ -734,7 +743,8 @@ export function canReanimateCard(
   }
 
   if (!options?.free) {
-    const canPayAltBury = altBuryCost !== null && player.hand.length >= altBuryCost;
+    const canPayAltBury =
+      altBuryCost !== null && player.hand.length >= altBuryCost + extraDiscardTax;
     const effCost = getEffectivePlayCost(state, player, card);
     if (effCost.kingdomLv !== null && effCost.kingdomLv > player.resources.kingdomLv) {
       if (canPayAltBury) return { legal: true, reason: null, slot };
@@ -1235,14 +1245,101 @@ export function reanimateCardFromDiscard(
     return pushEvent(state, actingPlayer, 'ERROR', check.reason ?? `Cannot Reanimate ${card.name}.`);
   }
 
+  const actorState = state.players[actingPlayer];
+  const effectContext: EffectContext = options.context ?? {
+    actor: actingPlayer,
+    sourceCard: card,
+    sourceInstanceId: null,
+  };
   if (options.free) {
-    return finalizeReanimatePlacement(
-      state,
-      actingPlayer,
+    const reqFreeDiscards = actorState.extraDiscardCostUntilStartOf !== null ? 1 : 0;
+    if (reqFreeDiscards === 0) {
+      return finalizeReanimatePlacement(
+        state,
+        actingPlayer,
+        discardOwner,
+        discardIndex,
+        {
+          free: true,
+          remainingOps: options.remainingOps,
+          context: options.context,
+          callerHandlesSyncRemainingOps: options.callerHandlesSyncRemainingOps,
+        },
+        cardCatalog,
+        api
+      );
+    }
+    const freePayload: ReanimateCostPayload = {
       discardOwner,
       discardIndex,
+      cardId: card.id,
+      fromOpponentDiscard: options.fromOpponentDiscard,
+      free: true,
+      remainingOps: options.remainingOps,
+      ...options.payload,
+    };
+    let freeDiscardIndices = freePayload.discardCostIndices ?? [];
+    if (!freePayload.discardCostIndices) {
+      const pool = actorState.hand.map((_, i) => i);
+      if (pool.length === reqFreeDiscards) {
+        freeDiscardIndices = pool;
+      } else {
+        return {
+          ...state,
+          pendingPrompt: {
+            kind: 'CHOOSE_COST_CARDS',
+            player: actingPlayer,
+            title: `Reanimate ${card.name} — Choose Discard Cost`,
+            description: `Select ${reqFreeDiscards} card(s) from hand to discard as extra play cost for ${card.name}.`,
+            minTargets: reqFreeDiscards,
+            maxTargets: reqFreeDiscards,
+            candidates: buildHandCostCandidates(actorState, pool, 'cost-hand'),
+            continuation: {
+              kind: 'FACTION_CUSTOM',
+              handlerId: 'RA_COMPLETE_REANIMATE_COST',
+              sourceInstanceId: effectContext.sourceInstanceId,
+              payload: { ...freePayload, step: 'DISCARD' },
+              context: effectContext,
+            },
+          },
+        };
+      }
+    }
+    const freeRemoveSet = new Set(freeDiscardIndices);
+    const freeDiscardedCards = freeDiscardIndices.map((i) => actorState.hand[i]);
+    let nextFree: MatchState = {
+      ...state,
+      players: {
+        ...state.players,
+        [actingPlayer]: {
+          ...actorState,
+          hand: actorState.hand.filter((_, i) => !freeRemoveSet.has(i)),
+        },
+      },
+    };
+    for (const dc of freeDiscardedCards) {
+      nextFree = sendCardToDiscard(nextFree, actingPlayer, dc, { fromHand: true });
+    }
+    const freeDiscardDelta = Math.max(
+      0,
+      nextFree.players[discardOwner].discard.length - dp.discard.length
+    );
+    const freeAdjustedIndex =
+      nextFree.players[discardOwner].discard[discardIndex + freeDiscardDelta]?.id === card.id
+        ? discardIndex + freeDiscardDelta
+        : nextFree.players[discardOwner].discard[discardIndex]?.id === card.id
+          ? discardIndex
+          : nextFree.players[discardOwner].discard.findIndex(
+              (c) => !c.isMpCard && c.id === card.id
+            );
+    return finalizeReanimatePlacement(
+      nextFree,
+      actingPlayer,
+      discardOwner,
+      freeAdjustedIndex,
       {
         free: true,
+        costNote: freeDiscardedCards.length > 0 ? ` (discarded ${freeDiscardedCards.length})` : '',
         remainingOps: options.remainingOps,
         context: options.context,
         callerHandlesSyncRemainingOps: options.callerHandlesSyncRemainingOps,
@@ -1252,7 +1349,6 @@ export function reanimateCardFromDiscard(
     );
   }
 
-  const actorState = state.players[actingPlayer];
   const effCost = getEffectivePlayCost(state, actorState, card);
   const payload: ReanimateCostPayload = {
     discardOwner,
@@ -1262,11 +1358,6 @@ export function reanimateCardFromDiscard(
     free: false,
     remainingOps: options.remainingOps,
     ...options.payload,
-  };
-  const effectContext: EffectContext = options.context ?? {
-    actor: actingPlayer,
-    sourceCard: card,
-    sourceInstanceId: null,
   };
 
   const reservedSet = new Set<number>();

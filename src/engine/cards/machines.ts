@@ -3,12 +3,14 @@ import {
   findOrExpandOverflowSlot,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
+  payOutsideFieldPlayDiscardTax,
   pushEvent,
   removeFromShelterLists,
   revertCardToOriginalFace,
@@ -540,8 +542,21 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           `${context.sourceCard.name}: no open slot available to replay ${chosen.card.name}.`
         );
       }
+      const taxPaid = payOutsideFieldPlayDiscardTax(
+        state,
+        context.actor,
+        `${context.sourceCard.name} replay`
+      );
+      if (!taxPaid.paid) {
+        return pushEvent(
+          state,
+          context.actor,
+          'ERROR',
+          `${context.sourceCard.name}: requires 1 card in hand to discard to play ${chosen.card.name} from outside the field.`
+        );
+      }
 
-      let next = updateBoardInstance(state, context.sourceInstanceId, (spire) => ({
+      let next = updateBoardInstance(taxPaid.state, context.sourceInstanceId, (spire) => ({
         ...spire,
         banishedUnder: spire.banishedUnder.filter((_, i) => i !== idx),
       }));
@@ -1037,21 +1052,25 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     },
   },
 
-  mc_set_self_hp_4: {
+  mc_defender_heal_2: {
     run: ({ state, context }) => {
       if (!context.sourceInstanceId) return state;
       const found = findBoardInstance(state, context.sourceInstanceId);
-      if (!found) return state;
+      if (!found || found.instance.currentHp === null) return state;
+      const curHp = found.instance.currentHp;
+      const maxHp = found.instance.maxHp ?? found.instance.card.hp ?? curHp;
+      const missing = Math.max(0, maxHp - curHp);
+      const healed = Math.min(2, missing);
+      if (healed <= 0) return state;
       const next = updateBoardInstance(state, context.sourceInstanceId, (inst) => ({
         ...inst,
-        currentHp: 4,
-        maxHp: Math.max(inst.maxHp ?? 4, 4),
+        currentHp: (inst.currentHp ?? curHp) + healed,
       }));
       return pushEvent(
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name}: set HP to 4.`
+        `${context.sourceCard.name} S (Auto): healed ${healed} missing HP (now ${curHp + healed}/${maxHp} HP).`
       );
     },
   },
@@ -1413,7 +1432,7 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   mc_emergency_protocol: {
     run: ({ state, context }) => {
       let next = state;
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 1; i++) {
         if (next.players[context.actor].deck.length === 0) break;
         const res = playTopDeckAsDrone(next, context.actor, {
           exhausted: true,
@@ -1424,29 +1443,31 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         if (!res.instance) break;
       }
 
-      const p = next.players[context.actor];
-      const remainingHand: CardDefinition[] = [];
-      const toDeploy: CardDefinition[] = [];
-      for (const c of p.hand) {
-        if (canConvertCardToDrone(c)) {
-          toDeploy.push(c);
-        } else {
-          remainingHand.push(c);
+      while (true) {
+        const p = next.players[context.actor];
+        const deployIdx = p.hand.findIndex((c) => canConvertCardToDrone(c));
+        if (deployIdx === -1) break;
+        if (hasOutsideFieldPlayDiscardTax(next, context.actor) && p.hand.length < 2) {
+          break;
         }
-      }
-      next = {
-        ...next,
-        players: {
-          ...next.players,
-          [context.actor]: { ...p, hand: remainingHand },
-        },
-      };
-      for (const hc of toDeploy) {
-        next = deployDroneFromCard(next, context.actor, hc, {
+        const hc = p.hand[deployIdx];
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [context.actor]: {
+              ...p,
+              hand: p.hand.filter((_, idx) => idx !== deployIdx),
+            },
+          },
+        };
+        const deployed = deployDroneFromCard(next, context.actor, hc, {
           exhausted: true,
           lockedUntilEndOfPlayer: context.actor,
           reason: `${context.sourceCard.name} (from Hand)`,
-        }).state;
+        });
+        next = deployed.state;
+        if (!deployed.instance) break;
       }
       return next;
     },
@@ -1969,7 +1990,7 @@ const MC012_SCRUBBER_AUTO_OPS: EffectOp[] = [
 ];
 
 const MC013_DEFENDER_HP_OPS: EffectOp[] = [
-  { op: 'FACTION_CUSTOM', handlerId: 'mc_set_self_hp_4', label: 'Set HP to 4' },
+  { op: 'FACTION_CUSTOM', handlerId: 'mc_defender_heal_2', label: 'Heal up to 2 missing HP' },
 ];
 
 const MC021_PYLON_OPS: EffectOp[] = [
@@ -2107,7 +2128,7 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
     cardId: 'MC006',
     // Firewall:
     // (Auto): While active, give minions and buildings on your field with 0 ATK or no ATK stat:
-    // "(Auto): When this card is attacked, deal 2 damage to its attacker before it joins the battle"
+    // "(Auto): When this card is attacked, deal 1 damage to its attacker before it joins the battle"
     hooks: {
       onBeforeJoinBattle: (args) => {
         const { state, self, owner, attacker, api } = args;
@@ -2121,12 +2142,12 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
           state,
           owner,
           'EFFECT',
-          `${self.card.name} (Auto): ${target.card.name} was attacked — dealing 2 damage to ${attacker.card.name} before it joins battle!`
+          `${self.card.name} (Auto): ${target.card.name} was attacked — dealing 1 damage to ${attacker.card.name} before it joins battle!`
         );
         return api.dealDamageToBoardCard(
           next,
           attacker.instanceId,
-          2,
+          1,
           `${self.card.name} (${target.card.name})`,
           owner,
           { sourceInstanceId: self.instanceId }
@@ -2153,6 +2174,9 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
         allowedPhases: ['G', 'R'],
         opt: true,
         preValidate: ({ state, playerId, sourceInstanceId }) => {
+          if (hasOutsideFieldPlayDiscardTax(state, playerId) && state.players[playerId].hand.length < 1) {
+            return 'Requires 1 card in hand to discard to play a card from outside the field.';
+          }
           if (sourceInstanceId) {
             const selfInst = findBoardInstance(state, sourceInstanceId)?.instance;
             return selfInst && selfInst.banishedUnder.length > 0
@@ -2312,12 +2336,9 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
     cardId: 'MC013',
     // Defender:
     // (Auto): Store 4
-    // S (Auto): Set HP to 4. Initialize
+    // S (Auto): Heal up to 2 missing HP
     // (Auto): When another ally is attacked, [(Use): Discharge 2 to make this card join the battle instead. Repeatable]
-    onPlay: [
-      { op: 'FACTION_CUSTOM', handlerId: 'mc_allocate_store_on_enter' },
-      ...MC013_DEFENDER_HP_OPS,
-    ],
+    onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'mc_allocate_store_on_enter' }],
     phaseAuto: { S: MC013_DEFENDER_HP_OPS },
     hooks: {
       ...makeStoreHooks(4),

@@ -3,9 +3,11 @@ import {
   findAllControlledUniqueConflicts,
   findOrExpandOverflowSlot,
   getEffectiveBoardHp,
+  hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
   isSlotLocked,
   normalizePlayerBoardSlots,
+  payOutsideFieldPlayDiscardTax,
   revertCardToOriginalFace,
 } from '../board';
 import { applyNonHandMpSpend, collectMpCostCandidates, parseMpCostSourceIds } from '../costs';
@@ -1169,6 +1171,24 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (openFront === -1) return state;
       const top = p.discard[0];
       if (top.faceState === 'VOID') return state;
+      if (hasOutsideFieldPlayDiscardTax(state, context.actor) && p.hand.length === 0) {
+        return api.pushEvent(
+          state,
+          context.actor,
+          'INFO',
+          `${context.sourceCard.name}: ${p.name} has no cards in hand to discard — could not play discard top onto the field.`
+        );
+      }
+      const afterPop: MatchState = {
+        ...state,
+        players: {
+          ...state.players,
+          [context.actor]: { ...p, discard: p.discard.slice(1) },
+        },
+      };
+      const taxPaid = payOutsideFieldPlayDiscardTax(afterPop, context.actor, context.sourceCard.name);
+      if (!taxPaid.paid) return state;
+      const taxedP = taxPaid.state.players[context.actor];
       const tokenCard: CardDefinition = {
         ...top,
         originalFace: top.originalFace ?? { ...top },
@@ -1185,7 +1205,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         effects: '',
       };
       const inst = api.makeBoardInstance(
-        `inst-${state.nextInstanceSeq}`,
+        `inst-${taxPaid.state.nextInstanceSeq}`,
         tokenCard,
         context.actor,
         'front',
@@ -1193,15 +1213,15 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         true,
         { owner: tokenCard.originalOwner ?? context.actor, controller: context.actor, effectsDisabled: true }
       );
-      const nextFront = [...p.frontSlots];
+      const nextFront = [...taxedP.frontSlots];
       nextFront[openFront] = inst;
       let next: MatchState = {
-        ...state,
-        nextInstanceSeq: state.nextInstanceSeq + 1,
-        cardsPlayedThisTurn: (state.cardsPlayedThisTurn ?? 0) + 1,
+        ...taxPaid.state,
+        nextInstanceSeq: taxPaid.state.nextInstanceSeq + 1,
+        cardsPlayedThisTurn: (taxPaid.state.cardsPlayedThisTurn ?? 0) + 1,
         players: {
-          ...state.players,
-          [context.actor]: { ...p, discard: p.discard.slice(1), frontSlots: nextFront },
+          ...taxPaid.state.players,
+          [context.actor]: { ...taxedP, frontSlots: nextFront },
         },
       };
       next = api.pushEvent(
@@ -1289,8 +1309,18 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (p.deck.length === 0) return state;
       const [top, ...rest] = p.deck;
       if (top.faceState === 'VOID') return state;
+      const taxPaid = payOutsideFieldPlayDiscardTax(state, context.actor, context.sourceCard.name);
+      if (!taxPaid.paid) {
+        return api.pushEvent(
+          state,
+          context.actor,
+          'INFO',
+          `${context.sourceCard.name} D (Auto): ${p.name} has no cards in hand to discard — could not play deck top onto the field.`
+        );
+      }
+      const taxedP = taxPaid.state.players[context.actor];
       const { nextSlots: nextBack, slotIndex } = findOrExpandOverflowSlot(
-        state,
+        taxPaid.state,
         context.actor,
         'back'
       );
@@ -1312,7 +1342,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         effects: '(Auto): Does not count toward slot limit. G/R (Use): Destroy self → -1 avg cost next play.',
       };
       const inst = api.makeBoardInstance(
-        `inst-${state.nextInstanceSeq}`,
+        `inst-${taxPaid.state.nextInstanceSeq}`,
         tokenCard,
         context.actor,
         'back',
@@ -1322,12 +1352,12 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       );
       nextBack[slotIndex] = inst;
       let next: MatchState = {
-        ...state,
-        nextInstanceSeq: state.nextInstanceSeq + 1,
-        cardsPlayedThisTurn: (state.cardsPlayedThisTurn ?? 0) + 1,
+        ...taxPaid.state,
+        nextInstanceSeq: taxPaid.state.nextInstanceSeq + 1,
+        cardsPlayedThisTurn: (taxPaid.state.cardsPlayedThisTurn ?? 0) + 1,
         players: {
-          ...state.players,
-          [context.actor]: { ...p, deck: rest, backSlots: nextBack },
+          ...taxPaid.state.players,
+          [context.actor]: { ...taxedP, deck: rest, backSlots: nextBack },
         },
       };
       next = normalizePlayerBoardSlots(next, context.actor);
@@ -2137,7 +2167,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name}: ${state.players[oppId].name} cannot reduce/replace costs and must discard 1 extra card on every play until next Start phase!`
+        `${context.sourceCard.name}: ${state.players[oppId].name} must discard 1 card in addition to any other costs each time they play a card from outside the field until next Start phase!`
       );
     },
   },

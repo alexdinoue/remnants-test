@@ -6,6 +6,7 @@ import {
   normalizePlayerBoardSlots,
   orphanCardsForPlayer,
   otherPlayer,
+  payOutsideFieldPlayDiscardTax,
   pushEvent,
   removeFromShelterLists,
   revertCardToOriginalFace,
@@ -287,10 +288,29 @@ export function playCardAsHusk(
     return { state, instance: null, placed: false };
   }
 
+  const taxPaid = payOutsideFieldPlayDiscardTax(
+    state,
+    controller,
+    options?.reason ?? 'play as Husk'
+  );
+  if (!taxPaid.paid) {
+    return {
+      state: pushEvent(
+        state,
+        controller,
+        'INFO',
+        `${state.players[controller].name} has no cards in hand to discard — could not play ${rawCard.name} as a Husk.`
+      ),
+      instance: null,
+      placed: false,
+    };
+  }
+  const baseState = taxPaid.state;
+
   const trueOwner = rawCard.originalOwner ?? controller;
   const huskCard = makeHuskCardDefinition(rawCard, trueOwner);
   const inst = makeBoardInstance(
-    `inst-${state.nextInstanceSeq}`,
+    `inst-${baseState.nextInstanceSeq}`,
     huskCard,
     controller,
     targetPos.row,
@@ -299,7 +319,7 @@ export function playCardAsHusk(
     { owner: trueOwner, controller }
   );
 
-  const p = state.players[controller];
+  const p = baseState.players[controller];
   const nextSlots =
     targetPos.row === 'front' ? [...p.frontSlots] : [...p.backSlots];
   while (nextSlots.length <= targetPos.slotIndex) {
@@ -308,10 +328,10 @@ export function playCardAsHusk(
   nextSlots[targetPos.slotIndex] = inst;
 
   let next: MatchState = {
-    ...state,
-    nextInstanceSeq: state.nextInstanceSeq + 1,
+    ...baseState,
+    nextInstanceSeq: baseState.nextInstanceSeq + 1,
     players: {
-      ...state.players,
+      ...baseState.players,
       [controller]: {
         ...p,
         frontSlots: targetPos.row === 'front' ? nextSlots : p.frontSlots,

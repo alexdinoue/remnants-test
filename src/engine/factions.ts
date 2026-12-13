@@ -822,8 +822,14 @@ export function getEffectivePlayCost(
   state: MatchState | undefined,
   player: PlayerState,
   card: CardDefinition,
-  options?: { useAlternateCost?: boolean; asPurityToken?: boolean; cnDiscount?: number }
+  options?: {
+    useAlternateCost?: boolean;
+    asPurityToken?: boolean;
+    cnDiscount?: number;
+    fromOutsideField?: boolean;
+  }
 ): EffectivePlayCost {
+  const fromOutsideField = options?.fromOutsideField ?? true;
   if (options?.asPurityToken) {
     return {
       kingdomLv: null,
@@ -838,7 +844,8 @@ export function getEffectivePlayCost(
       reanimatorBury: 0,
       geneAbsorb: 0,
       zalTax: null,
-      extraDiscard: player.extraDiscardCostUntilStartOf !== null ? 1 : 0,
+      extraDiscard:
+        fromOutsideField && player.extraDiscardCostUntilStartOf !== null ? 1 : 0,
       costReductionBlocked: player.blockCostReductionUntilStartOf !== null,
       convertedToAbsorb: false,
       usedAlternateCost: false,
@@ -848,7 +855,8 @@ export function getEffectivePlayCost(
   const loyaltyInfo = validateLoyalty(player.loyalty);
   const parsed = parseCardCost(card, loyaltyInfo.zalTax);
   const costReductionBlocked = player.blockCostReductionUntilStartOf !== null;
-  const extraDiscard = player.extraDiscardCostUntilStartOf !== null ? 1 : 0;
+  const extraDiscard =
+    fromOutsideField && player.extraDiscardCostUntilStartOf !== null ? 1 : 0;
 
   const payDiscount = costReductionBlocked ? 0 : computePayDiscountForCard(player, card);
   let genericCostReduction = 0;
@@ -1161,6 +1169,7 @@ export function validateCardPlay(
       useAlternateCost: options?.useAlternateCost,
       asPurityToken: options?.asPurityToken,
       cnDiscount: options?.cnDiscount,
+      fromOutsideField: !options?.forHeadline,
     });
 
     if (effCost.kingdomLv !== null && effCost.kingdomLv > player.resources.kingdomLv) {

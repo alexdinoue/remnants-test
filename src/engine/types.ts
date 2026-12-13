@@ -366,6 +366,7 @@ export type EffectOp =
   | {
       op: 'EXHAUST_TARGET';
       filter: TargetFilter;
+      maxHp?: number;
       minTargets?: number;
       maxTargets?: number;
       lockWhileActive?: boolean;
@@ -1624,6 +1625,7 @@ export interface PlayCardStackItem {
     asAlternateBury?: boolean;
   };
   firestormSelfFinalHit?: boolean;
+  effectsDisabledUntilStartOf?: PlayerId;
 }
 
 export interface AttackStackItem {

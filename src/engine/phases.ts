@@ -35,7 +35,7 @@ import {
   getEndPhaseHandLimit,
 } from './factions';
 import { runMachinesDrawPhaseAuto } from './machines';
-import { applyZalGsDeckSetup } from './zal';
+import { applyZalGsDeckSetup, recomputeChimeraRuleSuppression } from './zal';
 import type {
   BoardCardInstance,
   BoardRow,
@@ -712,6 +712,15 @@ export function enterStartPhase(
       raw.lockedUntilStartOfPlayer === nextActive
         ? { ...raw, lockedUntilStartOfPlayer: null }
         : raw;
+    if (s.customStringFlags?.effectsDisabledUntilStartOf === nextActive) {
+      const nextStrFlags = { ...s.customStringFlags };
+      delete nextStrFlags.effectsDisabledUntilStartOf;
+      s = {
+        ...s,
+        effectsDisabled: false,
+        customStringFlags: nextStrFlags,
+      };
+    }
     if (s.tempStatsUntilStartOf?.expiresOnStartOf === nextActive) {
       s = {
         ...s,
@@ -900,6 +909,8 @@ export function enterStartPhase(
     },
   };
 
+  next = recomputeChimeraRuleSuppression(next, 'P1');
+  next = recomputeChimeraRuleSuppression(next, 'P2');
   next = decrementDurForPlayer(next, nextActive);
 
   next = pushEvent(

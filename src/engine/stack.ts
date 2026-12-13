@@ -544,9 +544,12 @@ export function resolveSingleStackItem(
       {
         attachedMp: item.attachedMpOnPlay ? [...item.attachedMpOnPlay] : [],
         absorbedCards: item.absorbedOnPlay ? [...item.absorbedOnPlay] : [],
-        effectsDisabled: asPurity,
+        effectsDisabled: asPurity || Boolean(item.effectsDisabledUntilStartOf),
         firestormSelfFinalHit: Boolean(item.firestormSelfFinalHit),
         customFlags: item.playModeFlags?.free ? { playedForFree: true } : {},
+        customStringFlags: item.effectsDisabledUntilStartOf
+          ? { effectsDisabledUntilStartOf: item.effectsDisabledUntilStartOf }
+          : {},
       }
     );
 
@@ -676,6 +679,7 @@ export function resolveSingleStackItem(
       stillPlayFace &&
       !item.playModeFlags?.skipPlayEffects &&
       !asPurity &&
+      !instance.effectsDisabled &&
       script?.onPlay &&
       script.onPlay.length > 0
     ) {

@@ -212,7 +212,6 @@ export function applySubjugateLock(
       [targetPlayerId]: {
         ...target,
         extraDiscardCostUntilStartOf: expiresOnStartOf,
-        blockCostReductionUntilStartOf: expiresOnStartOf,
       },
     },
   };

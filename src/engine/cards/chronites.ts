@@ -1893,7 +1893,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             },
           },
         };
-        return heraldCard(
+        const res = heraldCardWithResult(
           next,
           context.actor,
           { ...futureCard, originalOwner: orig.originalOwner ?? context.actor },
@@ -1906,6 +1906,17 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             cardCatalog,
           }
         );
+        if (!res.heralded) {
+          const failedP = res.state.players[context.actor];
+          return {
+            ...res.state,
+            players: {
+              ...res.state.players,
+              [context.actor]: { ...failedP, discard: [orig, ...failedP.discard] },
+            },
+          };
+        }
+        return res.state;
       }
 
       const discount =
@@ -1938,7 +1949,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             },
           },
         };
-        return heraldCard(
+        const res = heraldCardWithResult(
           next,
           context.actor,
           { ...futureCard, originalOwner: orig.originalOwner ?? context.actor },
@@ -1950,6 +1961,17 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
             cardCatalog,
           }
         );
+        if (!res.heralded) {
+          const failedP = res.state.players[context.actor];
+          return {
+            ...res.state,
+            players: {
+              ...res.state.players,
+              [context.actor]: { ...failedP, discard: [orig, ...failedP.discard] },
+            },
+          };
+        }
+        return res.state;
       };
 
       if (reqCn === 0) {
@@ -2065,7 +2087,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           },
         },
       };
-      return heraldCard(
+      const res = heraldCardWithResult(
         next,
         actor,
         { ...futureCard, originalOwner: orig.originalOwner ?? actor },
@@ -2077,6 +2099,17 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           cardCatalog,
         }
       );
+      if (!res.heralded) {
+        const failedP = res.state.players[actor];
+        return {
+          ...res.state,
+          players: {
+            ...res.state.players,
+            [actor]: { ...failedP, discard: [orig, ...failedP.discard] },
+          },
+        };
+      }
+      return res.state;
     },
   },
 
@@ -2122,7 +2155,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           },
         },
       };
-      return heraldCard(
+      const res = heraldCardWithResult(
         next,
         context.actor,
         { ...futureCard, originalOwner: orig.originalOwner ?? context.actor },
@@ -2135,6 +2168,17 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           cardCatalog,
         }
       );
+      if (!res.heralded) {
+        const failedP = res.state.players[context.actor];
+        return {
+          ...res.state,
+          players: {
+            ...res.state.players,
+            [context.actor]: { ...failedP, oblivion: [orig, ...failedP.oblivion] },
+          },
+        };
+      }
+      return res.state;
     },
   },
 
@@ -3031,7 +3075,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           [ref.owner]: { ...p, discard: p.discard.filter((_, i) => i !== ref.index) },
         },
       };
-      return heraldCard(next, context.actor, chosen, 'FIELD', {
+      const res = heraldCardWithResult(next, context.actor, chosen, 'FIELD', {
         actor: context.actor,
         forFree: true,
         setAtk: 1,
@@ -3039,6 +3083,17 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         reason: `${context.sourceCard.name} R (Use) as 1/1`,
         cardCatalog,
       });
+      if (!res.heralded) {
+        const failedP = res.state.players[ref.owner];
+        return {
+          ...res.state,
+          players: {
+            ...res.state.players,
+            [ref.owner]: { ...failedP, discard: [raw, ...failedP.discard] },
+          },
+        };
+      }
+      return res.state;
     },
   },
 
@@ -3777,6 +3832,7 @@ export const CHRONITES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         {
           actor: context.actor,
           forFree: true,
+          fromOnField: true,
           effectsDisabled: wasReverted,
           skipPlayEffects: wasReverted,
           reason: wasReverted ? `${context.sourceCard.name} (Reverted: effects disabled)` : context.sourceCard.name,

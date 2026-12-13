@@ -664,7 +664,7 @@ test('Machines Cards: MC005 Lightning Rod damage reduction, MC006 Firewall hook,
     {
       type: 'PLAY_CARD',
       player: 'P2',
-      card: cardById('KG030'),
+      card: { ...cardById('KG030'), hp: 1 },
       row: 'front',
       slotIndex: 1,
       bypassCostChecks: true,
@@ -704,7 +704,7 @@ test('Machines Cards: MC005 Lightning Rod damage reduction, MC006 Firewall hook,
   assert.equal(
     state.players.P2.frontSlots[1],
     null,
-    'Firewall dealt 2 DMG before battle, destroying 2-HP attacker before Step 4'
+    'Firewall dealt 1 DMG before battle, destroying 1-HP attacker before Step 4'
   );
   assert.equal(
     getEffectiveBoardHp(findBoardInstance(state, battery0Atk.instanceId)!.instance),
@@ -831,7 +831,7 @@ test('Machines Cards: MC005 Lightning Rod damage reduction, MC006 Firewall hook,
       player: 'P2',
       card: cardById('KG030'),
       row: 'front',
-      slotIndex: 0,
+      slotIndex: 1,
       bypassCostChecks: true,
     },
     catalog
@@ -839,7 +839,7 @@ test('Machines Cards: MC005 Lightning Rod damage reduction, MC006 Firewall hook,
   state = passBoth(state);
   const virus = state.players.P1.frontSlots[2]!;
   const host = state.players.P1.frontSlots[3]!;
-  const p2Target = state.players.P2.frontSlots[0]!;
+  const p2Target = state.players.P2.frontSlots[1]!;
   assert.ok(virus && host && p2Target);
 
   state = {
@@ -894,7 +894,7 @@ test('Machines Cards: MC005 Lightning Rod damage reduction, MC006 Firewall hook,
   assert.equal(hostAfterBattle.attachedActiveCards.length, 1, 'Oblivion Virus attached to host');
   assert.equal(hostAfterBattle.attachedActiveCards[0].instanceId, virus.instanceId);
   assert.equal(hostAfterBattle.currentHp, 3, 'Battle resumed after attach prompt resolved (4 - 1 = 3 HP)');
-  assert.equal(state.players.P2.frontSlots[0], null, 'Battle target destroyed after attach prompt resolved');
+  assert.equal(findBoardInstance(state, p2Target.instanceId), null, 'Battle target destroyed after attach prompt resolved');
 
   // Tick DUR -> Start ticks MC024 DUR 1 -> 0, End destroys MC024 which obliterates host!
   state = dispatchMatchAction(state, { type: 'TICK_DUR', player: 'P1' }, catalog);
@@ -1382,7 +1382,7 @@ test('Machines Repairs: MC014 Vaporize RFGs attached card cleanly & MC020 Emerge
   const deployedDrones = state.players.P1.frontSlots.filter(
     (s): s is NonNullable<typeof s> => s !== null && s.card.faceState === 'DRONE'
   );
-  assert.equal(deployedDrones.length, dronesBefore + 3, 'MC020 played 2 deck Drones + 1 hand Drone');
+  assert.equal(deployedDrones.length, dronesBefore + 2, 'MC020 played 1 deck Drone + 1 hand Drone');
   for (const d of deployedDrones) {
     assert.equal(d.exhausted, true, 'MC020 Drone entered exhausted');
     assert.equal(d.lockedUntilStartOfPlayer, null, 'MC020 does not use lockedUntilStartOfPlayer');
@@ -1513,10 +1513,10 @@ test('Regression: MC024 onBeforeJoinBattle prompt must not skip remaining onBefo
     catalog
   );
 
-  // P2's MC006 Firewall must still deal 2 damage to atk-reg (4 -> 2 HP) before battle damage
+  // P2's MC006 Firewall must still deal 1 damage to atk-reg (4 -> 3 HP) before battle damage
   assert.equal(
     findBoardInstance(state, 'atk-reg')?.instance.currentHp,
-    2,
+    3,
     'MC006 Firewall onBeforeJoinBattle must not be skipped when MC024 opens a prompt'
   );
 });

@@ -718,18 +718,18 @@ test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL
   );
   assert.equal(getEffectiveFactionTier(state.players.P2, 'Machines'), 3, 'Machines L4 suppressed by Outlaw');
 
-  // ZL029 Subjugate: blocks P2 cost reduction & adds +1 discard tax
+  // ZL029 Subjugate: adds +1 outside-field discard tax WITHOUT blocking cost reductions/replacements
   state = dispatchMatchAction(
     state,
     { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL029'), row: 'back', slotIndex: 3, bypassCostChecks: true },
     catalog
   );
   state = passBoth(state);
-  assert.equal(state.players.P2.blockCostReductionUntilStartOf, 'P1');
+  assert.equal(state.players.P2.blockCostReductionUntilStartOf, null);
   assert.equal(state.players.P2.extraDiscardCostUntilStartOf, 'P1');
   const p2CostUnderSubjugate = getEffectivePlayCost(state, state.players.P2, cardById('MC030'));
   assert.equal(p2CostUnderSubjugate.extraDiscard, 1);
-  assert.equal(p2CostUnderSubjugate.costReductionBlocked, true);
+  assert.equal(p2CostUnderSubjugate.costReductionBlocked, false);
 
   // ZL030 Manipulate: S (Exh) grants opponent faction rule & E (Exh) sets forcedOpponentRuleActivation
   state = dispatchMatchAction(

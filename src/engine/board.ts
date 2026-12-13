@@ -1508,3 +1508,54 @@ export function revertTemporaryModifiers(
   }
   return next;
 }
+
+/**
+ * Returns true when `playerId` must discard 1 additional card from hand whenever playing
+ * a card onto the field from outside the field.
+ */
+export function hasOutsideFieldPlayDiscardTax(state: MatchState, playerId: PlayerId): boolean {
+  return state.players[playerId].extraDiscardCostUntilStartOf !== null;
+}
+
+/**
+ * Pays 1 hand-card discard for `playerId`'s outside-the-field play tax (preferring non-MP cards).
+ * Returns `{ state, paid: false }` when `playerId` has no eligible card left in hand.
+ */
+export function payOutsideFieldPlayDiscardTax(
+  state: MatchState,
+  playerId: PlayerId,
+  reasonLabel: string,
+  excludeHandIndices?: Set<number>
+): { state: MatchState; paid: boolean } {
+  if (!hasOutsideFieldPlayDiscardTax(state, playerId)) {
+    return { state, paid: true };
+  }
+  const p = state.players[playerId];
+  const eligibleIndices = p.hand
+    .map((_, idx) => idx)
+    .filter((idx) => !excludeHandIndices || !excludeHandIndices.has(idx));
+  if (eligibleIndices.length === 0) {
+    return { state, paid: false };
+  }
+  const nonMpIdx = eligibleIndices.find((idx) => !p.hand[idx].isMpCard);
+  const pickIdx = nonMpIdx !== undefined ? nonMpIdx : eligibleIndices[0];
+  const discarded = p.hand[pickIdx];
+  let next: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [playerId]: {
+        ...p,
+        hand: p.hand.filter((_, idx) => idx !== pickIdx),
+      },
+    },
+  };
+  next = sendCardToDiscard(next, playerId, discarded, { fromHand: true });
+  next = pushEvent(
+    next,
+    playerId,
+    'EFFECT',
+    `${p.name} discarded ${discarded.name} as extra play cost (${reasonLabel}).`
+  );
+  return { state: next, paid: true };
+}
