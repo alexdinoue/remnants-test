@@ -356,7 +356,7 @@
     "url": "https://alexinoue.com/remnants/deck-builder/?d=AR019:3,CN043:3,CN057:3,KG001:3,KG020:4,KG028:4,SR018:4,ZL003:4,ZL004:4,ZL022:4,ZL025:4&l=NONE&z=1&n=Zal+Void+%231:+0-Loyalty+Purity+%2B+Archer%2FDeconstructor+Ping",
     "name": "Zal Void #1: 0-Loyalty Purity + Archer/Deconstructor Ping",
     "notes": "Zal + Void Cards (Purity)",
-    "howToPlay": "v2 swaps Cheer-dependent Eager Combatant for 4x SR018 Deconstructor (restored to L0 at GS by Purity — turning any extra token into Hand MP unlocks repeatable 1-DMG pings!).",
+    "howToPlay": "v2 swaps Cheer-dependent Eager Combatant for 4x SR018 Deconstructor (restored to L0 via Purity (Hand) reveal in Start phase), while active Purity deploys deliberate L3/L4 Void bombs as free 2/2 Front minions!",
     "category": "Void / Purity"
   },
   {
@@ -364,7 +364,7 @@
     "url": "https://alexinoue.com/remnants/deck-builder/?d=AR030:3,CN043:4,KG008:4,KG011:4,KG016:4,KG020:3,KG028:3,MC028:3,RA006:3,SR007:3,ZL003:4,ZL025:2&l=KG:3&z=1&n=Zal+Void+%232:+KG3+Noble+%2B+Purity+%2B+Keep+Void+Storm",
     "name": "Zal Void #2: KG3 Noble + Purity + Keep Void Storm",
     "notes": "Zal + Void Cards (Purity)",
-    "howToPlay": "v2 steps up to Kingdom L3 (still <L4 so it keeps a 7-card start at T=1!) to unlock 4x Noble (+2 LV & Pay 2 -> Turn-2/3 Keep!), turning off-faction L1 Purity cards and deliberate L2+ Void Cards into free 3/1 cantrips!",
+    "howToPlay": "v2 steps up to Kingdom L3 (still <L4 so it keeps a 7-card start at T=1!) to unlock 4x Noble (+2 LV & Pay 2 -> Turn-2/3 Keep!), where 0-cost active Purity turns all 13 off-faction Void Cards into free textless 1/1 Front minions that become 3/1 Draw-1 cantrips under Keep!",
     "category": "Void / Purity"
   },
   {
@@ -590,5 +590,101 @@
     "notes": "No Zal",
     "howToPlay": "Dedicated Anti-Engine Tech shell (70.0% Core-15 / 46.9% Top-8 WR, 8-0 vs Even Kingdom & Andrea's Even Kingdom): 4x Deconstructor, 4x Mage, 3x Sapper, 4x Crossbowman, and 3x Siphon dismantle building and midrange engines while Conjure + Scholar refill hands.",
     "category": "Hybrid L2+"
+  },
+  {
+    "index": 75,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL004:4,ZL010:4,ZL013:4,ZL015:3,ZL016:4,ZL020:4,ZL021:3,ZL022:4,ZL023:3,ZL025:4,ZL026:3&l=NONE&z=1&n=Zal+Core%3A+Pure+0-Loyalty+Barracks%2C+Monument+%26+Teleporter",
+    "name": "Zal Core: Pure 0-Loyalty Barracks, Monument & Teleporter",
+    "notes": "Zal cards",
+    "howToPlay": "100% Pure 0-Loyalty Zal midrange-control (60.0% Core-15 WR): Zal Barracks + Summon recur 1/2 bodies while Zal Monument (+1 HP, gated loot, C Exh player burn), 2-DMG Watchtower, Stall, Cell, and Teleporter outlast aggro.",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 76,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:3,KG020:4,KG028:4,MC003:4,MC022:2,MC023:4,SR018:4,ZL002:3,ZL003:4,ZL020:4,ZL022:4&l=NONE&z=1&n=Zal+Void+%233%3A+0-Loyalty+Purity+(Hand)+L1+Soup+%26+4%2F4+Chimera",
+    "name": "Zal Void #3: 0-Loyalty Purity (Hand) L1 Soup & 4/4 Chimera",
+    "notes": "Zal + Void Cards (Purity)",
+    "howToPlay": "Patch 2 0-Loyalty Purity flagship (60.0% Core-15 / 56.3% Top-8 WR, 3-1 vs Full Machines & Even Kingdom): Reveal Purity from hand in Start phase to restore L1 staples across 5 factions as L0, then drop 0-cost 4/4 effect-immune Chimera.",
+    "category": "Void / Purity"
+  },
+  {
+    "index": 77,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:3,KG020:4,KG028:4,MC003:4,MC022:2,MC023:3,RA004:4,RA006:2,SR018:4,ZL002:2,ZL003:4,ZL009:4&l=KG:1,SR:1,MC:1,CN:1&z=1&n=Zal+Void+%234%3A+1%2F1%2F1%2F1+Rainbow+Purity+(Hand)+%26+4%2F4+Chimera",
+    "name": "Zal Void #4: 1/1/1/1 Rainbow Purity (Hand) & 4/4 Chimera",
+    "notes": "Zal + Void Cards (Purity)",
+    "howToPlay": "Patch 2 1/1/1/1 Rainbow Purity (66.7% Core-15 / 40.6% Top-8 WR): KG1/SR1/MC1/CN1 (+2M GS!) reveals Purity from hand to unlock splashed RA1 Tired Mason & Sacrificial Soul alongside 0-cost 3/1 Sympathizer and 4/4 effect-immune Chimera.",
+    "category": "Void / Purity"
+  },
+  {
+    "index": 78,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR030:4,CN039:3,GH028:4,RA020:4,SR030:4,ZL002:4,ZL005:4,ZL010:4,ZL020:4,ZL022:3,ZL025:2&l=NONE&z=1&n=Wacky+%235%3A+0-Loyalty+Zal+Merchant+Free+L0-Titans+%26+4%2F4+Chimera",
+    "name": "Wacky #5: 0-Loyalty Zal Merchant Free L0-Titans & 4/4 Chimera",
+    "notes": "Zal cards",
+    "howToPlay": "Zero-Void 0-Loyalty L0-Rainbow (46.7% Core-15 WR): Zal Merchant (G/R Use: -1 avg cost) cheats B1 2/5 Lonely Visage and A1 0/6 Rotting Refuse into play for 0 cost alongside 0-cost multi-faction L0 openers and Turn-1 4/4 Chimera.",
+    "category": "Wacky / Rogue"
+  },
+  {
+    "index": 79,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH004:4,GH029:3,GH030:4,ZL001:4,ZL002:2,ZL010:3,ZL013:4,ZL014:3,ZL016:3,ZL020:4,ZL022:3,ZL025:3&l=NONE&z=1&n=Wacky+%236%3A+0-Loyalty+Zomblight+Gene+%26+Free+Mirror+Recursion",
+    "name": "Wacky #6: 0-Loyalty Zomblight Gene & Free Mirror Recursion",
+    "notes": "Zal cards",
+    "howToPlay": "Emergent 0-Loyalty name-matcher combo (40.0% Core-15 WR): 0-cost Chimera permanently unlocks GHR01 Absorb so Bio Gel absorbs L0 Zomblight, whose Gene Consume 1 recurs Experiment: Mirror (matches \"Zomblight\"!) from discard for free!",
+    "category": "Wacky / Rogue"
+  },
+  {
+    "index": 80,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH002:4,GH010:3,GH014:4,GH018:4,MC001:4,MC003:4,MC016:4,MC017:4,ZL002:3,ZL009:4,ZL021:2&l=MC:2,GH:2&z=1&n=Hybrid+GH2%2FMC2+(%2BZal)%3A+Effect-Immune+Chimera+Host+%26+Raptortoise",
+    "name": "Hybrid GH2/MC2 (+Zal): Effect-Immune Chimera Host & Raptortoise",
+    "notes": "Zal cards",
+    "howToPlay": "Anti-Machines bio-tech hybrid (63.3% Core-15 / 62.5% Top-8 WR, 4-0 sweep vs Drone Spam, 3-1 vs Full Machines): Armored 3/2 Raptortoise ignores 1-DMG Drone Cannon & 1/1 Drones while 3/3 effect-immune Chimera hosts Genes and Teleporter pulls Back engines.",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 81,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN027:4,CN053:3,CN057:4,KG018:3,KG020:4,KG026:4,KG028:4,KG029:3,ZL002:3,ZL009:4&l=CN:2,KG:2&z=1&n=Hybrid+CN2%2FKG2+(%2BZal)%3A+Past-Row+3%2F3+Effect-Immune+Chimera+Sniper",
+    "name": "Hybrid CN2/KG2 (+Zal): Past-Row 3/3 Effect-Immune Chimera Sniper",
+    "notes": "Zal cards",
+    "howToPlay": "S-Tier Past-row sniper hybrid (80.0% Core-15 / 65.6% Top-8 WR): Wizard & Tax Collector Pay 1 deploy 3/3/3/3 effect-immune Experiment: Chimera into Past (Back), where it cannot be attacked naturally and battles any enemy HP card via CNR01 [L2] C (Use).",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 82,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:3,CN027:4,CN053:3,CN057:4,SR006:4,SR012:4,SR018:4,ZL002:3,ZL005:3,ZL009:4&l=SR:2,CN:2&z=1&n=Hybrid+CN2%2FSR2+(%2BZal)%3A+SR2+Tutor+Zal+Merchant+%26+Future+Obliterator",
+    "name": "Hybrid CN2/SR2 (+Zal): SR2 Tutor Zal Merchant & Future Obliterator",
+    "notes": "Zal cards",
+    "howToPlay": "S-Tier balanced Zal Merchant hybrid (80.0% Core-15 / 62.5% Top-8 WR, >=50% vs all 8 Top-8 decks): Sorcerers [L2] GS tutors Zal Merchant while Conjure + CNR01 [L2] fuel Merchant cheating Future Obliterator, Flatten, and Starved Wraith.",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 83,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,RA004:4,RA006:4,RA014:3,RA025:3,ZL002:3,ZL009:4&l=MC:2,RA:2&z=1&n=Hybrid+RA2%2FMC2+(%2BZal)%3A+Living+Zapper%2C+Embalmed+King+%26+Immortal+Chimera",
+    "name": "Hybrid RA2/MC2 (+Zal): Living Zapper, Embalmed King & Immortal Chimera",
+    "notes": "Zal cards",
+    "howToPlay": "Cyber-necromancy Chimera loop (73.3% Core-15 / 43.8% Top-8 WR): Reanimators [L2] grants Living to Experiment: Chimera (reverts to 1/1 printed stats in discard!) so 0-cost Sacrificial Soul and Phantom Estate reanimate 3/3 effect-immune Chimera every turn.",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 84,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:3,KG018:3,KG020:4,KG022:3,KG026:4,KG028:4,SR006:4,SR016:3,SR018:3,ZL002:3,ZL009:4,ZL017:2&l=SR:2,KG:2&z=1&n=Hybrid+SR2%2FKG2+(%2BZal)%3A+SR2+Tutor+Monolith%2C+Wizard+Cross-Pay+%26+Chimera",
+    "name": "Hybrid SR2/KG2 (+Zal): SR2 Tutor Monolith, Wizard Cross-Pay & Chimera",
+    "notes": "Zal cards",
+    "howToPlay": "A+/S-Tier anti-swarm control (70.0% Core-15 WR, 3-1 vs Full Machines): Sorcerers [L2] GS tutors Unique Zal Monolith (-1 ATK non-Zal in Front vs swarms, -1 SPD in Back vs spells), discounted by Wizard [L2] Pay 1 alongside Mage and 3/3 Chimera.",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 85,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC002:4,MC003:4,MC004:4,MC016:4,MC017:4,MC021:3,MC023:2,ZL002:2,ZL017:3,ZL029:3,ZL030:3&l=MC:3&z=1&n=Machines+L3+(%2BZal)%3A+Subjugate%2C+Monolith%2C+Manipulate+%26+Chimera",
+    "name": "Machines L3 (+Zal): Subjugate, Monolith, Manipulate & Chimera",
+    "notes": "Zal cards",
+    "howToPlay": "7-card start MC3 + Zal tempo-lock (83.3% Core-15 / 71.9% Top-8 WR, 4-0 vs Full Machines, 3-1 vs Even Kingdom): MCR01 [L3] (+1 Draw & free unexhausted top-deck Drone) fuels Subjugate, Monolith, and Manipulate while 0-cost Chimera powers Pylon.",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 86,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:3,AR015:4,AR017:3,AR018:4,AR020:4,AR021:4,AR022:4,AR025:4,AR030:2,ZL001:3,ZL002:3,ZL014:2&l=AR:3&z=1&n=Arena+L3+(%2BZal)%3A+Connected+Combatant+%26+Organizer+Free+Mirror",
+    "name": "Arena L3 (+Zal): Connected Combatant & Organizer Free Mirror",
+    "notes": "Zal cards",
+    "howToPlay": "7-card start AR3 + Zal tutor engine (40.0% Core-15 WR): Experiment: Mirror has all names, so Event Organizer (\"Crowd\") searches Mirror and Connected Combatant (\"Combatant\") plays Mirror from deck for free to clone Beverage Distributor and Comeback Champ.",
+    "category": "Zal & +Zal"
   }
 ]
