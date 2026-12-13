@@ -1,3 +1,4 @@
+import { createSeedDataset } from '../../data/tabs';
 import {
   describeUniqueConflict,
   findAllControlledUniqueConflicts,
@@ -15,6 +16,7 @@ import { returnBanishedEntryToBoard } from '../damage';
 import { nextRandomFloat, shuffleCards } from '../decks';
 import {
   grantTemporaryFactionRule,
+  hasFactionAccess,
 } from '../factionAccess';
 import {
   NON_ZAL_FACTIONS,
@@ -156,7 +158,7 @@ function findOpenSlotForCard(
       (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, row)
     ).length;
     if (nonIgnoredOccupied >= cap) continue;
-    for (let i = 0; i < Math.max(slots.length, cap); i++) {
+    for (let i = 0; i < cap; i++) {
       if ((slots[i] ?? null) === null && !isSlotLocked(state, owner, row, i)) {
         return { row, slotIndex: i };
       }
@@ -165,30 +167,104 @@ function findOpenSlotForCard(
   return null;
 }
 
-function executeZalMerchantPlay(
+let cachedZalSeedCatalog: Map<string, CardDefinition> | null = null;
+
+function getZalCardCatalog(
+  cardCatalog?: Map<string, CardDefinition>
+): Map<string, CardDefinition> {
+  if (cardCatalog && cardCatalog.size > 0) return cardCatalog;
+  if (!cachedZalSeedCatalog) {
+    const ds = createSeedDataset();
+    cachedZalSeedCatalog = new Map(ds.cards.map((c) => [c.id, c]));
+  }
+  return cachedZalSeedCatalog;
+}
+
+function resolveDualChroniteFaces(
+  card: CardDefinition,
+  handOwner: PlayerId,
+  cardCatalog?: Map<string, CardDefinition>
+): { pastCard: CardDefinition; futureCard: CardDefinition } | null {
+  if (!cardHasFaction(card, 'Chronites') || !card.linkedCardId) return null;
+  const linked = getZalCardCatalog(cardCatalog).get(card.linkedCardId);
+  if (!linked) return null;
+  const trueOwner = card.originalOwner ?? handOwner;
+  const toHandFace = (def: CardDefinition): CardDefinition => ({
+    ...def,
+    isMpCard: false,
+    originalOwner: trueOwner,
+    revealedInHand: Boolean(card.revealedInHand),
+  });
+  if (card.region === 'Past' || linked.region === 'Future') {
+    return {
+      pastCard: toHandFace(card),
+      futureCard: toHandFace(linked),
+    };
+  }
+  if (card.region === 'Future' || linked.region === 'Past') {
+    return {
+      pastCard: toHandFace(linked),
+      futureCard: toHandFace(card),
+    };
+  }
+  return null;
+}
+
+interface ZalMerchantControlledAbsorbUnit {
+  instanceId: string;
+  units: number;
+  boardOwner: PlayerId;
+  row: BoardRow;
+  slotIndex: number;
+  name: string;
+}
+
+type ZalMerchantFaceInspection =
+  | {
+      ok: false;
+      failureMessage: string;
+    }
+  | {
+      ok: true;
+      slot: { row: BoardRow; slotIndex: number };
+      effCost: ReturnType<typeof getEffectivePlayCost>;
+      reducedAvg: number;
+      needMat: number;
+      needPow: number;
+      needCheers: number;
+      needBoos: number;
+      needEither: number;
+      mpHandIndices: number[];
+      mpPoolCount: number;
+      mpReserveSpend: Map<string, number>;
+      setAsideUsed: number;
+      cnFromPool: number;
+      needAbsorb: number;
+      controlledUnits: ZalMerchantControlledAbsorbUnit[];
+      handDiscardCount: number;
+      needBury: number;
+      totalHandCostCount: number;
+      availableCostHandIndices: number[];
+    };
+
+function inspectZalMerchantFacePlay(
   state: MatchState,
   handOwner: PlayerId,
   handIndex: number,
-  chosenAbsorbIds: string[] | null,
-  context: EffectContext,
-  api: EngineOpsApi
-): MatchState {
+  chosen: CardDefinition,
+  context: EffectContext
+): ZalMerchantFaceInspection {
   const ownerP = state.players[handOwner];
-  if (handIndex < 0 || handIndex >= ownerP.hand.length) return state;
-  const chosen = ownerP.hand[handIndex];
   const slot = findOpenSlotForCard(state, handOwner, chosen);
   if (!slot) {
-    return api.pushEvent(
-      state,
-      context.actor,
-      'EFFECT',
-      `${context.sourceCard.name}: revealed ${chosen.name}, but ${ownerP.name} has no open legal slot.`
-    );
+    return {
+      ok: false,
+      failureMessage: `${context.sourceCard.name}: revealed ${chosen.name}, but ${ownerP.name} has no open legal slot.`,
+    };
   }
 
-  let next = state;
-  const actorP = next.players[context.actor];
-  const effCost = getEffectivePlayCost(next, actorP, chosen);
+  const actorP = state.players[context.actor];
+  const effCost = getEffectivePlayCost(state, actorP, chosen);
   const avgReduction = effCost.costReductionBlocked ? 0 : 1;
   const reducedAvg = Math.max(
     0,
@@ -242,15 +318,12 @@ function executeZalMerchantPlay(
     actorP.resources.arenaBoos < needBoos ||
     !canPayEither
   ) {
-    return api.pushEvent(
-      next,
-      context.actor,
-      'EFFECT',
-      `${context.sourceCard.name}: revealed ${chosen.name} (avg cost reduced to ${reducedAvg}), but ${actorP.name} cannot pay remaining cost.`
-    );
+    return {
+      ok: false,
+      failureMessage: `${context.sourceCard.name}: revealed ${chosen.name} (avg cost reduced to ${reducedAvg}), but ${actorP.name} cannot pay remaining cost.`,
+    };
   }
 
-  // Validate MP payment sources (preferring pool & reserve MP so hand cards stay available for discards)
   let mpHandIndices: number[] = [];
   let mpPoolCount = 0;
   let mpReserveSpend = new Map<string, number>();
@@ -259,12 +332,10 @@ function executeZalMerchantPlay(
       handOwner === context.actor ? new Set<number>([handIndex]) : undefined;
     const mpCandidates = collectMpCostCandidates(actorP, excludePlayed);
     if (mpCandidates.length < needMp) {
-      return api.pushEvent(
-        next,
-        context.actor,
-        'EFFECT',
-        `${context.sourceCard.name}: revealed ${chosen.name} (avg cost reduced to ${reducedAvg}), but ${actorP.name} lacks ${needMp} MP.`
-      );
+      return {
+        ok: false,
+        failureMessage: `${context.sourceCard.name}: revealed ${chosen.name} (avg cost reduced to ${reducedAvg}), but ${actorP.name} lacks ${needMp} MP.`,
+      };
     }
     const sortedMp = [...mpCandidates].sort((a, b) => {
       const rank = (id: string) => (id.startsWith('mp-hand:') ? 1 : 0);
@@ -275,19 +346,16 @@ function executeZalMerchantPlay(
       mpCandidates
     );
     if (!parsedMp.valid) {
-      return api.pushEvent(
-        next,
-        context.actor,
-        'EFFECT',
-        `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} cannot pay remaining MP cost.`
-      );
+      return {
+        ok: false,
+        failureMessage: `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} cannot pay remaining MP cost.`,
+      };
     }
     mpHandIndices = parsedMp.handIndices;
     mpPoolCount = parsedMp.poolCount;
     mpReserveSpend = parsedMp.reserveSpend;
   }
 
-  // Validate Chronite CN (set-aside + pool + remaining hand discards)
   let setAsideUsed = 0;
   let cnFromPool = 0;
   let cnUnpaid = 0;
@@ -298,21 +366,13 @@ function executeZalMerchantPlay(
     cnUnpaid = remCn - cnFromPool;
   }
 
-  // Validate Gene Absorb units
-  const controlledUnits: Array<{
-    instanceId: string;
-    units: number;
-    boardOwner: PlayerId;
-    row: BoardRow;
-    slotIndex: number;
-    name: string;
-  }> = [];
+  const controlledUnits: ZalMerchantControlledAbsorbUnit[] = [];
   if (needAbsorb > 0) {
     for (const pid of ['P1', 'P2'] as PlayerId[]) {
-      const bp = next.players[pid];
+      const bp = state.players[pid];
       for (const b of [...bp.frontSlots, ...bp.backSlots]) {
         if (!b || b.controller !== context.actor || isBoardCardInactive(b)) continue;
-        if (isSlotLocked(next, pid, b.row, b.slotIndex)) continue;
+        if (isSlotLocked(state, pid, b.row, b.slotIndex)) continue;
         controlledUnits.push({
           instanceId: b.instanceId,
           units: getAbsorbableUnitCountForInstance(b),
@@ -332,16 +392,13 @@ function executeZalMerchantPlay(
     );
     const totalUnits = controlledUnits.reduce((acc, u) => acc + u.units, 0);
     if (totalUnits < needAbsorb) {
-      return api.pushEvent(
-        next,
-        context.actor,
-        'EFFECT',
-        `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} lacks ${needAbsorb} Absorb unit(s).`
-      );
+      return {
+        ok: false,
+        failureMessage: `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} lacks ${needAbsorb} Absorb unit(s).`,
+      };
     }
   }
 
-  // Validate remaining hand-card costs (CN remainder + Tax + Subjugate extraDiscard + Bury + Obliterate)
   const handDiscardCount = cnUnpaid + needTax + needExtraDiscard;
   const totalHandCostCount = handDiscardCount + needBury + needObl;
   const reservedHandSet = new Set<number>(mpHandIndices);
@@ -350,13 +407,83 @@ function executeZalMerchantPlay(
     .map((_, idx) => idx)
     .filter((idx) => !reservedHandSet.has(idx));
   if (availableCostHandIndices.length < totalHandCostCount) {
-    return api.pushEvent(
-      next,
-      context.actor,
-      'EFFECT',
-      `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} lacks hand cards for remaining cost.`
-    );
+    return {
+      ok: false,
+      failureMessage: `${context.sourceCard.name}: revealed ${chosen.name}, but ${actorP.name} lacks hand cards for remaining cost.`,
+    };
   }
+
+  return {
+    ok: true,
+    slot,
+    effCost,
+    reducedAvg,
+    needMat,
+    needPow,
+    needCheers,
+    needBoos,
+    needEither,
+    mpHandIndices,
+    mpPoolCount,
+    mpReserveSpend,
+    setAsideUsed,
+    cnFromPool,
+    needAbsorb,
+    controlledUnits,
+    handDiscardCount,
+    needBury,
+    totalHandCostCount,
+    availableCostHandIndices,
+  };
+}
+
+function executeZalMerchantPlay(
+  state: MatchState,
+  handOwner: PlayerId,
+  handIndex: number,
+  chosenAbsorbIds: string[] | null,
+  context: EffectContext,
+  api: EngineOpsApi,
+  chosenCardOverride?: CardDefinition
+): MatchState {
+  const ownerP = state.players[handOwner];
+  if (handIndex < 0 || handIndex >= ownerP.hand.length) return state;
+  const rawHandCard = ownerP.hand[handIndex];
+  const chosen: CardDefinition = chosenCardOverride
+    ? {
+        ...chosenCardOverride,
+        originalOwner:
+          chosenCardOverride.originalOwner ?? rawHandCard.originalOwner ?? handOwner,
+      }
+    : rawHandCard;
+
+  const inspected = inspectZalMerchantFacePlay(state, handOwner, handIndex, chosen, context);
+  if (!inspected.ok) {
+    return api.pushEvent(state, context.actor, 'EFFECT', inspected.failureMessage);
+  }
+
+  let next = state;
+  const actorP = next.players[context.actor];
+  const {
+    slot,
+    effCost,
+    needMat,
+    needPow,
+    needCheers,
+    needBoos,
+    needEither,
+    mpHandIndices,
+    mpPoolCount,
+    mpReserveSpend,
+    setAsideUsed,
+    cnFromPool,
+    needAbsorb,
+    controlledUnits,
+    handDiscardCount,
+    needBury,
+    totalHandCostCount,
+    availableCostHandIndices,
+  } = inspected;
 
   // Prompt controller to choose which board cards to Absorb when > X eligible controlled cards exist
   const absorbPool: string[] = [];
@@ -374,7 +501,17 @@ function executeZalMerchantPlay(
         {
           op: 'FACTION_CUSTOM',
           handlerId: 'ZL005_MERCHANT_ABSORB_PICK',
-          payload: { handOwner, handIndex, needAbsorb },
+          payload: {
+            handOwner,
+            handIndex,
+            needAbsorb,
+            chosenSide:
+              chosen.region === 'Future'
+                ? 'FUTURE'
+                : chosen.region === 'Past'
+                  ? 'PAST'
+                  : undefined,
+          },
         },
         [],
         context,
@@ -726,7 +863,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   },
 
   ZL005_MERCHANT_USE: {
-    run: ({ state, op, remainingOps, context, api }) => {
+    run: ({ state, op, remainingOps, context, cardCatalog, api }) => {
       const cands: PromptCandidate[] = [];
       for (const pid of ['P1', 'P2'] as PlayerId[]) {
         const p = state.players[pid];
@@ -734,10 +871,17 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         p.hand.forEach((c, index) => {
           if (c.isMpCard || c.faceState === 'VOID') return;
           const visible = !isHiddenOppHand || Boolean(c.revealedInHand);
+          const dual = visible ? resolveDualChroniteFaces(c, pid, cardCatalog) : null;
           cands.push({
             id: `hand:${pid}:${index}`,
-            label: visible ? `${c.name} (${p.name})` : `Hidden Card #${index + 1} (${p.name})`,
-            sublabel: visible ? `${c.type} · Cost ${c.cost || '0'}` : `${p.name} Hand`,
+            label: visible
+              ? `${dual ? dual.pastCard.name : c.name} (${p.name})`
+              : `Hidden Card #${index + 1} (${p.name})`,
+            sublabel: visible
+              ? dual
+                ? `Past: ${dual.pastCard.name} (${dual.pastCard.type} · Cost ${dual.pastCard.cost || '0'}) // Future: ${dual.futureCard.name} (${dual.futureCard.type} · Cost ${dual.futureCard.cost || '0'})`
+                : `${c.type} · Cost ${c.cost || '0'}`
+              : `${p.name} Hand`,
             ref: { kind: 'HAND_INDEX', owner: pid, index },
           });
         });
@@ -755,37 +899,173 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         }
       ).state;
     },
-    applyTargets: ({ state, refs, context, api }) => {
+    applyTargets: ({ state, refs, context, cardCatalog, api }) => {
       const ref = refs[0];
       if (!ref || ref.kind !== 'HAND_INDEX') return state;
       const handOwner = ref.owner;
       const ownerP = state.players[handOwner];
       if (ref.index < 0 || ref.index >= ownerP.hand.length) return state;
-      // Reveal it in hand
+      const rawCard = ownerP.hand[ref.index];
+      const dual = resolveDualChroniteFaces(rawCard, handOwner, cardCatalog);
+      // Reveal it in hand (outside the field, Chronites cards sit on their default Past face with both sides public)
+      const revealedHandCard: CardDefinition = dual
+        ? { ...dual.pastCard, revealedInHand: true }
+        : { ...rawCard, revealedInHand: true };
       const next: MatchState = {
         ...state,
         players: {
           ...state.players,
           [handOwner]: {
             ...ownerP,
-            hand: ownerP.hand.map((c, i) => (i === ref.index ? { ...c, revealedInHand: true } : c)),
+            hand: ownerP.hand.map((c, i) => (i === ref.index ? revealedHandCard : c)),
           },
         },
       };
-      return executeZalMerchantPlay(next, handOwner, ref.index, null, context, api);
+
+      if (!dual) {
+        return executeZalMerchantPlay(next, handOwner, ref.index, null, context, api);
+      }
+
+      const pastFace: CardDefinition = { ...dual.pastCard, revealedInHand: true };
+      const futureFace: CardDefinition = { ...dual.futureCard, revealedInHand: true };
+      const ownerHasChronitesL2 = hasFactionAccess(
+        next.players[handOwner],
+        'Chronites',
+        2,
+        undefined,
+        next
+      );
+
+      if (!ownerHasChronitesL2) {
+        return executeZalMerchantPlay(next, handOwner, ref.index, null, context, api, pastFace);
+      }
+
+      const pastInspect = inspectZalMerchantFacePlay(next, handOwner, ref.index, pastFace, context);
+      const futureInspect = inspectZalMerchantFacePlay(
+        next,
+        handOwner,
+        ref.index,
+        futureFace,
+        context
+      );
+
+      if (pastInspect.ok && futureInspect.ok) {
+        return {
+          ...next,
+          pendingPrompt: {
+            kind: 'CHOOSE_OPTION',
+            player: context.actor,
+            title: `${context.sourceCard.name} — Choose Chronites Side to Play`,
+            description: `${next.players[handOwner].name} has Chronites [L2]+ access. Revealed ${pastFace.name} // ${futureFace.name} — choose which side ${next.players[handOwner].name} plays without (Play) effects.`,
+            options: [
+              {
+                label: `Play Past side: ${pastFace.name} (Back · Cost ${pastFace.cost || '0'})`,
+                ops: [
+                  {
+                    op: 'FACTION_CUSTOM',
+                    handlerId: 'ZL005_MERCHANT_CHOOSE_FACE',
+                    payload: {
+                      handOwner,
+                      handIndex: ref.index,
+                      chosenSide: 'PAST',
+                    },
+                  },
+                ],
+              },
+              {
+                label: `Play Future side: ${futureFace.name} (Front · Cost ${futureFace.cost || '0'})`,
+                ops: [
+                  {
+                    op: 'FACTION_CUSTOM',
+                    handlerId: 'ZL005_MERCHANT_CHOOSE_FACE',
+                    payload: {
+                      handOwner,
+                      handIndex: ref.index,
+                      chosenSide: 'FUTURE',
+                    },
+                  },
+                ],
+              },
+            ],
+            remainingOps: [],
+            context,
+          },
+        };
+      }
+
+      if (pastInspect.ok) {
+        return executeZalMerchantPlay(next, handOwner, ref.index, null, context, api, pastFace);
+      }
+      if (futureInspect.ok) {
+        return executeZalMerchantPlay(next, handOwner, ref.index, null, context, api, futureFace);
+      }
+
+      return api.pushEvent(
+        next,
+        context.actor,
+        'EFFECT',
+        `${context.sourceCard.name}: revealed ${pastFace.name} // ${futureFace.name}, but neither side can be played (${pastInspect.failureMessage} / ${futureInspect.failureMessage}).`
+      );
+    },
+  },
+
+  ZL005_MERCHANT_CHOOSE_FACE: {
+    run: ({ state, op, context, cardCatalog, api }) => {
+      const handOwner = op.payload?.handOwner as PlayerId | undefined;
+      const handIndex = Number(op.payload?.handIndex ?? -1);
+      const chosenSide = op.payload?.chosenSide as 'PAST' | 'FUTURE' | undefined;
+      if (!handOwner || handIndex < 0) return state;
+      const ownerP = state.players[handOwner];
+      if (handIndex >= ownerP.hand.length) return state;
+      const rawCard = ownerP.hand[handIndex];
+      const dual = resolveDualChroniteFaces(rawCard, handOwner, cardCatalog);
+      const faceOverride =
+        dual && chosenSide === 'FUTURE'
+          ? { ...dual.futureCard, revealedInHand: true }
+          : dual && chosenSide === 'PAST'
+            ? { ...dual.pastCard, revealedInHand: true }
+            : undefined;
+      return executeZalMerchantPlay(
+        state,
+        handOwner,
+        handIndex,
+        null,
+        context,
+        api,
+        faceOverride
+      );
     },
   },
 
   ZL005_MERCHANT_ABSORB_PICK: {
     run: ({ state }) => state,
-    applyTargets: ({ state, op, refs, context, api }) => {
+    applyTargets: ({ state, op, refs, context, cardCatalog, api }) => {
       const handOwner = op.payload?.handOwner as PlayerId | undefined;
       const handIndex = Number(op.payload?.handIndex ?? -1);
+      const chosenSide = op.payload?.chosenSide as 'PAST' | 'FUTURE' | undefined;
       if (!handOwner || handIndex < 0) return state;
+      const ownerP = state.players[handOwner];
+      if (handIndex >= ownerP.hand.length) return state;
+      const rawCard = ownerP.hand[handIndex];
+      const dual = resolveDualChroniteFaces(rawCard, handOwner, cardCatalog);
+      const faceOverride =
+        dual && chosenSide === 'FUTURE'
+          ? { ...dual.futureCard, revealedInHand: true }
+          : dual && chosenSide === 'PAST'
+            ? { ...dual.pastCard, revealedInHand: true }
+            : undefined;
       const chosenIds = refs
         .filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD')
         .map((r) => r.instanceId);
-      return executeZalMerchantPlay(state, handOwner, handIndex, chosenIds, context, api);
+      return executeZalMerchantPlay(
+        state,
+        handOwner,
+        handIndex,
+        chosenIds,
+        context,
+        api,
+        faceOverride
+      );
     },
   },
 

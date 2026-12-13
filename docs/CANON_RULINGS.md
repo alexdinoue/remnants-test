@@ -134,6 +134,13 @@ This document records confirmed canonical rulings and card-wording errata agreed
       - Cards **already on the field** (`Age`/`Revert`, Arena `Headline` of an already-on-board Crowd Member, in-place on-field `Replay`/`CN051` flicker) are exempt.
     - **Additional Balance Patch 1 Updates:** `MC004` Drone Cannon `0/3`; `MC013` Defender `S (Auto): Heal up to 2 missing HP` (no `Initialize`); `MC002` Jumpstart `1P`; `MC006` Firewall `6P` / `1` pre-battle damage; `MC020` Emergency Protocol `7P` / `1` deck-top Drone; `GH019` Queen Beever `Region: Any`; `RA022` Wandering Spirit `—/—` `DUR 3` with `(Play): Draw 1` (excluded from `RA011` Summoning Stone `ATK + HP <= 3` which requires an `HP` stat); `RA020` Lonely Visage `2/5`.
 
+20. **`ZL005` Zal Merchant + Chronites `[L2]` Dual-Face Rule (`CNR01`, Dec 13)**
+    - **Both Faces Public When Revealed:** Whenever a Chronites card is revealed in a hand, both its `Past` and `Future` faces are public knowledge (`Past` is the default face outside the field; faces are identified strictly by `region === 'Past'` vs. `region === 'Future'` via `linkedCardId`, e.g. `CN029` Etinoyhcat [`Past`] / `CN030` Tachyonite [`Future`]).
+    - **`handOwner` `[L2]` Eligibility & `Zal Merchant` Actor Choice:** Because `ZL005` says *"have its owner play it on their field"*, Chronites `[L2]` eligibility (`hasFactionAccess(handOwner, 'Chronites', 2)`) is checked on **`handOwner`**:
+      - If `handOwner` lacks Chronites `[L2]+`, the card can only be played as its default `Past` side.
+      - If `handOwner` has Chronites `[L2]+`, either `Past` or `Future` is legal for `handOwner` to play, and the **`Zal Merchant` controller (`actor`)** chooses which side `handOwner` plays (both on self-cast and when revealing an opponent's hand card).
+    - **Mandatory Play / Anti-Fizzle Guard:** If both `Past` and `Future` are playable on `handOwner`'s field and affordable by `actor` at `-1` avg cost, `actor` chooses via `CHOOSE_OPTION`; if only one side is playable & affordable, that side automatically resolves so `actor` cannot pick an illegal/unaffordable side to fizzle a mandatory play.
+
 ---
 
 ## Planned Reworks / Open Design Discussions

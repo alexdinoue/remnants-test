@@ -932,3 +932,181 @@ test('Balance Patch 1 (Dec 13): MC013 heal 2 (no Initialize), RA022 Play Draw 1 
   }
   assert.equal(sHead.players.P2.frontSlots[0]?.card.id, 'AR030', 'Crowd Member Headlined with 0 hand cards under Subjugate');
 });
+
+test('Canon Ruling #23: ZL005 Zal Merchant + Chronites [L2] dual-face rule (CNR01)', () => {
+  // Verify CN029 Etinoyhcat (num 00230) is Past and CN030 Tachyonite (num 00229) is Future
+  assert.equal(cardById('CN029').region, 'Past');
+  assert.equal(cardById('CN030').region, 'Future');
+
+  // 1) Self-cast (actor === handOwner, Chronites L2+): actor chooses Future (CN058 Obliterator) & skips self-obliterate (Play)
+  let sSelf = makeActiveState(
+    { ...createEmptyLoyalty(), Chronites: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const merchant1 = makeBoardInstance('zl5-self', cardById('ZL005', 'P1'), 'P1', 'front', 0, false);
+  sSelf = {
+    ...sSelf,
+    players: {
+      ...sSelf.players,
+      P1: {
+        ...sSelf.players.P1,
+        resources: { ...sSelf.players.P1.resources, chroniteCn: 10 },
+        frontSlots: [merchant1, null, null, null, null],
+        hand: [cardById('CN057', 'P1')],
+      },
+    },
+  };
+  sSelf = dispatchMatchAction(
+    sSelf,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl5-self', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  sSelf = passBoth(sSelf);
+  assert.equal(sSelf.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.ok(
+    sSelf.pendingPrompt?.candidates[0]?.sublabel?.includes('Future: Obliterator'),
+    'Both Past and Future faces shown on visible Chronites hand candidate'
+  );
+  sSelf = dispatchMatchAction(
+    sSelf,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+  assert.equal(sSelf.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Prompts Zal Merchant actor to choose Past or Future');
+  assert.equal(sSelf.pendingPrompt?.player, 'P1');
+  sSelf = dispatchMatchAction(
+    sSelf,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 1 },
+    catalog
+  );
+  assert.equal(sSelf.pendingPrompt, null);
+  assert.equal(sSelf.players.P1.frontSlots[1]?.card.id, 'CN058', 'CN058 Obliterator Future side entered Front');
+  assert.equal(sSelf.players.P1.oblivion.length, 0, 'Skipped CN058 self-obliterate (Play) trigger');
+  assert.equal(sSelf.players.P1.hand.length, 0);
+
+  // 2) Opponent-cast (actor has 0 CN Loyalty, handOwner has CN L2+): actor forces Future play (CN029 -> CN030) onto handOwner field
+  let sOpp = makeActiveState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Chronites: 2, Kingdom: 2 },
+    'G'
+  );
+  const merchant2 = makeBoardInstance('zl5-opp', cardById('ZL005', 'P1'), 'P1', 'front', 0, false);
+  sOpp = {
+    ...sOpp,
+    players: {
+      ...sOpp.players,
+      P1: {
+        ...sOpp.players.P1,
+        resources: { ...sOpp.players.P1.resources, chroniteCn: 10 },
+        frontSlots: [merchant2, null, null, null, null],
+      },
+      P2: {
+        ...sOpp.players.P2,
+        hand: [cardById('CN029', 'P2')],
+      },
+    },
+  };
+  sOpp = dispatchMatchAction(
+    sOpp,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl5-opp', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  sOpp = passBoth(sOpp);
+  sOpp = dispatchMatchAction(
+    sOpp,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P2:0'] },
+    catalog
+  );
+  assert.equal(
+    sOpp.pendingPrompt?.kind,
+    'CHOOSE_OPTION',
+    'Actor with 0 CN Loyalty gets Past/Future choice when handOwner has CN L2+'
+  );
+  assert.equal(sOpp.pendingPrompt?.player, 'P1');
+  assert.ok(sOpp.pendingPrompt?.options[0]?.label.includes('Etinoyhcat'));
+  assert.ok(sOpp.pendingPrompt?.options[1]?.label.includes('Tachyonite'));
+  sOpp = dispatchMatchAction(
+    sOpp,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 1 },
+    catalog
+  );
+  assert.equal(sOpp.players.P2.frontSlots[0]?.card.id, 'CN030', 'Forced Future CN030 Tachyonite onto P2 Front');
+  assert.equal(sOpp.players.P2.frontSlots[0]?.owner, 'P2');
+  assert.equal(sOpp.players.P2.frontSlots[0]?.controller, 'P2');
+  assert.equal(sOpp.players.P2.hand.length, 0);
+
+  // 3) handOwner has < L2 Chronites (CN L1) even though actor has CN L4 -> restricted strictly to Past side (CN029)
+  let sLow = makeActiveState(
+    { ...createEmptyLoyalty(), Chronites: 4 },
+    { ...createEmptyLoyalty(), Chronites: 1, Kingdom: 3 },
+    'G'
+  );
+  const merchant3 = makeBoardInstance('zl5-low', cardById('ZL005', 'P1'), 'P1', 'front', 0, false);
+  sLow = {
+    ...sLow,
+    players: {
+      ...sLow.players,
+      P1: {
+        ...sLow.players.P1,
+        resources: { ...sLow.players.P1.resources, chroniteCn: 10 },
+        frontSlots: [merchant3, null, null, null, null],
+      },
+      P2: {
+        ...sLow.players.P2,
+        hand: [cardById('CN029', 'P2')],
+      },
+    },
+  };
+  sLow = dispatchMatchAction(
+    sLow,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl5-low', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  sLow = passBoth(sLow);
+  sLow = dispatchMatchAction(
+    sLow,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P2:0'] },
+    catalog
+  );
+  assert.equal(sLow.pendingPrompt, null, 'No Past/Future prompt when handOwner lacks Chronites L2+');
+  assert.equal(sLow.players.P2.backSlots[0]?.card.id, 'CN029', 'Strictly played default Past side CN029 into P2 Back');
+  assert.equal(sLow.players.P2.frontSlots[0], null);
+
+  // 4) Mandatory single-playable-side auto-resolution: when Back is full, Future auto-resolves without fizzling
+  let sAuto = makeActiveState(
+    { ...createEmptyLoyalty(), Chronites: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const merchant4 = makeBoardInstance('zl5-auto', cardById('ZL005', 'P1'), 'P1', 'front', 0, false);
+  const fullBack = [0, 1, 2, 3, 4].map((idx) =>
+    makeBoardInstance(`b-${idx}`, cardById('CN039', 'P1'), 'P1', 'back', idx, false)
+  );
+  sAuto = {
+    ...sAuto,
+    players: {
+      ...sAuto.players,
+      P1: {
+        ...sAuto.players.P1,
+        resources: { ...sAuto.players.P1.resources, chroniteCn: 10 },
+        frontSlots: [merchant4, null, null, null, null],
+        backSlots: fullBack,
+        hand: [cardById('CN057', 'P1')],
+      },
+    },
+  };
+  sAuto = dispatchMatchAction(
+    sAuto,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl5-auto', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  sAuto = passBoth(sAuto);
+  sAuto = dispatchMatchAction(
+    sAuto,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+  assert.equal(sAuto.pendingPrompt, null, 'Single playable side auto-resolves without opening fizzleable prompt');
+  assert.equal(sAuto.players.P1.frontSlots[1]?.card.id, 'CN058', 'Auto-played playable Future side CN058');
+});
