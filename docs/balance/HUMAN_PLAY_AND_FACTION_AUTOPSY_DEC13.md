@@ -20,8 +20,8 @@ Following Round 1 (`gen-035`, `61` bundled decks), we executed two additional fu
      - **`RA-W5 #6` (`Hybrid RA2/MC2: Embalmed King, Living Zapper & Collector`)**: **`68.3%` Core-15 WR (`41-19-0`, `57.8%` Top-8)**
      - **`CN-W5 #7b` (`CN L4: Chronite Prism, Extend, Expand & Shooting Star`)**: **`58.3%` Core-15 WR (`35-25-0`, `AvgT=8.0`, `3-1` vs `Even Kingdom`)**
      - **`AR-W5 #2` (`Hybrid AR3/RA1: Tired Tribal Beverage Distributor & Fighter`)**: **`58.3%` Core-15 WR (`33-23-4`, `46.9%` Top-8, `AvgT=12.7` turns!)**
-3. **Major Rules / Card-Data Infinite-Loop Catch (`CN019 Accelerate` ↔ `CN020 Decelerate` at Chronites `[L4]`):**
-   - Testing previously `0`-deck `CN019 Accelerate` (`DUR 0`) in `CN-W5 #7` (`Chronites L4`) uncovered a **mandatory infinite Draw-phase loop**: at Draw Step 7 (`0-DUR` check), `Accelerate` (`DUR 0`) Ages into `Decelerate` (`DUR 0`), which immediately triggers `CNR01 [L4]` (`0-DUR` Future Chronite cards Revert to Past instead of being destroyed) back into `Accelerate` (`DUR 0`), ping-ponging infinitely until `ACTION_CAP`! Removing `CN019` (`CN-W5 #7b`) eliminated all `12` draws and jumped `CN L4` from `48.3%` → **`58.3%` (`0` draws)**.
+3. **Major Engine `0-DUR` Multi-Flip Infinite-Loop Catch (`CN019 Accelerate` ↔ `CN020 Decelerate` in `resolveZeroDurForPlayer` / `CONTINUE_ZERO_DUR`):**
+   - Testing previously `0`-deck `CN019 Accelerate` (`DUR 0`) in `CN-W5 #7` (`Chronites L4`) uncovered an **infinite `0-DUR` flip loop in `src/engine/phases.ts`**: whenever `CN019 Accelerate` (`DUR 0`) is checked for `0-DUR` destruction alongside at least one other `0-DUR` Chronites card (`chroniteFlips.length >= 2`), `resolveZeroDurForPlayer` prompts for flip order, flips `Accelerate (DUR 0)` into `CN020 Decelerate` (`DUR 0`), and then `CONTINUE_ZERO_DUR` re-scans all `currentDur <= 0` cards from scratch without excluding already-flipped cards — flipping `Decelerate ↔ Accelerate` endlessly on the same turn until `ACTION_CAP`! Removing `CN019` (`CN-W5 #7b`) eliminated all `12` draws and jumped `CN L4` from `48.3%` → **`58.3%` (`0` draws)**. Handed off to Track 2.
 
 ---
 
@@ -85,12 +85,12 @@ Following Round 1 (`gen-035`, `61` bundled decks), we executed two additional fu
   2. Previously `0`-deck `RA022 Wandering Spirit` (`0/5`, `R (Auto): Draw 1, and your opponent Returns 1 to their hand`) actively hands midrange opponents free graveyard recursion every turn!
 - Conversely, **`RA2/MC2` (`68.3%` Core-15 / `57.8%` Top-8)** exploits `RAR01 [L2]` (`Living` on all non-RA minions) to draw cards while burying `5/5 MC017 Zapper`, then reanimates `Zapper` for **`0M/0P`** via `RA014 Embalmed King`!
 
-### Autopsy 5 — `CN019 Accelerate` (`DUR 0`) ↔ `CN020 Decelerate` (`DUR 0`) Infinite `[L4]` Loop
-- **Exact Engine Trace (`scratch/trace_cn7_action_cap.ts`):**
-  1. `CN019 Accelerate` enters Past with printed **`DUR = 0`** (`S (Auto): Increase the SPD of a card by 1`).
-  2. At the next **Draw phase (`D` Step 7 `0-DUR` check)**, `Accelerate` (`DUR 0`) Ages to Future as `CN020 Decelerate`, whose printed **`DUR` is ALSO `0`**!
-  3. Still inside Draw Step 7's `0-DUR` loop, `CNR01 [L4]` triggers on `0-DUR` Future `Decelerate`, **Reverting** it back to Past as `CN019 Accelerate` (`DUR 0`), repeating `Accelerate ↔ Decelerate` `2,600` times until `ACTION_CAP`!
-  4. Furthermore, because `CN019 Accelerate` has `DUR 0`, it never survives a Draw phase to reach Start phase (`S`) with `DUR > 0`, making its printed `S (Auto)` text dead unless `Extend` adds DUR first! Printing `CN019 Accelerate` (and/or `CN020 Decelerate`) at **`DUR 1`** — plus adding a once-per-card-per-Draw-phase flip guard in `CNR01 [L4]` — fixes both the infinite loop and `CN019`'s dead `S (Auto)` trigger.
+### Autopsy 5 — `CN019 Accelerate` (`DUR 0`) ↔ `CN020 Decelerate` (`DUR 0`) Multi-Card `0-DUR` Engine Loop
+- **Exact Engine Trace (`scratch/trace_cn7_action_cap.ts` + `src/engine/phases.ts:405–447`):**
+  1. `CN019 Accelerate` (`Past, DUR 0`) and its reverse face `CN020 Decelerate` (`Future, DUR 0`) both have printed `DUR = 0`, while `CNR01` states: *"Whenever one of your Chronites cards would be destroyed due to having 0 DUR, it is instead Aged or Reverted (such that it flips over to its reverse side)"*.
+  2. When `CN019 Accelerate` is checked for `0-DUR` destruction alongside **at least one other `0-DUR` Chronites card** (`chroniteFlips.length >= 2`), `resolveZeroDurForPlayer` opens `"0-DUR Chronites Flip Order"` and pushes `CONTINUE_ZERO_DUR` onto `resolutionQueue`.
+  3. Selecting `Flip Accelerate` Ages `CN019 Accelerate (DUR 0)` into `CN020 Decelerate (DUR 0)` with a fresh board `instanceId`.
+  4. `CONTINUE_ZERO_DUR` (`src/engine/stack.ts:720`) then calls `resolveZeroDurForPlayer` **from scratch** without tracking which cards already flipped during that `0-DUR` destruction check — seeing `Decelerate (DUR 0)` + the second `0-DUR` Chronite card (`>= 2` again!) and flipping `Decelerate ↔ Accelerate` `2,600` times on the exact same turn until `ACTION_CAP`! Handed off to Track 2 to fix `resolveZeroDurForPlayer` / `CONTINUE_ZERO_DUR` so each `0-DUR` check flips a card at most once.
 
 ### Autopsy 6 — Full 20-Card `0`-Deck Audit Summary (`270/270` Catalog Coverage Achieved)
 - **Breakout Hidden Gems (`>=50%` Core-15 WR once built properly):** `AR022 Beverage Distributor` (`76.7%` / `58.3%`), `CN003 Extend/Contract` (`90.0%` / `58.3%`), `CN031 Chronite Prism` (`90.0%` / `58.3%`), `CN055 Expand` (`58.3%`), `SR023 Reforger` (`50.8%`), `SR019 Reset` (`50.8%`), `SR017 Puppeted Golem` (`50.8%`), and `GH006 Jelleagle` (`45.0%` in `2`-starter Pure `GH L4` / `41.7%` in `GH2/AR2`).
