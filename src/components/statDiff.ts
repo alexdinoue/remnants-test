@@ -6,7 +6,9 @@ import type {
   FactionId,
   MatchState,
   PlayerId,
+  PlayerState,
 } from '../engine/types';
+import { getDeclaredFactionCount } from '../engine/zal';
 
 export type StatDeltaTone = 'buff' | 'debuff' | 'neutral';
 
@@ -82,7 +84,10 @@ function toneFromDelta(delta: number): StatDeltaTone {
  * - Mimic instances compare against the currently mimicked face (`inst.card`).
  * - Chronites Aged/Reverted instances compare against the current face (`inst.card`).
  */
-export function getPrintedStatBaseline(inst: BoardCardInstance): StatBaseline {
+export function getPrintedStatBaseline(
+  inst: BoardCardInstance,
+  ownerOrController?: PlayerState
+): StatBaseline {
   const { card } = inst;
 
   if (card.isMpCard || card.faceState === 'MP') {
@@ -136,9 +141,15 @@ export function getPrintedStatBaseline(inst: BoardCardInstance): StatBaseline {
     };
   }
   if (inst.customFlags?.isPurityToken) {
+    const purityStat =
+      card.effects === '' && (card.atk === 1 || card.atk === 2) && card.hp === card.atk
+        ? card.atk
+        : ownerOrController && getDeclaredFactionCount(ownerOrController) === 0
+          ? 2
+          : 1;
     return {
-      atk: 1,
-      hp: 1,
+      atk: purityStat,
+      hp: purityStat,
       dur: null,
       spd: 0,
       isTokenFace: true,
@@ -392,7 +403,10 @@ export function computeBoardCardStatDiff(
   controllerId: PlayerId,
   inst: BoardCardInstance
 ): BoardCardStatDiff {
-  const baseline = getPrintedStatBaseline(inst);
+  const baseline = getPrintedStatBaseline(
+    inst,
+    state.players[inst.owner] ?? state.players[controllerId]
+  );
 
   const effAtk = getEffectiveBoardAtk(state, controllerId, inst);
   const effHp = getEffectiveBoardHp(inst);

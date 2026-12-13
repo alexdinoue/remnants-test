@@ -362,6 +362,34 @@ test('statDiff: facedown tokens (DRONE, HUSK, CROWD_MEMBER, VOID) and Purity use
   assert.equal(purityDiff.hasAnyChange, false);
   assert.equal(purityDiff.atk.printed, 1);
   assert.equal(purityDiff.hp.printed, 1);
+
+  // 0-declared-factions Purity Token uses 2/2 baseline without falsely reporting +1/+1 buff
+  const purity2x2Card = {
+    ...hiddenBigCard,
+    type: 'Minion' as const,
+    region: 'Front' as const,
+    cost: '0',
+    atk: 2,
+    hp: 2,
+    dur: null,
+    effects: '',
+  };
+  const purity2x2Inst = makeBoardInstance('tok-purity-2', purity2x2Card, 'P1', 'front', 0, false, {
+    currentAtk: 2,
+    currentHp: 2,
+    maxHp: 2,
+    currentDur: null,
+    customFlags: { isPurityToken: true },
+  });
+  const purity2x2Diff = computeBoardCardStatDiff(
+    makeActiveState(purity2x2Inst),
+    'P1',
+    purity2x2Inst
+  );
+  assert.equal(purity2x2Diff.isTokenFace, true);
+  assert.equal(purity2x2Diff.hasAnyChange, false);
+  assert.equal(purity2x2Diff.atk.printed, 2);
+  assert.equal(purity2x2Diff.hp.printed, 2);
 });
 
 test('statDiff: temporary Headline HP and Mimic face compare cleanly', () => {

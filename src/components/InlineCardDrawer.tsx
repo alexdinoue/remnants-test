@@ -30,6 +30,7 @@ import {
 } from '../engine/reducer';
 import { isHiddenCard } from '../engine/projection';
 import type { BoardRow, CardDefinition, MatchState, PlayerId } from '../engine/types';
+import { getDeclaredFactionCount } from '../engine/zal';
 import { computeBoardCardStatDiff, type HpVisualTone, type StatDeltaTone } from './statDiff';
 
 function inspectorStatPillClass(tone: StatDeltaTone | HpVisualTone): string {
@@ -402,7 +403,9 @@ export function InlineCardDrawer({
 
         {face.displayEffects && (
           <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
-            {face.displayEffects}
+            {inst.customFlags?.isPurityToken && statDiff.atk.printed === 2
+              ? '2/2 textless Front Minion created by Purity.'
+              : face.displayEffects}
           </p>
         )}
 
@@ -780,19 +783,24 @@ export function InlineCardDrawer({
                 </button>
               )}
 
-              {canUsePurity && (
-                <button
-                  type="button"
-                  onClick={() => onTogglePurityToken(!asPurityToken)}
-                  className={`rounded-md border px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap ${
-                    asPurityToken
-                      ? 'border-[#E2E8F0] bg-[#E2E8F0]/20 text-[#F8FAFC]'
-                      : 'border-[#334155] bg-[#1E293B] text-[#CBD5E1] hover:border-[#475569]'
-                  }`}
-                >
-                  {asPurityToken ? 'Playing as 1/1 Purity Token (Front)' : 'Play as Purity Token (1/1)'}
-                </button>
-              )}
+              {canUsePurity && (() => {
+                const purityTokenStat = getDeclaredFactionCount(player) === 0 ? '2/2' : '1/1';
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onTogglePurityToken(!asPurityToken)}
+                    className={`rounded-md border px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap ${
+                      asPurityToken
+                        ? 'border-[#E2E8F0] bg-[#E2E8F0]/20 text-[#F8FAFC]'
+                        : 'border-[#334155] bg-[#1E293B] text-[#CBD5E1] hover:border-[#475569]'
+                    }`}
+                  >
+                    {asPurityToken
+                      ? `Playing as ${purityTokenStat} Purity Token (Front)`
+                      : `Play as Purity Token (${purityTokenStat})`}
+                  </button>
+                );
+              })()}
 
               {availableAttachMp > 0 && !asPurityToken && resolvedSelectedHandDef.faceState !== 'VOID' && (
                 <div className="inline-flex items-center gap-1 rounded-md border border-[#A855F7]/60 bg-[#2E1065]/30 px-2 py-1 text-xs text-[#E9D5FF]">

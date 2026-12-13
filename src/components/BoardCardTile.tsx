@@ -268,7 +268,11 @@ export function BoardCardTile({
     tileTitleLines.push(statDiff.tooltipSummary);
   }
   if (face.displayEffects) {
-    tileTitleLines.push(face.displayEffects);
+    tileTitleLines.push(
+      inst.customFlags?.isPurityToken && statDiff.atk.printed === 2
+        ? '2/2 textless Front Minion created by Purity.'
+        : face.displayEffects
+    );
   }
   const tileTitle = tileTitleLines.join('\n');
 
