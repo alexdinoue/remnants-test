@@ -21,6 +21,8 @@ This document records confirmed canonical rulings and card-wording errata agreed
   - **Headlining Crowd Members (`#22`):** Headlined Crowd Members are treated as played and **their full play cost must be paid** (LV/MP/M/P/C/B/CN/Tax/Bury/Absorb/Obliterate) unless the effect explicitly states `"for free"` (e.g. `AR005` Fan Favorite).
 - **Machines (`MCR01`):**
   - **Store Power Transfer Timing (`#11`):** Moving Power into/out of Store cards is restricted strictly to Store enter/leave and Power-creation moments (not freely at arbitrary points during a turn).
+- **Chronites (`CNR01` & `Clarifications #6`):**
+  - **Single-Pass `0-DUR` Batch (`#6`):** Each `0-DUR` destruction check (End phase Step 31, or Chronites `[L2] D (Auto)` in place of your End phase) snapshots the `0-DUR` cards present when that check begins and resolves each card in that batch **at most once** (in controller-chosen order when multiple Chronites flip). A Chronites card whose newly flipped side also has `0 DUR` (such as `CN019` Accelerate <-> `CN020` Decelerate or `CN042` Shooting Star) never flips again during that same `0-DUR` check.
 - **Gene Hunters (`GHR01`):**
   - **Creating a Husk (`#20`):** `G/R (Use): Create 1 Husk from any card in your hand (flip it around)` flips the card into a Husk **in your hand only** (it does not force you to play it immediately and does not require an open board slot; playing it from hand is a fresh action).
 - **Zal (`ZLR01` / `ZLR02`):**

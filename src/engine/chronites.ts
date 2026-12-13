@@ -1750,7 +1750,8 @@ export function resolveChroniteZeroDurFlip(
     slotIndex: number,
     exhausted: boolean,
     extras?: Partial<BoardCardInstance>
-  ) => BoardCardInstance
+  ) => BoardCardInstance,
+  cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
   return ageOrRevertBoardInstance(
     state,
@@ -1760,7 +1761,7 @@ export function resolveChroniteZeroDurFlip(
     entry.inst,
     flippedDef,
     makeInstance,
-    { reasonLabel: '0 DUR flip' }
+    { reasonLabel: '0 DUR flip', cardCatalog }
   );
 }
 

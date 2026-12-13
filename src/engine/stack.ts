@@ -720,6 +720,7 @@ export function resolveSingleStackItem(
   if (item.kind === 'CONTINUE_ZERO_DUR') {
     return resolveZeroDurForPlayer(state, item.targetPlayerId, cardCatalog, {
       promptOnMultipleChronites: !item.skipOrderPrompt,
+      remainingCandidateIds: item.remainingCandidateIds,
     });
   }
 

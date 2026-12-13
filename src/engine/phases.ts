@@ -295,13 +295,14 @@ export function decrementDurForPlayer(
 export function resolveSingleZeroDurEntry(
   state: MatchState,
   instanceId: string,
-  _targetPlayerId: PlayerId,
+  targetPlayerId: PlayerId,
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
   if (state.stage === 'GAME_OVER') return state;
   const found = findBoardInstance(state, instanceId);
   if (!found) return state;
   const current = found.instance;
+  if (current.controller !== targetPlayerId) return state;
   if (current.currentDur === null || current.currentDur > 0) return state;
 
   let next = state;
@@ -340,7 +341,8 @@ export function resolveSingleZeroDurEntry(
       found.playerId,
       { row: found.row, slotIndex: found.slotIndex, inst: current },
       flippedDef,
-      makeBoardInstance
+      makeBoardInstance,
+      cardCatalog
     );
   }
   return destroyBoardCardByInstanceId(
@@ -361,8 +363,15 @@ export function resolveZeroDurForPlayer(
     promptOnMultipleChronites?: boolean;
     orderInstanceIds?: string[];
     skipOrderPrompt?: boolean;
+    remainingCandidateIds?: string[];
   }
 ): MatchState {
+  if (options?.remainingCandidateIds !== undefined && options.remainingCandidateIds.length === 0) {
+    return state;
+  }
+  const allowedCandidateSet =
+    options?.remainingCandidateIds !== undefined ? new Set(options.remainingCandidateIds) : null;
+
   let next = state;
   const zeroList: Array<{
     boardOwner: PlayerId;
@@ -378,11 +387,21 @@ export function resolveZeroDurForPlayer(
       const slots = row === 'front' ? p.frontSlots : p.backSlots;
       slots.forEach((inst, idx) => {
         if (!inst) return;
-        if (inst.controller === targetPlayerId && inst.currentDur !== null && inst.currentDur <= 0) {
+        if (
+          inst.controller === targetPlayerId &&
+          inst.currentDur !== null &&
+          inst.currentDur <= 0 &&
+          (!allowedCandidateSet || allowedCandidateSet.has(inst.instanceId))
+        ) {
           zeroList.push({ boardOwner: pid, row, slotIndex: idx, inst, isAttached: false });
         }
         for (const att of inst.attachedActiveCards ?? []) {
-          if (att.controller === targetPlayerId && att.currentDur !== null && att.currentDur <= 0) {
+          if (
+            att.controller === targetPlayerId &&
+            att.currentDur !== null &&
+            att.currentDur <= 0 &&
+            (!allowedCandidateSet || allowedCandidateSet.has(att.instanceId))
+          ) {
             zeroList.push({ boardOwner: pid, row, slotIndex: idx, inst: att, isAttached: true });
           }
         }
@@ -390,14 +409,21 @@ export function resolveZeroDurForPlayer(
     }
   }
 
-  if (options?.orderInstanceIds && options.orderInstanceIds.length > 0) {
-    const orderMap = new Map(options.orderInstanceIds.map((id, i) => [id, i]));
+  const explicitOrderIds =
+    options?.orderInstanceIds && options.orderInstanceIds.length > 0
+      ? options.orderInstanceIds
+      : options?.remainingCandidateIds;
+  if (explicitOrderIds && explicitOrderIds.length > 0) {
+    const orderMap = new Map(explicitOrderIds.map((id, i) => [id, i]));
     zeroList.sort((a, b) => {
       const ia = orderMap.get(a.inst.instanceId) ?? Number.MAX_SAFE_INTEGER;
       const ib = orderMap.get(b.inst.instanceId) ?? Number.MAX_SAFE_INTEGER;
       return ia - ib;
     });
-  } else if (
+  }
+
+  if (
+    !(options?.orderInstanceIds && options.orderInstanceIds.length > 0) &&
     options?.promptOnMultipleChronites &&
     !options?.skipOrderPrompt &&
     !next.pendingPrompt
@@ -410,8 +436,17 @@ export function resolveZeroDurForPlayer(
         cardCatalog?.has(entry.inst.card.linkedCardId)
     );
     if (chroniteFlips.length >= 2) {
+      const candidateSnapshotIds = zeroList.map((entry) => entry.inst.instanceId);
+      const contItem: StackItem = {
+        kind: 'CONTINUE_ZERO_DUR',
+        id: `zero-dur-cont-${next.nextEventSeq}`,
+        actor: targetPlayerId,
+        targetPlayerId,
+        remainingCandidateIds: candidateSnapshotIds,
+      };
       return {
         ...next,
+        nextEventSeq: next.nextEventSeq + 1,
         pendingPrompt: {
           kind: 'CHOOSE_OPTION',
           player: targetPlayerId,
@@ -434,15 +469,7 @@ export function resolveZeroDurForPlayer(
             sourceInstanceId: chroniteFlips[0].inst.instanceId,
           },
         },
-        resolutionQueue: [
-          ...next.resolutionQueue,
-          {
-            kind: 'CONTINUE_ZERO_DUR',
-            id: `zero-dur-cont-${next.nextEventSeq}`,
-            actor: targetPlayerId,
-            targetPlayerId,
-          },
-        ],
+        resolutionQueue: [contItem, ...next.resolutionQueue],
       };
     }
   }
@@ -450,25 +477,36 @@ export function resolveZeroDurForPlayer(
   for (let i = 0; i < zeroList.length; i++) {
     const entry = zeroList[i];
     if (next.stage === 'GAME_OVER') break;
+    const outerQueueIds = new Set(next.resolutionQueue.map((q) => q.id));
     next = resolveSingleZeroDurEntry(next, entry.inst.instanceId, targetPlayerId, cardCatalog);
     if (next.pendingPrompt) {
-      const hasRemaining = zeroList.slice(i + 1).some((rem) => {
-        const f = findBoardInstance(next, rem.inst.instanceId);
-        return Boolean(f && f.instance.currentDur !== null && f.instance.currentDur <= 0);
-      });
-      if (hasRemaining) {
+      const remainingIds = zeroList
+        .slice(i + 1)
+        .map((rem) => rem.inst.instanceId)
+        .filter((id) => {
+          const f = findBoardInstance(next, id);
+          return Boolean(
+            f &&
+              f.instance.controller === targetPlayerId &&
+              f.instance.currentDur !== null &&
+              f.instance.currentDur <= 0
+          );
+        });
+      if (remainingIds.length > 0) {
+        const innerItems = next.resolutionQueue.filter((q) => !outerQueueIds.has(q.id));
+        const outerItems = next.resolutionQueue.filter((q) => outerQueueIds.has(q.id));
+        const contItem: StackItem = {
+          kind: 'CONTINUE_ZERO_DUR',
+          id: `zero-dur-cont-${next.nextEventSeq}`,
+          actor: targetPlayerId,
+          targetPlayerId,
+          skipOrderPrompt: !options?.promptOnMultipleChronites,
+          remainingCandidateIds: remainingIds,
+        };
         return {
           ...next,
-          resolutionQueue: [
-            ...next.resolutionQueue,
-            {
-              kind: 'CONTINUE_ZERO_DUR',
-              id: `zero-dur-cont-${next.nextEventSeq}`,
-              actor: targetPlayerId,
-              targetPlayerId,
-              skipOrderPrompt: !options?.promptOnMultipleChronites,
-            },
-          ],
+          nextEventSeq: next.nextEventSeq + 1,
+          resolutionQueue: [...innerItems, contItem, ...outerItems],
         };
       }
       return next;

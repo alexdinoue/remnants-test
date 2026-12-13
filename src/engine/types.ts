@@ -1688,6 +1688,7 @@ export interface ContinueZeroDurStackItem {
   actor: PlayerId;
   targetPlayerId: PlayerId;
   skipOrderPrompt?: boolean;
+  remainingCandidateIds?: string[];
 }
 
 export interface ContinueEndPhaseStackItem {

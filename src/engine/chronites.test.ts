@@ -1626,3 +1626,178 @@ test('Regression: CN019 Accelerate (Use) does not wipe its own pendingSpdModifie
     'CN052 Empower temp +2 HP expires at P1 Start phase even if CN052 left play'
   );
 });
+
+test('Regression: 0-DUR Chronites check flips each initial 0-DUR card at most once per batch (no CN019 <-> CN020 infinite flip loop)', () => {
+  const cnL2 = { ...createEmptyLoyalty(), Chronites: 2 };
+  const kgL4 = { ...createEmptyLoyalty(), Kingdom: 4 };
+
+  // 1. Two 0-DUR CN019 Accelerate copies during Chronites [L2] D (Auto):
+  // Previously had NO finite exit because every flip kept 2 0-DUR Chronites on the board.
+  let twoAccel = createInitialMatchState(cnL2, kgL4, 'MATCH');
+  const accelA = makeBoardInstance('accel-a', cardById('CN019', 'P1'), 'P1', 'back', 0, false);
+  const accelB = makeBoardInstance('accel-b', cardById('CN019', 'P1'), 'P1', 'back', 1, false);
+  twoAccel = {
+    ...twoAccel,
+    stage: 'ACTIVE',
+    phase: 'S',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    turnNumber: 1,
+    players: {
+      ...twoAccel.players,
+      P1: {
+        ...twoAccel.players.P1,
+        deck: Array.from({ length: 6 }, () => cardById('CN001', 'P1')),
+        backSlots: [accelA, accelB, null, null, null],
+      },
+    },
+  };
+
+  // Advance S -> D triggers Chronites [L2] D (Auto) 0-DUR sweep with promptOnMultipleChronites: true
+  twoAccel = dispatchMatchAction(twoAccel, { type: 'ADVANCE_PHASE' }, catalog);
+  assert.equal(twoAccel.phase, 'D');
+  assert.equal(twoAccel.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  assert.equal(twoAccel.pendingPrompt?.title, '0-DUR Chronites Flip Order');
+
+  // Choosing option 0 flips accel-a (CN019 -> CN020 at 0 DUR), then auto-flips the sole remaining
+  // initial candidate accel-b (CN019 -> CN020 at 0 DUR) and terminates cleanly with NO re-flip prompt!
+  twoAccel = dispatchMatchAction(
+    twoAccel,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(twoAccel.pendingPrompt, null, '0-DUR batch must terminate after each initial CN019 flips once');
+  assert.equal(twoAccel.players.P1.frontSlots[0]?.card.id, 'CN020', 'First CN019 Aged once into CN020 and stayed CN020');
+  assert.equal(twoAccel.players.P1.frontSlots[1]?.card.id, 'CN020', 'Second CN019 Aged once into CN020 and stayed CN020');
+  assert.equal(twoAccel.players.P1.backSlots[0], null);
+  assert.equal(twoAccel.players.P1.backSlots[1], null);
+
+  // 2. Three 0-DUR Chronites cards (CN019, CN020, CN001) at End phase Step 31 (Chronites L1):
+  // Verifies CONTINUE_ZERO_DUR stays ahead of CONTINUE_END_PHASE across multiple Flip Order prompts
+  // and neither CN019->CN020 nor CN020->CN019 flips a second time before Turn 2 begins.
+  const cnL1 = { ...createEmptyLoyalty(), Chronites: 1, Kingdom: 3 };
+  let endBatch = createInitialMatchState(cnL1, kgL4, 'MATCH');
+  const endDecel = makeBoardInstance('end-decel', cardById('CN020', 'P1'), 'P1', 'front', 0, false);
+  const endAccel = makeBoardInstance('end-accel', cardById('CN019', 'P1'), 'P1', 'back', 0, false);
+  const endFledgling = makeBoardInstance('end-fledg', cardById('CN001', 'P1'), 'P1', 'back', 1, false, {
+    currentDur: 0,
+  });
+  endBatch = {
+    ...endBatch,
+    stage: 'ACTIVE',
+    phase: 'E',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    turnNumber: 1,
+    players: {
+      ...endBatch.players,
+      P1: {
+        ...endBatch.players.P1,
+        deck: Array.from({ length: 6 }, () => cardById('CN001', 'P1')),
+        frontSlots: [endDecel, null, null, null, null],
+        backSlots: [endAccel, endFledgling, null, null, null],
+      },
+      P2: {
+        ...endBatch.players.P2,
+        deck: Array.from({ length: 6 }, () => cardById('KG030', 'P2')),
+      },
+    },
+  };
+
+  // Advance out of E -> Step 31 opens 3-way Flip Order prompt before transitioning to P2's turn
+  endBatch = dispatchMatchAction(endBatch, { type: 'ADVANCE_PHASE' }, catalog);
+  assert.equal(endBatch.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  assert.equal(endBatch.pendingPrompt?.options.length, 3);
+  assert.equal(endBatch.activePlayer, 'P1', 'Still in P1 End phase while resolving 0-DUR batch');
+
+  // Pick option 0 (CN020 Decelerate -> Reverts to CN019 Accelerate at 0 DUR)
+  endBatch = dispatchMatchAction(
+    endBatch,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  // Only the 2 remaining initial candidates (end-accel and end-fledg) may appear in the next Flip Order prompt!
+  assert.equal(endBatch.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  assert.equal(
+    endBatch.pendingPrompt?.options.length,
+    2,
+    'Newly Reverted CN019 (0 DUR) must NOT re-enter the 2nd Flip Order prompt'
+  );
+  assert.equal(endBatch.activePlayer, 'P1', 'End phase must wait for remaining P1 0-DUR flips before advancing turn');
+
+  // Pick option 0 (end-accel CN019 -> Ages to CN020 at 0 DUR), which auto-resolves end-fledg (CN001 -> CN002)
+  // and then advances cleanly into P2's Start phase!
+  endBatch = dispatchMatchAction(
+    endBatch,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    catalog
+  );
+  assert.equal(endBatch.pendingPrompt, null);
+  assert.equal(endBatch.activePlayer, 'P2', 'Turn transitioned to P2 after all 3 initial 0-DUR flips resolved once');
+  assert.equal(endBatch.phase, 'S');
+  assert.equal(
+    endBatch.players.P1.backSlots.filter((s) => s?.card.id === 'CN019').length,
+    1,
+    'Reverted CN019 stayed in Past without flipping back'
+  );
+  assert.equal(
+    endBatch.players.P1.frontSlots.filter((s) => s?.card.id === 'CN020').length,
+    1,
+    'Aged CN020 stayed in Future without flipping back'
+  );
+  assert.equal(
+    endBatch.players.P1.frontSlots.filter((s) => s?.card.id === 'CN002').length,
+    1,
+    'CN001 Aged into CN002'
+  );
+
+  // 3. Mid-batch (Play) target prompt during 0-DUR sweep (CN009 -> CN010 CHOOSE_TARGETS + CN019 -> CN020):
+  // Resuming CONTINUE_ZERO_DUR after CN010's (Play) prompt must still process only remaining initial candidates.
+  let promptBatch = createInitialMatchState(cnL2, kgL4, 'MATCH');
+  const cn009Zero = makeBoardInstance('cn09-zero', cardById('CN009', 'P1'), 'P1', 'back', 0, false, {
+    currentDur: 0,
+  });
+  const cn019Zero = makeBoardInstance('cn19-zero', cardById('CN019', 'P1'), 'P1', 'back', 1, false);
+  const nonChroniteTarget = makeBoardInstance('kg-replay', cardById('KG030', 'P1'), 'P1', 'front', 0, false);
+  const otherPastOneDur = makeBoardInstance('cn01-onedur', cardById('CN001', 'P1'), 'P1', 'back', 2, false, {
+    currentDur: 1,
+  });
+  promptBatch = {
+    ...promptBatch,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...promptBatch.players,
+      P1: {
+        ...promptBatch.players.P1,
+        frontSlots: [nonChroniteTarget, null, null, null, null],
+        backSlots: [cn009Zero, cn019Zero, otherPastOneDur, null, null],
+      },
+    },
+  };
+
+  // Sequential sweep (orderInstanceIds: cn09-zero first, then cn19-zero)
+  promptBatch = resolveZeroDurForPlayer(promptBatch, 'P1', catalog, {
+    orderInstanceIds: ['cn09-zero', 'cn19-zero'],
+  });
+  assert.equal(promptBatch.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'CN010 (Play) opened target prompt mid-batch');
+  // Target kg-replay so CN010 finishes its (Play), then CONTINUE_ZERO_DUR flips cn19-zero -> CN020 once and stops
+  promptBatch = dispatchMatchAction(
+    promptBatch,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:kg-replay'] },
+    catalog
+  );
+  assert.equal(promptBatch.pendingPrompt, null, 'Mid-batch prompt resumed and completed without looping on CN020');
+  assert.equal(
+    promptBatch.players.P1.frontSlots.some((s) => s?.card.id === 'CN010'),
+    true,
+    'CN009 Aged into CN010'
+  );
+  assert.equal(
+    promptBatch.players.P1.frontSlots.some((s) => s?.card.id === 'CN020'),
+    true,
+    'Remaining initial candidate CN019 Aged once into CN020 and did not flip back'
+  );
+});

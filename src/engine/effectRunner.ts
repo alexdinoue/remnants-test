@@ -3262,6 +3262,27 @@ export function runEffectOps(
       }
 
       case 'RESOLVE_ZERO_DUR_ENTRY': {
+        let stripped = false;
+        const nextQueue = next.resolutionQueue.map((item) => {
+          if (
+            !stripped &&
+            item.kind === 'CONTINUE_ZERO_DUR' &&
+            item.targetPlayerId === op.targetPlayerId &&
+            item.remainingCandidateIds
+          ) {
+            stripped = true;
+            return {
+              ...item,
+              remainingCandidateIds: item.remainingCandidateIds.filter(
+                (id) => id !== op.instanceId
+              ),
+            };
+          }
+          return item;
+        });
+        if (stripped) {
+          next = { ...next, resolutionQueue: nextQueue };
+        }
         if (registeredZeroDurEntryRunner) {
           next = registeredZeroDurEntryRunner(next, op.instanceId, op.targetPlayerId, cardCatalog);
           if (next.pendingPrompt) return next;
