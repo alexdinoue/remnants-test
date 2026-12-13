@@ -61,6 +61,7 @@ import { hasFactionAccess } from './factionAccess';
 import {
   canPayHeadlineCrowdMemberCost,
   cardHasFaction,
+  cardMatchesNameSubstring,
   computePayDiscountForCard,
   doesCardIgnoreSlotLimit,
   doesCardMatchPayFilter,
@@ -83,6 +84,7 @@ import {
   getStoreCapacityForInstance,
   openMachineStoreWindow,
 } from './machines';
+import { getDeclaredFactionCount } from './zal';
 import { completeReanimateUniquePlacement } from './reanimators';
 import type {
   BoardCardInstance,
@@ -1995,6 +1997,7 @@ export function runEffectOps(
       case 'UNIQUE_DESTROY_EXISTING': {
         const item = op.stackItem;
         const asPurity = Boolean(item.playModeFlags?.asPurityToken);
+        const purityStat = getDeclaredFactionCount(next.players[item.actor]) === 0 ? 2 : 1;
         const discardIncomingForUnique = (reasonMsg: string) => {
           const candCard: CardDefinition = asPurity
             ? {
@@ -2004,8 +2007,8 @@ export function runEffectOps(
                 type: 'Minion',
                 region: 'Front',
                 cost: '0',
-                atk: 1,
-                hp: 1,
+                atk: purityStat,
+                hp: purityStat,
                 dur: null,
                 effects: '',
               }
@@ -2164,8 +2167,8 @@ export function runEffectOps(
               type: 'Minion',
               region: 'Front',
               cost: '0',
-              atk: 1,
-              hp: 1,
+              atk: purityStat,
+              hp: purityStat,
               dur: null,
               effects: '',
             }
@@ -2307,6 +2310,7 @@ export function runEffectOps(
       case 'UNIQUE_DESTROY_NEW': {
         const item = op.stackItem;
         const asPurity = Boolean(item.playModeFlags?.asPurityToken);
+        const purityStatNew = getDeclaredFactionCount(next.players[item.actor]) === 0 ? 2 : 1;
         const candCard: CardDefinition = asPurity
           ? {
               ...item.card,
@@ -2315,8 +2319,8 @@ export function runEffectOps(
               type: 'Minion',
               region: 'Front',
               cost: '0',
-              atk: 1,
-              hp: 1,
+              atk: purityStatNew,
+              hp: purityStatNew,
               dur: null,
               effects: '',
             }
@@ -2821,7 +2825,7 @@ export function runEffectOps(
         const candidates: PromptCandidate[] = [];
         const seenIds = new Set<string>();
         actorP.deck.forEach((c, idx) => {
-          if (!c.name.toLowerCase().includes(needle)) return;
+          if (!cardMatchesNameSubstring(c, needle)) return;
           if (seenIds.has(c.id)) return;
           seenIds.add(c.id);
           candidates.push({

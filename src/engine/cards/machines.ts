@@ -322,7 +322,7 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const candidates: PromptCandidate[] = drones.map((inst) => ({
         id: `board:${inst.instanceId}`,
         label: `Drone (${inst.row} #${inst.slotIndex + 1})`,
-        sublabel: `Destroy 1 Drone → Deal 2 DMG to a target`,
+        sublabel: `Destroy 1 Drone → Deal 1 DMG to a target`,
         ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
       }));
       const res = api.promptZoneSelection(
@@ -334,7 +334,7 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         'no Drone controlled to destroy.',
         {
           title: `${context.sourceCard.name} — Destroy 1 Drone`,
-          description: 'Choose 1 Drone you control to destroy and deal 2 damage to a target.',
+          description: 'Choose 1 Drone you control to destroy and deal 1 damage to a target.',
         }
       );
       return res.state;
@@ -356,7 +356,7 @@ export const MACHINES_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       }
       return api.runEffectOps(
         next,
-        [{ op: 'DEAL_DAMAGE', amount: 2, filter: 'ANY_TARGET', minTargets: 1, maxTargets: 1 }],
+        [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'ANY_TARGET', minTargets: 1, maxTargets: 1 }],
         context,
         cardCatalog
       );
@@ -1982,7 +1982,7 @@ const MC003_RECYCLER_OPS: EffectOp[] = [
 ];
 
 const MC004_DRONE_CANNON_OPS: EffectOp[] = [
-  { op: 'FACTION_CUSTOM', handlerId: 'mc_drone_cannon', label: 'Destroy Drone → 2 DMG' },
+  { op: 'FACTION_CUSTOM', handlerId: 'mc_drone_cannon', label: 'Destroy Drone → 1 DMG' },
 ];
 
 const MC012_SCRUBBER_AUTO_OPS: EffectOp[] = [
@@ -2041,7 +2041,7 @@ export const MACHINES_CARDS: Record<string, CardScriptDefinition> = {
 
   MC004: {
     cardId: 'MC004',
-    // Drone Cannon: S (Auto): Destroy 1 Drone to deal 2 damage to a target. Initialize
+    // Drone Cannon: S (Auto): Destroy 1 Drone to deal 1 damage to a target. Initialize
     onPlay: MC004_DRONE_CANNON_OPS,
     phaseAuto: { S: MC004_DRONE_CANNON_OPS },
   },

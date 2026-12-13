@@ -389,8 +389,15 @@ export function instIsSpell(inst: BoardCardInstance): boolean {
 }
 
 export function cardMatchesName(card: CardDefinition, targetName: string): boolean {
+  if (card.isMpCard || card.faceState === 'VOID') return false;
   if (getCardHooks(card)?.matchesAllNames) return true;
   return card.name.trim().toLowerCase() === targetName.trim().toLowerCase();
+}
+
+export function cardMatchesNameSubstring(card: CardDefinition, substring: string): boolean {
+  if (card.isMpCard || card.faceState === 'VOID') return false;
+  if (getCardHooks(card)?.matchesAllNames) return true;
+  return card.name.toLowerCase().includes(substring.trim().toLowerCase());
 }
 
 export function cardHasFaction(card: CardDefinition, faction: FactionId): boolean {
@@ -400,6 +407,7 @@ export function cardHasFaction(card: CardDefinition, faction: FactionId): boolea
   if (card.faceState === 'DRONE') return faction === 'Machines';
   if (card.faceState === 'HUSK') return faction === 'Gene Hunters';
   if (card.faceState === 'CROWD_MEMBER') return faction === 'Arena';
+  if (card.allFactionsL0Permanent && faction !== 'Zal') return true;
   return card.faction === faction;
 }
 
@@ -778,13 +786,21 @@ export function getEffectiveSpdInState(
   }
   spd += ownerState.pendingSpdModifier ?? 0;
 
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const p = state.players[pid];
-    for (const inst of [...p.frontSlots, ...p.backSlots]) {
-      if (!inst || inst.effectsDisabled) continue;
-      for (const gHook of getEffectiveHooksForInstance(inst)) {
-        if (gHook.modifyGlobalCardSpd) {
-          spd += gHook.modifyGlobalCardSpd({ state, self: inst, selfOwner: pid, card, cardOwner: owner });
+  const selfImmuneToCardEffects = Boolean(
+    self &&
+      !self.effectsDisabled &&
+      !getEffectiveHooksForInstance(self).some((h) => h.isInactive?.(self)) &&
+      getEffectiveHooksForInstance(self).some((h) => Boolean(h.immuneToAllCardEffects))
+  );
+  if (!selfImmuneToCardEffects) {
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const p = state.players[pid];
+      for (const inst of [...p.frontSlots, ...p.backSlots]) {
+        if (!inst || inst.effectsDisabled) continue;
+        for (const gHook of getEffectiveHooksForInstance(inst)) {
+          if (gHook.modifyGlobalCardSpd) {
+            spd += gHook.modifyGlobalCardSpd({ state, self: inst, selfOwner: pid, card, cardOwner: owner });
+          }
         }
       }
     }

@@ -125,6 +125,7 @@ export function createPlayerState(
     suppressAllLr0AndGrantedRules: false,
     allFactionsL0: false,
     forcedOpponentRuleActivation: null,
+    usedOncePerGameAbilityIds: {},
     optUsed: {},
     gainedCheersThisTurn: false,
     sidelinedOrRemovedThisTurn: false,
@@ -164,6 +165,8 @@ export function revertCardToOriginalFace(
     };
   }
   const base = card.originalFace ? { ...card.originalFace } : { ...card };
+  const keepAllFactionsL0 = Boolean(card.allFactionsL0Permanent || base.allFactionsL0Permanent);
+  const keepL0Override = Boolean(keepAllFactionsL0 || card.l0Override || base.l0Override);
   return {
     ...base,
     isMpCard: false,
@@ -172,6 +175,8 @@ export function revertCardToOriginalFace(
     originalOwner: card.originalOwner ?? base.originalOwner,
     permAtkBonus: card.permAtkBonus ?? base.permAtkBonus,
     permHpBonus: card.permHpBonus ?? base.permHpBonus,
+    l0Override: keepL0Override ? true : undefined,
+    allFactionsL0Permanent: keepAllFactionsL0 ? true : undefined,
     hasLiving: false,
     destroyedBeforeDiscard: false,
     revealedInHand: false,
@@ -655,6 +660,13 @@ export function getShelterProvider(
   return null;
 }
 
+export function isBoardInstanceImmuneToCardEffects(
+  inst: BoardCardInstance | null | undefined
+): boolean {
+  if (!inst || inst.effectsDisabled || isBoardCardInactive(inst)) return false;
+  return getEffectiveHooksForInstance(inst).some((h) => Boolean(h.immuneToAllCardEffects));
+}
+
 export function getEffectiveBoardAtk(
   state: MatchState,
   owner: PlayerId,
@@ -671,6 +683,9 @@ export function getEffectiveBoardAtk(
 
   const battleAtkDelta = inst.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0;
   let atk = baseAtk + inst.tempAtkDeltaUntilEot + inst.tempAtkDeltaUntilCombatEnd + battleAtkDelta;
+  if (isBoardInstanceImmuneToCardEffects(inst)) {
+    return Math.max(0, atk);
+  }
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const p = state.players[pid];
     for (const boardSource of [...p.frontSlots, ...p.backSlots]) {

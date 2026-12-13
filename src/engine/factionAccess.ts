@@ -146,6 +146,13 @@ export function hasFactionComponent(
     if (faction === 'Gene Hunters' && card.faceState === 'HUSK') return true;
     if (faction === 'Arena' && card.faceState === 'CROWD_MEMBER') return true;
   }
+  if (
+    player.deck.some(
+      (c) => !c.isMpCard && c.faceState !== 'VOID' && Boolean(c.allFactionsL0Permanent)
+    )
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -186,9 +193,11 @@ export function hasFactionAccess(
 ): boolean {
   if (
     !player.suppressAllLr0AndGrantedRules &&
-    ruleId &&
     player.grantedFactionRules?.some(
-      (grant) => grant.ruleId === ruleId && grant.faction === faction
+      (grant) =>
+        grant.faction === faction &&
+        ((ruleId && grant.ruleId === ruleId) ||
+          (!ruleId && grant.ruleId.startsWith('TIER:') && grant.minTier === minTier))
     )
   ) {
     return true;
@@ -297,6 +306,49 @@ export function expireGrantedFactionRulesOnStart(
     if (
       latestP.forcedOpponentRuleActivation &&
       latestP.forcedOpponentRuleActivation.expiresOnStartOf === startingPlayer
+    ) {
+      next = {
+        ...next,
+        players: {
+          ...next.players,
+          [pid]: { ...latestP, forcedOpponentRuleActivation: null },
+        },
+      };
+    }
+  }
+  return next;
+}
+
+/**
+ * Expires any temporarily granted faction rules or forced opponent rule activations
+ * scheduled to end at the start of `endingPlayer`'s End phase.
+ */
+export function expireGrantedFactionRulesOnEnd(
+  state: MatchState,
+  endingPlayer: PlayerId
+): MatchState {
+  let next = state;
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const p = next.players[pid];
+    if (p.grantedFactionRules && p.grantedFactionRules.length > 0) {
+      const remaining = p.grantedFactionRules.filter((g) => g.expiresOnEndOf !== endingPlayer);
+      if (remaining.length !== p.grantedFactionRules.length) {
+        next = {
+          ...next,
+          players: {
+            ...next.players,
+            [pid]: {
+              ...p,
+              grantedFactionRules: remaining,
+            },
+          },
+        };
+      }
+    }
+    const latestP = next.players[pid];
+    if (
+      latestP.forcedOpponentRuleActivation &&
+      latestP.forcedOpponentRuleActivation.expiresOnEndOf === endingPlayer
     ) {
       next = {
         ...next,

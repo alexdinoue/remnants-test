@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createSeedDataset } from '../data/tabs';
 import { getEffectiveBoardAtk, makeBoardInstance } from './board';
 import { destroyBoardCard, getEngineOpsApi, obliterateBoardCard } from './damage';
-import { getEffectiveFactionTier } from './factionAccess';
-import { createEmptyLoyalty } from './factions';
+import { getEffectiveFactionTier, hasFactionAccess } from './factionAccess';
+import { cardMatchesNameSubstring, createEmptyLoyalty, getEffectiveSpdInState, isCardUnique } from './factions';
 import { enterStartPhase } from './phases';
 import { reanimateCardFromDiscard } from './reanimators';
 import { createInitialMatchState, dispatchMatchAction } from './reducer';
@@ -1109,4 +1109,405 @@ test('Canon Ruling #23: ZL005 Zal Merchant + Chronites [L2] dual-face rule (CNR0
   );
   assert.equal(sAuto.pendingPrompt, null, 'Single playable side auto-resolves without opening fizzleable prompt');
   assert.equal(sAuto.players.P1.frontSlots[1]?.card.id, 'CN058', 'Auto-played playable Future side CN058');
+});
+
+test('Balance Patch 2 (Dec 14): MC004 1 DMG, ZL001 permanent copy & 4 substring matchers, ZL002 bipartite stats + card-effect immunity, ZL003 (Hand) + 2/2 tokens, ZL016/17/19/23/24/26/27/28/30', () => {
+  // 1) MC004 Drone Cannon: S (Auto) / Initialize destroys 1 Drone to deal 1 damage (down from 2)
+  let sMc = makeActiveState(
+    { ...createEmptyLoyalty(), Machines: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const fodderDrone = makeBoardInstance(
+    'mc-dr-1',
+    { ...cardById('MC030', 'P1'), faceState: 'DRONE', atk: 1, hp: 1 },
+    'P1',
+    'front',
+    5,
+    false,
+    { customFlags: { ignoreFrontCap: true } }
+  );
+  sMc = {
+    ...sMc,
+    players: {
+      ...sMc.players,
+      P1: {
+        ...sMc.players.P1,
+        resources: { ...sMc.players.P1.resources, machineMaterial: 3, machinePower: 4 },
+        frontSlots: [null, null, null, null, null, fodderDrone],
+        hand: [cardById('MC004', 'P1')],
+      },
+    },
+  };
+  sMc = dispatchMatchAction(
+    sMc,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0 },
+    catalog
+  );
+  sMc = passBoth(sMc);
+  assert.equal(sMc.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  sMc = dispatchMatchAction(
+    sMc,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:mc-dr-1'] },
+    catalog
+  );
+  sMc = dispatchMatchAction(
+    sMc,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['player:P2'] },
+    catalog
+  );
+  assert.equal(sMc.players.P2.life, 9, 'MC004 Drone Cannon dealt 1 damage to P2 (10 -> 9)');
+
+  // 2) ZL001 Experiment: Mirror: keeps copied effect past next Start phase + matches all 4 substring name matchers
+  const mirrorDef = cardById('ZL001', 'P1');
+  assert.equal(cardMatchesNameSubstring(mirrorDef, 'zal'), true);
+  assert.equal(cardMatchesNameSubstring(mirrorDef, 'Combatant'), true);
+  assert.equal(cardMatchesNameSubstring(mirrorDef, 'Crowd'), true);
+  assert.equal(cardMatchesNameSubstring(mirrorDef, 'tired'), true);
+
+  let sMir = makeActiveState(
+    { ...createEmptyLoyalty(), Arena: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'G'
+  );
+  const bevDist = makeBoardInstance('ar22-1', cardById('AR022', 'P1'), 'P1', 'back', 0, false);
+  const mirrorOnBoard = makeBoardInstance('zl1-1', mirrorDef, 'P1', 'front', 0, true, {
+    currentDur: 3,
+    copiedEffectCard: cardById('ZL007', 'P1'),
+  });
+  sMir = {
+    ...sMir,
+    players: {
+      ...sMir.players,
+      P1: {
+        ...sMir.players.P1,
+        usesZal: true,
+        frontSlots: [mirrorOnBoard, null, null, null, null],
+        backSlots: [bevDist, null, null, null, null],
+        deck: [mirrorDef, cardById('AR030', 'P1')],
+        hand: [cardById('AR021', 'P1')],
+        resources: { ...sMir.players.P1.resources, arenaCheers: 4 },
+      },
+    },
+  };
+  // Advance to P1 Start: Mirror unexhausts (triggering AR022 "tired" unexhaust +2 Cheers!) AND retains copiedEffectCard!
+  sMir = enterStartPhase(sMir, 'P1', 3, catalog);
+  assert.equal(
+    sMir.players.P1.frontSlots[0]?.copiedEffectCard?.id,
+    'ZL007',
+    'ZL001 Mirror retains copied effect across Start phase'
+  );
+  assert.equal(
+    sMir.players.P1.resources.arenaCheers,
+    6,
+    'AR022 Beverage Distributor granted +2 Cheers when ZL001 Mirror ("tired") unexhausted'
+  );
+  // AR021 Event Organizer SEARCH_DECK_BY_NAME ("Crowd") finds ZL001 Mirror in deck!
+  sMir = { ...sMir, phase: 'G', activePlayer: 'P1', priorityPlayer: 'P1' };
+  sMir = dispatchMatchAction(
+    sMir,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1 },
+    catalog
+  );
+  sMir = passBoth(sMir);
+  assert.equal(sMir.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(
+    sMir.pendingPrompt?.candidates.some((c) => c.label.includes('Mirror')),
+    true,
+    'SEARCH_DECK_BY_NAME ("Crowd") includes ZL001 Mirror'
+  );
+
+  // 3) ZL002 Experiment: Chimera: bipartite X matching (2 same-faction allies + 1 diff-faction ally + Chimera = 3) & symmetrical card-effect immunity
+  let sChim = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'G');
+  const kg1 = makeBoardInstance('c-kg1', cardById('KG030', 'P1'), 'P1', 'front', 0, false);
+  const kg2 = makeBoardInstance('c-kg2', cardById('KG030', 'P1'), 'P1', 'front', 1, false); // 2nd Kingdom card cannot double-count!
+  const mc1 = makeBoardInstance('c-mc1', cardById('MC030', 'P1'), 'P1', 'front', 2, false);
+  const monoFront = makeBoardInstance('opp-mono', cardById('ZL017', 'P2'), 'P2', 'front', 0, false); // Front Zal Monolith: -1 ATK to all non-Zal cards
+  sChim = {
+    ...sChim,
+    players: {
+      ...sChim.players,
+      P1: {
+        ...sChim.players.P1,
+        usesZal: true,
+        frontSlots: [kg1, kg2, mc1, null, null],
+        hand: [cardById('ZL002', 'P1')],
+      },
+      P2: {
+        ...sChim.players.P2,
+        frontSlots: [monoFront, null, null, null, null],
+      },
+    },
+  };
+  sChim = dispatchMatchAction(
+    sChim,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 3 },
+    catalog
+  );
+  sChim = passBoth(sChim);
+  const chimInst = sChim.players.P1.frontSlots[3]!;
+  assert.equal(chimInst.currentAtk, 3, '2 Kingdom + 1 Machines + Chimera = 3 distinct matched factions (not 4)');
+  assert.equal(chimInst.currentHp, 3);
+  assert.equal(chimInst.currentDur, 3);
+  assert.equal(getEffectiveSpdInState(sChim, chimInst.card, 'P1', chimInst), 3);
+  // ZL017 Zal Monolith in Front reduces KG030 (L0 non-Zal!) 1 -> 0 ATK, while Chimera ignores Monolith & stays 3 ATK!
+  assert.equal(getEffectiveBoardAtk(sChim, 'P1', sChim.players.P1.frontSlots[0]!), 0, 'ZL017 Front lowers L0 non-Zal ATK by 1');
+  assert.equal(getEffectiveBoardAtk(sChim, 'P1', chimInst), 3, 'ZL002 Chimera immune to global card ATK debuffs');
+  // Untargeted destroy/obliterate/damage card effects fail against Chimera while 0-HP battle death succeeds
+  sChim = obliterateBoardCard(sChim, 'P1', 'front', 3, 'P2', 'Test obliterate effect', { fromCardOrFactionEffect: true });
+  assert.equal(sChim.players.P1.frontSlots[3]?.card.id, 'ZL002', 'Chimera immune to obliterate card effects');
+  sChim = destroyBoardCard(sChim, 'P1', 'front', 3, 'P1', 'Desperation Dinosaur', { fromCardOrFactionEffect: true });
+  assert.equal(sChim.players.P1.frontSlots[3]?.card.id, 'ZL002', 'Chimera immune to own untargeted destroy card effects');
+
+  // 4) ZL003 Experiment: Purity: 0 declared factions -> 2/2 Purity Tokens!
+  let sPur2 = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'G');
+  const purBoard = makeBoardInstance('pur-0fac', cardById('ZL003', 'P1'), 'P1', 'back', 0, false, {
+    customFlags: { grantsPurityTokenPlay: true },
+  });
+  sPur2 = {
+    ...sPur2,
+    players: {
+      ...sPur2.players,
+      P1: {
+        ...sPur2.players.P1,
+        usesZal: true,
+        backSlots: [purBoard, null, null, null, null],
+        hand: [cardById('KG011', 'P1')], // L1 Keep (P1 has 0 Kingdom Loyalty -> lacks Loyalty!)
+      },
+    },
+  };
+  sPur2 = dispatchMatchAction(
+    sPur2,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0, asPurityToken: true },
+    catalog
+  );
+  sPur2 = passBoth(sPur2);
+  assert.equal(sPur2.players.P1.frontSlots[0]?.currentAtk, 2, '0 declared factions -> 2/2 Purity Token');
+  assert.equal(sPur2.players.P1.frontSlots[0]?.currentHp, 2);
+
+  // 5) ZL016 Zal Monument C (Exh): Discard 1 to deal 1 damage to a player instead
+  let sMon = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'C');
+  const monInst = makeBoardInstance('zl16-c', cardById('ZL016', 'P1'), 'P1', 'back', 0, false);
+  sMon = {
+    ...sMon,
+    players: {
+      ...sMon.players,
+      P1: {
+        ...sMon.players.P1,
+        usesZal: true,
+        backSlots: [monInst, null, null, null, null],
+        hand: [cardById('ZL004', 'P1')],
+      },
+    },
+  };
+  sMon = dispatchMatchAction(
+    sMon,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl16-c', abilityId: 'zl016-c-exh' },
+    catalog
+  );
+  sMon = passBoth(sMon);
+  assert.equal(sMon.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  const discPlayerIdx = sMon.pendingPrompt!.options.findIndex((o) => o.label.includes('Discard 1'));
+  sMon = dispatchMatchAction(
+    sMon,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: discPlayerIdx },
+    catalog
+  );
+  assert.equal(sMon.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  sMon = dispatchMatchAction(
+    sMon,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+  sMon = dispatchMatchAction(
+    sMon,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['player:P2'] },
+    catalog
+  );
+  assert.equal(sMon.players.P2.life, 9, 'ZL016 C (Exh) discarded 1 to deal 1 damage to P2');
+  assert.equal(sMon.players.P1.hand.length, 0);
+
+  // 6) ZL019 Zal Arena C (Exh): temporary 1 ATK on no-ATK fighter reverts back to null after that battle!
+  let sZa = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'C');
+  const zaInst = makeBoardInstance('zl19-b', cardById('ZL019', 'P1'), 'P1', 'back', 0, false); // HP 5, ATK null, DUR 4
+  const enemyWall = makeBoardInstance('kg-wall', cardById('KG011', 'P2'), 'P2', 'back', 0, false); // Keep: ATK null, HP 3
+  assert.equal(zaInst.currentHp, 5);
+  assert.equal(zaInst.currentDur, 4);
+  sZa = {
+    ...sZa,
+    players: {
+      ...sZa.players,
+      P1: { ...sZa.players.P1, usesZal: true, backSlots: [zaInst, null, null, null, null] },
+      P2: { ...sZa.players.P2, backSlots: [enemyWall, null, null, null, null] },
+    },
+  };
+  sZa = dispatchMatchAction(
+    sZa,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl19-b', abilityId: 'zl019-c-exh' },
+    catalog
+  );
+  sZa = passBoth(sZa);
+  sZa = dispatchMatchAction(
+    sZa,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:zl19-b', 'board:kg-wall'] },
+    catalog
+  );
+  assert.equal(sZa.players.P1.backSlots[0]?.currentAtk, 1, 'Granted 1 ATK during battle on chain');
+  sZa = passBoth(sZa);
+  assert.equal(sZa.players.P1.backSlots[0]?.currentHp, 4, 'Both dealt 1 battle damage');
+  assert.equal(sZa.players.P2.backSlots[0]?.currentHp, 2);
+  assert.equal(sZa.players.P1.backSlots[0]?.currentAtk, null, 'Temporary 1 ATK reverted to null after battle');
+  assert.equal(sZa.players.P2.backSlots[0]?.currentAtk, null, 'Defender temporary 1 ATK reverted to null after battle');
+
+  // 7) ZL023 Summon optional (0 targets), ZL026 Stall D (Auto) <2 hand self-destroy, ZL027/ZL028 Discard 1, & ZL030 Unique + consecutive-turn lock + End expiry
+  assert.equal(isCardUnique(cardById('ZL030')), true, 'ZL030 Manipulate is now a Unique Spell');
+
+  let sStall = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'S');
+  const stallInst = makeBoardInstance('zl26-d', cardById('ZL026', 'P1'), 'P1', 'back', 0, false);
+  const summonInst = makeBoardInstance('zl23-d', cardById('ZL023', 'P1'), 'P1', 'back', 1, false);
+  sStall = {
+    ...sStall,
+    players: {
+      ...sStall.players,
+      P1: {
+        ...sStall.players.P1,
+        usesZal: true,
+        hand: [], // 0 cards in hand -> draw 1 in D => 1 card (< 2) -> Stall self-destroys!
+        deck: [cardById('ZL004', 'P1'), cardById('ZL004', 'P1')],
+        discard: [cardById('KG030', 'P1')],
+        backSlots: [stallInst, summonInst, null, null, null],
+      },
+    },
+  };
+  sStall = dispatchMatchAction(sStall, { type: 'ADVANCE_PHASE' }, catalog); // S -> D
+  if (sStall.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    // ZL023 Summon allows 0 targets ("up to 1 minion")!
+    assert.equal(sStall.pendingPrompt.minTargets, 0);
+    sStall = dispatchMatchAction(
+      sStall,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [] },
+      catalog
+    );
+  }
+  assert.equal(
+    sStall.players.P1.backSlots.some((b) => b?.card.id === 'ZL026'),
+    false,
+    'ZL026 Stall destroyed itself in D (Auto) when controller had < 2 cards in hand'
+  );
+
+  // ZL027 Acquire D (Use) Discard 1 & ZL028 Outlaw R (Exh) Discard 1
+  let sDisc1 = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Machines: 4 }, 'D');
+  const acqInst = makeBoardInstance('zl27-1', cardById('ZL027', 'P1'), 'P1', 'back', 0, false);
+  const outInst = makeBoardInstance('zl28-1', cardById('ZL028', 'P1'), 'P1', 'back', 1, false, {
+    customStringFlags: { outlawFaction: 'Machines' },
+  });
+  sDisc1 = {
+    ...sDisc1,
+    players: {
+      ...sDisc1.players,
+      P1: {
+        ...sDisc1.players.P1,
+        usesZal: true,
+        hand: [cardById('ZL004', 'P1')], // Only 1 card in hand!
+        backSlots: [acqInst, outInst, null, null, null],
+      },
+      P2: {
+        ...sDisc1.players.P2,
+        hand: [cardById('MC030', 'P2')],
+      },
+    },
+  };
+  sDisc1 = dispatchMatchAction(
+    sDisc1,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl27-1', abilityId: 'zl027-d-use' },
+    catalog
+  );
+  assert.equal(sDisc1.lastError, null, 'ZL027 Acquire D (Use) legal with 1 card in hand');
+  sDisc1 = passBoth(sDisc1);
+  sDisc1 = dispatchMatchAction(
+    sDisc1,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+  sDisc1 = dispatchMatchAction(
+    sDisc1,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P2:0'] },
+    catalog
+  );
+  // Now P1 holds the stolen MC030 (1 card in hand); test ZL028 Outlaw R (Exh) with 1 card in hand!
+  sDisc1 = { ...sDisc1, phase: 'R', activePlayer: 'P1', priorityPlayer: 'P1' };
+  sDisc1 = dispatchMatchAction(
+    sDisc1,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl28-1', abilityId: 'zl028-r-exh' },
+    catalog
+  );
+  assert.equal(sDisc1.lastError, null, 'ZL028 Outlaw R (Exh) legal with 1 card in hand');
+
+  // ZL030 Manipulate: E (Exh) borrow lasts through opponent turn + P1's next S..R, expires entering P1's next E, and blocks consecutive-turn repeat!
+  let sMan = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'E');
+  const manInst = makeBoardInstance('zl30-p2', cardById('ZL030', 'P1'), 'P1', 'back', 0, false, {
+    currentDur: 3,
+  });
+  sMan = {
+    ...sMan,
+    turnNumber: 1,
+    players: {
+      ...sMan.players,
+      P1: {
+        ...sMan.players.P1,
+        usesZal: true,
+        deck: [cardById('ZL004', 'P1'), cardById('ZL004', 'P1'), cardById('ZL004', 'P1')],
+        backSlots: [manInst, null, null, null, null],
+      },
+      P2: {
+        ...sMan.players.P2,
+        deck: [cardById('KG030', 'P2'), cardById('KG030', 'P2'), cardById('KG030', 'P2')],
+      },
+    },
+  };
+  sMan = dispatchMatchAction(
+    sMan,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl30-p2', abilityId: 'zl030-e-gain-exh' },
+    catalog
+  );
+  sMan = passBoth(sMan);
+  assert.equal(sMan.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  const kgL4Opt = sMan.pendingPrompt.options.findIndex((o) => o.label.includes('Kingdom [L4]'));
+  sMan = dispatchMatchAction(
+    sMan,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: kgL4Opt },
+    catalog
+  );
+  assert.equal(hasFactionAccess(sMan.players.P1, 'Kingdom', 4, 'TIER:Kingdom:4', sMan), true);
+  // End P1 Turn 1 -> P2 Turn 1 -> P1 Turn 2 Start (Kingdom L4 S Auto Draw 1 works!)
+  sMan = dispatchMatchAction(sMan, { type: 'ADVANCE_PHASE' }, catalog); // P1 E -> P2 S
+  sMan = { ...sMan, phase: 'E', activePlayer: 'P2', priorityPlayer: 'P2' };
+  const p1HandBeforeT2S = sMan.players.P1.hand.length;
+  sMan = dispatchMatchAction(sMan, { type: 'ADVANCE_PHASE' }, catalog); // P2 E -> P1 Turn 2 S
+  assert.equal(
+    hasFactionAccess(sMan.players.P1, 'Kingdom', 4, 'TIER:Kingdom:4', sMan),
+    true,
+    'Borrowed rule stays active during P1 next Start phase'
+  );
+  assert.equal(sMan.players.P1.hand.length, p1HandBeforeT2S + 1, 'Borrowed Kingdom [L4] S (Auto) drew 1 card');
+  // Advance P1 R -> E on Turn 2: borrowed rule expires upon entering P1's next End phase, and Kingdom [L4] is excluded on consecutive turn!
+  sMan = { ...sMan, phase: 'R', activePlayer: 'P1', priorityPlayer: 'P1' };
+  sMan = dispatchMatchAction(sMan, { type: 'ADVANCE_PHASE' }, catalog); // R -> E
+  assert.equal(
+    hasFactionAccess(sMan.players.P1, 'Kingdom', 4, 'TIER:Kingdom:4', sMan),
+    false,
+    'Borrowed rule expired at start of P1 next End phase'
+  );
+  sMan = dispatchMatchAction(
+    sMan,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl30-p2', abilityId: 'zl030-e-gain-exh' },
+    catalog
+  );
+  sMan = passBoth(sMan);
+  assert.equal(sMan.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  assert.equal(
+    sMan.pendingPrompt.options.some((o) => o.label.includes('Kingdom [L4]')),
+    false,
+    'Manipulate excludes Kingdom [L4] on consecutive turn ("two turns in a row")'
+  );
 });

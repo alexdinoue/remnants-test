@@ -1013,6 +1013,7 @@ export function destroyBoardCardByIdForMachines(
 ): MatchState {
   return destroyBoardCardByInstanceId(state, instanceId, actor, reason, {
     fromCardOrFactionEffect: true,
+    fromFactionRule: true,
   });
 }
 

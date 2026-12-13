@@ -1,4 +1,9 @@
-import { getEffectiveBoardAtk, getEffectiveBoardHp, isBoardCardInactive } from './board';
+import {
+  getEffectiveBoardAtk,
+  getEffectiveBoardHp,
+  isBoardCardInactive,
+  isBoardInstanceImmuneToCardEffects,
+} from './board';
 import { getEffectiveHooksForInstance } from './cards';
 import { instIsBuilding, instIsMinion, instIsSpell, isSpellCard } from './factions';
 import type {
@@ -53,6 +58,15 @@ export function isTargetProtectedFromEffect(
     }
   }
   if (!targetInst) return false;
+
+  const isFactionRuleContext = Boolean(
+    context.isFactionRule ||
+      context.sourceCard.layout === 'Rules' ||
+      context.sourceCard.type === 'Rules'
+  );
+  if (!isFactionRuleContext && isBoardInstanceImmuneToCardEffects(targetInst)) {
+    return true;
+  }
 
   const sourceIsSpell =
     context.sourceCard.type.toLowerCase().includes('spell') || isSpellCard(context.sourceCard);
@@ -291,6 +305,15 @@ export function collectTargetCandidates(
 
           const effHp = getEffectiveBoardHp(inst);
           const effAtk = getEffectiveBoardAtk(state, controller, inst);
+
+          const isFactionRuleContext = Boolean(
+            context.isFactionRule ||
+              context.sourceCard.layout === 'Rules' ||
+              context.sourceCard.type === 'Rules'
+          );
+          if (!isFactionRuleContext && isBoardInstanceImmuneToCardEffects(inst)) {
+            continue;
+          }
 
           // Facedown MP and Void cards have no active stats; unattached slot-occupying inactive
           // cards revert to their printed stats and remain targetable if their stats qualify.

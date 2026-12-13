@@ -141,6 +141,20 @@ This document records confirmed canonical rulings and card-wording errata agreed
       - If `handOwner` has Chronites `[L2]+`, either `Past` or `Future` is legal for `handOwner` to play, and the **`Zal Merchant` controller (`actor`)** chooses which side `handOwner` plays (both on self-cast and when revealing an opponent's hand card).
     - **Mandatory Play / Anti-Fizzle Guard:** If both `Past` and `Future` are playable on `handOwner`'s field and affordable by `actor` at `-1` avg cost, `actor` chooses via `CHOOSE_OPTION`; if only one side is playable & affordable, that side automatically resolves so `actor` cannot pick an illegal/unaffordable side to fizzle a mandatory play.
 
+21. **Balance Patch 2 — Zal Full-Faction Overhaul & `MC004` Adjustment (Dec 14 — `docs/balance/BALANCE_PATCH_2_ZAL_DEC14.md`)**
+    - **`MC004` Drone Cannon:** `S (Auto): Destroy 1 Drone to deal 1 damage to a target. Initialize` (`2 -> 1` damage).
+    - **`ZL001` Experiment: Mirror:** Retains copied card effects while on the field (no `Start` expiry; governed by `DUR`); all substring name matchers (`ZL006`, `AR020`, `AR021`, `AR022`) match cards with `matchesAllNames`.
+    - **`ZL002` Experiment: Chimera:** No longer suppresses `LR0` or granted rules. `(Play)` permanently sets that physical card as an `L0` card for all 7 non-Zal factions across all zones for the rest of the game (`allFactionsL0Permanent`, naturally unlocking all 7 `LR0` faction rules even after leaving the field) and sets `ATK/HP/SPD/DUR` to `X` (`1..4`) via maximum 1-to-1 matching between active controlled cards and the 7 non-Zal factions. Symmetrically **immune to all card effects while on the field** (General Rules like `0 DUR` / battle damage and Faction Rules like `Absorb`, `Field -> MP`, `Sideline`, `Past Attack`, `Machines L2 R Use` still apply).
+    - **`ZL003` Experiment: Purity:** Replaced `GS` auto-reveal with a plain **`(Hand)`** ability (usable in any phase on own turn when no `L2+` Loyalties were declared, revealing `ZL003` in hand to restore owned `L0`/`L1` `Void Cards` across zones as `l0Override: true` without setting `player.allFactionsL0`). While active on the field, allows playing `Void Cards` and cards you lack effective Loyalty to play as free effectless Front minions (**`2/2` if `0` declared factions**, **`1/1` otherwise**).
+    - **`ZL016` Zal Monument:** `C (Exh): Deal 1 damage to a card. Discard 1 to deal 1 damage to a player instead`.
+    - **`ZL017` Zal Monolith:** In `Front`, lowers `ATK` of **all non-Zal cards** by `1` (respecting `ZL002` card-effect immunity).
+    - **`ZL019` Zal Arena (`Cost: T+1`, `HP: 5`, `DUR: 4`):** No longer blocks controller's natural attacks; `C (Exh)` temporary `1 ATK` on `ATK: —` cards applies strictly for that battle and reverts to `—` (`null`) afterward.
+    - **`ZL023` Summon:** Optional `"up to 1 minion"` (`0..1` targets).
+    - **`ZL024` Seal:** `(Play): Banish another spell under this card until this card leaves the field`.
+    - **`ZL026` Stall:** `D (Auto): Discard 2 to trigger this card’s (Play) effects, or destroy this card instead` (self-destroys immediately if `< 2` cards in hand).
+    - **`ZL027` Acquire & `ZL028` Outlaw:** `D (Use)` (`ZL027`) and `R (Exh)` (`ZL028`) discard costs reduced `2 -> 1`.
+    - **`ZL030` Manipulate (`Unique Spell`):** Both abilities are **`E (Exh)`**, expiring at the start of `actor`'s **next `End` phase**, and cannot select the same faction rule effect two of `actor`'s consecutive turns in a row.
+
 ---
 
 ## Planned Reworks / Open Design Discussions

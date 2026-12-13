@@ -1443,14 +1443,16 @@ test('Regression: CN046 Converting Chronite S (Auto) in MATCH mode obliterates f
   assert.equal(state.players.P1.frontSlots[0]?.currentHp, 5, 'CN046 gained +2 HP (3->5)');
 });
 
-test('Regression: heraldCard / Herald off field invokes onBeforeLeaveField hooks (ZL002 Chimera)', () => {
+test('Regression: heraldCard / Herald off field invokes onBeforeLeaveField hooks (ZL028 Outlaw) & respects ZL002 Chimera card-effect immunity', () => {
   let state = createInitialMatchState(
     { ...createEmptyLoyalty(), Chronites: 4 },
     { ...createEmptyLoyalty(), Kingdom: 4 },
     'MATCH'
   );
-  // Direct heraldCard with fromInstanceId on ZL002 Chimera
-  const chimera = makeBoardInstance('zl002-herald', cardById('ZL002', 'P2'), 'P2', 'front', 0, false);
+  // 1) Direct heraldCard with fromInstanceId on ZL028 Outlaw invokes onBeforeLeaveField to clear L4 suppression
+  const outlaw = makeBoardInstance('zl028-herald', cardById('ZL028', 'P2'), 'P2', 'back', 0, false, {
+    customStringFlags: { outlawFaction: 'Chronites' },
+  });
   state = {
     ...state,
     stage: 'ACTIVE',
@@ -1459,28 +1461,32 @@ test('Regression: heraldCard / Herald off field invokes onBeforeLeaveField hooks
     priorityPlayer: 'P1',
     players: {
       ...state.players,
+      P1: {
+        ...state.players.P1,
+        suppressedFactionTiers: [{ faction: 'Chronites', tier: 4, sourceInstanceId: 'zl028-herald' }],
+      },
       P2: {
         ...state.players.P2,
-        suppressAllLr0AndGrantedRules: true,
-        frontSlots: [chimera, null, null, null, null],
+        suppressedFactionTiers: [{ faction: 'Chronites', tier: 4, sourceInstanceId: 'zl028-herald' }],
+        backSlots: [outlaw, null, null, null, null],
       },
     },
   };
-  state = heraldCard(state, 'P2', chimera.card, 'HAND', {
+  state = heraldCard(state, 'P2', outlaw.card, 'HAND', {
     actor: 'P1',
-    fromInstanceId: 'zl002-herald',
+    fromInstanceId: 'zl028-herald',
     reason: 'Test Herald leave',
     cardCatalog: catalog,
   });
-  assert.equal(findBoardInstance(state, 'zl002-herald'), null, 'ZL002 left the field');
-  assert.equal(state.players.P2.hand.some((c) => c.id === 'ZL002'), true, 'ZL002 returned to P2 hand');
+  assert.equal(findBoardInstance(state, 'zl028-herald'), null, 'ZL028 left the field');
+  assert.equal(state.players.P2.hand.some((c) => c.id === 'ZL028'), true, 'ZL028 returned to P2 hand');
   assert.equal(
-    state.players.P2.suppressAllLr0AndGrantedRules,
-    false,
-    'heraldCard invoked ZL002 onBeforeLeaveField to clear suppressAllLr0AndGrantedRules'
+    state.players.P1.suppressedFactionTiers.length,
+    0,
+    'heraldCard invoked ZL028 onBeforeLeaveField to clear suppressedFactionTiers'
   );
 
-  // Also test CN049/CN050 Herald-off-field via removeFromFieldForHerald (CN050 E (Use): Herald opponent card to bottom of deck)
+  // 2) Active ZL002 Chimera (immuneToAllCardEffects) cannot be targeted or Heralded off the field by CN050
   let state2 = createInitialMatchState(
     { ...createEmptyLoyalty(), Chronites: 4 },
     { ...createEmptyLoyalty(), Kingdom: 4 },
@@ -1497,31 +1503,24 @@ test('Regression: heraldCard / Herald off field invokes onBeforeLeaveField hooks
     players: {
       ...state2.players,
       P1: { ...state2.players.P1, frontSlots: [cn050, null, null, null, null] },
-      P2: {
-        ...state2.players.P2,
-        suppressAllLr0AndGrantedRules: true,
-        frontSlots: [chimera2, null, null, null, null],
-      },
+      P2: { ...state2.players.P2, frontSlots: [chimera2, null, null, null, null] },
     },
   };
+  state2 = heraldCard(state2, 'P2', chimera2.card, 'HAND', {
+    actor: 'P1',
+    fromInstanceId: 'zl002-herald-2',
+    reason: 'Attempted Herald on Chimera',
+    cardCatalog: catalog,
+  });
+  assert.ok(findBoardInstance(state2, 'zl002-herald-2'), 'Active ZL002 Chimera is immune to Herald card effects');
   state2 = dispatchMatchAction(
     state2,
     { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'cn050-reg', abilityId: 'cn050-e-use' },
     catalog
   );
   state2 = passBoth(state2);
-  assert.equal(state2.pendingPrompt?.kind, 'CHOOSE_TARGETS');
-  state2 = dispatchMatchAction(
-    state2,
-    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:zl002-herald-2'] },
-    catalog
-  );
-  assert.equal(findBoardInstance(state2, 'zl002-herald-2'), null, 'CN050 Heralded ZL002 off field');
-  assert.equal(
-    state2.players.P2.suppressAllLr0AndGrantedRules,
-    false,
-    'removeFromFieldForHerald invoked ZL002 onBeforeLeaveField to clear suppressAllLr0AndGrantedRules'
-  );
+  assert.equal(state2.pendingPrompt, null, 'ZL002 Chimera excluded from CN050 target candidates');
+  assert.ok(findBoardInstance(state2, 'zl002-herald-2'), 'ZL002 Chimera remained on field');
 });
 
 test('Regression: heraldCard DISCARD_BOTTOM honors Sorcerers L3 suppression (ZL028 Outlaw / ZL003 Purity)', () => {

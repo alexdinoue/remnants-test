@@ -7,6 +7,7 @@ import {
   drawCardsForPlayer,
   findBoardInstance,
   isBoardCardInactive,
+  isBoardInstanceImmuneToCardEffects,
   makeBoardInstance,
   otherPlayer,
   pushEvent,
@@ -28,7 +29,11 @@ import {
   returnBanishedEntryToBoard,
 } from './damage';
 import { registerZeroDurEntryRunner, runEffectOps } from './effectRunner';
-import { expireGrantedFactionRulesOnStart, hasFactionAccess } from './factionAccess';
+import {
+  expireGrantedFactionRulesOnEnd,
+  expireGrantedFactionRulesOnStart,
+  hasFactionAccess,
+} from './factionAccess';
 import { getPlayerFactionEffects } from './factionEffects';
 import {
   cardHasFaction,
@@ -739,9 +744,10 @@ export function enterStartPhase(
     }
     if (!s.exhausted || s.controller !== nextActive) return s;
     if (
-      lockedIds.has(s.instanceId) ||
-      s.lockedUntilStartOfPlayer !== null ||
-      (s.lockedUntilEndOfPlayer !== null && s.lockedUntilEndOfPlayer !== undefined)
+      !isBoardInstanceImmuneToCardEffects(s) &&
+      (lockedIds.has(s.instanceId) ||
+        s.lockedUntilStartOfPlayer !== null ||
+        (s.lockedUntilEndOfPlayer !== null && s.lockedUntilEndOfPlayer !== undefined))
     ) {
       return s;
     }
@@ -1380,12 +1386,35 @@ export function advancePhase(
     }
 
     if (nextPhase === 'E') {
-      // Clear Emergency Protocol end-of-turn unexhaust locks for activePlayer
+      // Expire temporarily granted faction rules & forced activations scheduled to end at start of activePlayer's End phase
+      next = expireGrantedFactionRulesOnEnd(next, state.activePlayer);
+
+      // Clear Emergency Protocol end-of-turn unexhaust locks & advance consecutive-End selection locks for activePlayer
       const clearEndLockInst = (inst: BoardCardInstance): BoardCardInstance => {
         let updated =
           inst.lockedUntilEndOfPlayer === state.activePlayer
             ? { ...inst, lockedUntilEndOfPlayer: null }
             : inst;
+        if (
+          updated.controller === state.activePlayer &&
+          updated.customCounters?.manipulateLockEndsRemaining !== undefined
+        ) {
+          const remEnds = updated.customCounters.manipulateLockEndsRemaining;
+          const nextCounters = { ...updated.customCounters };
+          const nextStrFlags = { ...updated.customStringFlags };
+          if (remEnds > 0) {
+            nextCounters.manipulateLockEndsRemaining = remEnds - 1;
+          } else {
+            delete nextCounters.manipulateLockEndsRemaining;
+            delete nextCounters.manipulateLastTurn;
+            delete nextStrFlags.manipulateLastRuleKey;
+          }
+          updated = {
+            ...updated,
+            customCounters: nextCounters,
+            customStringFlags: nextStrFlags,
+          };
+        }
         if ((updated.attachedActiveCards ?? []).length > 0) {
           updated = {
             ...updated,

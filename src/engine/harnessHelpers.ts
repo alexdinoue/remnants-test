@@ -13,6 +13,7 @@ import {
   computePayDiscountForCard,
   doesCardIgnoreSlotLimit,
   doesInstanceIgnoreSlotLimit,
+  getEffectiveLoyalty,
   getEffectivePlayCost,
   getEffectiveSpdInState,
   getManaBatteryReserveHp,
@@ -940,9 +941,12 @@ export function canPlayCardAsPurityToken(
       Boolean(inst.customFlags?.grantsPurityTokenPlay)
   );
   if (!hasPurityGranter) return false;
-  const eligibleL2ForPurity =
-    card.faction !== 'Zal' && (card.loyaltyLevel ?? 0) >= 2 && !card.l0Override;
-  return card.faceState === 'VOID' || eligibleL2ForPurity;
+  const player = state.players[playerId];
+  const lacksLoyaltyToPlay =
+    card.faction !== 'Zal' &&
+    !card.l0Override &&
+    (card.loyaltyLevel ?? 0) > getEffectiveLoyalty(player, card.faction);
+  return card.faceState === 'VOID' || lacksLoyaltyToPlay;
 }
 
 /**

@@ -93,6 +93,8 @@ export interface CardDefinition {
   destroyedBeforeDiscard?: boolean;
   /** Zal: treats card as L0 for all factions while true */
   l0Override?: boolean;
+  /** Permanently treats this physical card as belonging to all non-Zal factions across all zones for the rest of the game */
+  allFactionsL0Permanent?: boolean;
   /** Tracks whether this card is currently revealed in hand */
   revealedInHand?: boolean;
   /** Temporary average-cost delta on this physical card in hand until specified player's next Start phase */
@@ -240,7 +242,8 @@ export interface GrantedFactionRule {
   ruleId: string;
   faction: NonZalFactionId;
   minTier: number;
-  expiresOnStartOf: PlayerId;
+  expiresOnStartOf?: PlayerId;
+  expiresOnEndOf?: PlayerId;
 }
 
 export interface PlayerState {
@@ -312,8 +315,10 @@ export interface PlayerState {
   forcedOpponentRuleActivation: {
     ruleId: FactionRuleActionId;
     controller: PlayerId;
-    expiresOnStartOf: PlayerId;
+    expiresOnStartOf?: PlayerId;
+    expiresOnEndOf?: PlayerId;
   } | null;
+  usedOncePerGameAbilityIds?: Record<string, boolean>;
   optUsed: Record<string, number>;
   /** Arena turn-scoped flags */
   gainedCheersThisTurn: boolean;
@@ -649,6 +654,7 @@ export interface CardAbilityDefinition {
     | 'OBLITERATE_SELF'
     | 'OBLITERATE_SELF_AND_MILL_1'
     | 'OBLITERATE_SELF_AND_ANOTHER_HAND'
+    | 'REVEAL_SELF'
     | 'NONE';
   /** Minimum attached MP needed on source card to activate (Sorcerers Drain) */
   minAttachedMp?: number;
@@ -746,7 +752,12 @@ export interface EngineOpsApi {
     slotIndex: number,
     destroyer: PlayerId | 'SYSTEM',
     reason: string,
-    options?: { bypassSave?: boolean; destroyerInstanceId?: string }
+    options?: {
+      bypassSave?: boolean;
+      destroyerInstanceId?: string;
+      fromCardOrFactionEffect?: boolean;
+      fromFactionRule?: boolean;
+    }
   ) => MatchState;
   convertBoardCardToMp: (
     state: MatchState,
@@ -1249,6 +1260,8 @@ export interface CardHooks {
   blocksDirectAttackWhileDefenderHasHpCards?: boolean;
   /** If true, this card is immune to destroy effects (e.g. Desperation Dinosaur) */
   immuneToDestroyEffects?: boolean;
+  /** If true, this card is symmetrically immune to all card effects while active on the field (General & Faction Rules still apply) */
+  immuneToAllCardEffects?: boolean;
   /** Fires when this card enters battle with another card, before battle damage exchanges */
   onAttackBegins?: (args: {
     state: MatchState;
@@ -1586,6 +1599,7 @@ export interface EffectContext {
   sourceInstanceId: string | null;
   excludedTargetInstanceIds?: string[];
   isActivatable?: boolean;
+  isFactionRule?: boolean;
 }
 
 export type TargetRef =

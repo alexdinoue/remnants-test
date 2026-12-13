@@ -658,18 +658,41 @@ export function resolveFinalizeBattleItem(
     }
   }
 
-  // Clear battle-scoped ATK modifiers (e.g. Confident Combatant +2 ATK for that battle only)
-  for (const bid of [item.attackerInstanceId, item.targetInstanceId]) {
-    const f = findBoardInstance(next, bid);
-    if (f && (f.instance.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) !== 0) {
-      next = updateBoardInstance(next, bid, (inst) => {
-        const nextCounters = { ...inst.customCounters };
-        delete nextCounters.tempAtkDeltaUntilBattleEnd;
-        return { ...inst, customCounters: nextCounters };
-      });
-    }
-  }
+  // Clear battle-scoped ATK modifiers (e.g. Confident Combatant +2 ATK or temporary 1 ATK on no-ATK duelers)
+  next = clearBattleScopedModifiers(next, [item.attackerInstanceId, item.targetInstanceId]);
 
+  return next;
+}
+
+function clearBattleScopedModifiers(
+  state: MatchState,
+  instanceIds: Array<string | null | undefined>
+): MatchState {
+  let next = state;
+  for (const bid of instanceIds) {
+    if (!bid) continue;
+    const f = findBoardInstance(next, bid);
+    if (!f) continue;
+    const hasTempDelta = (f.instance.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) !== 0;
+    const hasTempNullAtk = Boolean(f.instance.customFlags?.tempNullAtkGrantedForBattle);
+    if (!hasTempDelta && !hasTempNullAtk) continue;
+    next = updateBoardInstance(next, bid, (inst) => {
+      const nextCounters = { ...inst.customCounters };
+      if (hasTempDelta) {
+        delete nextCounters.tempAtkDeltaUntilBattleEnd;
+      }
+      const nextFlags = { ...inst.customFlags };
+      if (hasTempNullAtk) {
+        delete nextFlags.tempNullAtkGrantedForBattle;
+      }
+      return {
+        ...inst,
+        currentAtk: hasTempNullAtk ? null : inst.currentAtk,
+        customCounters: nextCounters,
+        customFlags: nextFlags,
+      };
+    });
+  }
   return next;
 }
 
@@ -677,8 +700,9 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
   // Battle Order Step 3: Premature battle end check before Step 4 begins
   const foundAttacker = findBoardInstance(state, item.attackerInstanceId);
   if (!foundAttacker) {
+    const cleaned = clearBattleScopedModifiers(state, [item.attackerInstanceId, item.targetInstanceId]);
     return pushEvent(
-      state,
+      cleaned,
       item.actor,
       'COMBAT',
       `[Step 3] Battle ended prematurely: attacker ${item.attackerName} left the board.`
@@ -687,8 +711,9 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
 
   const attackerInst = foundAttacker.instance;
   if (isBoardCardInactive(attackerInst)) {
+    const cleaned = clearBattleScopedModifiers(state, [item.attackerInstanceId, item.targetInstanceId]);
     return pushEvent(
-      state,
+      cleaned,
       item.actor,
       'COMBAT',
       `[Step 3] Battle ended prematurely: attacker ${item.attackerName} became Inactive.`
@@ -696,8 +721,9 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
   }
   const attackerEffHp = getEffectiveBoardHp(attackerInst);
   if (attackerEffHp !== null && attackerEffHp <= 0) {
+    const cleaned = clearBattleScopedModifiers(state, [item.attackerInstanceId, item.targetInstanceId]);
     return pushEvent(
-      state,
+      cleaned,
       item.actor,
       'COMBAT',
       `[Step 3] Battle ended prematurely: attacker ${item.attackerName} reached 0 HP.`
@@ -839,27 +865,14 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
         }
       }
     }
-    const atkAfterDirect = findBoardInstance(next, item.attackerInstanceId);
-    if (atkAfterDirect && (atkAfterDirect.instance.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) !== 0) {
-      next = updateBoardInstance(next, item.attackerInstanceId, (inst) => {
-        const nextCounters = { ...inst.customCounters };
-        delete nextCounters.tempAtkDeltaUntilBattleEnd;
-        return { ...inst, customCounters: nextCounters };
-      });
-    }
+    next = clearBattleScopedModifiers(next, [item.attackerInstanceId, item.targetInstanceId]);
     return next;
   }
 
   // Card-vs-Card Battle — Step 3 target check
   const foundTarget = findBoardInstance(next, item.targetInstanceId);
   if (!foundTarget) {
-    if ((attackerInst.customCounters?.tempAtkDeltaUntilBattleEnd ?? 0) !== 0) {
-      next = updateBoardInstance(next, item.attackerInstanceId, (inst) => {
-        const nextCounters = { ...inst.customCounters };
-        delete nextCounters.tempAtkDeltaUntilBattleEnd;
-        return { ...inst, customCounters: nextCounters };
-      });
-    }
+    next = clearBattleScopedModifiers(next, [item.attackerInstanceId, item.targetInstanceId]);
     return pushEvent(
       next,
       item.actor,
@@ -871,6 +884,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
   const targetInst = foundTarget.instance;
   const targetEffHp = getEffectiveBoardHp(targetInst);
   if (targetEffHp !== null && targetEffHp <= 0) {
+    next = clearBattleScopedModifiers(next, [item.attackerInstanceId, item.targetInstanceId]);
     return pushEvent(
       next,
       item.actor,
@@ -927,6 +941,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     isBoardCardInactive(postJoinAttackerFound.instance) ||
     (postJoinAttackerHp !== null && postJoinAttackerHp <= 0)
   ) {
+    next = clearBattleScopedModifiers(next, [item.attackerInstanceId, item.targetInstanceId]);
     return pushEvent(
       next,
       item.actor,
@@ -939,6 +954,7 @@ export function resolveAttackStackItem(state: MatchState, item: AttackStackItem)
     ? getEffectiveBoardHp(postJoinTargetFound.instance)
     : null;
   if (!postJoinTargetFound || (postJoinTargetHp !== null && postJoinTargetHp <= 0)) {
+    next = clearBattleScopedModifiers(next, [item.attackerInstanceId, item.targetInstanceId]);
     return pushEvent(
       next,
       item.actor,

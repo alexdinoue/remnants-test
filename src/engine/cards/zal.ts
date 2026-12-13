@@ -1,5 +1,6 @@
 import { createSeedDataset } from '../../data/tabs';
 import {
+  applyLivingOnHandEntry,
   describeUniqueConflict,
   findAllControlledUniqueConflicts,
   findOrExpandOverflowSlot,
@@ -22,12 +23,14 @@ import {
   NON_ZAL_FACTIONS,
   cardHasFaction,
   cardMatchesName,
+  cardMatchesNameSubstring,
   computeCardAverageCost,
   doesCardIgnoreSlotLimit,
   doesCardMatchPayFilter,
   doesInstanceIgnoreSlotLimit,
   getEffectivePlayCost,
   getRowSlotCapacity,
+  instHasFaction,
   isCardUnique,
   isMinionCard,
   isSpellCard,
@@ -768,6 +771,89 @@ function executeZalMerchantPlay(
   return notifyBoardCardPlayed(next, handOwner, inst, api);
 }
 
+function computeDistinctFieldFactionMatchCount(
+  state: MatchState,
+  controller: PlayerId
+): number {
+  const controlledActive = [
+    ...state.players.P1.frontSlots,
+    ...state.players.P1.backSlots,
+    ...state.players.P2.frontSlots,
+    ...state.players.P2.backSlots,
+  ].filter(
+    (b): b is NonNullable<typeof b> =>
+      b !== null && b.controller === controller && !isBoardCardInactive(b)
+  );
+  const adj: NonZalFactionId[][] = controlledActive.map((inst) =>
+    NON_ZAL_FACTIONS.filter((f) => instHasFaction(inst, f))
+  );
+  const matchForFaction = new Map<NonZalFactionId, number>();
+  const tryMatch = (instIdx: number, visited: Set<NonZalFactionId>): boolean => {
+    for (const fac of adj[instIdx]) {
+      if (visited.has(fac)) continue;
+      visited.add(fac);
+      const existing = matchForFaction.get(fac);
+      if (existing === undefined || tryMatch(existing, visited)) {
+        matchForFaction.set(fac, instIdx);
+        return true;
+      }
+    }
+    return false;
+  };
+  let matched = 0;
+  for (let i = 0; i < controlledActive.length; i++) {
+    if (tryMatch(i, new Set())) {
+      matched += 1;
+    }
+  }
+  return matched;
+}
+
+function isManipulateRuleBlockedConsecutiveTurn(
+  state: MatchState,
+  sourceInstanceId: string | null | undefined,
+  ruleKey: string,
+  api: EngineOpsApi
+): boolean {
+  if (!sourceInstanceId) return false;
+  const found = api.findBoardInstance(state, sourceInstanceId);
+  if (!found) return false;
+  const lastKey = found.instance.customStringFlags?.manipulateLastRuleKey;
+  if (!lastKey || lastKey !== ruleKey) return false;
+  const remEnds = found.instance.customCounters?.manipulateLockEndsRemaining;
+  const lastTurn = found.instance.customCounters?.manipulateLastTurn;
+  if (remEnds === 0) return true;
+  if (
+    remEnds === 1 &&
+    lastTurn !== undefined &&
+    (state.turnNumber === lastTurn + 1 || state.turnNumber === lastTurn + 2)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function recordManipulateSelectedRule(
+  state: MatchState,
+  sourceInstanceId: string | null | undefined,
+  ruleKey: string,
+  api: EngineOpsApi
+): MatchState {
+  if (!sourceInstanceId || !api.findBoardInstance(state, sourceInstanceId)) return state;
+  return api.updateBoardInstance(state, sourceInstanceId, (inst) => ({
+    ...inst,
+    customStringFlags: {
+      ...inst.customStringFlags,
+      manipulateLastRuleKey: ruleKey,
+    },
+    customCounters: {
+      ...inst.customCounters,
+      manipulateLastTurn: state.turnNumber,
+      manipulateLockEndsRemaining: 1,
+    },
+  }));
+}
+
 export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   ZL001_COPY_ALLY: {
     run: ({ state, op, remainingOps, context, api }) => {
@@ -783,7 +869,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         'no other card on your field for Mirror to copy.',
         {
           title: `${context.sourceCard.name} — Copy Own Field Card Effect`,
-          description: 'Choose a card on your field whose effects Mirror gains until your next Start phase.',
+          description: 'Choose another card on your field whose card effects Mirror gains.',
         }
       ).state;
     },
@@ -800,16 +886,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name} copied ${tgt.instance.card.name}'s card effects until next Start phase.`
-      );
-    },
-  },
-
-  ZL001_EXPIRE_COPY: {
-    run: ({ state, context, api }) => {
-      if (!context.sourceInstanceId) return state;
-      return api.updateBoardInstance(state, context.sourceInstanceId, (inst) =>
-        inst.copiedEffectCard ? { ...inst, copiedEffectCard: null } : inst
+        `${context.sourceCard.name} gained ${tgt.instance.card.name}'s card effects.`
       );
     },
   },
@@ -819,15 +896,92 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       if (!context.sourceInstanceId) return state;
       let next = api.updateBoardInstance(state, context.sourceInstanceId, (inst) => ({
         ...inst,
-        card: { ...inst.card, l0Override: true },
-        customFlags: { ...inst.customFlags, allFactionsL0: true, suppressesGainedRules: true },
+        card: {
+          ...inst.card,
+          l0Override: true,
+          allFactionsL0Permanent: true,
+        },
+        customFlags: { ...inst.customFlags, allFactionsL0: true },
       }));
-      next = recomputeChimeraRuleSuppression(next, context.actor);
+      const matchedFactions = computeDistinctFieldFactionMatchCount(next, context.actor);
+      const x = Math.min(4, Math.max(1, matchedFactions));
+      next = api.updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+        ...inst,
+        currentAtk: x,
+        currentHp: x,
+        maxHp: x,
+        currentDur: x,
+        customCounters: {
+          ...inst.customCounters,
+          forcedSpdOverride: x,
+        },
+      }));
       return api.pushEvent(
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name} became an L0 card for all factions and suppressed gained faction rules.`
+        `${context.sourceCard.name} permanently became an L0 card for all factions and set all stats (ATK/HP/SPD/DUR) to ${x}!`
+      );
+    },
+  },
+
+  ZL003_HAND_REVEAL: {
+    run: ({ state, context, api }) => {
+      const actorId = context.actor;
+      const actorP = state.players[actorId];
+      if (!Object.values(actorP.loyalty).every((v) => v <= 1)) {
+        return state;
+      }
+      let restoredCount = 0;
+      const restoreOwnedL1Void = (
+        c: CardDefinition,
+        zoneOwner: PlayerId,
+        inActorHand: boolean
+      ): CardDefinition => {
+        const cardOwner = c.originalOwner ?? zoneOwner;
+        if (cardOwner !== actorId || c.faceState !== 'VOID') return c;
+        const orig = c.originalFace;
+        if (!orig || orig.faction === 'Zal' || (orig.loyaltyLevel ?? 0) > 1) return c;
+        restoredCount += 1;
+        const baseRestored: CardDefinition = {
+          ...revertCardToOriginalFace(c, { restoreVoid: true }),
+          originalOwner: actorId,
+          l0Override: true,
+        };
+        return inActorHand ? applyLivingOnHandEntry(baseRestored, actorP) : baseRestored;
+      };
+
+      const oppId = api.otherPlayer(actorId);
+      const oppP = state.players[oppId];
+      const next: MatchState = {
+        ...state,
+        players: {
+          ...state.players,
+          [actorId]: {
+            ...actorP,
+            usedOncePerGameAbilityIds: {
+              ...actorP.usedOncePerGameAbilityIds,
+              'zl003-hand-purity': true,
+            },
+            hand: actorP.hand.map((c) => restoreOwnedL1Void(c, actorId, true)),
+            deck: actorP.deck.map((c) => restoreOwnedL1Void(c, actorId, false)),
+            discard: actorP.discard.map((c) => restoreOwnedL1Void(c, actorId, false)),
+            oblivion: actorP.oblivion.map((c) => restoreOwnedL1Void(c, actorId, false)),
+          },
+          [oppId]: {
+            ...oppP,
+            hand: oppP.hand.map((c) => restoreOwnedL1Void(c, oppId, false)),
+            deck: oppP.deck.map((c) => restoreOwnedL1Void(c, oppId, false)),
+            discard: oppP.discard.map((c) => restoreOwnedL1Void(c, oppId, false)),
+            oblivion: oppP.oblivion.map((c) => restoreOwnedL1Void(c, oppId, false)),
+          },
+        },
+      };
+      return api.pushEvent(
+        next,
+        actorId,
+        'EFFECT',
+        `${context.sourceCard.name} (Hand): revealed to restore ${restoredCount} L0/L1 Void Card(s) as L0 for the rest of the game!`
       );
     },
   },
@@ -1074,7 +1228,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const p = state.players[context.actor];
       const cands: PromptCandidate[] = [];
       p.deck.forEach((c, index) => {
-        if (isMinionCard(c) && c.name.toLowerCase().includes('zal')) {
+        if (isMinionCard(c) && cardMatchesNameSubstring(c, 'zal')) {
           cands.push({
             id: `deck:${index}`,
             label: c.name,
@@ -1554,6 +1708,98 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     },
   },
 
+  ZL016_MONUMENT_C: {
+    run: ({ state, remainingOps, context, api }) => {
+      const actorP = state.players[context.actor];
+      const boardCands = api.collectTargetCandidates(state, 'ANY_BOARD_CARD', context, {
+        isDamageEffect: true,
+      });
+      const playerCands = api.collectTargetCandidates(state, 'PLAYER_ONLY', context, {
+        isDamageEffect: true,
+      });
+      const canDiscardForPlayer = actorP.hand.length >= 1 && playerCands.length > 0;
+
+      if (!canDiscardForPlayer) {
+        return api.runEffectOps(
+          state,
+          [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'ANY_BOARD_CARD', maxTargets: 1 }, ...remainingOps],
+          context
+        );
+      }
+
+      const options: Array<{
+        label: string;
+        ops: Array<
+          | { op: 'DEAL_DAMAGE'; amount: number; filter: 'ANY_BOARD_CARD'; maxTargets: number }
+          | { op: 'FACTION_CUSTOM'; handlerId: string }
+        >;
+      }> = [];
+      if (boardCands.length > 0) {
+        options.push({
+          label: 'Deal 1 damage to a card',
+          ops: [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'ANY_BOARD_CARD', maxTargets: 1 }],
+        });
+      }
+      options.push({
+        label: 'Discard 1 → Deal 1 damage to a player',
+        ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL016_C_DISCARD_FOR_PLAYER' }],
+      });
+      if (boardCands.length === 0) {
+        options.push({
+          label: 'Do not discard (no legal card targets)',
+          ops: [],
+        });
+      }
+
+      return {
+        ...state,
+        pendingPrompt: {
+          kind: 'CHOOSE_OPTION',
+          player: context.actor,
+          title: `${context.sourceCard.name} C (Exh) — Deal 1 Damage`,
+          description:
+            'Deal 1 damage to a card, or discard 1 card from your hand to deal 1 damage to a player instead.',
+          options,
+          remainingOps,
+          context,
+        },
+      };
+    },
+  },
+
+  ZL016_C_DISCARD_FOR_PLAYER: {
+    run: ({ state, context }) => {
+      if (state.players[context.actor].hand.length < 1) return state;
+      return chooseDiscardIndicesAndRun(
+        state,
+        1,
+        `${context.sourceCard.name} C (Exh) — Discard 1 for Player Damage`,
+        'Choose 1 card from your hand to discard to deal 1 damage to a player.',
+        'ZL016_C_DISCARD_COMPLETE',
+        context.sourceInstanceId,
+        context
+      );
+    },
+  },
+
+  ZL016_C_DISCARD_COMPLETE: {
+    run: ({ state }) => state,
+    completeCost: ({ state, continuation, selectedIds, candidates, api }) => {
+      const next = performDiscardFromCandidates(
+        state,
+        continuation.context.actor,
+        selectedIds,
+        candidates,
+        api
+      );
+      return api.runEffectOps(
+        next,
+        [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'PLAYER_ONLY', maxTargets: 1 }],
+        continuation.context
+      );
+    },
+  },
+
   ZL016_MONUMENT_R: {
     run: ({ state, context, api }) => {
       const p = state.players[context.actor];
@@ -1715,11 +1961,17 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
 
       let next = state;
       for (const f of [aFound, bFound]) {
-        next = api.updateBoardInstance(next, f.instance.instanceId, (inst) => ({
-          ...inst,
-          exhausted: false,
-          currentAtk: inst.currentAtk === null ? 1 : inst.currentAtk,
-        }));
+        next = api.updateBoardInstance(next, f.instance.instanceId, (inst) => {
+          const grantedTempNullAtk = inst.currentAtk === null;
+          return {
+            ...inst,
+            exhausted: false,
+            currentAtk: grantedTempNullAtk ? 1 : inst.currentAtk,
+            customFlags: grantedTempNullAtk
+              ? { ...inst.customFlags, tempNullAtkGrantedForBattle: true }
+              : inst.customFlags,
+          };
+        });
       }
       next = api.enqueueAttackOnChain(
         next,
@@ -1892,7 +2144,13 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         remainingOps,
         context,
         cands,
-        'no minion in either discard.'
+        'no minion in either discard.',
+        {
+          minTargets: 0,
+          maxTargets: 1,
+          title: `${context.sourceCard.name} — Return Up to 1 Minion from Discard`,
+          description: 'Choose up to 1 minion in either discard to put into its owner hand.',
+        }
       ).state;
     },
     applyTargets: ({ state, refs, context, api }) => {
@@ -2149,7 +2407,49 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   },
 
   ZL026_STALL_D_AUTO: {
-    run: ({ state, context, api }) => {
+    run: ({ state, remainingOps, context, api }) => {
+      const selfFound = context.sourceInstanceId
+        ? api.findBoardInstance(state, context.sourceInstanceId)
+        : null;
+      if (state.players[context.actor].hand.length < 2) {
+        if (!selfFound) return state;
+        return api.destroyBoardCard(
+          state,
+          selfFound.playerId,
+          selfFound.row,
+          selfFound.slotIndex,
+          context.actor,
+          `${context.sourceCard.name} D (Auto) (< 2 cards in hand)`,
+          { fromCardOrFactionEffect: true }
+        );
+      }
+      return {
+        ...state,
+        pendingPrompt: {
+          kind: 'CHOOSE_OPTION',
+          player: context.actor,
+          title: `${context.sourceCard.name} D (Auto) — Discard 2 or Destroy Stall`,
+          description:
+            'Discard 2 cards to trigger Stall (Play) effects, or destroy Stall instead.',
+          options: [
+            {
+              label: 'Discard 2 → Trigger Stall (Play)',
+              ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL026_D_PAY_DISCARD' }],
+            },
+            {
+              label: 'Destroy Stall',
+              ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL026_D_DESTROY_SELF' }],
+            },
+          ],
+          remainingOps,
+          context,
+        },
+      };
+    },
+  },
+
+  ZL026_D_PAY_DISCARD: {
+    run: ({ state, context }) => {
       if (state.players[context.actor].hand.length < 2) return state;
       return chooseDiscardIndicesAndRun(
         state,
@@ -2161,21 +2461,22 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         context
       );
     },
-    completeCost: ({ state, continuation, selectedIds, candidates, api }) => {
-      const next = performDiscardFromCandidates(
+  },
+
+  ZL026_D_DESTROY_SELF: {
+    run: ({ state, context, api }) => {
+      if (!context.sourceInstanceId) return state;
+      const found = api.findBoardInstance(state, context.sourceInstanceId);
+      if (!found) return state;
+      return api.destroyBoardCard(
         state,
-        continuation.context.actor,
-        selectedIds,
-        candidates,
-        api
+        found.playerId,
+        found.row,
+        found.slotIndex,
+        context.actor,
+        `${context.sourceCard.name} D (Auto)`,
+        { fromCardOrFactionEffect: true }
       );
-      return ZAL_CUSTOM_OPS.ZL026_STALL_PLAY.run({
-        state: next,
-        op: { op: 'FACTION_CUSTOM', handlerId: 'ZL026_STALL_PLAY' },
-        remainingOps: [],
-        context: continuation.context,
-        api,
-      });
     },
   },
 
@@ -2318,12 +2619,12 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
 
   ZL027_D_USE: {
     run: ({ state, context }) => {
-      if (state.players[context.actor].hand.length < 2) return state;
+      if (state.players[context.actor].hand.length < 1) return state;
       return chooseDiscardIndicesAndRun(
         state,
-        2,
-        `${context.sourceCard.name} D (Use) — Discard 2`,
-        'Discard 2 cards to trigger Acquire (Play) effects.',
+        1,
+        `${context.sourceCard.name} D (Use) — Discard 1`,
+        'Discard 1 card to trigger Acquire (Play) effects.',
         'ZL027_D_DISCARD',
         context.sourceInstanceId,
         context
@@ -2395,12 +2696,12 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
 
   ZL028_OUTLAW_R_EXH: {
     run: ({ state, context }) => {
-      if (!context.sourceInstanceId) return state;
+      if (!context.sourceInstanceId || state.players[context.actor].hand.length < 1) return state;
       return chooseDiscardIndicesAndRun(
         state,
-        2,
-        `${context.sourceCard.name} R (Exh) — Discard 2`,
-        'Discard 2 cards to prevent L3 faction rules of the named faction until your next Start phase.',
+        1,
+        `${context.sourceCard.name} R (Exh) — Discard 1`,
+        'Discard 1 card to prevent L3 faction rules of the named faction until your next Start phase.',
         'ZL028_R_DISCARD',
         context.sourceInstanceId,
         context
@@ -2452,18 +2753,24 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     },
   },
 
-  ZL030_MANIPULATE_S_EXH: {
+  ZL030_MANIPULATE_GAIN_E_EXH: {
     run: ({ state, remainingOps, context, api }) => {
       const oppId = api.otherPlayer(context.actor);
       const activatable = getOpponentActivatableFactionRules(state.players[oppId], state);
       const tiers = getOpponentPassiveOrAutoFactionTiers(state, oppId);
       const seen = new Set<string>();
-      const options: Array<{ label: string; ops: Array<{ op: 'FACTION_CUSTOM'; handlerId: string; payload: Record<string, unknown> }> }> = [];
+      const options: Array<{
+        label: string;
+        ops: Array<{ op: 'FACTION_CUSTOM'; handlerId: string; payload: Record<string, unknown> }>;
+      }> = [];
 
       for (const r of activatable) {
-        const key = `${r.faction}:${r.minTier}:${r.ruleId}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+        const ruleKey = `RULE:${r.ruleId}`;
+        if (seen.has(ruleKey)) continue;
+        seen.add(ruleKey);
+        if (isManipulateRuleBlockedConsecutiveTurn(state, context.sourceInstanceId, ruleKey, api)) {
+          continue;
+        }
         options.push({
           label: r.label,
           ops: [
@@ -2471,6 +2778,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
               op: 'FACTION_CUSTOM',
               handlerId: 'ZL030_APPLY_GAIN',
               payload: {
+                ruleKey,
                 ruleId: r.ruleId,
                 faction: r.faction,
                 minTier: r.minTier,
@@ -2482,9 +2790,12 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       }
 
       for (const t of tiers) {
-        const key = `${t.faction}:${t.tier}:TIER`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+        const ruleKey = `TIER:${t.faction}:${t.tier}`;
+        if (seen.has(ruleKey)) continue;
+        seen.add(ruleKey);
+        if (isManipulateRuleBlockedConsecutiveTurn(state, context.sourceInstanceId, ruleKey, api)) {
+          continue;
+        }
         options.push({
           label: t.label,
           ops: [
@@ -2492,6 +2803,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
               op: 'FACTION_CUSTOM',
               handlerId: 'ZL030_APPLY_GAIN',
               payload: {
+                ruleKey,
                 faction: t.faction,
                 minTier: t.tier,
                 ruleIds: t.ruleIds,
@@ -2508,8 +2820,8 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         pendingPrompt: {
           kind: 'CHOOSE_OPTION',
           player: context.actor,
-          title: `${context.sourceCard.name} S (Exh) — Gain Opponent Faction Rule`,
-          description: `Choose an opponent faction rule effect to gain until ${state.players[context.actor].name}'s next Start phase.`,
+          title: `${context.sourceCard.name} E (Exh) — Gain Opponent Faction Rule`,
+          description: `Choose an opponent faction rule effect to gain until ${state.players[context.actor].name}'s next End phase.`,
           options,
           remainingOps,
           context,
@@ -2527,27 +2839,30 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         ? (op.payload.ruleIds as FactionRuleActionId[])
         : [];
       if (!faction) return state;
-      let next = state;
+      const ruleKey =
+        (op.payload?.ruleKey as string | undefined) ??
+        (ruleId ? `RULE:${ruleId}` : `TIER:${faction}:${minTier}`);
+      let next = recordManipulateSelectedRule(state, context.sourceInstanceId, ruleKey, api);
       if (ruleId) {
         next = grantTemporaryFactionRule(next, context.actor, {
           ruleId,
           faction,
           minTier,
-          expiresOnStartOf: context.actor,
+          expiresOnEndOf: context.actor,
         });
       } else {
         next = grantTemporaryFactionRule(next, context.actor, {
           ruleId: `TIER:${faction}:${minTier}`,
           faction,
           minTier,
-          expiresOnStartOf: context.actor,
+          expiresOnEndOf: context.actor,
         });
         for (const rid of ruleIds) {
           next = grantTemporaryFactionRule(next, context.actor, {
             ruleId: rid,
             faction,
             minTier,
-            expiresOnStartOf: context.actor,
+            expiresOnEndOf: context.actor,
           });
         }
       }
@@ -2555,7 +2870,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name} S (Exh): gained ${String(op.payload?.label ?? ruleId ?? `${faction} [L${minTier}]`)} until next Start phase!`
+        `${context.sourceCard.name} E (Exh): gained ${String(op.payload?.label ?? ruleId ?? `${faction} [L${minTier}]`)} until next End phase!`
       );
     },
   },
@@ -2563,7 +2878,15 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
   ZL030_MANIPULATE_E_EXH: {
     run: ({ state, remainingOps, context, api }) => {
       const oppId = api.otherPlayer(context.actor);
-      const rules = getOpponentActivatableFactionRules(state.players[oppId], state);
+      const rules = getOpponentActivatableFactionRules(state.players[oppId], state).filter(
+        (r) =>
+          !isManipulateRuleBlockedConsecutiveTurn(
+            state,
+            context.sourceInstanceId,
+            `RULE:${r.ruleId}`,
+            api
+          )
+      );
       if (rules.length === 0) return state;
       return {
         ...state,
@@ -2571,14 +2894,14 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
           kind: 'CHOOSE_OPTION',
           player: context.actor,
           title: `${context.sourceCard.name} E (Exh) — Select Opponent Rule to Force`,
-          description: `Choose an opponent activatable faction rule to force-activate when first available.`,
+          description: `Choose an opponent activatable faction rule to force-activate when first available until ${state.players[context.actor].name}'s next End phase.`,
           options: rules.map((r) => ({
             label: r.label,
             ops: [
               {
                 op: 'FACTION_CUSTOM',
                 handlerId: 'ZL030_APPLY_FORCE',
-                payload: { ruleId: r.ruleId, label: r.label },
+                payload: { ruleId: r.ruleId, ruleKey: `RULE:${r.ruleId}`, label: r.label },
               },
             ],
           })),
@@ -2593,18 +2916,20 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
     run: ({ state, op, context, api }) => {
       const ruleId = op.payload?.ruleId as FactionRuleActionId | undefined;
       if (!ruleId) return state;
+      const ruleKey = (op.payload?.ruleKey as string | undefined) ?? `RULE:${ruleId}`;
+      const withLock = recordManipulateSelectedRule(state, context.sourceInstanceId, ruleKey, api);
       const oppId = api.otherPlayer(context.actor);
-      const opp = state.players[oppId];
+      const opp = withLock.players[oppId];
       const next: MatchState = {
-        ...state,
+        ...withLock,
         players: {
-          ...state.players,
+          ...withLock.players,
           [oppId]: {
             ...opp,
             forcedOpponentRuleActivation: {
               ruleId,
               controller: context.actor,
-              expiresOnStartOf: context.actor,
+              expiresOnEndOf: context.actor,
             },
           },
         },
@@ -2613,7 +2938,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         next,
         context.actor,
         'EFFECT',
-        `${context.sourceCard.name} E (Exh): armed force-activation of ${String(op.payload?.label ?? ruleId)} on ${opp.name}.`
+        `${context.sourceCard.name} E (Exh): armed force-activation of ${String(op.payload?.label ?? ruleId)} on ${opp.name} until next End phase.`
       );
     },
   },
@@ -2639,9 +2964,6 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
   ZL001: {
     cardId: 'ZL001',
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL001_COPY_ALLY' }],
-    phaseAuto: {
-      S: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL001_EXPIRE_COPY' }],
-    },
     hooks: {
       matchesAllNames: true,
     },
@@ -2651,47 +2973,34 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
     cardId: 'ZL002',
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL002_PLAY_CHIMERA' }],
     hooks: {
-      onBeforeLeaveField: ({ state, self, owner }) =>
-        recomputeChimeraRuleSuppression(state, owner, self.instanceId),
+      immuneToAllCardEffects: true,
     },
   },
 
   ZL003: {
     cardId: 'ZL003',
-    gsRevealHook: ({ state, playerId }) => {
-      const p = state.players[playerId];
-      if (!p.usesZal) return state;
-      const restore = (c: CardDefinition): CardDefinition => {
-        if (c.faceState === 'VOID') {
-          const orig = c.originalFace;
-          if (orig && orig.faction !== 'Zal' && (orig.loyaltyLevel ?? 0) <= 1) {
-            return {
-              ...revertCardToOriginalFace(c),
-              originalOwner: c.originalOwner ?? playerId,
-              l0Override: true,
-            };
-          }
-          return c;
-        }
-        if (c.faction !== 'Zal' && (c.loyaltyLevel ?? 0) <= 1) {
-          return { ...c, l0Override: true };
-        }
-        return c;
-      };
-      return {
-        ...state,
-        players: {
-          ...state.players,
-          [playerId]: {
-            ...p,
-            allFactionsL0: true,
-            hand: p.hand.map(restore),
-            deck: p.deck.map(restore),
-          },
-        },
-      };
-    },
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL003_PLAY_PURITY' }],
+    abilities: [
+      {
+        abilityId: 'zl003-hand-purity',
+        label: '(Hand): Reveal to restore L1/L0 Void Cards as L0',
+        activationType: 'HAND',
+        allowedPhases: [],
+        repliable: false,
+        handCost: 'REVEAL_SELF',
+        preValidate: ({ state, playerId }) => {
+          const p = state.players[playerId];
+          if (p.usedOncePerGameAbilityIds?.['zl003-hand-purity']) {
+            return 'Experiment: Purity (Hand) has already been revealed this game.';
+          }
+          if (!Object.values(p.loyalty).every((v) => v <= 1)) {
+            return 'Requires declaring no L2 or higher Loyalties.';
+          }
+          return null;
+        },
+        ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL003_HAND_REVEAL' }],
+      },
+    ],
   },
 
   ZL004: {
@@ -2724,7 +3033,7 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
         opt: true,
         preValidate: ({ state, playerId }) =>
           state.players[playerId].deck.some(
-            (c) => isMinionCard(c) && c.name.toLowerCase().includes('zal')
+            (c) => isMinionCard(c) && cardMatchesNameSubstring(c, 'zal')
           )
             ? null
             : 'No minion with "Zal" in its name in deck.',
@@ -2846,10 +3155,10 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
       },
       {
         abilityId: 'zl016-c-exh',
-        label: 'C (Exh): Deal 1 DMG to a card',
+        label: 'C (Exh): Deal 1 DMG to card (or Discard 1 → 1 DMG to player)',
         activationType: 'EXH',
         allowedPhases: ['C'],
-        ops: [{ op: 'DEAL_DAMAGE', amount: 1, filter: 'ANY_BOARD_CARD', maxTargets: 1 }],
+        ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL016_MONUMENT_C' }],
       },
       {
         abilityId: 'zl016-r-exh',
@@ -2868,9 +3177,7 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       modifyGlobalBoardAtk: ({ self, target }) => {
         if (self.row !== 'front') return 0;
-        if (target.card.faction === 'Zal' || target.card.l0Override) return 0;
-        const lr = target.card.loyaltyLevel ?? 0;
-        return lr === 3 || lr === 4 ? -1 : 0;
+        return cardHasFaction(target.card, 'Zal') ? 0 : -1;
       },
       modifyGlobalCardSpd: ({ self, card }) => {
         if (self.row !== 'back') return 0;
@@ -2906,9 +3213,6 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
         ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL019_ARENA_DUEL' }],
       },
     ],
-    hooks: {
-      blocksOwnNaturalAttacks: true,
-    },
   },
 
   ZL020: {
@@ -3071,12 +3375,12 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
     abilities: [
       {
         abilityId: 'zl027-d-use',
-        label: 'D (Use): Discard 2 → Trigger Acquire (Play)',
+        label: 'D (Use): Discard 1 → Trigger Acquire (Play)',
         activationType: 'USE',
         allowedPhases: ['D'],
         opt: true,
         preValidate: ({ state, playerId }) =>
-          state.players[playerId].hand.length >= 2 ? null : 'Requires 2 cards in hand to discard.',
+          state.players[playerId].hand.length >= 1 ? null : 'Requires 1 card in hand to discard.',
         ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL027_D_USE' }],
       },
     ],
@@ -3088,11 +3392,11 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
     abilities: [
       {
         abilityId: 'zl028-r-exh',
-        label: 'R (Exh): Discard 2 → Prevent L3 rules of named faction',
+        label: 'R (Exh): Discard 1 → Prevent L3 rules of named faction',
         activationType: 'EXH',
         allowedPhases: ['R'],
         preValidate: ({ state, playerId }) =>
-          state.players[playerId].hand.length >= 2 ? null : 'Requires 2 cards in hand to discard.',
+          state.players[playerId].hand.length >= 1 ? null : 'Requires 1 card in hand to discard.',
         ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL028_OUTLAW_R_EXH' }],
       },
     ],
@@ -3110,18 +3414,73 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
     cardId: 'ZL030',
     abilities: [
       {
-        abilityId: 'zl030-s-exh',
-        label: 'S (Exh): Gain an opponent faction rule until next Start',
-        activationType: 'EXH',
-        allowedPhases: ['S'],
-        ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL030_MANIPULATE_S_EXH' }],
-      },
-      {
         abilityId: 'zl030-e-exh',
-        label: 'E (Exh): Select opponent rule to force-activate',
+        label: 'E (Exh): Select opponent rule to force-activate until next End',
         activationType: 'EXH',
         allowedPhases: ['E'],
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
+          const oppId = playerId === 'P1' ? 'P2' : 'P1';
+          const rules = getOpponentActivatableFactionRules(state.players[oppId], state);
+          if (rules.length === 0) {
+            return 'Opponent has no activatable faction rules.';
+          }
+          if (sourceInstanceId) {
+            const found = state.players.P1.frontSlots
+              .concat(state.players.P1.backSlots, state.players.P2.frontSlots, state.players.P2.backSlots)
+              .find((b) => b?.instanceId === sourceInstanceId);
+            const lastKey = found?.customStringFlags?.manipulateLastRuleKey;
+            const remEnds = found?.customCounters?.manipulateLockEndsRemaining;
+            const lastTurn = found?.customCounters?.manipulateLastTurn;
+            const lockActive =
+              Boolean(lastKey) &&
+              (remEnds === 0 ||
+                (remEnds === 1 &&
+                  lastTurn !== undefined &&
+                  (state.turnNumber === lastTurn + 1 || state.turnNumber === lastTurn + 2)));
+            if (lockActive && rules.every((r) => `RULE:${r.ruleId}` === lastKey)) {
+              return 'Cannot select the same faction rule effect two turns in a row.';
+            }
+          }
+          return null;
+        },
         ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL030_MANIPULATE_E_EXH' }],
+      },
+      {
+        abilityId: 'zl030-e-gain-exh',
+        label: 'E (Exh): Gain an opponent faction rule until next End',
+        activationType: 'EXH',
+        allowedPhases: ['E'],
+        preValidate: ({ state, playerId, sourceInstanceId }) => {
+          const oppId = playerId === 'P1' ? 'P2' : 'P1';
+          const activatable = getOpponentActivatableFactionRules(state.players[oppId], state);
+          const tiers = getOpponentPassiveOrAutoFactionTiers(state, oppId);
+          const allKeys = [
+            ...activatable.map((r) => `RULE:${r.ruleId}`),
+            ...tiers.map((t) => `TIER:${t.faction}:${t.tier}`),
+          ];
+          if (allKeys.length === 0) {
+            return 'Opponent has no faction rules to gain.';
+          }
+          if (sourceInstanceId) {
+            const found = state.players.P1.frontSlots
+              .concat(state.players.P1.backSlots, state.players.P2.frontSlots, state.players.P2.backSlots)
+              .find((b) => b?.instanceId === sourceInstanceId);
+            const lastKey = found?.customStringFlags?.manipulateLastRuleKey;
+            const remEnds = found?.customCounters?.manipulateLockEndsRemaining;
+            const lastTurn = found?.customCounters?.manipulateLastTurn;
+            const lockActive =
+              Boolean(lastKey) &&
+              (remEnds === 0 ||
+                (remEnds === 1 &&
+                  lastTurn !== undefined &&
+                  (state.turnNumber === lastTurn + 1 || state.turnNumber === lastTurn + 2)));
+            if (lockActive && allKeys.every((k) => k === lastKey)) {
+              return 'Cannot select the same faction rule effect two turns in a row.';
+            }
+          }
+          return null;
+        },
+        ops: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL030_MANIPULATE_GAIN_E_EXH' }],
       },
     ],
   },

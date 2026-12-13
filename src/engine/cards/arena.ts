@@ -21,6 +21,7 @@ import { hasFactionAccess } from '../factionAccess';
 import {
   canPayHeadlineCrowdMemberCost,
   cardHasFaction,
+  cardMatchesNameSubstring,
   isMinionCard,
 } from '../factions';
 import { detachOrphanedAbsorbedCardsFromHost } from '../geneHunters';
@@ -1237,7 +1238,7 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
     hooks: {
       onCardSidelined: ({ state, self, owner, sidelinedCard, sidelinedOwner, api }) => {
         if (sidelinedOwner !== owner) return state;
-        if (!sidelinedCard.name.toLowerCase().includes('tired')) return state;
+        if (!cardMatchesNameSubstring(sidelinedCard, 'tired')) return state;
         return api.gainArenaResource(
           state,
           owner,
@@ -1247,7 +1248,7 @@ export const ARENA_CARDS: Record<string, CardScriptDefinition> = {
         );
       },
       onCardUnexhausted: ({ state, self, owner, targetCard, api }) => {
-        if (!targetCard.name.toLowerCase().includes('tired')) return state;
+        if (!cardMatchesNameSubstring(targetCard, 'tired')) return state;
         return api.gainArenaResource(
           state,
           owner,

@@ -12,6 +12,7 @@ import {
   findBoardInstance,
   findOrExpandOverflowSlot,
   isBoardCardInactive,
+  isBoardInstanceImmuneToCardEffects,
   isSlotLocked,
   makeBoardInstance,
   markPlayerDefeated,
@@ -352,6 +353,15 @@ export function applyDamageToBoardCard(
   if (!found) return { state, destroyed: false, dealt: 0 };
 
   let next = state;
+  if (!options?.isBattleDamage && isBoardInstanceImmuneToCardEffects(found.instance)) {
+    next = pushEvent(
+      next,
+      found.playerId,
+      'EFFECT',
+      `${found.instance.card.name} is immune to card effects and took 0 damage from ${sourceLabel}.`
+    );
+    return { state: next, destroyed: false, dealt: 0 };
+  }
   const api = getEngineOpsApi();
 
   // Pre-damage hook on the source board card (e.g. Deconstructor Drain 1 for +3 building DMG)
@@ -822,6 +832,7 @@ export function destroyBoardCard(
     bypassSave?: boolean;
     destroyerInstanceId?: string;
     fromCardOrFactionEffect?: boolean;
+    fromFactionRule?: boolean;
     skipBeforeLeaveField?: boolean;
   }
 ): MatchState {
@@ -829,6 +840,23 @@ export function destroyBoardCard(
   const slots = row === 'front' ? [...player.frontSlots] : [...player.backSlots];
   const inst = slots[slotIndex];
   if (!inst) return state;
+
+  if (isBoardInstanceImmuneToCardEffects(inst)) {
+    const allowedByGeneralOrFactionRule = Boolean(
+      options?.fromFactionRule ||
+        (inst.currentHp !== null && inst.currentHp <= 0) ||
+        (inst.currentDur !== null && inst.currentDur <= 0 && reason === 'DUR reached 0') ||
+        reason.startsWith('Unique')
+    );
+    if (!allowedByGeneralOrFactionRule) {
+      return pushEvent(
+        state,
+        owner,
+        'EFFECT',
+        `${inst.card.name} is immune to card effects (${reason}).`
+      );
+    }
+  }
 
   // Locked slot enforcement (Lockdown): cards cannot leave a marked slot via card or faction rule effects
   if (options?.fromCardOrFactionEffect && isSlotLocked(state, owner, row, slotIndex)) {
@@ -1206,12 +1234,21 @@ export function obliterateBoardCard(
   slotIndex: number,
   destroyer: PlayerId | 'SYSTEM',
   reason: string,
-  options?: { bypassSave?: boolean; fromCardOrFactionEffect?: boolean }
+  options?: { bypassSave?: boolean; fromCardOrFactionEffect?: boolean; fromFactionRule?: boolean }
 ): MatchState {
   const player = state.players[owner];
   const slots = row === 'front' ? [...player.frontSlots] : [...player.backSlots];
   const inst = slots[slotIndex];
   if (!inst) return state;
+
+  if (!options?.fromFactionRule && isBoardInstanceImmuneToCardEffects(inst)) {
+    return pushEvent(
+      state,
+      owner,
+      'EFFECT',
+      `${inst.card.name} is immune to card effects (${reason}).`
+    );
+  }
 
   if (options?.fromCardOrFactionEffect && isSlotLocked(state, owner, row, slotIndex)) {
     return pushEvent(
@@ -1355,6 +1392,7 @@ export function destroyBoardCardByInstanceId(
     bypassSave?: boolean;
     destroyerInstanceId?: string;
     fromCardOrFactionEffect?: boolean;
+    fromFactionRule?: boolean;
   }
 ): MatchState {
   const found = findBoardInstance(state, instanceId);

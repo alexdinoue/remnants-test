@@ -871,11 +871,11 @@ export function dispatchMatchAction(
         if (!hasPurityGranter) {
           return failAction(state, action.player, 'No active Purity Token converter on your field.');
         }
-        const eligibleL2ForPurity =
+        const lacksLoyaltyForPurity =
           cardToPlay.faction !== 'Zal' &&
-          (cardToPlay.loyaltyLevel ?? 0) >= 2 &&
-          !cardToPlay.l0Override;
-        if (cardToPlay.faceState !== 'VOID' && !eligibleL2ForPurity) {
+          !cardToPlay.l0Override &&
+          (cardToPlay.loyaltyLevel ?? 0) > getEffectiveLoyalty(actorState, cardToPlay.faction);
+        if (cardToPlay.faceState !== 'VOID' && !lacksLoyaltyForPurity) {
           return failAction(
             state,
             action.player,
@@ -2139,7 +2139,7 @@ export function dispatchMatchAction(
               : `${effectiveCard.name} (${ability.label}) requires your turn.`
           );
         }
-        if (!ability.allowedPhases.includes(state.phase)) {
+        if (ability.allowedPhases.length > 0 && !ability.allowedPhases.includes(state.phase)) {
           return failAction(
             state,
             action.player,
@@ -2154,7 +2154,12 @@ export function dispatchMatchAction(
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
       }
 
-      const nextHand = actor.hand.filter((_, i) => i !== action.handIndex);
+      const nextHand =
+        ability.handCost === 'REVEAL_SELF'
+          ? actor.hand.map((c, i) =>
+              i === action.handIndex ? { ...c, revealedInHand: true } : c
+            )
+          : actor.hand.filter((_, i) => i !== action.handIndex);
       let nextOblivion = actor.oblivion;
       let nextDeck = actor.deck;
       let discardCardOnCost = false;

@@ -9,6 +9,7 @@ import {
   getEffectiveBoardHp,
   hasOutsideFieldPlayDiscardTax,
   isBoardCardInactive,
+  isBoardInstanceImmuneToCardEffects,
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
@@ -664,6 +665,17 @@ export function heraldCardWithResult(
   if (options?.fromInstanceId) {
     const leaving = findBoardInstance(next, options.fromInstanceId);
     if (leaving) {
+      if (isBoardInstanceImmuneToCardEffects(leaving.instance)) {
+        return {
+          state: pushEvent(
+            next,
+            leaving.instance.controller,
+            'EFFECT',
+            `${leaving.instance.card.name} is immune to card effects and cannot be Heralded off the field.`
+          ),
+          heralded: false,
+        };
+      }
       const api = getEngineOpsApi();
       const leaveReason = options.reason ?? `Heralded ${reverted.name} to ${toZone}`;
       if (toZone !== 'FIELD') {

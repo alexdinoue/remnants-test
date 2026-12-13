@@ -6,7 +6,12 @@ import { createPlaytestDecks, getDeckScriptCoverage } from '../data/playtestDeck
 import { createSeedDataset } from '../data/tabs';
 import { heuristicBot, randomBot } from '../sim/bots';
 import { runBatchSimulation } from '../sim/runner';
-import { drawCardsForPlayer, revertCardToOriginalFace, sendCardToDiscard } from './board';
+import {
+  drawCardsForPlayer,
+  revertCardToOriginalFace,
+  sendCardToDiscard,
+  updateBoardInstance,
+} from './board';
 import {
   CARD_EFFECT_REGISTRY,
   areInstanceGeneEffectsSuppressed,
@@ -436,21 +441,25 @@ test('GH013 Gene Converter (avgCost including T-#) & GH024 Assimilating Amoeba (
   assert.ok(getEffectiveHooksForInstance(freshAmoeba).some((h) => Boolean(h.getPassivePayDiscount)));
 });
 
-test('Zal Void Card GS setup, ZL003 Purity GS + Purity Token, ZL001 Mirror, & ZL002 Chimera', () => {
-  // Void Card GS setup + Purity L0/L1 restoration
+test('Zal Void Card GS setup, ZL003 Purity (Hand) + Purity Token (1/1 vs 2/2), ZL001 Mirror, & ZL002 Chimera', () => {
+  // Void Card GS setup + Purity (Hand) L0/L1 restoration
   let state = createInitialMatchState(
-    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 1 },
     { ...createEmptyLoyalty(), Sorcerers: 4 },
     'MATCH'
   );
   state = {
     ...state,
+    stage: 'ACTIVE',
+    phase: 'S',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
     players: {
       ...state.players,
       P1: {
         ...state.players.P1,
         usesZal: true,
-        hand: [cardById('SR030'), cardById('SR001'), cardById('ZL003')],
+        hand: [cardById('SR002'), cardById('ZL003')],
         deck: [cardById('MC001'), cardById('KG030')],
       },
       P2: {
@@ -462,16 +471,27 @@ test('Zal Void Card GS setup, ZL003 Purity GS + Purity Token, ZL001 Mirror, & ZL
     },
   };
 
-  // Run ZL003 Purity gsRevealHook for P1, then applyZalGsDeckSetup for both
-  const purityScript = CARD_EFFECT_REGISTRY['ZL003'];
-  state = purityScript.gsRevealHook!({ state, playerId: 'P1', card: cardById('ZL003') });
   state = applyZalGsDeckSetup(state);
+  assert.equal(state.players.P1.hand[0].faceState, 'VOID', 'SR002 (L1) starts as VOID before Purity (Hand) reveal');
+  assert.equal(state.players.P1.deck[0].faceState, 'VOID', 'MC001 (L2) starts as VOID');
 
-  // P1: SR030 (L0) & SR001 (L0) restored/l0Override; MC001 (L2) became VOID!
-  assert.equal(state.players.P1.allFactionsL0, true);
-  assert.equal(state.players.P1.hand[0].faceState, undefined);
+  // Activate ZL003 Purity (Hand) during Turn 1 Start phase (no L2+ declared Loyalties)
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 1, abilityId: 'zl003-hand-purity' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+
+  // P1: ZL003 stays in hand revealed; SR002 (L1) restored with l0Override; MC001 (L2) stays VOID!
+  assert.equal(state.players.P1.allFactionsL0, false, 'Purity no longer sets player.allFactionsL0');
+  assert.equal(state.players.P1.hand[1].id, 'ZL003');
+  assert.equal(state.players.P1.hand[1].revealedInHand, true);
+  assert.equal(state.players.P1.hand[0].faceState, 'NORMAL');
+  assert.equal(state.players.P1.hand[0].id, 'SR002');
   assert.equal(state.players.P1.hand[0].l0Override, true);
-  assert.equal(state.players.P1.hand[1].l0Override, true);
+  assert.equal(hasFactionAccess(state.players.P1, 'Sorcerers', 0, undefined, state), true);
   assert.equal(state.players.P1.deck[0].faceState, 'VOID');
   assert.equal(state.players.P1.deck[0].originalFace?.id, 'MC001');
 
@@ -487,7 +507,7 @@ test('Zal Void Card GS setup, ZL003 Purity GS + Purity Token, ZL001 Mirror, & ZL
   assert.equal(isBuildingCard(voided), false);
   assert.equal(isSpellCard(voided), false);
 
-  // Play Purity onto board and play a Void card as Purity Token (1/1 Front free)
+  // Play Purity onto board: 1 declared faction -> 1/1 Purity Token; 0 declared factions -> 2/2 Purity Token!
   let active = createInitialMatchState(
     { ...createEmptyLoyalty(), Kingdom: 4 },
     { ...createEmptyLoyalty(), Kingdom: 4 },
@@ -516,7 +536,7 @@ test('Zal Void Card GS setup, ZL003 Purity GS + Purity Token, ZL001 Mirror, & ZL
   active = passBoth(active);
   assert.equal(active.players.P1.frontSlots[0]?.customFlags.grantsPurityTokenPlay, true);
 
-  // Play Void Card as Purity Token
+  // Play Void Card as Purity Token (1/1 with 1 declared faction)
   active = dispatchMatchAction(
     active,
     { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1, asPurityToken: true },
@@ -560,7 +580,7 @@ test('Zal Void Card GS setup, ZL003 Purity GS + Purity Token, ZL001 Mirror, & ZL
   assert.equal(mirrorInst.card.id, 'ZL001');
   assert.equal(mirrorInst.copiedEffectCard?.id, voided.id);
 
-  // ZL002 Chimera: Mirror matches all names so Unique All triggers conflict; keep Chimera -> becomes L0 for all factions & suppresses LR0
+  // ZL002 Chimera: Mirror matches all names so Unique All triggers conflict; keep Chimera -> permanently L0 for all factions, unlocks LR0, & sets stats to X!
   active = dispatchMatchAction(
     active,
     { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL002'), row: 'back', slotIndex: 1, bypassCostChecks: true },
@@ -575,14 +595,22 @@ test('Zal Void Card GS setup, ZL003 Purity GS + Purity Token, ZL001 Mirror, & ZL
     );
   }
   const chimera = active.players.P1.backSlots[1]!;
+  assert.equal(chimera.card.id, 'ZL002');
   assert.equal(instHasFaction(chimera, 'Machines'), true);
   assert.equal(instHasFaction(chimera, 'Chronites'), true);
-  assert.equal(active.players.P1.suppressAllLr0AndGrantedRules, true);
-  assert.equal(hasFactionAccess(active.players.P1, 'Machines', 0), false, 'Chimera suppresses LR0 unlocks');
-
-  // Destroying Chimera restores LR0 access!
-  active = destroyBoardCard(active, 'P1', 'back', 1, 'SYSTEM', 'test');
+  assert.equal(chimera.currentAtk, 2, 'Purity Token (Kingdom) + Chimera = 2 distinct factions -> stats set to 2');
+  assert.equal(chimera.currentHp, 2);
+  assert.equal(chimera.currentDur, 2);
+  assert.equal(getEffectiveSpdInState(active, chimera.card, 'P1', chimera), 2);
   assert.equal(active.players.P1.suppressAllLr0AndGrantedRules, false);
+  assert.equal(hasFactionAccess(active.players.P1, 'Machines', 0, undefined, active), true, 'Chimera unlocks LR0');
+
+  // Even after 0-DUR General Rule destruction sends Chimera to Discard, Chimera keeps allFactionsL0Permanent & unlocks all 7 LR0 rules!
+  active = updateBoardInstance(active, chimera.instanceId, (inst) => ({ ...inst, currentDur: 0 }));
+  active = destroyBoardCard(active, 'P1', 'back', 1, 'SYSTEM', 'DUR reached 0');
+  assert.equal(active.players.P1.discard[0]?.allFactionsL0Permanent, true);
+  assert.equal(hasFactionAccess(active.players.P1, 'Machines', 0, undefined, active), true);
+  assert.equal(hasFactionAccess(active.players.P1, 'Sorcerers', 0, undefined, active), true);
 });
 
 test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL028/ZL029/ZL030 rule control', () => {
@@ -646,7 +674,7 @@ test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL
   state = destroyBoardCard(state, 'P1', 'back', genSpell.slotIndex, 'SYSTEM', 'revert gen token');
   assert.equal(state.players.P1.discard[0].id, 'KG006');
 
-  // ZL019 Zal Arena: blocks natural attacks & C (Exh) forces duel
+  // ZL019 Zal Arena: no longer blocks natural attacks, & C (Exh) grants temporary 1 ATK for that battle only!
   state = {
     ...state,
     phase: 'G',
@@ -668,26 +696,43 @@ test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL
   state = passBoth(state);
   state = dispatchMatchAction(
     state,
+    { type: 'PLAY_CARD', player: 'P1', card: cardById('KG030'), row: 'front', slotIndex: 1, bypassCostChecks: true },
+    catalog
+  );
+  state = passBoth(state);
+  state = dispatchMatchAction(
+    state,
     { type: 'PLAY_CARD', player: 'P2', card: cardById('MC030'), row: 'front', slotIndex: 0, bypassCostChecks: true },
     catalog
   );
   state = passBoth(state);
-  state = { ...state, phase: 'C', activePlayer: 'P1', priorityPlayer: 'P1' };
-  const arenaInst = state.players.P1.frontSlots[0]!;
+  state = {
+    ...state,
+    phase: 'C',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        frontSlots: state.players.P1.frontSlots.map((s) => (s ? { ...s, exhausted: false } : null)),
+      },
+    },
+  };
+  const peasantAtk = state.players.P1.frontSlots[1]!;
   const warriorInst = state.players.P2.frontSlots[0]!;
-  // Natural attack blocked
-  const natBlocked = dispatchMatchAction(
+  const natAllowed = dispatchMatchAction(
     state,
     {
       type: 'DECLARE_ATTACK',
       player: 'P1',
-      attackerInstanceId: arenaInst.instanceId,
+      attackerInstanceId: peasantAtk.instanceId,
       targetPlayer: 'P2',
       targetInstanceId: warriorInst.instanceId,
     },
     catalog
   );
-  assert.ok(natBlocked.lastError?.includes('Zal Arena'));
+  assert.equal(natAllowed.lastError, null, 'ZL019 Zal Arena no longer blocks own natural attacks');
 
   // ZL028 Outlaw: suppress Machines L4, then R (Exh) suppress Machines L3
   state = {
@@ -731,7 +776,7 @@ test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL
   assert.equal(p2CostUnderSubjugate.extraDiscard, 1);
   assert.equal(p2CostUnderSubjugate.costReductionBlocked, false);
 
-  // ZL030 Manipulate: S (Exh) grants opponent faction rule & E (Exh) sets forcedOpponentRuleActivation
+  // ZL030 Manipulate: both E (Exh) abilities grant/force opponent faction rules until next End phase
   state = dispatchMatchAction(
     state,
     { type: 'PLAY_CARD', player: 'P1', card: cardById('ZL030'), row: 'back', slotIndex: 4, bypassCostChecks: true },
@@ -739,10 +784,10 @@ test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL
   );
   state = passBoth(state);
   const manipId = state.players.P1.backSlots[4]!.instanceId;
-  state = { ...state, phase: 'S', activePlayer: 'P1', priorityPlayer: 'P1' };
+  state = { ...state, phase: 'E', activePlayer: 'P1', priorityPlayer: 'P1' };
   state = dispatchMatchAction(
     state,
-    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: manipId, abilityId: 'zl030-s-exh' },
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: manipId, abilityId: 'zl030-e-gain-exh' },
     catalog
   );
   state = passBoth(state);
@@ -756,10 +801,10 @@ test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL
   assert.equal(
     hasFactionAccess(state.players.P1, 'Machines', 0, 'MACHINES_S_GENERATE'),
     true,
-    'P1 gained opponent Machines S (Use) rule'
+    'P1 gained opponent Machines S (Use) rule until next End phase'
   );
 
-  // Unexhaust Manipulate for E (Exh)
+  // Unexhaust Manipulate for second E (Exh) (same turn -> consecutive-turn lock only blocks next turn)
   state = {
     ...state,
     phase: 'E',
@@ -903,7 +948,7 @@ test('Regression: ZL001 Mirror Unique conflict must open standard Unique prompt 
   );
 });
 
-test('Regression: ZL002 Chimera must clear suppressAllLr0AndGrantedRules when leaving via non-destroy (e.g. Absorb)', () => {
+test('Regression: ZL002 Chimera can still be Absorbed via Faction Rules while retaining permanent all-faction L0', () => {
   let state = createInitialMatchState(createEmptyLoyalty(), createEmptyLoyalty(), 'MATCH');
   state = {
     ...state,
@@ -924,7 +969,6 @@ test('Regression: ZL002 Chimera must clear suppressAllLr0AndGrantedRules when le
           null,
           null,
         ],
-        resources: { ...state.players.P1.resources, machineMaterial: 1 },
       },
     },
   };
@@ -936,16 +980,17 @@ test('Regression: ZL002 Chimera must clear suppressAllLr0AndGrantedRules when le
   );
   assert.equal(state.lastError, null);
   state = passBoth(state);
-  assert.equal(state.players.P1.suppressAllLr0AndGrantedRules, true);
+  assert.equal(state.players.P1.suppressAllLr0AndGrantedRules, false);
 
   const chimeraId = state.players.P1.frontSlots[1]!.instanceId;
   state = absorbTargetOntoHost(state, chimeraId, 'abs-host', {}, getEngineOpsApi()).state;
 
   assert.equal(
-    state.players.P1.suppressAllLr0AndGrantedRules,
-    false,
-    'suppressAllLr0AndGrantedRules must clear when Chimera leaves the field via Absorb'
+    state.players.P1.frontSlots[0]?.absorbedCards[0]?.card.allFactionsL0Permanent,
+    true,
+    'Absorbed Chimera retains permanent all-faction L0 status and continues unlocking LR0 rules'
   );
+  assert.equal(hasFactionAccess(state.players.P1, 'Sorcerers', 0, undefined, state), true);
 });
 
 test('Regression: ZL003 Purity l0Override must not grant unrelated faction membership (e.g. Arena Front cap)', () => {
@@ -967,7 +1012,28 @@ test('Regression: ZL003 Purity l0Override must not grant unrelated faction membe
     { type: 'START_MATCH', p1Deck, p2Deck: p1Deck, firstPlayer: 'P1', seed: 7 },
     catalog
   );
-  state = { ...state, stage: 'ACTIVE', phase: 'G', activePlayer: 'P1', priorityPlayer: 'P1' };
+  // Ensure ZL003 is in P1 hand and activate (Hand) reveal!
+  if (!state.players.P1.hand.some((c) => c.id === 'ZL003')) {
+    state = {
+      ...state,
+      players: {
+        ...state.players,
+        P1: {
+          ...state.players.P1,
+          hand: [cardById('ZL003'), ...state.players.P1.hand],
+        },
+      },
+    };
+  }
+  state = { ...state, stage: 'ACTIVE', phase: 'S', activePlayer: 'P1', priorityPlayer: 'P1' };
+  const purIdx = state.players.P1.hand.findIndex((c) => c.id === 'ZL003');
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: purIdx, abilityId: 'zl003-hand-purity' },
+    catalog
+  );
+  state = passBoth(state);
+  state = { ...state, phase: 'G', activePlayer: 'P1', priorityPlayer: 'P1' };
 
   const restoredCard = state.players.P1.hand.find((c) => c.id === l1KingdomFront.id)!;
   assert.equal(
@@ -1648,7 +1714,7 @@ test('Regression: ZL005 Zal Merchant must enforce Unique card conflicts when pla
 });
 
 test('Regression: ZL012 Zal Mystic building cost reduction must stack rather than clobber when multiple ZL012 are played', () => {
-  const zalArenaBuilding = { ...cardById('ZL019'), originalOwner: 'P1' as const }; // Building, Cost T+2 = 3 at 1 declared faction
+  const zalMonolithBuilding = { ...cardById('ZL017'), originalOwner: 'P1' as const }; // Building, Cost T+2 = 3 at 1 declared faction
   let state = createInitialMatchState(
     { ...createEmptyLoyalty(), Machines: 1 },
     createEmptyLoyalty(),
@@ -1665,7 +1731,7 @@ test('Regression: ZL012 Zal Mystic building cost reduction must stack rather tha
       P1: {
         ...state.players.P1,
         usesZal: true,
-        hand: [{ ...cardById('ZL012'), originalOwner: 'P1' }, { ...cardById('ZL012'), originalOwner: 'P1' }, zalArenaBuilding],
+        hand: [{ ...cardById('ZL012'), originalOwner: 'P1' }, { ...cardById('ZL012'), originalOwner: 'P1' }, zalMonolithBuilding],
         deck: Array.from({ length: 6 }, () => ({ ...cardById('ZL004'), originalOwner: 'P1' as const })),
       },
     },
@@ -1690,7 +1756,7 @@ test('Regression: ZL012 Zal Mystic building cost reduction must stack rather tha
   assert.equal(state.players.P1.frontSlots[0]?.card.id, 'ZL012');
   assert.equal(state.players.P1.frontSlots[1]?.card.id, 'ZL012');
 
-  const bldgCost = getEffectivePlayCost(state, state.players.P1, zalArenaBuilding);
+  const bldgCost = getEffectivePlayCost(state, state.players.P1, zalMonolithBuilding);
   assert.equal(
     bldgCost.zalTax,
     1,
@@ -1781,12 +1847,12 @@ test('Regression: GH007 Ultimate Lifeform overkill math, GH018/ZL020 Back-only c
     `GH007 overkill should be 3 (5 ATK vs 2 HP), got: ${state.pendingPrompt!.title} / ${state.pendingPrompt!.description}`
   );
 
-  // 2) ZL003 Experiment: Purity allows playing own legal L2+ non-Zal card as a Purity Token
+  // 2) ZL003 Experiment: Purity allows playing cards you lack effective Loyalty to play (1/1 with declared factions, 2/2 with 0 declared factions)
   const purity = makeBoardInstance('zl03-pur', cardById('ZL003'), 'P1', 'back', 0, false, {
     customFlags: { grantsPurityTokenPlay: true },
   });
   let sPur = createInitialMatchState(
-    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 2 },
     { ...createEmptyLoyalty(), Kingdom: 4 },
     'MATCH'
   );
@@ -1801,7 +1867,7 @@ test('Regression: GH007 Ultimate Lifeform overkill math, GH018/ZL020 Back-only c
       P1: {
         ...sPur.players.P1,
         usesZal: true,
-        hand: [cardById('KG001')], // L4 Kingdom card (own legal L2+!)
+        hand: [cardById('KG001')], // L3 Kingdom card while P1 has Kingdom: 2 -> lacks Loyalty!
         backSlots: [purity, null, null, null, null],
       },
     },
@@ -1811,5 +1877,5 @@ test('Regression: GH007 Ultimate Lifeform overkill math, GH018/ZL020 Back-only c
     { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0, asPurityToken: true },
     catalog
   );
-  assert.equal(playPur.lastError, null, `Own legal L2+ card should be playable as Purity Token: ${playPur.lastError}`);
+  assert.equal(playPur.lastError, null, `Card lacking Loyalty should be playable as Purity Token: ${playPur.lastError}`);
 });

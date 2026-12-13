@@ -1,6 +1,7 @@
 import {
   findBoardInstance,
   isBoardCardInactive,
+  isBoardInstanceImmuneToCardEffects,
   isSlotLocked,
   normalizePlayerBoardSlots,
   orphanCardsForPlayer,
@@ -459,6 +460,17 @@ export function removeBoardCardForNonDestroyLeave(
 } {
   const found = findBoardInstance(state, instanceId);
   if (!found) return { state, removed: null };
+  if (isBoardInstanceImmuneToCardEffects(found.instance)) {
+    return {
+      state: pushEvent(
+        state,
+        found.instance.controller,
+        'EFFECT',
+        `${found.instance.card.name} is immune to card effects (${reason}).`
+      ),
+      removed: null,
+    };
+  }
   if (isSlotLocked(state, found.playerId, found.row, found.slotIndex)) {
     return {
       state: pushEvent(

@@ -46,6 +46,7 @@ import {
   runBoardPhaseAutoEffects,
   runPhaseAutoEntries,
 } from './phases';
+import { getDeclaredFactionCount } from './zal';
 import type {
   CardDefinition,
   MatchState,
@@ -511,6 +512,7 @@ export function resolveSingleStackItem(
       }
     }
 
+    const purityStat = getDeclaredFactionCount(actorState) === 0 ? 2 : 1;
     const resolvedCard: CardDefinition = asPurity
       ? {
           ...item.card,
@@ -520,8 +522,8 @@ export function resolveSingleStackItem(
           type: 'Minion',
           region: 'Front',
           cost: '0',
-          atk: 1,
-          hp: 1,
+          atk: purityStat,
+          hp: purityStat,
           dur: null,
           effects: '',
         }
