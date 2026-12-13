@@ -4,7 +4,8 @@ import { createSeedDataset } from '../data/tabs';
 import { getEffectiveBoardAtk, makeBoardInstance } from './board';
 import { destroyBoardCard, getEngineOpsApi, obliterateBoardCard } from './damage';
 import { getEffectiveFactionTier, hasFactionAccess } from './factionAccess';
-import { cardMatchesNameSubstring, createEmptyLoyalty, getEffectiveSpdInState, isCardUnique } from './factions';
+import { createEmptyLoyalty, cardMatchesNameSubstring, getEffectiveSpdInState, isCardUnique } from './factions';
+import { canPlayCardAsPurityToken } from './harnessHelpers';
 import { enterStartPhase } from './phases';
 import { reanimateCardFromDiscard } from './reanimators';
 import { createInitialMatchState, dispatchMatchAction } from './reducer';
@@ -1510,4 +1511,126 @@ test('Balance Patch 2 (Dec 14): MC004 1 DMG, ZL001 permanent copy & 4 substring 
     false,
     'Manipulate excludes Kingdom [L4] on consecutive turn ("two turns in a row")'
   );
+});
+
+test('Regression: ZL003 Experiment: Purity continuous grantsPurityTokenPlay hook works after ZL015 Zal Cell return, ZL005 Zal Merchant play, and ZL001 Mirror copy', () => {
+  // 1) Banish ZL003 under ZL015 Zal Cell, return at next Start (no onPlay re-run), and play a 2/2 Purity Token!
+  let sCell = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'E');
+  const cellInst = makeBoardInstance('zl15-cell', cardById('ZL015', 'P1'), 'P1', 'front', 0, false);
+  const purInst = makeBoardInstance('zl03-ban', cardById('ZL003', 'P1'), 'P1', 'back', 0, false); // No customFlags needed!
+  assert.equal(
+    Boolean(purInst.customFlags?.grantsPurityTokenPlay),
+    false,
+    'Fresh BoardCardInstance has no customFlags.grantsPurityTokenPlay'
+  );
+  sCell = {
+    ...sCell,
+    players: {
+      ...sCell.players,
+      P1: {
+        ...sCell.players.P1,
+        usesZal: true,
+        frontSlots: [cellInst, null, null, null, null],
+        backSlots: [purInst, null, null, null, null],
+        hand: [cardById('KG011', 'P1')], // L1 Keep (0 Kingdom Loyalty -> lacks Loyalty)
+        deck: [cardById('ZL004', 'P1'), cardById('ZL004', 'P1')],
+      },
+      P2: {
+        ...sCell.players.P2,
+        deck: [cardById('KG030', 'P2'), cardById('KG030', 'P2')],
+      },
+    },
+  };
+  assert.equal(canPlayCardAsPurityToken(sCell, 'P1', sCell.players.P1.hand[0]), true);
+
+  // Banish ZL003 with Zal Cell E (Exh) -> while banished, Purity Token play is unavailable
+  sCell = dispatchMatchAction(
+    sCell,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl15-cell', abilityId: 'zl015-e-exh' },
+    catalog
+  );
+  sCell = passBoth(sCell);
+  sCell = dispatchMatchAction(
+    sCell,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:zl03-ban'] },
+    catalog
+  );
+  assert.equal(sCell.players.P1.backSlots[0], null);
+  assert.equal(canPlayCardAsPurityToken(sCell, 'P1', sCell.players.P1.hand[0]), false);
+
+  // Advance to P1's next Start phase -> Zal Cell S (Auto) returns ZL003 to Back #0 without running (Play)
+  sCell = enterStartPhase(sCell, 'P1', 3, catalog);
+  assert.equal(sCell.players.P1.backSlots[0]?.card.id, 'ZL003');
+  assert.equal(Boolean(sCell.players.P1.backSlots[0]?.customFlags?.grantsPurityTokenPlay), false);
+  assert.equal(
+    canPlayCardAsPurityToken(sCell, 'P1', sCell.players.P1.hand[0]),
+    true,
+    'Returned ZL003 continuously grants Purity Token plays via CardHooks.grantsPurityTokenPlay'
+  );
+  sCell = { ...sCell, phase: 'G', activePlayer: 'P1', priorityPlayer: 'P1' };
+  sCell = dispatchMatchAction(
+    sCell,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1, asPurityToken: true },
+    catalog
+  );
+  assert.equal(sCell.lastError, null);
+  sCell = passBoth(sCell);
+  assert.equal(sCell.players.P1.frontSlots[1]?.currentAtk, 2);
+  assert.equal(sCell.players.P1.frontSlots[1]?.currentHp, 2);
+
+  // 2) ZL005 Zal Merchant plays ZL003 without (Play) effects -> still grants Purity Token plays!
+  let sMerc = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'G');
+  const mercInst = makeBoardInstance('zl05-pur', cardById('ZL005', 'P1'), 'P1', 'front', 0, false);
+  sMerc = {
+    ...sMerc,
+    players: {
+      ...sMerc.players,
+      P1: {
+        ...sMerc.players.P1,
+        usesZal: true,
+        frontSlots: [mercInst, null, null, null, null],
+        hand: [cardById('ZL003', 'P1'), cardById('KG011', 'P1')],
+      },
+    },
+  };
+  sMerc = dispatchMatchAction(
+    sMerc,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'zl05-pur', abilityId: 'zl005-gr-use' },
+    catalog
+  );
+  sMerc = passBoth(sMerc);
+  sMerc = dispatchMatchAction(
+    sMerc,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+    catalog
+  );
+  assert.equal(canPlayCardAsPurityToken(sMerc, 'P1', sMerc.players.P1.hand[0]), true);
+
+  // 3) ZL001 Experiment: Mirror copying ZL003 (copiedEffectCard) grants Purity Token plays even without ZL003 on field!
+  let sMirPur = makeActiveState(createEmptyLoyalty(), { ...createEmptyLoyalty(), Kingdom: 4 }, 'G');
+  const mirCopyPur = makeBoardInstance('zl01-copy-pur', cardById('ZL001', 'P1'), 'P1', 'back', 0, false, {
+    copiedEffectCard: cardById('ZL003', 'P1'),
+  });
+  sMirPur = {
+    ...sMirPur,
+    players: {
+      ...sMirPur.players,
+      P1: {
+        ...sMirPur.players.P1,
+        usesZal: true,
+        backSlots: [mirCopyPur, null, null, null, null],
+        hand: [cardById('KG011', 'P1')],
+      },
+    },
+  };
+  assert.equal(canPlayCardAsPurityToken(sMirPur, 'P1', sMirPur.players.P1.hand[0]), true);
+  sMirPur = dispatchMatchAction(
+    sMirPur,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 0, asPurityToken: true },
+    catalog
+  );
+  assert.equal(sMirPur.lastError, null);
+  sMirPur = passBoth(sMirPur);
+  assert.equal(sMirPur.players.P1.frontSlots[0]?.currentAtk, 2);
+  assert.equal(sMirPur.players.P1.frontSlots[0]?.currentHp, 2);
 });

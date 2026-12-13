@@ -2980,6 +2980,9 @@ export const ZAL_CARDS: Record<string, CardScriptDefinition> = {
   ZL003: {
     cardId: 'ZL003',
     onPlay: [{ op: 'FACTION_CUSTOM', handlerId: 'ZL003_PLAY_PURITY' }],
+    hooks: {
+      grantsPurityTokenPlay: true,
+    },
     abilities: [
       {
         abilityId: 'zl003-hand-purity',

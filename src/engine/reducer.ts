@@ -866,7 +866,8 @@ export function dispatchMatchAction(
             inst.controller === action.player &&
             !inst.effectsDisabled &&
             !isBoardCardInactive(inst) &&
-            Boolean(inst.customFlags?.grantsPurityTokenPlay)
+            (Boolean(inst.customFlags?.grantsPurityTokenPlay) ||
+              getEffectiveHooksForInstance(inst).some((h) => Boolean(h.grantsPurityTokenPlay)))
         );
         if (!hasPurityGranter) {
           return failAction(state, action.player, 'No active Purity Token converter on your field.');

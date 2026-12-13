@@ -1262,6 +1262,8 @@ export interface CardHooks {
   immuneToDestroyEffects?: boolean;
   /** If true, this card is symmetrically immune to all card effects while active on the field (General & Faction Rules still apply) */
   immuneToAllCardEffects?: boolean;
+  /** Continuous passive aura: while active on controller's field, enables playing Void Cards and lacking-Loyalty cards as free Purity Tokens */
+  grantsPurityTokenPlay?: boolean;
   /** Fires when this card enters battle with another card, before battle damage exchanges */
   onAttackBegins?: (args: {
     state: MatchState;

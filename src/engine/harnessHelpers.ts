@@ -938,7 +938,8 @@ export function canPlayCardAsPurityToken(
       inst.controller === playerId &&
       !inst.effectsDisabled &&
       !isBoardCardInactive(inst) &&
-      Boolean(inst.customFlags?.grantsPurityTokenPlay)
+      (Boolean(inst.customFlags?.grantsPurityTokenPlay) ||
+        getEffectiveHooksForInstance(inst).some((h) => Boolean(h.grantsPurityTokenPlay)))
   );
   if (!hasPurityGranter) return false;
   const player = state.players[playerId];
