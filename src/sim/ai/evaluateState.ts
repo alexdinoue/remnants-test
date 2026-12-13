@@ -29,6 +29,7 @@ import type {
 import type { DeckWinPlan, MatchupContext } from './archetype';
 import {
   canTempAbsorbUnitSwingBeforeRevert,
+  computeFieldDistinctFactionMatchCount,
   evaluatePlayerFactionEconomies,
   hasCardGeneEffects,
   isCantPlayFromHandCard,
@@ -38,6 +39,8 @@ import {
   isHighPriorityInitializeEngine,
   isOneShotCostDiscountTokenSpell,
   isOneShotSelfObliterateDrawSpell,
+  isUnplayableOffFactionCard,
+  isZalChimeraCard,
 } from './factions';
 import {
   GUIDELINE_GENOME,
@@ -94,6 +97,12 @@ export function computeHandCardValue(
 
   const p = state.players[actor];
   const declaredCount = getDeclaredFactionCount(p);
+  if (isUnplayableOffFactionCard(state, p, card)) {
+    const hasPurityOnBoard = [...p.frontSlots, ...p.backSlots].some(
+      (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
+    );
+    return hasPurityOnBoard ? (declaredCount === 0 ? 1.8 : 1.2) : 0.65;
+  }
   const parsed = parseCardCost(card, declaredCount);
 
   let val = 2.0;
@@ -158,6 +167,18 @@ export function computeHandCardValue(
     isCantPlayFromHandCard(card)
   ) {
     val -= genome.weights.reanimatorsDiscardPlayableFodderBonus * 0.7;
+  }
+
+  // Experiment: Chimera in hand gains poised value as distinct-faction allies hit our board (`X = 1 + matched`),
+  // so 2-ply turn sequencing sees `Play Ally 1 -> Play Ally 2` directly ramping an unplayed Chimera toward 3/3 or 4/4!
+  if (isZalChimeraCard(card)) {
+    const alreadyHasActiveChimera = [...p.frontSlots, ...p.backSlots].some(
+      (b) => b !== null && b.controller === actor && !isBoardCardInactive(b) && isZalChimeraCard(b.card)
+    );
+    if (!alreadyHasActiveChimera) {
+      const matchedBoardFactions = Math.min(3, computeFieldDistinctFactionMatchCount(state, actor));
+      val += matchedBoardFactions * 3.4;
+    }
   }
 
   // Reward currently playable curve cards, slightly penalize stranded high-cost cards
@@ -334,10 +355,20 @@ function evaluateBoardPresenceForPlayer(
         const tempAbsHp = inst.customCounters?.ulTempHp ?? 0;
         const canSwingTempNow =
           (tempAbsAtk > 0 || tempAbsHp > 0) && canTempAbsorbUnitSwingBeforeRevert(state, inst);
-        const scoredAtk =
+        const rawScoredAtk =
           tempAbsAtk > 0 && !canSwingTempNow
             ? Math.max(0, effAtk - tempAbsAtk) + tempAbsAtk * 0.1
             : effAtk;
+        // A Front-only minion stranded in Back row (e.g. via Zal Teleporter) without Chronites L2 Past Attack,
+        // Gene Hunters L3 Move, or Arena L2 Headline cannot attack!
+        const isStrandedFrontAttackerInBack =
+          inst.row === 'back' &&
+          (inst.card.region === 'Front' || inst.card.region === 'Future') &&
+          rawScoredAtk > 0 &&
+          !hasFactionAccess(p, 'Chronites', 2, undefined, state) &&
+          !hasFactionAccess(p, 'Gene Hunters', 3, undefined, state) &&
+          !hasFactionAccess(p, 'Arena', 2, undefined, state);
+        const scoredAtk = isStrandedFrontAttackerInBack ? rawScoredAtk * 0.35 : rawScoredAtk;
         const scoredHp =
           tempAbsHp > 0 && !canSwingTempNow
             ? Math.max(1, effHp - tempAbsHp) + tempAbsHp * (inst.row === 'front' ? 0.45 : 0.15)
@@ -366,11 +397,35 @@ function evaluateBoardPresenceForPlayer(
           } else {
             if (effAtk > 0) cardScore += 1.0;
             if (rawHp !== null && effHp > 0 && !inactive) cardScore += 0.6; // Front blocking value
+            // Fragile Back-only 0-ATK engine dragged into Front (e.g. via Zal Teleporter) is exposed to Front attacks!
+            if (
+              (inst.card.region === 'Back' || inst.card.region === 'Past') &&
+              effAtk === 0 &&
+              rawHp !== null &&
+              effHp <= 3
+            ) {
+              cardScore -= 2.4;
+            }
           }
         } else {
-          // Back row engines / spells / buildings
+          // Back row engines / spells / buildings & Chronites [L2] unattackable Past snipers (e.g. Chimera)
           if (!isMinionCard(inst.card) && !disabled && !inactive) {
             cardScore += 0.8;
+          }
+          if (
+            !inactive &&
+            effAtk >= 2 &&
+            hasFactionAccess(p, 'Chronites', 2, undefined, state) &&
+            getEffectiveHooksForInstance(inst).some((h) => h.immuneToAllCardEffects) &&
+            p.frontSlots.some(
+              (s) =>
+                s !== null &&
+                s.instanceId !== inst.instanceId &&
+                !isBoardCardInactive(s) &&
+                (getEffectiveBoardHp(s) ?? 0) > 0
+            )
+          ) {
+            cardScore += 2.8;
           }
         }
 
@@ -383,12 +438,14 @@ function evaluateBoardPresenceForPlayer(
           cardScore -= 1.4;
         } else {
           // Scripted ability / phaseAuto value when active and not disabled
-          const script = getCardScript(inst.card);
+          // (Include `copiedEffectCard` so Experiment: Mirror copying an engine evaluates with full copied engine value!)
+          const effectiveScriptCard = inst.copiedEffectCard ?? inst.card;
+          const script = getCardScript(effectiveScriptCard);
           const hasOnFieldScriptEngine = Boolean(
             (script?.abilities && script.abilities.length > 0) || script?.phaseAuto
           );
           const isUntuckedPureGeneCard =
-            hasCardGeneEffects(inst.card) && !hasOnFieldScriptEngine;
+            hasCardGeneEffects(effectiveScriptCard) && !hasOnFieldScriptEngine;
           if (script) {
             const abilityCount = script.abilities?.length ?? 0;
             hasBoardAbilities = abilityCount > 0;
@@ -397,6 +454,9 @@ function evaluateBoardPresenceForPlayer(
             }
             if (script.phaseAuto) cardScore += 2.6;
           }
+          if (getEffectiveHooksForInstance(inst).some((h) => h.immuneToAllCardEffects)) {
+            cardScore += 2.0 + Math.min(effAtk + effHp, 8) * 0.45;
+          }
           if (isHighPriorityInitializeEngine(inst) && effHp <= 2) {
             // Fragile Initialize draw/power generators (e.g. 0/2 Collector) are prime board engines
             cardScore += 3.6;
@@ -404,7 +464,7 @@ function evaluateBoardPresenceForPlayer(
           // Data-driven genome board engine prior (protects Immortal Mausoleum, Collector, Repair Spire, etc.)
           // Pure Gene-only engines (e.g., Replicating Slimalgae) do NOT activate while sitting untucked on field;
           // they realize their engine value when absorbed face-up underneath an active non-suppressed host below!
-          const prior = lookupCardPrior(genome, inst.card);
+          const prior = lookupCardPrior(genome, effectiveScriptCard);
           if (prior?.boardEngineBonus && !isUntuckedPureGeneCard) {
             cardScore += prior.boardEngineBonus * preserveMult;
           }

@@ -205,6 +205,10 @@ export function lookupCardPrior(
     if (norm === 'reconstitute' && (byName.boardEngineBonus ?? 0) < 0 && genome.generation >= 35) {
       return GUIDELINE_GENOME.cardPriors[norm];
     }
+    // Sync pre-Patch-2 Drone Cannon (2 DMG -> 1 DMG) prior on Gen <= 43 genomes
+    if (norm === 'drone cannon' && (byName.boardEngineBonus ?? 0) > 3.2 && genome.generation <= 43) {
+      return GUIDELINE_GENOME.cardPriors[norm];
+    }
     return byName;
   }
   if (genome.generation >= 1) {
@@ -485,6 +489,58 @@ export const GUIDELINE_GENOME: BotGenome = {
       mulliganPriority: 8.5,
       fragileBackEngine: true,
     },
+    'experiment: purity': {
+      boardEngineBonus: 4.6,
+      handKeepBonus: 3.4,
+      mulliganPriority: 12.0,
+      fragileBackEngine: true,
+    },
+    'experiment: chimera': {
+      boardEngineBonus: 4.5,
+      handKeepBonus: 3.2,
+      mulliganPriority: 8.5,
+    },
+    'experiment: mirror': {
+      boardEngineBonus: 3.6,
+      handKeepBonus: 2.8,
+      mulliganPriority: 5.5,
+    },
+    'zal arena': {
+      boardEngineBonus: 4.2,
+      handKeepBonus: 2.6,
+      mulliganPriority: 6.5,
+      fragileBackEngine: true,
+    },
+    'zal teleporter': {
+      boardEngineBonus: 3.8,
+      handKeepBonus: 2.4,
+      mulliganPriority: 6.0,
+      fragileBackEngine: true,
+    },
+    'zal merchant': {
+      boardEngineBonus: 3.8,
+      handKeepBonus: 2.5,
+      mulliganPriority: 7.0,
+      fragileBackEngine: true,
+    },
+    'zal watchtower': {
+      boardEngineBonus: 3.8,
+      handKeepBonus: 2.4,
+      mulliganPriority: 7.0,
+      fragileBackEngine: true,
+    },
+    'zal barracks': {
+      boardEngineBonus: 4.4,
+      handKeepBonus: 2.6,
+      mulliganPriority: 7.5,
+      fragileBackEngine: true,
+    },
+    acquire: {
+      boardEngineBonus: 3.4,
+      handKeepBonus: 2.5,
+      mulliganPriority: 6.5,
+      fragileBackEngine: true,
+    },
     // Machines core early setup engines
     jumpstart: {
       boardEngineBonus: 3.5,
@@ -502,9 +558,9 @@ export const GUIDELINE_GENOME: BotGenome = {
       mulliganPriority: 9.5,
     },
     'drone cannon': {
-      boardEngineBonus: 4.2,
-      handKeepBonus: 2.2,
-      mulliganPriority: 6.0,
+      boardEngineBonus: 2.8,
+      handKeepBonus: 1.6,
+      mulliganPriority: 4.2,
     },
     // Chronites core stat/Herald engine
     'chronite commander': {
@@ -844,14 +900,18 @@ export function mutateGenome(
 
   // Mutate numeric card priors gently
   const nextPriors: Record<string, CardPrior> = {};
-  const priorKeys = Object.keys(parent.cardPriors).sort();
+  const priorKeys = Array.from(
+    new Set([...Object.keys(GUIDELINE_GENOME.cardPriors), ...Object.keys(parent.cardPriors)])
+  ).sort();
   for (let i = 0; i < priorKeys.length; i++) {
     const k = priorKeys[i];
-    const rawOrig = parent.cardPriors[k];
+    const rawOrig = parent.cardPriors[k] ?? GUIDELINE_GENOME.cardPriors[k];
     const orig =
       k === 'reconstitute' && (rawOrig.boardEngineBonus ?? 0) < 0
         ? GUIDELINE_GENOME.cardPriors.reconstitute
-        : rawOrig;
+        : k === 'drone cannon' && (rawOrig.boardEngineBonus ?? 0) > 3.2 && parent.generation <= 43
+          ? GUIDELINE_GENOME.cardPriors['drone cannon']
+          : rawOrig;
     const copy: CardPrior = { ...orig };
     const priorNumericFields: Array<
       ['boardEngineBonus' | 'handKeepBonus' | 'buryFodderBonus' | 'mulliganPriority', number, number]

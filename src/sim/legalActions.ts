@@ -8,6 +8,7 @@ import {
   cardHasFaction,
   doesCardIgnoreSlotLimit,
   doesInstanceIgnoreSlotLimit,
+  getEffectiveLoyalty,
   getEffectivePlayCost,
   getEffectiveSpdInState,
   getRowSlotCapacity,
@@ -594,10 +595,10 @@ export function getLegalActions(
             });
           });
 
-        const isL2ForPurity =
+        const lacksLoyaltyForPurity =
           cardToPlay.faction !== 'Zal' &&
-          (cardToPlay.loyaltyLevel ?? 0) >= 2 &&
-          !cardToPlay.l0Override;
+          !cardToPlay.l0Override &&
+          (cardToPlay.loyaltyLevel ?? 0) > getEffectiveLoyalty(actorState, cardToPlay.faction);
 
         const playModes: Array<{ useAlternateCost: boolean; asPurityToken: boolean }> = [];
         if (cardToPlay.faceState !== 'VOID') {
@@ -606,7 +607,7 @@ export function getLegalActions(
             playModes.push({ useAlternateCost: true, asPurityToken: false });
           }
         }
-        if (hasPurityGranter && (cardToPlay.faceState === 'VOID' || isL2ForPurity)) {
+        if (hasPurityGranter && (cardToPlay.faceState === 'VOID' || lacksLoyaltyForPurity)) {
           playModes.push({ useAlternateCost: false, asPurityToken: true });
         }
 

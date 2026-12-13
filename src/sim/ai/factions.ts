@@ -2,6 +2,7 @@ import { isCrowdMember } from '../../engine/arena';
 import { areInstanceGeneEffectsSuppressed, getCardScript } from '../../engine/cards';
 import { getEffectiveFactionTier, hasFactionAccess } from '../../engine/factionAccess';
 import {
+  NON_ZAL_FACTIONS,
   cardHasFaction,
   doesInstanceIgnoreSlotLimit,
   getEndPhaseHandLimit,
@@ -31,6 +32,7 @@ import type {
   BoardCardInstance,
   CardDefinition,
   MatchState,
+  NonZalFactionId,
   PlayerId,
   PlayerState,
 } from '../../engine/types';
@@ -142,13 +144,102 @@ export function isZalOutlawCard(card: CardDefinition): boolean {
 
 export function isZalMonolithCard(card: CardDefinition): boolean {
   const eff = (card.effects ?? '').toLowerCase();
-  return eff.includes('lower the atk of all l3 and l4 cards by 1');
+  return (
+    eff.includes('lower the atk of all non-zal cards by 1') ||
+    eff.includes('lower the atk of all l3 and l4 cards by 1')
+  );
 }
 
 export function isZalArenaCard(card: CardDefinition): boolean {
   if (getCardScript(card)?.hooks?.blocksOwnNaturalAttacks) return true;
   const eff = (card.effects ?? '').toLowerCase();
-  return eff.includes('unexhaust two cards with hp') && eff.includes('attack each other');
+  return (
+    eff.includes('unexhaust two cards with hp') &&
+    (eff.includes('choose one to attack the other') || eff.includes('attack each other'))
+  );
+}
+
+export function isZalMirrorCard(card: CardDefinition): boolean {
+  if (getCardScript(card)?.hooks?.matchesAllNames) return true;
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('treated as having all names');
+}
+
+export function isZalChimeraCard(card: CardDefinition): boolean {
+  if (getCardScript(card)?.hooks?.immuneToAllCardEffects) return true;
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('becomes an l0 card for all factions') &&
+    eff.includes('immune to all card effects')
+  );
+}
+
+export function isZalPurityCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('turn all void cards you own') ||
+    eff.includes('reveal this card to turn all void cards')
+  );
+}
+
+export function isZalMonumentCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('deal 1 damage to a card') &&
+    eff.includes('deal 1 damage to a player instead')
+  );
+}
+
+export function isZalTeleporterCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return (
+    eff.includes('move a card to any empty slot within the same player') ||
+    eff.includes('move a card on the field to an empty slot on the same field')
+  );
+}
+
+export function isZalBarracksCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('top card of your discard') && eff.includes('1 atk 2 hp');
+}
+
+/**
+ * Exact maximum 1-to-1 bipartite matching between active controlled board cards (plus optional
+ * extra cards being sequenced onto the field, e.g. Chimera + a 0-cost non-Zal ally) and the
+ * 7 non-Zal factions. Mirrors `computeDistinctFieldFactionMatchCount` in the engine.
+ */
+export function computeFieldDistinctFactionMatchCount(
+  state: MatchState,
+  controller: PlayerId,
+  extraFactionLists: NonZalFactionId[][] = []
+): number {
+  const controlledActive = collectControlledBoardCards(state, controller).filter(
+    (b) => !isBoardCardInactive(b)
+  );
+  const adj: NonZalFactionId[][] = [
+    ...controlledActive.map((inst) => NON_ZAL_FACTIONS.filter((f) => instHasFaction(inst, f))),
+    ...extraFactionLists,
+  ];
+  const matchForFaction = new Map<NonZalFactionId, number>();
+  const tryMatch = (idx: number, visited: Set<NonZalFactionId>): boolean => {
+    for (const fac of adj[idx]) {
+      if (visited.has(fac)) continue;
+      visited.add(fac);
+      const existing = matchForFaction.get(fac);
+      if (existing === undefined || tryMatch(existing, visited)) {
+        matchForFaction.set(fac, idx);
+        return true;
+      }
+    }
+    return false;
+  };
+  let matched = 0;
+  for (let i = 0; i < adj.length; i++) {
+    if (tryMatch(i, new Set())) {
+      matched += 1;
+    }
+  }
+  return matched;
 }
 
 export function isZalWatchtowerCard(card: CardDefinition): boolean {
@@ -1278,7 +1369,8 @@ export function evaluateKingdomEconomy(
   const w = genome.weights;
   let score = 0;
   const lv = p.resources.kingdomLv;
-  let maxHandKingdomLv = 6;
+  const isDeclaredKingdomCore = (p.loyalty.Kingdom ?? 0) >= 2;
+  let maxHandKingdomLv = isDeclaredKingdomCore ? 6 : 1;
   for (let i = 0; i < p.hand.length; i++) {
     const hc = p.hand[i];
     if (hc.isMpCard || !cardHasFaction(hc, 'Kingdom')) continue;
@@ -1287,21 +1379,26 @@ export function evaluateKingdomEconomy(
       maxHandKingdomLv = hLv;
     }
   }
-  const targetLvCap = Math.min(9, Math.max(6, maxHandKingdomLv));
-  // Core tempo value of Kingdom LV (extends smoothly up to LV8-9 when holding Castle / Firestorm!)
+  const targetLvCap = isDeclaredKingdomCore
+    ? Math.min(9, Math.max(6, maxHandKingdomLv))
+    : Math.min(9, Math.max(1, maxHandKingdomLv));
+  // Core tempo value of Kingdom LV (extends smoothly up to LV8-9 when holding Castle / Firestorm,
+  // while non-Kingdom Purity/Chimera LR0 splashes cap LV value strictly at their actual hand Kingdom LV!)
   const coreLv = Math.min(lv, targetLvCap);
   const extraLv = Math.max(0, lv - targetLvCap);
-  score += (coreLv - 1) * 5.2 + extraLv * 2.2;
+  score += (coreLv - 1) * 5.2 + (isDeclaredKingdomCore ? extraLv * 2.2 : 0);
 
   // Progress toward End-phase auto level-up this turn
   const hasLeveledOrWillAutoLevel =
     p.kingdomLeveledThisTurn ||
     (state.activePlayer === playerId && p.playedMaxKingdomLvThisTurn >= lv);
 
-  if (p.kingdomLeveledThisTurn) {
-    score += 2.4;
-  } else if (state.activePlayer === playerId && p.playedMaxKingdomLvThisTurn >= lv) {
-    score += 5.4;
+  if (isDeclaredKingdomCore || lv < targetLvCap) {
+    if (p.kingdomLeveledThisTurn) {
+      score += 2.4;
+    } else if (state.activePlayer === playerId && p.playedMaxKingdomLvThisTurn >= lv) {
+      score += 5.4;
+    }
   }
 
   // Designer guideline: Turn 1-3 consistent natural curve leveling is critical
@@ -2395,12 +2492,19 @@ export function evaluateZalEconomy(
     p.allFactionsL0 ||
     p.pendingCostReduction !== null ||
     p.buildingCostReductionUntilStartOf !== null ||
+    (p.grantedFactionRules?.length ?? 0) > 0 ||
     oppP.extraDiscardCostUntilStartOf === playerId ||
     (oppP.suppressedFactionTiers?.length ?? 0) > 0 ||
     oppP.cannotAttackTargetPlayerUntilStartOf?.blockedTargetPlayer === playerId ||
     oppP.forcedOpponentRuleActivation?.controller === playerId ||
     board.some((b) => b.card.faction === 'Zal') ||
-    p.hand.some((c) => c.faction === 'Zal' || c.faceState === 'VOID' || c.l0Override);
+    p.hand.some(
+      (c) =>
+        c.faction === 'Zal' ||
+        c.faceState === 'VOID' ||
+        c.l0Override ||
+        Boolean(c.allFactionsL0Permanent)
+    );
   if (!hasZalPresence) return 0;
 
   const w = genome.weights;
@@ -2408,15 +2512,20 @@ export function evaluateZalEconomy(
   const oppBoard = collectControlledBoardCards(state, opp);
 
   let oppTotalAtk = 0;
-  let oppHighLoyaltyAttackers = 0;
+  let oppNonZalAttackers = 0;
+  let oppOneAtkNonZalSwarm = 0;
   for (let i = 0; i < oppBoard.length; i++) {
     const ob = oppBoard[i];
     if (isBoardCardInactive(ob)) continue;
     const atk = getEffectiveBoardAtk(state, opp, ob) ?? 0;
-    if (atk > 0) {
+    const isNonZal = !cardHasFaction(ob.card, 'Zal');
+    if (atk > 0 || (isNonZal && (ob.card.atk ?? 0) > 0)) {
       oppTotalAtk += atk;
-      if ((ob.card.loyaltyLevel ?? 0) >= 3) {
-        oppHighLoyaltyAttackers += 1;
+      if (isNonZal) {
+        oppNonZalAttackers += 1;
+        if ((ob.card.atk ?? 0) === 1 || ob.card.faceState === 'DRONE') {
+          oppOneAtkNonZalSwarm += 1;
+        }
       }
     }
   }
@@ -2434,11 +2543,16 @@ export function evaluateZalEconomy(
       hasZalMerchant = true;
     }
     if (isZalMonolithCard(inst.card)) {
-      if (inst.row === 'front' && oppHighLoyaltyAttackers > 0) {
-        score += 4.5 + Math.min(oppHighLoyaltyAttackers, 2) * 1.5;
+      if (inst.row === 'front' && oppNonZalAttackers > 0) {
+        score +=
+          4.2 +
+          Math.min(oppNonZalAttackers, 4) * 1.6 +
+          Math.min(oppOneAtkNonZalSwarm, 3) * 0.9;
       } else if (inst.row === 'back') {
+        const oppSpellHeavy =
+          (oppP.loyalty.Sorcerers ?? 0) >= 2 || (oppP.loyalty.Chronites ?? 0) >= 2;
         const oppIsNonZal = getDeclaredFactionCount(oppP) > 0;
-        score += oppIsNonZal ? 3.5 : 1.0;
+        score += oppSpellHeavy ? 4.2 : oppIsNonZal ? 2.6 : 1.0;
       }
     }
     if (inst.card.faction === 'Zal') {
@@ -2450,19 +2564,23 @@ export function evaluateZalEconomy(
   }
 
   let voidInHand = 0;
+  let lackedLoyaltyInHand = 0;
   let l0Overrides = 0;
   let zalHandCards = 0;
   let holdingAcquire = false;
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
     if (c.faceState === 'VOID') voidInHand += 1;
+    else if (isUnplayableOffFactionCard(state, p, c)) lackedLoyaltyInHand += 1;
     if (c.l0Override) l0Overrides += 1;
     if (c.faction === 'Zal' && !c.isMpCard) zalHandCards += 1;
     if (isZalAcquireCard(c)) holdingAcquire = true;
   }
 
+  const myDeclaredCount = getDeclaredFactionCount(p);
   if (hasPurityGranter) {
-    score += 2.5 + Math.min(voidInHand, 4) * 2.0;
+    const tokenFuel = Math.min(voidInHand + lackedLoyaltyInHand, 4);
+    score += myDeclaredCount === 0 ? 4.0 + tokenFuel * 2.8 : 2.5 + tokenFuel * 2.0;
   } else if (voidInHand > 0) {
     score -= voidInHand * 1.5;
   }
@@ -2495,13 +2613,56 @@ export function evaluateZalEconomy(
   }
 
   // Suppressed opponent L4/L3 faction rules (`Outlaw`)
+  // (Kingdom and Chronites have no meaningful [L3] faction rule suppression payoff)
   if (oppP.suppressedFactionTiers && oppP.suppressedFactionTiers.length > 0) {
     for (let i = 0; i < oppP.suppressedFactionTiers.length; i++) {
       const sup = oppP.suppressedFactionTiers[i];
       if (sup.tier === 4 && (oppP.loyalty[sup.faction] ?? 0) >= 4) {
         score += 12.5 - ((p.loyalty[sup.faction] ?? 0) >= 4 ? 10.0 : 0);
-      } else if (sup.tier === 3 && (oppP.loyalty[sup.faction] ?? 0) >= 3) {
-        score += 9.5 - ((p.loyalty[sup.faction] ?? 0) >= 3 ? 8.0 : 0);
+      } else if (
+        sup.tier === 3 &&
+        sup.faction !== 'Kingdom' &&
+        sup.faction !== 'Chronites' &&
+        (oppP.loyalty[sup.faction] ?? 0) >= 3
+      ) {
+        score += 11.2 - ((p.loyalty[sup.faction] ?? 0) >= 3 ? 9.5 : 0);
+      }
+    }
+  }
+
+  // Borrowed opponent faction rules (`Manipulate E (Exh)` -> `p.grantedFactionRules` until our next End)
+  if (p.grantedFactionRules && p.grantedFactionRules.length > 0) {
+    const seenGrants = new Set<string>();
+    for (let i = 0; i < p.grantedFactionRules.length; i++) {
+      const g = p.grantedFactionRules[i];
+      const key = `${g.ruleId}`;
+      if (seenGrants.has(key)) continue;
+      seenGrants.add(key);
+      if (
+        key === 'TIER:Kingdom:4' ||
+        key === 'TIER:Arena:3' ||
+        key === 'TIER:Chronites:2' ||
+        key === 'TIER:Machines:3'
+      ) {
+        score += 9.0;
+      } else if (key === 'TIER:Kingdom:2') {
+        score += p.resources.kingdomLv >= 4 ? 6.2 : 0.2;
+      } else if (key === 'TIER:Sorcerers:1') {
+        score += playerWantsSorcererMp(state, playerId, board) || p.discard.some((c) => c.isMpCard) ? 5.8 : 0.2;
+      } else if (key === 'TIER:Reanimators:3') {
+        score += p.discard.length > 0 || (p.loyalty.Reanimators ?? 0) >= 1 ? 5.8 : 1.0;
+      } else if (key === 'MACHINES_E_DISCARD_DRONE') {
+        score += p.discard.length > 0 ? 5.8 : 1.2;
+      } else if (key === 'MACHINES_S_GENERATE' || key === 'TIER:Machines:0') {
+        score += 4.8;
+      } else if (key === 'TIER:Sorcerers:3') {
+        score += playerWantsSorcererMp(state, playerId, board) ? 6.0 : -7.5;
+      } else if (key === 'TIER:Reanimators:0') {
+        score -= 5.5;
+      } else if (!key.startsWith('TIER:')) {
+        score += 1.8;
+      } else {
+        score += 2.5;
       }
     }
   }

@@ -6,6 +6,7 @@ import {
 } from '../../engine/cards';
 import { hasFactionAccess } from '../../engine/factionAccess';
 import {
+  NON_ZAL_FACTIONS,
   cardHasFaction,
   computeCardAverageCost,
   doesCardMatchPayFilter,
@@ -15,6 +16,7 @@ import {
   getHandMpCardsCount,
   getManaBatteryReserveHp,
   getRowSlotCapacity,
+  instHasFaction,
   isBuildingCard,
   isMinionCard,
   isRowAllowedForCard,
@@ -39,6 +41,7 @@ import {
 import {
   getDeclaredFactionCount,
   getOpponentActivatableFactionRules,
+  getOpponentPassiveOrAutoFactionTiers,
 } from '../../engine/zal';
 import type {
   BoardCardInstance,
@@ -71,6 +74,7 @@ import {
   analyzeAbsorbedGeneStack,
   analyzeSorcererMpNeeds,
   canReachArenaCostThisTurn,
+  computeFieldDistinctFactionMatchCount,
   computeGeneStarterHuskTarget,
   countOpenBoardSlotsForRow,
   hasCardGeneEffects,
@@ -101,13 +105,19 @@ import {
   isUnplayableOffFactionCard,
   isZalAcquireCard,
   isZalArenaCard,
+  isZalBarracksCard,
+  isZalChimeraCard,
   isZalManipulateCard,
   isZalMerchantCard,
+  isZalMirrorCard,
   isZalMonolithCard,
+  isZalMonumentCard,
   isZalMysticCard,
   isZalOutlawCard,
+  isZalPurityCard,
   isZalStallCard,
   isZalSubjugateCard,
+  isZalTeleporterCard,
   isZalWatchtowerCard,
   playerWantsArenaCrowds,
   playerWantsGeneHusks,
@@ -511,14 +521,31 @@ function scoreZalArenaDuelPair(
 
   const killsEnemy = ownAtk >= enemyHp;
   const ownSurvives = ownHp > enemyAtk;
+  const zeroAtkSnipeBonus =
+    ownAtk === 1 && killsEnemy && ownSurvives && (isSourceSelf || (ownInst.card.atk ?? 0) === 0)
+      ? 10
+      : 0;
+  const damagedPlayBounceBonus =
+    ownHasPlayBounce &&
+    ownInst.maxHp !== null &&
+    ownInst.currentHp !== null &&
+    ownInst.currentHp < ownInst.maxHp
+      ? 10
+      : 0;
 
   if (killsEnemy && ownSurvives) {
-    return 82 + enemyThreat * 2.5 - enemyCheapReplayPenalty - ownAtk * 0.35;
+    return (
+      82 +
+      enemyThreat * 2.5 +
+      zeroAtkSnipeBonus -
+      enemyCheapReplayPenalty -
+      ownAtk * 0.35
+    );
   }
   if (killsEnemy && !ownSurvives) {
     if (isSourceSelf) return -65;
     if (ownHasPlayBounce) {
-      return 76 + enemyThreat * 2.4 - enemyCheapReplayPenalty;
+      return 76 + enemyThreat * 2.4 + damagedPlayBounceBonus - enemyCheapReplayPenalty;
     }
     if (enemyThreat >= ownThreat - 1.5) {
       return 58 + (enemyThreat - ownThreat) * 2.4 - enemyCheapReplayPenalty;
@@ -528,7 +555,7 @@ function scoreZalArenaDuelPair(
   if (!killsEnemy && !ownSurvives) {
     if (isSourceSelf) return -95;
     if (ownHasPlayBounce) {
-      return 44 + ownAtk * 2.5 + (!enemyInst.exhausted ? 6 : 0);
+      return 44 + ownAtk * 2.5 + damagedPlayBounceBonus + (!enemyInst.exhausted ? 6 : 0);
     }
     return -78;
   }
@@ -607,6 +634,379 @@ function scoreManipulateForceRuleId(
     default:
       return 12;
   }
+}
+
+function scoreManipulateGainOption(
+  state: MatchState,
+  actor: PlayerId,
+  fac: NonZalFactionId | undefined,
+  tier: number,
+  rId: FactionRuleActionId | undefined
+): number {
+  const p = state.players[actor];
+  if (!rId && fac === 'Sorcerers' && tier === 3) {
+    return playerWantsSorcererMp(state, actor) && p.hand.length >= 4 ? 66 : -80;
+  }
+  if (!rId && fac === 'Reanimators' && tier === 0) return -65;
+  if (!rId && fac === 'Kingdom' && tier === 4) return 86;
+  if (!rId && fac === 'Arena' && tier === 3) return 84;
+  if (!rId && fac === 'Chronites' && tier === 2) return 84;
+  if (!rId && fac === 'Machines' && tier === 3) {
+    return p.hand.length <= 6 ? 82 : 42;
+  }
+  if (rId === 'MACHINES_S_GENERATE' || (!rId && fac === 'Machines' && tier === 0)) return 64;
+  if (!rId && fac === 'Reanimators' && tier === 3) {
+    return p.discard.length > 0 || (p.loyalty.Reanimators ?? 0) >= 1 ? 62 : 18;
+  }
+  if (!rId && fac === 'Kingdom' && tier === 2) {
+    return p.resources.kingdomLv >= 4 ? 64 : -25;
+  }
+  if (!rId && fac === 'Sorcerers' && tier === 1) {
+    return playerWantsSorcererMp(state, actor) || p.discard.some((c) => c.isMpCard) ? 58 : -25;
+  }
+  if (rId === 'MACHINES_E_DISCARD_DRONE') return p.discard.length > 0 ? 60 : 20;
+  if (rId === 'GENE_L3_MOVE_ANY') return 50;
+  if (rId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1') return getHandMpCardsCount(p) >= 3 ? 54 : -15;
+  if (
+    rId === 'KINGDOM_S_LEVEL_UP' &&
+    (p.loyalty.Kingdom ?? 0) <= 1
+  ) {
+    return -40;
+  }
+  return 22;
+}
+
+function isManipulateKeyLockedNow(state: MatchState, inst: BoardCardInstance, ruleKey: string): boolean {
+  const lastKey = inst.customStringFlags?.manipulateLastRuleKey;
+  if (!lastKey || lastKey !== ruleKey) return false;
+  const remEnds = inst.customCounters?.manipulateLockEndsRemaining;
+  const lastTurn = inst.customCounters?.manipulateLastTurn;
+  if (remEnds === 0) return true;
+  if (
+    remEnds === 1 &&
+    lastTurn !== undefined &&
+    (state.turnNumber === lastTurn + 1 || state.turnNumber === lastTurn + 2)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function computeBestManipulateGainScore(
+  state: MatchState,
+  actor: PlayerId,
+  manipInst: BoardCardInstance
+): number {
+  const opp = otherPlayer(actor);
+  const oppP = state.players[opp];
+  const activatable = getOpponentActivatableFactionRules(oppP, state);
+  const tiers = getOpponentPassiveOrAutoFactionTiers(state, opp);
+  let best = -90;
+  for (const r of activatable) {
+    if (isManipulateKeyLockedNow(state, manipInst, `RULE:${r.ruleId}`)) continue;
+    const sc = scoreManipulateGainOption(state, actor, r.faction, r.minTier, r.ruleId);
+    if (sc > best) best = sc;
+  }
+  for (const t of tiers) {
+    if (isManipulateKeyLockedNow(state, manipInst, `TIER:${t.faction}:${t.tier}`)) continue;
+    const sc = scoreManipulateGainOption(state, actor, t.faction, t.tier, undefined);
+    if (sc > best) best = sc;
+  }
+  return best;
+}
+
+function computeBestManipulateForceScore(
+  state: MatchState,
+  actor: PlayerId,
+  manipInst: BoardCardInstance
+): number {
+  const opp = otherPlayer(actor);
+  const oppRules = getOpponentActivatableFactionRules(state.players[opp], state);
+  let best = -90;
+  for (const r of oppRules) {
+    if (isManipulateKeyLockedNow(state, manipInst, `RULE:${r.ruleId}`)) continue;
+    const sc = scoreManipulateForceRuleId(state, actor, r.ruleId);
+    if (sc > best) best = sc;
+  }
+  return best;
+}
+
+function computeExpectedChimeraStatX(
+  state: MatchState,
+  actor: PlayerId,
+  extraAllyFactions: NonZalFactionId[][] = []
+): number {
+  const matched = computeFieldDistinctFactionMatchCount(state, actor, [
+    ...extraAllyFactions,
+    [...NON_ZAL_FACTIONS],
+  ]);
+  return Math.min(4, Math.max(1, matched));
+}
+
+function isCardQuicklyAffordableNow(
+  state: MatchState,
+  actor: PlayerId,
+  card: CardDefinition,
+  handIdx: number
+): { ok: boolean; handCardsSpent: number } {
+  if (card.isMpCard || card.faceState === 'VOID') return { ok: false, handCardsSpent: 99 };
+  const p = state.players[actor];
+  const reqLoyalty = card.l0Override ? 0 : (card.loyaltyLevel ?? 0);
+  if (
+    card.faction !== 'Zal' &&
+    reqLoyalty > 0 &&
+    !hasFactionAccess(p, card.faction, reqLoyalty, undefined, state)
+  ) {
+    return { ok: false, handCardsSpent: 99 };
+  }
+  const openFront = countOpenBoardSlotsForRow(state, actor, 'front');
+  const openBack = countOpenBoardSlotsForRow(state, actor, 'back');
+  const hasSlot =
+    (isRowAllowedForCard(card, 'front') && openFront > 0) ||
+    (isRowAllowedForCard(card, 'back') && openBack > 0);
+  if (!hasSlot) return { ok: false, handCardsSpent: 99 };
+
+  const eff = getEffectivePlayCost(state, p, card);
+  if (eff.kingdomLv !== null && eff.kingdomLv > p.resources.kingdomLv) {
+    return { ok: false, handCardsSpent: 99 };
+  }
+  if (
+    eff.machineMaterial > p.resources.machineMaterial ||
+    eff.machinePower > getTotalAvailableMachinePower(p) ||
+    eff.arenaCheers > p.resources.arenaCheers ||
+    eff.arenaBoos > p.resources.arenaBoos ||
+    (eff.arenaEitherCheerOrBoo > 0 &&
+      Math.max(p.resources.arenaCheers, p.resources.arenaBoos) < eff.arenaEitherCheerOrBoo)
+  ) {
+    return { ok: false, handCardsSpent: 99 };
+  }
+  const nonHandMp = p.resources.sorcererMp + Math.max(0, getManaBatteryReserveHp(p) - 1);
+  const handMp = p.hand.filter((hc, idx) => idx !== handIdx && hc.isMpCard).length;
+  if (nonHandMp + handMp < eff.sorcererMp) return { ok: false, handCardsSpent: 99 };
+  const mpFromHand = Math.max(0, eff.sorcererMp - nonHandMp);
+
+  if (eff.geneAbsorb > 0) {
+    const controlledUnits = [...p.frontSlots, ...p.backSlots].reduce(
+      (acc, b) =>
+        acc +
+        (b && b.controller === actor && !isBoardCardInactive(b)
+          ? getAbsorbableUnitCountForInstance(b)
+          : 0),
+      0
+    );
+    if (controlledUnits < eff.geneAbsorb) return { ok: false, handCardsSpent: 99 };
+  }
+
+  const cnUnpaid = Math.max(
+    0,
+    eff.chroniteCn - p.chroniteSetAsideCards.length - p.resources.chroniteCn
+  );
+  const extraHandCards =
+    (eff.zalTax ?? 0) +
+    eff.extraDiscard +
+    eff.reanimatorBury +
+    eff.sorcererObliterate +
+    cnUnpaid +
+    mpFromHand;
+  if (p.hand.length - 1 < extraHandCards) return { ok: false, handCardsSpent: 99 };
+  return { ok: true, handCardsSpent: 1 + extraHandCards };
+}
+
+function hasAffordableDistinctAllyBeforeChimera(
+  state: MatchState,
+  actor: PlayerId,
+  chimeraHandIdx: number,
+  cardCatalog?: Map<string, CardDefinition>
+): boolean {
+  const p = state.players[actor];
+  const xNow = computeExpectedChimeraStatX(state, actor);
+  if (xNow >= 4) return false;
+  const openTotal =
+    countOpenBoardSlotsForRow(state, actor, 'front') +
+    countOpenBoardSlotsForRow(state, actor, 'back');
+  if (openTotal < 2) return false;
+
+  const chimeraCard = p.hand[chimeraHandIdx];
+  if (!chimeraCard) return false;
+  const chimeraCost = getEffectivePlayCost(state, p, chimeraCard);
+  const chimeraNeedCards = 1 + (chimeraCost.zalTax ?? 0) + chimeraCost.extraDiscard;
+
+  for (let i = 0; i < p.hand.length; i++) {
+    if (i === chimeraHandIdx) continue;
+    const raw = p.hand[i];
+    if (!raw || raw.isMpCard || raw.faceState === 'VOID' || isZalChimeraCard(raw)) continue;
+    const candidates: CardDefinition[] = [raw];
+    if (
+      hasFactionAccess(p, 'Chronites', 2, undefined, state) &&
+      cardHasFaction(raw, 'Chronites') &&
+      raw.linkedCardId &&
+      cardCatalog?.has(raw.linkedCardId)
+    ) {
+      candidates.push(cardCatalog.get(raw.linkedCardId)!);
+    }
+    for (const cand of candidates) {
+      if (cand.dur === 0 && isSpellCard(cand)) continue;
+      if (cand.effects.toLowerCase().includes('absorb all')) continue;
+      const allyFactions = NON_ZAL_FACTIONS.filter((f) => cardHasFaction(cand, f));
+      if (allyFactions.length === 0) continue;
+      const xWithAlly = computeExpectedChimeraStatX(state, actor, [allyFactions]);
+      if (xWithAlly <= xNow) continue;
+      const aff = isCardQuicklyAffordableNow(state, actor, cand, i);
+      if (!aff.ok) continue;
+      if (p.hand.length - aff.handCardsSpent >= chimeraNeedCards) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function scoreMirrorCopyBoardAlly(
+  inst: BoardCardInstance,
+  genome: BotGenome
+): number {
+  if (inst.effectsDisabled || isBoardCardInactive(inst)) return -30;
+  const effectiveCard = inst.copiedEffectCard ?? inst.card;
+  if (isZalMirrorCard(effectiveCard) || isZalChimeraCard(effectiveCard)) return -25;
+  if (
+    effectiveCard.faceState === 'DRONE' ||
+    effectiveCard.faceState === 'HUSK' ||
+    isCrowdMember(inst)
+  ) {
+    return -25;
+  }
+  const script = getCardScript(effectiveCard);
+  const abilCount = script?.abilities?.length ?? 0;
+  const hasAuto = Boolean(script?.phaseAuto);
+  const hookKeys = Object.keys(script?.hooks ?? {}).filter(
+    (k) => k !== 'matchesAllNames' && k !== 'immuneToAllCardEffects'
+  );
+  const prior = lookupCardPrior(genome, effectiveCard);
+  const engineBonus = Math.max(0, prior?.boardEngineBonus ?? 0);
+  if (abilCount === 0 && !hasAuto && hookKeys.length === 0 && engineBonus === 0) {
+    return -15;
+  }
+  return (
+    10 +
+    engineBonus * 4.5 +
+    Math.min(abilCount, 3) * 6.5 +
+    (hasAuto ? 12.0 : 0) +
+    Math.min(hookKeys.length, 2) * 5.5
+  );
+}
+
+function findBestMirrorCopyAllyScore(
+  state: MatchState,
+  actor: PlayerId,
+  excludeInstanceId: string | null | undefined,
+  genome: BotGenome
+): number {
+  let best = -30;
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const bp = state.players[pid];
+    for (const b of [...bp.frontSlots, ...bp.backSlots]) {
+      if (!b || b.controller !== actor || b.instanceId === excludeInstanceId) continue;
+      const sc = scoreMirrorCopyBoardAlly(b, genome);
+      if (sc > best) best = sc;
+    }
+  }
+  return best;
+}
+
+function scoreZalTeleporterTarget(
+  state: MatchState,
+  actor: PlayerId,
+  inst: BoardCardInstance,
+  genome: BotGenome
+): { score: number; preferredRow: BoardRow } {
+  const found = findBoardInstance(state, inst.instanceId);
+  if (!found) return { score: -80, preferredRow: inst.row };
+  if (getEffectiveHooksForInstance(inst).some((h) => h.immuneToAllCardEffects)) {
+    return { score: -120, preferredRow: inst.row };
+  }
+  const ownerId = found.playerId;
+  const ownerP = state.players[ownerId];
+  const opp = otherPlayer(actor);
+  const openFront = countOpenBoardSlotsForRow(state, ownerId, 'front');
+  const openBack = countOpenBoardSlotsForRow(state, ownerId, 'back');
+  const threat = quickBoardThreat(state, ownerId, inst.instanceId, genome);
+  const effAtk = getEffectiveBoardAtk(state, ownerId, inst) ?? 0;
+
+  if (ownerId === opp) {
+    // Play A: Move opponent's high-ATK Front-only minion into empty opponent Back slot (strands it unable to attack!)
+    if (
+      inst.row === 'front' &&
+      openBack >= 1 &&
+      (inst.card.region === 'Front' || inst.card.region === 'Future') &&
+      effAtk >= 1 &&
+      !hasFactionAccess(ownerP, 'Chronites', 2, undefined, state) &&
+      !hasFactionAccess(ownerP, 'Gene Hunters', 3, undefined, state)
+    ) {
+      const headlineDiscount = hasFactionAccess(ownerP, 'Arena', 2, undefined, state) ? 14 : 0;
+      return {
+        score: 52 + effAtk * 10 + threat * 1.1 - headlineDiscount,
+        preferredRow: 'back',
+      };
+    }
+    // Play B: Pull opponent's fragile Back engine into empty opponent Front slot to attack & destroy it!
+    const script = getCardScript(inst.copiedEffectCard ?? inst.card);
+    const isBackEngine =
+      isHighPriorityInitializeEngine(inst) ||
+      isPrimaryOnFieldEngine(inst.card, genome) ||
+      Boolean(script?.abilities?.length) ||
+      Boolean(script?.phaseAuto);
+    if (
+      inst.row === 'back' &&
+      openFront >= 1 &&
+      !isCrowdMember(inst) &&
+      effAtk <= 1 &&
+      (getEffectiveBoardHp(inst) ?? 0) > 0 &&
+      isBackEngine
+    ) {
+      return {
+        score: 54 + threat * 1.8,
+        preferredRow: 'front',
+      };
+    }
+    return { score: -45, preferredRow: inst.row };
+  }
+
+  // Friendly repositioning: rescue stranded Front-only attacker from Back -> Front, or retreat fragile 0-ATK Any engine
+  if (
+    inst.row === 'back' &&
+    openFront >= 1 &&
+    (inst.card.region === 'Front' || inst.card.region === 'Future') &&
+    effAtk >= 2
+  ) {
+    return { score: 52 + effAtk * 4, preferredRow: 'front' };
+  }
+  if (
+    inst.row === 'front' &&
+    openBack >= 1 &&
+    inst.card.region === 'Any' &&
+    effAtk === 0 &&
+    isPrimaryOnFieldEngine(inst.card, genome)
+  ) {
+    return { score: 44, preferredRow: 'back' };
+  }
+  return { score: -45, preferredRow: inst.row };
+}
+
+function findBestZalTeleporterScore(
+  state: MatchState,
+  actor: PlayerId,
+  genome: BotGenome
+): number {
+  let best = -80;
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const bp = state.players[pid];
+    for (const b of [...bp.frontSlots, ...bp.backSlots]) {
+      if (!b) continue;
+      const sc = scoreZalTeleporterTarget(state, actor, b, genome).score;
+      if (sc > best) best = sc;
+    }
+  }
+  return best;
 }
 
 function cardBenefitsFromAvgCostDiscount(
@@ -788,16 +1188,17 @@ function hasOpenSlotOnOwnerBoardForMerchant(
   return false;
 }
 
-function scoreZalMerchantHandCandidate(
+function scoreZalMerchantSingleFace(
   state: MatchState,
   actor: PlayerId,
   handOwner: PlayerId,
   handIdx: number,
+  card: CardDefinition,
   genome: BotGenome
 ): number {
-  const ownerP = state.players[handOwner];
-  const card = ownerP.hand[handIdx];
-  if (!card || card.isMpCard || card.faceState === 'VOID') return -100;
+  if (!card || card.isMpCard || card.faceState === 'VOID' || isCantPlayFromHandCard(card)) {
+    return -100;
+  }
   if (!hasOpenSlotOnOwnerBoardForMerchant(state, handOwner, card)) return -90;
 
   const actorP = state.players[actor];
@@ -924,15 +1325,20 @@ function scoreZalMerchantHandCandidate(
   const isDownsideOnPlay =
     eff.includes('(play): exhaust this card') ||
     (eff.includes('deal 1 to two other') && ownFragileUnits >= 1) ||
-    (eff.includes('destroy a card with 2 or less hp') && oppLowTwoHp === 0 && ownFragileUnits >= 1) ||
+    (eff.includes('destroy a card with 2 or less hp') && oppLowTwoHp === 0) ||
+    (eff.includes('obliterate a card with 2 or less hp') && oppLowTwoHp === 0) ||
+    eff.includes('more than 1 hp or more than 1 dur, destroy this card') ||
     (eff.includes('1 or less hp') && eff.includes('destroy 3') && oppLowOneHp <= 1) ||
     (isArenaSelfWipeCrowdRefillFinisher(card) && ownCrowds >= 3);
+  const isNeutralAgingOnlyOnPlay =
+    eff.includes('(play): if this card was played via aging') ||
+    eff.includes('(play): unexhaust this card. gain 2 dur if this card was aged');
 
-  if (hasOnPlay && !isDownsideOnPlay) {
+  if (hasOnPlay && !isDownsideOnPlay && !isNeutralAgingOnlyOnPlay) {
     return -85;
   }
 
-  if (isZalArenaCard(card)) {
+  if (isZalArenaCard(card) && Boolean(getCardScript(card)?.hooks?.blocksOwnNaturalAttacks)) {
     const ownAttackingUnits = [...actorP.frontSlots, ...actorP.backSlots].filter(
       (b): b is NonNullable<typeof b> =>
         b !== null && !isBoardCardInactive(b) && (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 1
@@ -978,6 +1384,47 @@ function scoreZalMerchantHandCandidate(
   );
 }
 
+function scoreZalMerchantHandCandidate(
+  state: MatchState,
+  actor: PlayerId,
+  handOwner: PlayerId,
+  handIdx: number,
+  genome: BotGenome,
+  cardCatalog?: Map<string, CardDefinition>,
+  chosenSideOverride?: 'PAST' | 'FUTURE'
+): number {
+  const ownerP = state.players[handOwner];
+  const rawCard = ownerP.hand[handIdx];
+  if (!rawCard || rawCard.isMpCard || rawCard.faceState === 'VOID') return -100;
+
+  if (
+    cardHasFaction(rawCard, 'Chronites') &&
+    rawCard.linkedCardId &&
+    cardCatalog?.has(rawCard.linkedCardId) &&
+    hasFactionAccess(ownerP, 'Chronites', 2, undefined, state)
+  ) {
+    const linked = cardCatalog.get(rawCard.linkedCardId)!;
+    const rawIsFuture = rawCard.region === 'Future' || rawCard.region === 'Front';
+    const pastFace: CardDefinition = rawIsFuture
+      ? { ...linked, revealedInHand: rawCard.revealedInHand, originalOwner: rawCard.originalOwner }
+      : rawCard;
+    const futureFace: CardDefinition = rawIsFuture
+      ? rawCard
+      : { ...linked, revealedInHand: rawCard.revealedInHand, originalOwner: rawCard.originalOwner };
+    if (chosenSideOverride === 'PAST') {
+      return scoreZalMerchantSingleFace(state, actor, handOwner, handIdx, pastFace, genome);
+    }
+    if (chosenSideOverride === 'FUTURE') {
+      return scoreZalMerchantSingleFace(state, actor, handOwner, handIdx, futureFace, genome);
+    }
+    const pastSc = scoreZalMerchantSingleFace(state, actor, handOwner, handIdx, pastFace, genome);
+    const futSc = scoreZalMerchantSingleFace(state, actor, handOwner, handIdx, futureFace, genome);
+    return Math.max(pastSc, futSc);
+  }
+
+  return scoreZalMerchantSingleFace(state, actor, handOwner, handIdx, rawCard, genome);
+}
+
 function isProtectedUniqueZalControlOrEngineInHand(
   card: CardDefinition,
   hand: CardDefinition[]
@@ -994,6 +1441,8 @@ function isProtectedUniqueZalControlOrEngineInHand(
   if (copies >= 2) return false;
   const eff = (card.effects ?? '').toLowerCase();
   return (
+    isZalPurityCard(card) ||
+    isZalChimeraCard(card) ||
     isZalSubjugateCard(card) ||
     isZalOutlawCard(card) ||
     isZalManipulateCard(card) ||
@@ -1396,7 +1845,29 @@ function preScorePromptCandidate(
     }
     const prior = lookupCardPrior(genome, card);
     const engineBoost = (prior?.mulliganPriority ?? 0) * 1.2 + (prior?.boardEngineBonus ?? 0) * 1.5;
-    return computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 3 + engineBoost;
+    let mirrorTutorBonus = 0;
+    if (isZalMirrorCard(card)) {
+      const alreadyHasMirrorOnBoard = [
+        ...state.players[actor].frontSlots,
+        ...state.players[actor].backSlots,
+      ].some((b) => b !== null && b.controller === actor && isZalMirrorCard(b.card));
+      const bestCopy = findBestMirrorCopyAllyScore(state, actor, null, genome);
+      const srcEff =
+        state.pendingPrompt?.kind === 'CHOOSE_TARGETS'
+          ? (state.pendingPrompt.context.sourceCard?.effects ?? '').toLowerCase()
+          : '';
+      const playsFreeFromDeck = srcEff.includes('play them for free') || srcEff.includes('play it for free');
+      if (!alreadyHasMirrorOnBoard && bestCopy >= 18) {
+        mirrorTutorBonus += (playsFreeFromDeck ? 36 : 24) + Math.min(14, bestCopy * 0.35);
+      } else if (alreadyHasMirrorOnBoard || bestCopy < 6) {
+        mirrorTutorBonus -= 14;
+      }
+    }
+    return (
+      computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 3 +
+      engineBoost +
+      mirrorTutorBonus
+    );
   }
 
   if (ref.kind === 'DISCARD_INDEX') {
@@ -1610,8 +2081,8 @@ function preScorePromptAction(
       return myLv === 0 ? 10 : -45;
     }
 
-    // Manipulate S (Exh): Gain Opponent Faction Rule — prioritize immediate +1 Draw & passive value rules,
-    // NEVER gaining Sorcerers [L3] (-1 Draw) or Reanimators [LR0] (Hand Play Cap 2)!
+    // Manipulate E (Exh): Gain Opponent Faction Rule — prioritize immediate +1 Draw & passive value rules,
+    // NEVER gaining Reanimators [LR0] (Hand Play Cap 2) or Sorcerers [L3] (-1 Draw) outside Sorcerer MP shells!
     if (titleLow.includes('gain opponent faction rule')) {
       const firstOp = opt.ops[0];
       const payload =
@@ -1622,25 +2093,13 @@ function preScorePromptAction(
               minTier?: number;
             } | undefined)
           : undefined;
-      const rId = payload?.ruleId;
-      const fac = payload?.faction;
-      const tier = Number(payload?.minTier ?? -1);
-      if (!rId && fac === 'Sorcerers' && tier === 3) return -80;
-      if (!rId && fac === 'Reanimators' && tier === 0) return -65;
-      if (!rId && (fac === 'Arena' && tier === 3)) return 78;
-      if (!rId && (fac === 'Chronites' && tier === 2)) return 76;
-      if (!rId && (fac === 'Machines' && tier === 3)) {
-        return p.hand.length <= 6 ? 74 : 36;
-      }
-      if (!rId && fac === 'Kingdom' && tier === 4) return 64;
-      if (!rId && fac === 'Reanimators' && tier === 3) return 62;
-      if (!rId && fac === 'Kingdom' && tier === 2) return 58;
-      if (!rId && fac === 'Sorcerers' && tier === 1) return 55;
-      if (rId === 'MACHINES_S_GENERATE') return 56;
-      if (rId === 'MACHINES_E_DISCARD_DRONE') return 54;
-      if (rId === 'GENE_L3_MOVE_ANY') return 50;
-      if (rId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1') return getHandMpCardsCount(p) >= 3 ? 52 : 18;
-      return 26;
+      return scoreManipulateGainOption(
+        state,
+        actor,
+        payload?.faction,
+        Number(payload?.minTier ?? -1),
+        payload?.ruleId
+      );
     }
 
     // Manipulate E (Exh): Select Opponent Rule to Force — ONLY force disruptive rules, NEVER gift upside!
@@ -1651,6 +2110,116 @@ function preScorePromptAction(
           ? (firstOp.payload as { ruleId?: FactionRuleActionId } | undefined)?.ruleId
           : undefined;
       return scoreManipulateForceRuleId(state, actor, rId);
+    }
+
+    // Zal Merchant + Chronites [L2]: Choose Chronites Side to Play (`PAST` vs `FUTURE`)
+    if (titleLow.includes('choose chronites side to play')) {
+      const firstOp = opt.ops[0];
+      const payload =
+        firstOp?.op === 'FACTION_CUSTOM'
+          ? (firstOp.payload as {
+              handOwner?: PlayerId;
+              handIndex?: number;
+              chosenSide?: 'PAST' | 'FUTURE';
+            } | undefined)
+          : undefined;
+      if (
+        payload?.handOwner &&
+        typeof payload.handIndex === 'number' &&
+        payload.chosenSide
+      ) {
+        return scoreZalMerchantHandCandidate(
+          state,
+          actor,
+          payload.handOwner,
+          payload.handIndex,
+          genome,
+          cardCatalog,
+          payload.chosenSide
+        );
+      }
+    }
+
+    // Zal Monument C (Exh) — Deal 1 Damage (`Deal 1 damage to a card` vs `Discard 1 → Deal 1 damage to a player`):
+    if (titleLow.includes('c (exh) — deal 1 damage')) {
+      const opp = otherPlayer(actor);
+      const oppP = state.players[opp];
+      const oppUnits = [...oppP.frontSlots, ...oppP.backSlots].filter(
+        (b): b is NonNullable<typeof b> =>
+          b !== null &&
+          (getEffectiveBoardHp(b) ?? 0) > 0 &&
+          !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects)
+      );
+      const hasEnemyOneHpKill = oppUnits.some((b) => (getEffectiveBoardHp(b) ?? 99) <= 1);
+      const hasAnyEnemyHpTarget = oppUnits.length > 0;
+      const unblockedReadyAtk =
+        countActiveFrontBlockersForPlayer(state, opp) === 0
+          ? getReadyFrontAtkSum(state, actor)
+          : 0;
+      const isPlayerLethalOrSetup =
+        oppP.life <= 1 || (unblockedReadyAtk > 0 && oppP.life <= unblockedReadyAtk + 1);
+      const hasDiscardSynergy =
+        hasFactionAccess(p, 'Sorcerers', 3, undefined, state) ||
+        p.hand.some((c) => isUnplayableOffFactionCard(state, p, c) || c.faceState === 'VOID') ||
+        [...p.frontSlots, ...p.backSlots].some(
+          (b) => b !== null && !b.effectsDisabled && isZalBarracksCard(b.card)
+        );
+
+      if (lbl.includes('deal 1 damage to a player') || lbl.includes('discard 1')) {
+        if (isPlayerLethalOrSetup) return 96;
+        if (!hasAnyEnemyHpTarget) {
+          return p.hand.length >= 2 || hasDiscardSynergy || oppP.life <= 4 ? 58 : 14;
+        }
+        if (!hasEnemyOneHpKill && ((hasDiscardSynergy && p.hand.length >= 2) || (oppP.life <= 3 && p.hand.length >= 2) || p.hand.length >= 5)) {
+          return 54;
+        }
+        return 26;
+      }
+      if (lbl.includes('deal 1 damage to a card')) {
+        if (!hasAnyEnemyHpTarget) return -75;
+        return hasEnemyOneHpKill ? 74 : 44;
+      }
+      if (lbl.includes('do not discard')) {
+        return 12;
+      }
+    }
+
+    // Stall D (Auto) — Discard 2 or Destroy Stall:
+    // Choose `Destroy Stall` unless opponent controls real threatening attackers (`>= 3` ATK or lethal) and we can afford Discard 2!
+    if (titleLow.includes('discard 2 or destroy stall')) {
+      const opp = otherPlayer(actor);
+      const oppAtk = computeOpponentBoardAttackStats(state, opp).totalAtk;
+      const shouldPayStall =
+        oppAtk >= p.life ||
+        (oppAtk >= 3 && p.hand.length >= 4) ||
+        (oppAtk >= 2 && hasFactionAccess(p, 'Sorcerers', 3, undefined, state) && p.hand.length >= 4);
+      if (lbl.includes('destroy')) {
+        return shouldPayStall ? 12 : 52;
+      }
+      if (lbl.includes('discard 2')) {
+        return shouldPayStall ? 56 : -58;
+      }
+    }
+
+    // Unique conflict guard for Experiment: Chimera — never destroy an existing healthy Chimera for a same/smaller X!
+    if (
+      prompt.context.sourceCard &&
+      isZalChimeraCard(prompt.context.sourceCard) &&
+      (lbl.includes('destroy existing') || lbl.includes('destroy newly played'))
+    ) {
+      const existingChimera = [...p.frontSlots, ...p.backSlots].find(
+        (b) => b !== null && b.controller === actor && isZalChimeraCard(b.card)
+      );
+      if (existingChimera) {
+        const xNow = computeExpectedChimeraStatX(state, actor);
+        const curAtk = existingChimera.currentAtk ?? 1;
+        const dying =
+          (getEffectiveBoardHp(existingChimera) ?? 1) <= 1 ||
+          (existingChimera.currentDur ?? 1) <= 1;
+        const worthReplacing = dying || xNow >= curAtk + 2;
+        if (lbl.includes('destroy newly played')) return worthReplacing ? -20 : 46;
+        if (lbl.includes('destroy existing')) return worthReplacing ? 46 : -65;
+      }
     }
 
     // Stall E (Auto) — Lift Attack Lock? (asked to the locked player):
@@ -1802,7 +2371,34 @@ function preScorePromptAction(
       if (ids.length !== 1) return -100;
       const cand = prompt.candidates.find((c) => c.id === ids[0]);
       if (!cand || cand.ref.kind !== 'HAND_INDEX') return -100;
-      return scoreZalMerchantHandCandidate(state, actor, cand.ref.owner, cand.ref.index, genome);
+      return scoreZalMerchantHandCandidate(
+        state,
+        actor,
+        cand.ref.owner,
+        cand.ref.index,
+        genome,
+        cardCatalog
+      );
+    }
+
+    // Experiment: Mirror (Play): Copy Own Field Card Effect — copy highest-value active allied engine!
+    if (titleLower.includes('copy own field card effect')) {
+      if (ids.length !== 1) return -80;
+      const cand = prompt.candidates.find((c) => c.id === ids[0]);
+      if (!cand || cand.ref.kind !== 'BOARD_CARD') return -80;
+      const f = findBoardInstance(state, cand.ref.instanceId);
+      if (!f || f.instance.controller !== actor) return -80;
+      return 35 + scoreMirrorCopyBoardAlly(f.instance, genome);
+    }
+
+    // Zal Teleporter E (Exh) Step 1: Choose board card to teleport cross-row!
+    if (prompt.context.sourceCard && isZalTeleporterCard(prompt.context.sourceCard)) {
+      if (ids.length !== 1) return -80;
+      const cand = prompt.candidates.find((c) => c.id === ids[0]);
+      if (!cand || cand.ref.kind !== 'BOARD_CARD') return -80;
+      const f = findBoardInstance(state, cand.ref.instanceId);
+      if (!f) return -80;
+      return scoreZalTeleporterTarget(state, actor, f.instance, genome).score;
     }
 
     if (ids.length === 0) return 0;
@@ -2230,6 +2826,19 @@ function preScorePromptAction(
         computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 3.0 -
         protectPenalty
       );
+    }
+
+    // Zal Teleporter E (Exh) Step 2: Choose Empty Slot — move target into its disruptive/rescued destination row!
+    if (prompt.title.toLowerCase().includes('choose empty slot')) {
+      const cand = prompt.candidates.find((c) => c.id === ids[0]);
+      const movedId =
+        prompt.continuation.kind === 'FACTION_CUSTOM'
+          ? prompt.continuation.sourceInstanceId
+          : undefined;
+      const movedFound = movedId ? findBoardInstance(state, movedId) : undefined;
+      if (!cand || cand.ref.kind !== 'BOARD_SLOT' || !movedFound) return -60;
+      const plan = scoreZalTeleporterTarget(state, actor, movedFound.instance, genome);
+      return cand.ref.row === plan.preferredRow ? 68 : -55;
     }
 
     const customStep =
@@ -2724,14 +3333,15 @@ function preScoreAction(
             b.card.effects.toLowerCase().includes('textless'))
       );
 
-      // Purity token mode (`asPurityToken: true`): plays into Front as a free blank 1/1 textless token!
-      // - Eagerly convert unplayable `VOID` cards (or off-faction L2+ cards we lack Loyalty to cast normally)
-      //   into free 1/1 Purity tokens (or 3/1 cantrips when a textless-card engine like Keep is active!).
-      // - NEVER waste a real castable L2+ engine/bomb from our declared factions (like Keep itself!) as a blank 1/1!
+      // Purity token mode (`asPurityToken: true`): plays into Front as a free blank 1/1 (or 2/2 at 0-Loyalty!) textless token!
+      // - Eagerly convert unplayable `VOID` cards (or off-faction cards we lack Loyalty to cast normally)
+      //   into free 2/2 (0-Loyalty) or 1/1 Purity tokens (or +2/+0 cantrips when Keep is active!).
+      // - NEVER waste a real castable card from our declared/restored factions as a blank token!
       if (action.asPurityToken) {
         const textlessSynergy = hasActiveTextlessEngine ? 16 : 0;
+        const zeroLoyaltyTwoTwoBoost = getDeclaredFactionCount(p) === 0 ? 14 : 0;
         if (baseCard.faceState === 'VOID') {
-          return 34 + textlessSynergy;
+          return 34 + zeroLoyaltyTwoTwoBoost + textlessSynergy;
         }
         const reqLoyalty = card.l0Override ? 0 : (card.loyaltyLevel ?? 0);
         const canCastNormally =
@@ -2739,7 +3349,7 @@ function preScoreAction(
           reqLoyalty === 0 ||
           hasFactionAccess(p, card.faction, reqLoyalty, undefined, state);
         if (!canCastNormally) {
-          return 30 + textlessSynergy;
+          return 30 + zeroLoyaltyTwoTwoBoost + textlessSynergy;
         }
         return -38;
       }
@@ -2798,35 +3408,57 @@ function preScoreAction(
           score += action.row === 'front' ? 26 : -30;
         } else if (card.faceState === 'HUSK') {
           score += action.row === 'front' ? 10 : -4;
+        } else if (isZalChimeraCard(card)) {
+          // Experiment: Chimera placement:
+          // Under Chronites [L2] (Past Attack) with Front cover or restricted Front cap, Back (`Past`) makes
+          // a >=2/2 Chimera an unattackable, effect-immune sniper! Otherwise deploy into Front as a boss!
+          const xNow = computeExpectedChimeraStatX(state, actor);
+          const wantsPastSniper =
+            xNow >= 2 &&
+            hasFactionAccess(p, 'Chronites', 2, undefined, state) &&
+            (countActiveFrontBlockersForPlayer(state, actor) >= 1 ||
+              getRowSlotCapacity(state, p, 'front') <= 1);
+          score += wantsPastSniper
+            ? action.row === 'back'
+              ? 24
+              : -10
+            : action.row === 'front'
+              ? 18
+              : -10;
         } else if (isZalMonolithCard(card)) {
-          // Zal Monolith row-mode mastery:
-          // - Front: `-1 ATK to all L3 and L4 cards` -> deploy in Front when opponent relies on L3/L4 attackers
-          //   AND we have >= 2 open Front slots without walking into Arena [L4] snipes!
-          // - Back: `-1 SPD to all non-Zal cards` -> deploy in Back against spells/Chronites/<=L2 swarms!
+          // Patch 2 Zal Monolith row-mode mastery:
+          // - Front: `-1 ATK to all non-Zal cards` -> blanks unbuffed 1/1 Drones & 1-ATK pingers to 0 ATK!
+          //   Deploy in Front against wide minion/Drone factions (Machines, Arena, Kingdom, Chronites, GH, RA)!
+          // - Back: `-1 SPD to all non-Zal cards` -> deploy in Back against Sorcerers spell/reply decks!
           const openFrontSlots = countOpenBoardSlotsForRow(state, actor, 'front');
-          const oppL3L4Attackers = [...oppP.frontSlots, ...oppP.backSlots].filter(
+          const oppNonZalAttackers = [...oppP.frontSlots, ...oppP.backSlots].filter(
             (b) =>
               b !== null &&
               !isBoardCardInactive(b) &&
-              (b.card.loyaltyLevel ?? 0) >= 3 &&
+              !cardHasFaction(b.card, 'Zal') &&
               (getEffectiveBoardAtk(state, opp, b) ?? 0) >= 1
           ).length;
-          const oppHasL3L4AttackFaction =
-            (oppP.loyalty.Kingdom ?? 0) >= 3 ||
-            (oppP.loyalty.Arena ?? 0) === 3 ||
-            (oppP.loyalty['Gene Hunters'] ?? 0) >= 3 ||
-            (oppP.loyalty.Reanimators ?? 0) >= 3;
+          const oppIsPureSorcerersSpell =
+            (oppP.loyalty.Sorcerers ?? 0) >= 3 && oppNonZalAttackers <= 1;
+          const oppHasMinionSwarmFaction =
+            oppNonZalAttackers >= 1 ||
+            (oppP.loyalty.Machines ?? 0) >= 2 ||
+            (oppP.loyalty.Arena ?? 0) >= 2 ||
+            (oppP.loyalty.Kingdom ?? 0) >= 2 ||
+            (oppP.loyalty.Chronites ?? 0) >= 2 ||
+            (oppP.loyalty['Gene Hunters'] ?? 0) >= 2 ||
+            (oppP.loyalty.Reanimators ?? 0) >= 2;
           const wantsFrontDebuff =
-            openFrontSlots >= 2 &&
-            (oppP.loyalty.Arena ?? 0) < 4 &&
-            (oppL3L4Attackers >= 1 ||
-              (oppHasL3L4AttackFaction && (oppP.loyalty.Sorcerers ?? 0) < 3 && (oppP.loyalty.Chronites ?? 0) < 3));
+            openFrontSlots >= 1 &&
+            ((oppP.loyalty.Arena ?? 0) < 4 || openFrontSlots >= 2) &&
+            oppHasMinionSwarmFaction &&
+            !oppIsPureSorcerersSpell;
           score += wantsFrontDebuff
             ? action.row === 'front'
-              ? 18
-              : -8
+              ? 20
+              : -10
             : action.row === 'back'
-              ? 18
+              ? 20
               : -14;
         } else if (atk >= 2) {
           score += action.row === 'front' ? 10 : -6;
@@ -3118,7 +3750,70 @@ function preScoreAction(
           }
         }
       }
+      if (eff.includes('put a non-zal card on an opponent')) {
+        const oppNonZalCount = [...oppP.frontSlots, ...oppP.backSlots].filter(
+          (b) =>
+            b !== null &&
+            !cardHasFaction(b.card, 'Zal') &&
+            !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects)
+        ).length;
+        const needEmergencyBlocker =
+          countActiveFrontBlockersForPlayer(state, actor) === 0 &&
+          computeOpponentBoardAttackStats(state, opp).totalAtk >= p.life;
+        if (oppNonZalCount === 0 && !needEmergencyBlocker) {
+          score -= 34;
+        }
+      }
+      if (isZalChimeraCard(card)) {
+        const xNow = computeExpectedChimeraStatX(state, actor);
+        const existingChimera = [...p.frontSlots, ...p.backSlots].find(
+          (b) => b !== null && b.controller === actor && !isBoardCardInactive(b) && isZalChimeraCard(b.card)
+        );
+        if (existingChimera) {
+          const curAtk = existingChimera.currentAtk ?? 1;
+          const dying =
+            (getEffectiveBoardHp(existingChimera) ?? 1) <= 1 ||
+            (existingChimera.currentDur ?? 1) <= 1;
+          if (!dying && xNow < curAtk + 2) {
+            score -= 72;
+          } else {
+            score += (xNow - curAtk) * 8;
+          }
+        } else if (hasAffordableDistinctAllyBeforeChimera(state, actor, action.handIndex, cardCatalog)) {
+          score -= 36;
+        } else {
+          score += xNow * 7.5;
+        }
+      } else if (!cardHasFaction(card, 'Zal') && !(card.dur === 0 && isSpellCard(card))) {
+        // Boost deploying distinct-faction allies BEFORE a waiting Chimera in hand so Chimera enters as a 3/3 or 4/4!
+        const holdingChimera = p.hand.some(
+          (hc, idx) => idx !== action.handIndex && !hc.isMpCard && isZalChimeraCard(hc)
+        );
+        const alreadyControlsChimera = [...p.frontSlots, ...p.backSlots].some(
+          (b) => b !== null && b.controller === actor && isZalChimeraCard(b.card)
+        );
+        if (holdingChimera && !alreadyControlsChimera) {
+          const xBefore = computeExpectedChimeraStatX(state, actor);
+          const allyFacs = NON_ZAL_FACTIONS.filter((f) => cardHasFaction(card, f));
+          if (
+            xBefore < 4 &&
+            allyFacs.length > 0 &&
+            computeExpectedChimeraStatX(state, actor, [allyFacs]) > xBefore
+          ) {
+            score += 22;
+          }
+        }
+      }
+      if (isZalMirrorCard(card)) {
+        const bestCopy = findBestMirrorCopyAllyScore(state, actor, null, genome);
+        if (bestCopy >= 18) {
+          score += 18 + Math.min(14, bestCopy * 0.4);
+        } else if (bestCopy < 6) {
+          score -= 28;
+        }
+      }
       if (isZalArenaCard(card)) {
+        const blocksNatural = Boolean(getCardScript(card)?.hooks?.blocksOwnNaturalAttacks);
         const ownAttackers = [...p.frontSlots, ...p.backSlots].filter(
           (b): b is NonNullable<typeof b> =>
             b !== null && !isBoardCardInactive(b) && (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 1
@@ -3128,10 +3823,10 @@ function preScoreAction(
           0
         );
         const oppAtk = computeOpponentBoardAttackStats(state, opp).totalAtk;
-        if (ownAttackers.length >= 2 && ownNaturalAtk > oppAtk && ownNaturalAtk >= 3) {
+        if (blocksNatural && ownAttackers.length >= 2 && ownNaturalAtk > oppAtk && ownNaturalAtk >= 3) {
           score -= 40;
-        } else if (ownNaturalAtk <= 2) {
-          score += 18;
+        } else {
+          score += 16;
         }
       }
       if (isZalSubjugateCard(card)) {
@@ -3457,8 +4152,22 @@ function preScoreAction(
           }
           return 22;
         }
-        case 'KINGDOM_E_DISCARD_LEVEL':
+        case 'KINGDOM_E_DISCARD_LEVEL': {
+          if ((p.loyalty.Kingdom ?? 0) <= 1) {
+            let higherKingdomCards = 0;
+            for (const c of p.hand) {
+              if (c.isMpCard || !cardHasFaction(c, 'Kingdom')) continue;
+              const cLv = parseKingdomLevelCost(c.cost);
+              if (cLv !== null && cLv > p.resources.kingdomLv) {
+                higherKingdomCards += 1;
+              }
+            }
+            if (higherKingdomCards === 0 || p.hand.length < 2) {
+              return -68;
+            }
+          }
           return 34;
+        }
         case 'KINGDOM_S_LEVEL_UP': {
           if (w.kingdomOrphanSUsePenalty > 0) {
             const nextLv = p.resources.kingdomLv + 1;
@@ -3492,6 +4201,19 @@ function preScoreAction(
         case 'CHRONITES_L4_GS_SET_ASIDE':
         case 'ARENA_L1_GS_SIDELINE':
           return 32;
+        case 'CHRONITES_C_PAST_ATTACK': {
+          const hasReadyBackFighter = p.backSlots.some(
+            (b) =>
+              b !== null &&
+              !b.exhausted &&
+              !isBoardCardInactive(b) &&
+              (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 1
+          );
+          const oppHasHpTarget = [...oppP.frontSlots, ...oppP.backSlots].some(
+            (b) => b !== null && (getEffectiveBoardHp(b) ?? 0) > 0
+          );
+          return hasReadyBackFighter && oppHasHpTarget ? 54 : -25;
+        }
         case 'ARENA_D_SIDELINE': {
           if (!playerWantsArenaCrowds(state, actor)) return -90;
           const crowdCount = p.backSlots.filter((s) => isCrowdMember(s)).length;
@@ -3945,9 +4667,55 @@ function preScoreAction(
         return bestDuel >= 30 ? 54 + Math.min(20, (bestDuel - 30) * 0.35) : -65;
       }
 
+      // Zal Monument C (Exh): Deal 1 DMG to card OR Discard 1 -> 1 DMG to player!
+      if (found && isZalMonumentCard(found.instance.card) && state.phase === 'C') {
+        const oppHasKillableOrHp = [...oppP.frontSlots, ...oppP.backSlots].some(
+          (b) =>
+            b !== null &&
+            (getEffectiveBoardHp(b) ?? 0) > 0 &&
+            !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects)
+        );
+        const unblockedReady =
+          countActiveFrontBlockersForPlayer(state, opp) === 0
+            ? getReadyFrontAtkSum(state, actor)
+            : 0;
+        const playerBurnGood =
+          p.hand.length >= 1 &&
+          (oppP.life <= 1 ||
+            (unblockedReady > 0 && oppP.life <= unblockedReady + 1) ||
+            p.hand.length >= 2 ||
+            hasFactionAccess(p, 'Sorcerers', 3, undefined, state));
+        return oppHasKillableOrHp || playerBurnGood ? 52 : -40;
+      }
+
+      // Zal Teleporter E (Exh): offensive cross-row stranding / Back-engine pull!
+      if (found && isZalTeleporterCard(found.instance.card) && state.phase === 'E') {
+        const bestTp = findBestZalTeleporterScore(state, actor, genome);
+        return bestTp >= 42 ? 56 : -48;
+      }
+
+      // Gene G (Use): Play Zomblight from Discard for free -> also recurs Experiment: Mirror (`matchesAllNames`)!
+      if (
+        found &&
+        state.phase === 'G' &&
+        p.discard.some((c) => isZalMirrorCard(c)) &&
+        findBestMirrorCopyAllyScore(state, actor, null, genome) >= 18
+      ) {
+        const hostScript = getCardScript(found.instance.card);
+        const matchedGeneAbil =
+          hostScript?.abilities?.find((ab) => ab.abilityId === action.abilityId) ??
+          found.instance.absorbedCards
+            .map((e) => getCardScript(e.card)?.gene?.abilities)
+            .find((list) => list?.some((ab) => ab.abilityId === action.abilityId))
+            ?.find((ab) => ab.abilityId === action.abilityId);
+        if (matchedGeneAbil?.label.toLowerCase().includes('zomblight')) {
+          return 56;
+        }
+      }
+
       // Zal Watchtower S (Exh) vs E (Exh):
       // Reveal opponent's hand at `S` when `2 - myDeclared <= 0` (`E` deals 0 DMG anyway!),
-      // OR when holding `Acquire` / controlling `Zal Merchant` with >= 2 ready Watchtowers or 0 enemy HP targets!
+      // OR whenever holding/controlling `Acquire` (`D Use: Discard 1`) or `Zal Merchant` against unrevealed opponent cards!
       if (found && isZalWatchtowerCard(found.instance.card)) {
         if (state.phase === 'S') {
           const oppDecl = getDeclaredFactionCount(oppP);
@@ -3956,6 +4724,14 @@ function preScoreAction(
           const myDecl = getDeclaredFactionCount(p);
           const endDmg = 2 - myDecl;
           const holdingAcquire = p.hand.some((c) => !c.isMpCard && isZalAcquireCard(c));
+          const hasBoardAcquire = [...p.frontSlots, ...p.backSlots].some(
+            (b) =>
+              b !== null &&
+              b.controller === actor &&
+              !b.effectsDisabled &&
+              !isBoardCardInactive(b) &&
+              isZalAcquireCard(b.card)
+          );
           const hasMerchant = [...p.frontSlots, ...p.backSlots].some(
             (b) =>
               b !== null &&
@@ -3976,8 +4752,9 @@ function preScoreAction(
           const oppHpTargets = [...oppP.frontSlots, ...oppP.backSlots].filter(
             (b) => b !== null && (getEffectiveBoardHp(b) ?? 0) > 0
           ).length;
-          if (endDmg <= 0) return 54;
-          if ((holdingAcquire || hasMerchant) && (readyWatchtowers >= 2 || oppHpTargets === 0)) {
+          if (endDmg <= 0) return 56;
+          if (hasBoardAcquire && p.hand.length >= 1) return 54;
+          if ((holdingAcquire || hasMerchant) && (readyWatchtowers >= 2 || oppHpTargets === 0 || endDmg <= 1)) {
             return 52;
           }
           return -26;
@@ -3988,67 +4765,81 @@ function preScoreAction(
         }
       }
 
-      // Acquire D (Use) — Discard 2 to steal 1 opponent hand card (opponent may Draw 1):
-      // Only activate when we have >= 2 expendable/unplayable-stolen cards or >= 4 cards in hand!
+      // Patch 2 Acquire D (Use) — Discard 1 to steal 1 opponent hand card (opponent may Draw 1):
       if (found && isZalAcquireCard(found.instance.card) && state.phase === 'D') {
-        if (oppP.hand.length === 0 || p.hand.length < 2) return -65;
+        if (oppP.hand.length === 0 || p.hand.length < 1) return -65;
         const unplayableStolen = p.hand.filter((c) =>
           isUnplayableOffFactionCard(state, p, c)
         ).length;
-        const expendableCount = p.hand.filter(
-          (c) =>
-            isUnplayableOffFactionCard(state, p, c) ||
-            c.faceState === 'VOID' ||
-            isCantPlayFromHandCard(c) ||
-            (c.isMpCard && getHandMpCardsCount(p) > 3) ||
-            !isProtectedUniqueZalControlOrEngineInHand(c, p.hand)
-        ).length;
-        if (unplayableStolen >= 2) return 52;
-        if (p.hand.length >= 4 && expendableCount >= 2) {
-          const oppHasRevealedBomb = oppP.hand.some(
-            (c) => c.revealedInHand && !c.isMpCard && (c.loyaltyLevel ?? 0) >= 2
+        const voidWithoutPurity = p.hand.some((c) => c.faceState === 'VOID') &&
+          ![...p.frontSlots, ...p.backSlots].some(
+            (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
           );
-          return oppHasRevealedBomb ? 50 : 34;
-        }
-        return -52;
+        const oppHasRevealedBomb = oppP.hand.some(
+          (c) => c.revealedInHand && !c.isMpCard && ((c.loyaltyLevel ?? 0) >= 2 || c.faction === 'Zal')
+        );
+        if (unplayableStolen >= 1 || voidWithoutPurity) return 54;
+        if (oppHasRevealedBomb && p.hand.length >= 2) return 52;
+        if (p.hand.length >= 3) return 38;
+        return -48;
       }
 
-      // Outlaw R (Exh) — Discard 2 to suppress named faction's L3 rules:
-      // Only pay 2 cards when opponent actually has >= L3 in the named faction, we don't, and hand >= 4!
+      // Patch 2 Outlaw R (Exh) — Discard 1 to suppress named faction's L3 rules:
+      // Fire against L3+ Machines / Sorcerers / Arena / Reanimators / Gene Hunters (NEVER Kingdom or Chronites)!
       if (found && isZalOutlawCard(found.instance.card) && state.phase === 'R') {
         const named = found.instance.customStringFlags?.outlawFaction as
           | NonZalFactionId
           | undefined;
-        if (!named) return -65;
-        if ((oppP.loyalty[named] ?? 0) >= 3 && (p.loyalty[named] ?? 0) < 3 && p.hand.length >= 4) {
-          return 42;
+        if (!named || named === 'Kingdom' || named === 'Chronites') return -68;
+        const unplayableStolen = p.hand.filter((c) =>
+          isUnplayableOffFactionCard(state, p, c)
+        ).length;
+        const canPitchForOutlaw =
+          unplayableStolen >= 1 ||
+          p.hand.length >= 2 ||
+          (p.hand.length === 1 && !isProtectedUniqueZalControlOrEngineInHand(p.hand[0], p.hand));
+        if (
+          (oppP.loyalty[named] ?? 0) >= 3 &&
+          (p.loyalty[named] ?? 0) < 3 &&
+          canPitchForOutlaw
+        ) {
+          return 52;
         }
         return -58;
       }
 
-      // Manipulate S (Exh) & E (Exh):
+      // Patch 2 Manipulate Double-`E (Exh)` (`Gain` vs `Force`):
       if (found && isZalManipulateCard(found.instance.card)) {
-        if (state.phase === 'S') {
-          return getDeclaredFactionCount(oppP) > 0 ? 52 : -40;
-        }
         if (state.phase === 'E') {
-          const oppRules = getOpponentActivatableFactionRules(oppP, state);
-          const bestForce = oppRules.reduce(
-            (mx, r) => Math.max(mx, scoreManipulateForceRuleId(state, actor, r.ruleId)),
-            -90
-          );
-          return bestForce >= 35 ? 54 : -48;
+          const script = getCardScript(found.instance.card);
+          const matchedAbil = script?.abilities?.find((ab) => ab.abilityId === action.abilityId);
+          const isGainMode = Boolean(matchedAbil?.label.toLowerCase().includes('gain'));
+          const bestGain = computeBestManipulateGainScore(state, actor, found.instance);
+          const bestForce = computeBestManipulateForceScore(state, actor, found.instance);
+          if (isGainMode) {
+            if (bestGain < 38) return -48;
+            return bestGain >= bestForce ? 58 : 44;
+          }
+          if (bestForce < 38) return -48;
+          return bestForce > bestGain ? 58 : 44;
         }
       }
 
-      // Zal Merchant G/R (Use): ONLY activate when at least one Mode A (own non-`(Play)` cheat)
+      // Zal Merchant G/R (Use): ONLY activate when at least one Mode A (own non-`(Play)` cheat, including Chronites L2 Future face!)
       // or Mode B (revealed 0-remaining-cost opponent `(Play)` disruption) candidate scores >= 48!
       if (found && isZalMerchantCard(found.instance.card)) {
         let bestMerchantCand = -100;
         for (const pid of ['P1', 'P2'] as PlayerId[]) {
           const hp = state.players[pid].hand;
           for (let idx = 0; idx < hp.length; idx++) {
-            const sc = scoreZalMerchantHandCandidate(state, actor, pid, idx, genome);
+            const sc = scoreZalMerchantHandCandidate(
+              state,
+              actor,
+              pid,
+              idx,
+              genome,
+              cardCatalog
+            );
             if (sc > bestMerchantCand) bestMerchantCand = sc;
           }
         }
@@ -4096,6 +4887,11 @@ function preScoreAction(
     case 'ACTIVATE_HAND_ABILITY': {
       const handCard = p.hand[action.handIndex];
       const hEff = (handCard?.effects ?? '').toLowerCase();
+      // Experiment: Purity `(Hand)`: Reveal right at Turn-1 Start (S) ahead of ADVANCE_PHASE
+      // so all owned L1 Void Cards immediately restore as L0 and unlock Turn-1 LR0 rules (e.g. Machines S Generate)!
+      if (handCard && isZalPurityCard(handCard)) {
+        return 98;
+      }
       // Enshroud `(Hand): Obliterate self + another hand card -> prevent battle damage until next Start (Re)`:
       // Fire strictly during opponent's Combat phase when incoming/ready battle damage threatens >= 3 DMG or lethal!
       if (handCard && isHandBattleDamageFogCard(handCard)) {
@@ -4344,7 +5140,12 @@ export function simulateAction(
         customContHandler === 'GENE_RULE_MOVE_CARD' ||
         hasOpponentHandPromptCand ||
         (next.pendingPrompt.kind === 'CHOOSE_TARGETS' &&
-          next.pendingPrompt.title.toLowerCase().includes('cards to duel'));
+          (next.pendingPrompt.title.toLowerCase().includes('cards to duel') ||
+            next.pendingPrompt.title.toLowerCase().includes('reveal & play card') ||
+            Boolean(
+              next.pendingPrompt.context.sourceCard &&
+                isZalTeleporterCard(next.pendingPrompt.context.sourceCard)
+            )));
       const shouldRolloutInner =
         !isTwoStepSetupPrompt &&
         (promptKind === 'CHOOSE_OPTION' ||
@@ -4430,6 +5231,9 @@ function chooseMulliganAction(
   const isMachinesCore = p.loyalty.Machines >= 2;
   const isSorcerersCore = p.loyalty.Sorcerers >= 2;
   const isReanimatorsCore = p.loyalty.Reanimators >= 2;
+  const isPurityShell =
+    Object.values(p.loyalty).every((v) => v <= 1) &&
+    (p.hand.some((c) => c.faceState === 'VOID') || p.hand.some((c) => isZalPurityCard(c)));
 
   let best = legalActions[0];
   let bestScore = -Infinity;
@@ -4437,6 +5241,8 @@ function chooseMulliganAction(
   for (const action of legalActions) {
     if (action.type !== 'SUBMIT_MULLIGAN') continue;
     const kept = p.hand.filter((_, i) => !action.handIndices.includes(i));
+    const keptHasPurity = kept.some((c) => isZalPurityCard(c));
+    let countedFirstPurity = false;
     let score = (rng() - 0.5) * 0.05;
     let earlyPlays = 0;
     let deadHigh = 0;
@@ -4450,8 +5256,17 @@ function chooseMulliganAction(
 
     for (const c of kept) {
       if (c.faceState === 'VOID') {
-        deadHigh += 1;
+        if (keptHasPurity) {
+          // Purity (Hand) restores L1 Void Cards on Turn 1 Start into playable L0 cards!
+          earlyPlays += 0.85;
+        } else {
+          deadHigh += isPurityShell ? 2.2 : 1.0;
+        }
         continue;
+      }
+      if (isZalPurityCard(c) && !countedFirstPurity) {
+        countedFirstPurity = true;
+        priorScore += isPurityShell ? 28.0 : 10.0;
       }
       const parsed = parseCardCost(c, declared);
       const costEst = estimateMultiResourceCost(c, declared);
@@ -5129,7 +5944,47 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               if (hasReadyFreeCostDiscountBeforePlay(fromState, actor, playedFace, act.handIndex)) {
                 s -= 7.5;
               }
-              if (isZalArenaCard(playedFace)) {
+              if (playedFace.effects.toLowerCase().includes('put a non-zal card on an opponent')) {
+                const oppNonZalCount = [...fromOpp.frontSlots, ...fromOpp.backSlots].filter(
+                  (b) =>
+                    b !== null &&
+                    !cardHasFaction(b.card, 'Zal') &&
+                    !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects)
+                ).length;
+                const needEmergencyBlocker =
+                  countActiveFrontBlockersForPlayer(fromState, actor) === 0 &&
+                  computeOpponentBoardAttackStats(fromState, oppId).totalAtk >= fromP.life;
+                if (oppNonZalCount === 0 && !needEmergencyBlocker) {
+                  s -= 9.5;
+                }
+              }
+              if (isZalChimeraCard(playedFace)) {
+                const xNow = computeExpectedChimeraStatX(fromState, actor);
+                const existingChimera = [...fromP.frontSlots, ...fromP.backSlots].find(
+                  (b) =>
+                    b !== null &&
+                    b.controller === actor &&
+                    !isBoardCardInactive(b) &&
+                    isZalChimeraCard(b.card)
+                );
+                if (existingChimera) {
+                  const curAtk = existingChimera.currentAtk ?? 1;
+                  const dying =
+                    (getEffectiveBoardHp(existingChimera) ?? 1) <= 1 ||
+                    (existingChimera.currentDur ?? 1) <= 1;
+                  if (!dying && xNow < curAtk + 2) {
+                    s -= 22.0;
+                  }
+                } else if (
+                  hasAffordableDistinctAllyBeforeChimera(fromState, actor, act.handIndex, cardCatalog)
+                ) {
+                  s -= xNow <= 1 ? 26.0 : 19.0;
+                }
+              }
+              if (
+                isZalArenaCard(playedFace) &&
+                Boolean(getCardScript(playedFace)?.hooks?.blocksOwnNaturalAttacks)
+              ) {
                 const ownAtkUnits = [...fromP.frontSlots, ...fromP.backSlots].filter(
                   (b): b is NonNullable<typeof b> =>
                     b !== null &&
@@ -5326,10 +6181,26 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             }
             if (abilInst && isZalAcquireCard(abilInst.card) && fromState.phase === 'D') {
               const fromP = fromState.players[actor];
+              const oppPFrom = fromState.players[otherPlayer(actor)];
               const unplayableStolen = fromP.hand.filter((c) =>
                 isUnplayableOffFactionCard(fromState, fromP, c)
               ).length;
-              if (unplayableStolen < 2 && fromP.hand.length < 4) {
+              const voidNoPurity =
+                fromP.hand.some((c) => c.faceState === 'VOID') &&
+                ![...fromP.frontSlots, ...fromP.backSlots].some(
+                  (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
+                );
+              const oppHasRevealedBomb = oppPFrom.hand.some(
+                (c) =>
+                  c.revealedInHand &&
+                  !c.isMpCard &&
+                  ((c.loyaltyLevel ?? 0) >= 2 || c.faction === 'Zal')
+              );
+              if (unplayableStolen >= 1 || voidNoPurity) {
+                s += 3.5;
+              } else if (oppHasRevealedBomb && fromP.hand.length >= 2) {
+                s += 3.0;
+              } else if (fromP.hand.length < 2) {
                 s -= 14.0;
               }
             }
@@ -5339,25 +6210,47 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               const named = abilInst.customStringFlags?.outlawFaction as
                 | NonZalFactionId
                 | undefined;
+              const unplayableStolen = fromP.hand.filter((c) =>
+                isUnplayableOffFactionCard(fromState, fromP, c)
+              ).length;
+              const canPitchForOutlaw =
+                unplayableStolen >= 1 ||
+                fromP.hand.length >= 2 ||
+                (fromP.hand.length === 1 &&
+                  !isProtectedUniqueZalControlOrEngineInHand(fromP.hand[0], fromP.hand));
               if (
                 !named ||
+                named === 'Kingdom' ||
+                named === 'Chronites' ||
                 (oppPFrom.loyalty[named] ?? 0) < 3 ||
                 (fromP.loyalty[named] ?? 0) >= 3 ||
-                fromP.hand.length < 4
+                !canPitchForOutlaw
               ) {
-                s -= 14.0;
+                s -= 15.0;
               }
             }
             if (abilInst && isZalManipulateCard(abilInst.card) && fromState.phase === 'E') {
-              const oppRules = getOpponentActivatableFactionRules(
-                fromState.players[otherPlayer(actor)],
-                fromState
-              );
-              const bestForce = oppRules.reduce(
-                (mx, r) => Math.max(mx, scoreManipulateForceRuleId(fromState, actor, r.ruleId)),
-                -90
-              );
-              if (bestForce < 35) {
+              const script = getCardScript(abilInst.card);
+              const matchedAb = script?.abilities?.find((ab) => ab.abilityId === act.abilityId);
+              const isGainMode = Boolean(matchedAb?.label.toLowerCase().includes('gain'));
+              const bestGain = computeBestManipulateGainScore(fromState, actor, abilInst);
+              const bestForce = computeBestManipulateForceScore(fromState, actor, abilInst);
+              if (isGainMode) {
+                if (bestGain < 38) {
+                  s -= 14.0;
+                } else {
+                  s += Math.max(-6, Math.min(6, (bestGain - Math.max(38, bestForce)) * 0.14));
+                }
+              } else {
+                if (bestForce < 38) {
+                  s -= 14.0;
+                } else {
+                  s += Math.max(-6, Math.min(6, (bestForce - Math.max(38, bestGain)) * 0.14));
+                }
+              }
+            }
+            if (abilInst && isZalTeleporterCard(abilInst.card) && fromState.phase === 'E') {
+              if (findBestZalTeleporterScore(fromState, actor, genome) < 42) {
                 s -= 14.0;
               }
             }
@@ -5367,7 +6260,14 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               for (const pid of ['P1', 'P2'] as PlayerId[]) {
                 const hp = fromState.players[pid].hand;
                 for (let idx = 0; idx < hp.length; idx++) {
-                  const sc = scoreZalMerchantHandCandidate(fromState, actor, pid, idx, genome);
+                  const sc = scoreZalMerchantHandCandidate(
+                    fromState,
+                    actor,
+                    pid,
+                    idx,
+                    genome,
+                    cardCatalog
+                  );
                   if (sc > bestMerc) bestMerc = sc;
                 }
               }
@@ -5428,6 +6328,20 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             }
           }
           if (act.type === 'ACTIVATE_FACTION_RULE') {
+            if (act.ruleId === 'KINGDOM_E_DISCARD_LEVEL') {
+              const fromP = fromState.players[actor];
+              if ((fromP.loyalty.Kingdom ?? 0) <= 1) {
+                const hasHigherKingdomInHand = fromP.hand.some(
+                  (c) =>
+                    !c.isMpCard &&
+                    cardHasFaction(c, 'Kingdom') &&
+                    (parseKingdomLevelCost(c.cost) ?? 0) > fromP.resources.kingdomLv
+                );
+                if (!hasHigherKingdomInHand || fromP.hand.length < 2) {
+                  s -= 14.5;
+                }
+              }
+            }
             if (act.ruleId === 'ARENA_D_SIDELINE' && !playerWantsArenaCrowds(fromState, actor)) {
               s -= 14.0;
             }
@@ -5598,9 +6512,12 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
           }
         }
 
-        // Enshroud `(Hand)` Combat-fog discipline across BOTH main-turn and Reply-window rollouts:
+        // Enshroud `(Hand)` Combat-fog & Purity `(Hand)` Turn-1 Reveal discipline across rollouts:
         if (!isPrompt && act.type === 'ACTIVATE_HAND_ABILITY') {
           const hCard = fromState.players[actor].hand[act.handIndex];
+          if (hCard && isZalPurityCard(hCard)) {
+            s += 14.0;
+          }
           if (hCard && isHandBattleDamageFogCard(hCard)) {
             const fromP = fromState.players[actor];
             const oppId = otherPlayer(actor);
@@ -5669,6 +6586,9 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
           const tLow = fromState.pendingPrompt.title.toLowerCase();
           if (
             tLow.includes('lift attack lock') ||
+            tLow.includes('discard 2 or destroy stall') ||
+            tLow.includes('c (exh) — deal 1 damage') ||
+            tLow.includes('choose chronites side to play') ||
             tLow.includes('select opponent rule to force') ||
             tLow.includes('gain opponent faction rule') ||
             tLow.includes('name a faction')
