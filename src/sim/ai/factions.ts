@@ -1,5 +1,9 @@
 import { isCrowdMember } from '../../engine/arena';
-import { areInstanceGeneEffectsSuppressed, getCardScript } from '../../engine/cards';
+import {
+  areInstanceGeneEffectsSuppressed,
+  getCardScript,
+  getEffectiveHooksForInstance,
+} from '../../engine/cards';
 import { getEffectiveFactionTier, hasFactionAccess } from '../../engine/factionAccess';
 import {
   NON_ZAL_FACTIONS,
@@ -179,6 +183,22 @@ export function isZalPurityCard(card: CardDefinition): boolean {
   return (
     eff.includes('turn all void cards you own') ||
     eff.includes('reveal this card to turn all void cards')
+  );
+}
+
+/**
+ * True when `inst` is an active board card granting the continuous `Experiment: Purity`
+ * (`grantsPurityTokenPlay`) passive effect — via either `CardHooks.grantsPurityTokenPlay`
+ * (covers natural play, `Zal Cell` return, `Zal Merchant` cheat, and `Experiment: Mirror` copy)
+ * or legacy `customFlags.grantsPurityTokenPlay`.
+ */
+export function isActivePurityTokenGranter(
+  inst: BoardCardInstance | null | undefined
+): boolean {
+  if (!inst || inst.effectsDisabled || isBoardCardInactive(inst)) return false;
+  return (
+    Boolean(inst.customFlags?.grantsPurityTokenPlay) ||
+    getEffectiveHooksForInstance(inst).some((h) => Boolean(h.grantsPurityTokenPlay))
   );
 }
 
@@ -633,7 +653,13 @@ export function playerWantsSorcererMp(
   controlledBoard?: BoardCardInstance[]
 ): boolean {
   const p = state.players[playerId];
-  if ((p.loyalty.Sorcerers ?? 0) >= 1) return true;
+  if (
+    (p.loyalty.Sorcerers ?? 0) >= 1 ||
+    hasFactionAccess(p, 'Sorcerers', 1, 'SORCERERS_GR_DISCARD_3MP_DRAW_1', state) ||
+    hasFactionAccess(p, 'Sorcerers', 1, undefined, state)
+  ) {
+    return true;
+  }
   const declared = getDeclaredFactionCount(p);
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
@@ -659,7 +685,9 @@ export function playerWantsArenaCrowds(
   controlledBoard?: BoardCardInstance[]
 ): boolean {
   const p = state.players[playerId];
-  if ((p.loyalty.Arena ?? 0) >= 1) return true;
+  if ((p.loyalty.Arena ?? 0) >= 1 || hasFactionAccess(p, 'Arena', 1, undefined, state)) {
+    return true;
+  }
   const declared = getDeclaredFactionCount(p);
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
@@ -688,19 +716,45 @@ export function playerWantsGeneHusks(
   controlledBoard?: BoardCardInstance[]
 ): boolean {
   const p = state.players[playerId];
-  if ((p.loyalty['Gene Hunters'] ?? 0) >= 1) return true;
+  if (
+    (p.loyalty['Gene Hunters'] ?? 0) >= 1 ||
+    hasFactionAccess(p, 'Gene Hunters', 1, undefined, state)
+  ) {
+    return true;
+  }
   const declared = getDeclaredFactionCount(p);
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
-    if (!c.isMpCard && parseCardCost(c, declared).geneAbsorb > 0) return true;
+    if (!c.isMpCard && (parseCardCost(c, declared).geneAbsorb > 0 || hasCardGeneEffects(c))) {
+      return true;
+    }
   }
   const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
   for (let i = 0; i < board.length; i++) {
     const b = board[i];
-    if (getCardScript(b.card)?.hooks?.convertsAllControlledCostsToAbsorb) return true;
+    if (getEffectiveHooksForInstance(b).some((h) => Boolean(h.convertsAllControlledCostsToAbsorb))) {
+      return true;
+    }
+    if (
+      hasCardGeneEffects(b.card) ||
+      isTempAbsorbScalerCard(b.card) ||
+      isAbsorbPopFreeMinionCard(b.card)
+    ) {
+      return true;
+    }
+    const bEff = (b.card.effects ?? '').toLowerCase();
+    if (bEff.includes('search your deck') && bEff.includes('absorb')) {
+      return true;
+    }
     if (!areInstanceGeneEffectsSuppressed(b)) {
       const st = analyzeAbsorbedGeneStack(b);
-      if (st.mandatoryAutoConsumeCount > 0 || st.repeatableConsumeGeneCount > 0) return true;
+      if (
+        st.activeGeneCount > 0 ||
+        st.mandatoryAutoConsumeCount > 0 ||
+        st.repeatableConsumeGeneCount > 0
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -2574,7 +2628,7 @@ export function evaluateZalEconomy(
   for (let i = 0; i < board.length; i++) {
     const inst = board[i];
     if (inst.effectsDisabled || isBoardCardInactive(inst)) continue;
-    if (inst.customFlags?.grantsPurityTokenPlay) {
+    if (isActivePurityTokenGranter(inst)) {
       hasPurityGranter = true;
     }
     if (

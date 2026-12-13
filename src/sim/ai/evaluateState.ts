@@ -33,6 +33,7 @@ import {
   computeFieldDistinctFactionMatchCount,
   evaluatePlayerFactionEconomies,
   hasCardGeneEffects,
+  isActivePurityTokenGranter,
   isCantPlayFromHandCard,
   isDedicatedTuckGeneCard,
   isDroneDependentPassiveCannon,
@@ -107,8 +108,8 @@ export function computeHandCardValue(
   const p = state.players[actor];
   const declaredCount = getDeclaredFactionCount(p);
   if (isUnplayableOffFactionCard(state, p, card)) {
-    const hasPurityOnBoard = [...p.frontSlots, ...p.backSlots].some(
-      (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
+    const hasPurityOnBoard = [...p.frontSlots, ...p.backSlots].some((b) =>
+      isActivePurityTokenGranter(b)
     );
     return hasPurityOnBoard ? (declaredCount === 0 ? 1.8 : 1.2) : 0.65;
   }

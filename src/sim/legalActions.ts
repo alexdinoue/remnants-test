@@ -1,6 +1,6 @@
 import { isCrowdMember } from '../engine/arena';
 import { findOrExpandOverflowSlot } from '../engine/board';
-import { getCardHooks } from '../engine/cards';
+import { getCardHooks, getEffectiveHooksForInstance } from '../engine/cards';
 import { collectMpCostCandidates } from '../engine/costs';
 import { hasFactionAccess } from '../engine/factionAccess';
 import { getPlayerFactionEffects } from '../engine/factionEffects';
@@ -583,7 +583,8 @@ export function getLegalActions(
           inst.controller === actor &&
           !inst.effectsDisabled &&
           !isBoardCardInactive(inst) &&
-          Boolean(inst.customFlags?.grantsPurityTokenPlay)
+          (Boolean(inst.customFlags?.grantsPurityTokenPlay) ||
+            getEffectiveHooksForInstance(inst).some((h) => Boolean(h.grantsPurityTokenPlay)))
       )
     );
 

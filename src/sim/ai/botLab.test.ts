@@ -6,7 +6,7 @@ import { makeBoardInstance } from '../../engine/board';
 import { makeHuskCardDefinition } from '../../engine/geneHunters';
 import { makeDroneCardDefinition } from '../../engine/machines';
 import { createInitialMatchState, dispatchMatchAction } from '../../engine/reducer';
-import type { CardDefinition, MatchState } from '../../engine/types';
+import type { BoardCardInstance, CardDefinition, MatchState } from '../../engine/types';
 import {
   BOT_LAB_GENERATIONS,
   baselineBot,
@@ -6251,5 +6251,217 @@ test('Balance Patch 2 Round 2 Zal Replay Autopsy Coaching: Merchant anti-pitch +
     cellBlinkState.players.P1.frontSlots[0]?.banishedUnder[0]?.card.id,
     'ZL003',
     'Expected expiring DUR=1 Experiment: Purity to be tucked safely under Zal Cell across End phase!'
+  );
+});
+
+test('Balance Patch 2 Round 3: CardHooks.grantsPurityTokenPlay sync (Cell-returned / Merchant-cheated Purity & Mirror copy) + Experiment: Chimera incidental LR0 pruning speedup', () => {
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const resolveBotSteps = (st: MatchState, seedBase: number): MatchState => {
+    let cur = st;
+    for (
+      let step = 0;
+      step < 14 && (cur.replyChain.active || cur.pendingPrompt !== null);
+      step++
+    ) {
+      const { actor, actions } = getLegalActions(cur, catalog);
+      if (!actor || actions.length === 0) break;
+      const act =
+        actor === 'P1'
+          ? bot.chooseAction(cur, actions, 'P1', makeTestRng(seedBase + step), catalog)
+          : actions.find((a) => a.type === 'PASS_PRIORITY') ?? actions[0];
+      cur = dispatchMatchAction(cur, act, catalog);
+    }
+    return cur;
+  };
+  const zeroBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+
+  // 1a. Returned / Merchant-cheated `ZL003 Experiment: Purity` (plain `makeBoardInstance` with empty `customFlags`)
+  //     unlocks `asPurityToken: true` via `CardHooks.grantsPurityTokenPlay` and plays VOID cards as 2/2 tokens!
+  const voidCard: CardDefinition = {
+    ...getCardOrThrow('MC003'),
+    faceState: 'VOID',
+    originalFace: getCardOrThrow('MC003'),
+  };
+  const offLoyaltyCard = getCardOrThrow('KG004'); // L1 Kingdom card in 0-Kingdom deck
+  let hookPurityState: MatchState = {
+    ...zeroBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zeroBase.players.P1,
+        usesZal: true,
+        hand: [voidCard, offLoyaltyCard],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        backSlots: [makeBoardInstance('returned-purity', getCardOrThrow('ZL003'), 'P1', 'back', 0, false), null, null],
+      },
+      P2: {
+        ...zeroBase.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  assert.equal(
+    Boolean(hookPurityState.players.P1.backSlots[0]?.customFlags?.grantsPurityTokenPlay),
+    false,
+    'Sanity check: returned/cheated ZL003 has no customFlags.grantsPurityTokenPlay'
+  );
+  const hookPurityLegal = getLegalActions(hookPurityState, catalog).actions;
+  assert.ok(
+    hookPurityLegal.some((a) => a.type === 'PLAY_FROM_HAND' && a.handIndex === 0 && a.asPurityToken),
+    'Expected CardHooks.grantsPurityTokenPlay on returned/cheated ZL003 to expose asPurityToken for VOID card'
+  );
+  assert.ok(
+    hookPurityLegal.some((a) => a.type === 'PLAY_FROM_HAND' && a.handIndex === 1 && a.asPurityToken),
+    'Expected CardHooks.grantsPurityTokenPlay on returned/cheated ZL003 to expose asPurityToken for off-Loyalty L1 card'
+  );
+  const hookPick = bot.chooseAction(hookPurityState, hookPurityLegal, 'P1', makeTestRng(10400), catalog);
+  assert.ok(
+    hookPick.type === 'PLAY_FROM_HAND' && Boolean(hookPick.asPurityToken),
+    `Expected bot to deploy free 2/2 Purity Token from returned ZL003 hook, got ${JSON.stringify(hookPick)}`
+  );
+  hookPurityState = resolveBotSteps(dispatchMatchAction(hookPurityState, hookPick, catalog), 10401);
+  const spawnedToken = hookPurityState.players.P1.frontSlots.find((b) => b !== null);
+  assert.equal(spawnedToken?.currentAtk, 2, 'Expected 0-Loyalty Purity Token to enter at 2 ATK');
+  assert.equal(spawnedToken?.currentHp, 2, 'Expected 0-Loyalty Purity Token to enter at 2 HP');
+
+  // 1b. `Experiment: Mirror` (`ZL001`) copying `Experiment: Purity` (`copiedEffectCard: ZL003`, empty `customFlags`)
+  //     also unlocks `asPurityToken: true` via `getEffectiveHooksForInstance`!
+  const mirrorPurityInst: BoardCardInstance = {
+    ...makeBoardInstance('mirror-purity', getCardOrThrow('ZL001'), 'P1', 'back', 0, false),
+    copiedEffectCard: getCardOrThrow('ZL003'),
+  };
+  const mirrorPurityState: MatchState = {
+    ...hookPurityState,
+    players: {
+      ...hookPurityState.players,
+      P1: {
+        ...zeroBase.players.P1,
+        usesZal: true,
+        hand: [voidCard],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('ZL004')),
+        backSlots: [mirrorPurityInst, null, null],
+      },
+    },
+  };
+  const mirrorPurityLegal = getLegalActions(mirrorPurityState, catalog).actions;
+  assert.ok(
+    mirrorPurityLegal.some((a) => a.type === 'PLAY_FROM_HAND' && a.handIndex === 0 && a.asPurityToken),
+    'Expected Experiment: Mirror copying ZL003 to unlock asPurityToken via getEffectiveHooksForInstance'
+  );
+  const mirrorPick = bot.chooseAction(
+    mirrorPurityState,
+    mirrorPurityLegal,
+    'P1',
+    makeTestRng(10410),
+    catalog
+  );
+  assert.ok(
+    mirrorPick.type === 'PLAY_FROM_HAND' && Boolean(mirrorPick.asPurityToken),
+    `Expected bot to deploy free 2/2 Purity Token via Mirror-copied Purity, got ${JSON.stringify(mirrorPick)}`
+  );
+
+  // 2. `Experiment: Chimera` (`allFactionsL0Permanent`) in a 0-GH / 0-SR / 0-AR `RA2/MC2 + Zal` deck (`W8-14`):
+  //    `getLegalActions` enumerates all unlocked `GHR01` / `SRR01` / `ARR01` LR0 self-conversions,
+  //    while `chooseAction` prunes all dead incidental LR0 conversions at 0 rollouts and advances cleanly!
+  const raMcBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 2, Reanimators: 2, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const chimeraInst: BoardCardInstance = {
+    ...makeBoardInstance(
+      'chimera-lr0',
+      { ...getCardOrThrow('ZL002'), l0Override: true },
+      'P1',
+      'front',
+      0,
+      true
+    ),
+    currentAtk: 3,
+    currentHp: 3,
+    currentDur: 3,
+    customFlags: { allFactionsL0Permanent: true },
+  };
+  const droneA = makeBoardInstance(
+    'mc-dr-a',
+    makeDroneCardDefinition(getCardOrThrow('MC003'), 'P1'),
+    'P1',
+    'front',
+    1,
+    true
+  );
+  const collectorBack = makeBoardInstance('mc-col', getCardOrThrow('MC016'), 'P1', 'back', 0, true);
+  const chimeraControlState: MatchState = {
+    ...raMcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'R',
+    turnNumber: 8,
+    fastSim: true,
+    players: {
+      P1: {
+        ...raMcBase.players.P1,
+        usesZal: true,
+        allFactionsL0: true,
+        reanimatorHandPlaysThisTurn: 2,
+        resources: {
+          ...raMcBase.players.P1.resources,
+          machineMaterial: 3,
+          machinePower: 0,
+          arenaCheers: 2,
+          arenaBoos: 2,
+        },
+        // 3 expensive Machines cards (unpayable at 0 Power) + 2 Reanimators cards (capped at 2/2 RA hand plays)
+        hand: [
+          getCardOrThrow('MC020'),
+          getCardOrThrow('MC016'),
+          getCardOrThrow('MC024'),
+          getCardOrThrow('RA008'),
+          getCardOrThrow('RA015'),
+        ],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('MC003')),
+        frontSlots: [chimeraInst, droneA, null],
+        backSlots: [collectorBack, null, null],
+      },
+      P2: {
+        ...raMcBase.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const chimeraLegal = getLegalActions(chimeraControlState, catalog).actions;
+  assert.ok(
+    chimeraLegal.some((a) => a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'GENE_GR_HAND_TO_HUSK'),
+    'Sanity check: Chimera unlocks GENE_GR_HAND_TO_HUSK in legalActions'
+  );
+  assert.ok(
+    chimeraLegal.some((a) => a.type === 'ACTIVATE_FACTION_RULE' && a.ruleId === 'GENE_GR_ABSORB_BOARD'),
+    'Sanity check: Chimera unlocks GENE_GR_ABSORB_BOARD in legalActions'
+  );
+  assert.ok(
+    chimeraLegal.some((a) => a.type === 'CONVERT_HAND_CARD_TO_MP'),
+    'Sanity check: Chimera unlocks CONVERT_HAND_CARD_TO_MP in legalActions'
+  );
+  const chimeraPick = bot.chooseAction(
+    chimeraControlState,
+    chimeraLegal,
+    'P1',
+    makeTestRng(10420),
+    catalog
+  );
+  assert.equal(
+    chimeraPick.type,
+    'ADVANCE_PHASE',
+    `Expected Chimera RA2/MC2 deck to prune all dead GHR01/SRR01/ARR01 actions and pick ADVANCE_PHASE, got ${JSON.stringify(chimeraPick)}`
   );
 });

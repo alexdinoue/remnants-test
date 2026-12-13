@@ -83,6 +83,7 @@ import {
   hasSpendableArenaTargetThisTurn,
   hostHasPoppableFaceupMinion,
   isAbsorbPopFreeMinionCard,
+  isActivePurityTokenGranter,
   isArenaSelfWipeCrowdRefillFinisher,
   isBoardDrainDrawTwoSpell,
   isCantPlayFromHandCard,
@@ -3180,8 +3181,8 @@ function preScorePromptAction(
               // Stolen off-faction L1+ cards we cannot legally play are #1 free discard fodder!
               fodderBonus -= 32.0;
             } else if (card.faceState === 'VOID') {
-              const hasPurityOnField = [...p.frontSlots, ...p.backSlots].some(
-                (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
+              const hasPurityOnField = [...p.frontSlots, ...p.backSlots].some((b) =>
+                isActivePurityTokenGranter(b)
               );
               fodderBonus -= hasPurityOnField ? 4.0 : 18.0;
             } else if (card.isMpCard) {
@@ -5000,8 +5001,8 @@ function preScoreAction(
           const hasGenuineLootFodder = p.hand.some((hc) => {
             if (isUnplayableOffFactionCard(state, p, hc)) return true;
             if (hc.faceState === 'VOID') {
-              return ![...p.frontSlots, ...p.backSlots].some(
-                (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
+              return ![...p.frontSlots, ...p.backSlots].some((b) =>
+                isActivePurityTokenGranter(b)
               );
             }
             if (isCantPlayFromHandCard(hc)) return true;
@@ -5155,10 +5156,9 @@ function preScoreAction(
         const unplayableStolen = p.hand.filter((c) =>
           isUnplayableOffFactionCard(state, p, c)
         ).length;
-        const voidWithoutPurity = p.hand.some((c) => c.faceState === 'VOID') &&
-          ![...p.frontSlots, ...p.backSlots].some(
-            (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
-          );
+        const voidWithoutPurity =
+          p.hand.some((c) => c.faceState === 'VOID') &&
+          ![...p.frontSlots, ...p.backSlots].some((b) => isActivePurityTokenGranter(b));
         const oppHasRevealedBomb = oppP.hand.some(
           (c) => c.revealedInHand && !c.isMpCard && ((c.loyaltyLevel ?? 0) >= 2 || c.faction === 'Zal')
         );
@@ -5899,6 +5899,57 @@ function evaluateCombatGangUpContinuation(
 }
 
 /**
+ * Fast pre-rollout pruning of incidental dead LR0 self-conversion actions
+ * (e.g. `Experiment: Chimera` unlocking `GHR01` / `SRR01` / `ARR01` across every
+ * `D` / `G` / `R` phase in a 0-GH / 0-SR / 0-AR deck with zero Gene / MP / Cheer-Boo cards).
+ * Preserves full LR0 rules whenever `playerWantsGeneHusks` / `playerWantsSorcererMp` /
+ * `playerWantsArenaCrowds` is true (including 0-loyalty decks holding/controlling a card
+ * that actually uses that mechanic).
+ */
+function pruneIncidentalDeadLr0Actions(
+  st: MatchState,
+  actPlayer: PlayerId,
+  pool: MatchAction[]
+): MatchAction[] {
+  if (st.pendingPrompt || st.replyChain.active || st.stage !== 'ACTIVE' || pool.length <= 1) {
+    return pool;
+  }
+  const wantsGh = playerWantsGeneHusks(st, actPlayer);
+  const wantsSr = playerWantsSorcererMp(st, actPlayer);
+  const wantsAr = playerWantsArenaCrowds(st, actPlayer);
+  if (wantsGh && wantsSr && wantsAr) return pool;
+
+  const filtered = pool.filter((a) => {
+    if (!wantsGh && a.type === 'ACTIVATE_FACTION_RULE') {
+      if (a.ruleId === 'GENE_GR_HAND_TO_HUSK' || a.ruleId === 'GENE_GR_ABSORB_BOARD') {
+        return false;
+      }
+    }
+    if (!wantsSr) {
+      if (
+        a.type === 'CONVERT_HAND_CARD_TO_MP' ||
+        a.type === 'CONVERT_BOARD_CARD_TO_MP' ||
+        a.type === 'ATTACH_MP_BATCH'
+      ) {
+        return false;
+      }
+    }
+    if (!wantsAr && a.type === 'ACTIVATE_FACTION_RULE') {
+      if (
+        a.ruleId === 'ARENA_D_SIDELINE' ||
+        a.ruleId === 'ARENA_GR_BOOS_TO_CHEER' ||
+        a.ruleId === 'ARENA_GR_CHEERS_TO_BOO'
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  return filtered.length > 0 ? filtered : pool;
+}
+
+/**
  * Parameterized Hybrid AI (Stage 2 Bot Lab — 2-Ply Turn Sequencer + Gang-Up Combat + Win-Con Introspection):
  * Fast 0-ply action prioritizer (top-K beam) + real-engine `fastSim` rollout
  * with Selective 2-Ply Turn Sequencing, Multi-Attacker Combat Gang-Up Planning,
@@ -5942,8 +5993,13 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         return chooseMulliganAction(state, legalActions, actor, rng, genome, matchup);
       }
 
-      // 2. Apply anti-loop filtering for main turn / prompt actions
-      const candidatePool = unstuck.filterLoopingActions(state, actor, legalActions);
+      // 2. Apply anti-loop filtering + prune incidental dead LR0 self-conversions
+      // (e.g., `Experiment: Chimera` unlocking all 7 LR0 rules in non-GH / non-SR / non-AR decks)
+      const candidatePool = pruneIncidentalDeadLr0Actions(
+        state,
+        actor,
+        unstuck.filterLoopingActions(state, actor, legalActions)
+      );
       if (candidatePool.length === 1) {
         unstuck.recordAction(state, actor, candidatePool[0]);
         return candidatePool[0];
@@ -6618,8 +6674,8 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               ).length;
               const voidNoPurity =
                 fromP.hand.some((c) => c.faceState === 'VOID') &&
-                ![...fromP.frontSlots, ...fromP.backSlots].some(
-                  (b) => b !== null && !b.effectsDisabled && Boolean(b.customFlags?.grantsPurityTokenPlay)
+                ![...fromP.frontSlots, ...fromP.backSlots].some((b) =>
+                  isActivePurityTokenGranter(b)
                 );
               const oppHasRevealedBomb = oppPFrom.hand.some(
                 (c) =>
@@ -7251,8 +7307,10 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             const { actor: actor2, actions: legal2 } = getLegalActions(s1, cardCatalog);
             if (actor2 !== actor || legal2.length <= 1) continue;
 
-            const nonPass2 = legal2.filter(
-              (a) => !isBaselineAction(a) && a.type !== 'CANCEL_COST_PROMPT'
+            const nonPass2 = pruneIncidentalDeadLr0Actions(
+              s1,
+              actor,
+              legal2.filter((a) => !isBaselineAction(a) && a.type !== 'CANCEL_COST_PROMPT')
             );
             if (nonPass2.length === 0) continue;
 
