@@ -14,15 +14,15 @@
 
 ```mermaid
 flowchart LR
-  W1["Wave 1: Launch Triad<br/>Kingdom · Sorcerers · Arena<br/>(90 Cards + Story Prologue)"] --> W2["Wave 2: Undying Pact<br/>+ Reanimators<br/>(120 Cards + Story Act II)"]
-  W2 --> W3["Wave 3: Iron Awakening<br/>+ Machines<br/>(150 Cards + Story Act III)"]
-  W3 --> W4["Wave 4: Assimilation Plague<br/>+ Gene Hunters<br/>(180 Cards + Story Act IV)"]
-  W4 --> W5["Wave 5: Shattered Timeline<br/>+ Chronites<br/>(240 Rows / 210 Physical + Act V)"]
-  W5 --> W6["Wave 6: Set 1 Finale<br/>+ Zal<br/>(270 Cards + Finale Story Beat)"]
-  W6 --> W7["Wave 7+: Set 2 Era<br/>Alliance (Dual-Faction Cards)<br/>(Cross-Faction Story Pacts)"]
+  W1["Wave 1: Prologue — The Hub Reopens<br/>Kingdom · Sorcerers · Arena<br/>(90 Cards)"] --> W2["Wave 2: Act II — The Self-Running Forge<br/>+ Machines<br/>(120 Cards)"]
+  W2 --> W3["Wave 3: Act III — Cult of the Undying Crown<br/>+ Reanimators<br/>(150 Cards)"]
+  W3 --> W4["Wave 4: Act IV — The Escaped Menagerie<br/>+ Gene Hunters<br/>(180 Cards)"]
+  W4 --> W5["Wave 5: Act V — Wings in Folded Time<br/>+ Chronites<br/>(240 Rows / 210 Physical)"]
+  W5 --> W6["Wave 6: Set 1 Finale — The Old Masters Wake<br/>+ Zal<br/>(270 Cards)"]
+  W6 --> W7["Wave 7+: Set 2 Era — Merged Frontiers<br/>Alliance (Dual-Faction Cards)"]
 ```
 
-*(Note: Wave 2 `Reanimators` and Wave 3 `Machines` order can be swapped by Track 5 / Designer preference if narrative pacing favors introducing tech before necromancy, while `Gene Hunters` → `Chronites` → `Zal Finale` → `Alliance` preserves a clean mechanical ramp from assimilation to double-faced time manipulation to `0-Loyalty` tax/Experiments to dual-faction Covenants.)*
+*(Synced with `Track 5` v2 Designer Headcanon Lock-In: **`Wave 2: Machines` → `Wave 3: Reanimators`** honors Designer preference for introducing Machines first and fits the Central Zal Hub story arc—explorers in the reopened hub trip Zal's self-running Machines in Wave 2, which the Zal-venerating Reanimator cult interprets as their `Ominous Sign` in Wave 3, followed by `Gene Hunters` → `Chronites` → `Zal Finale` → `"Alliance"`.)*
 
 ### Why Starting With **`Kingdom` + `Sorcerers` + `Arena`** (`Wave 1`) Works So Well
 1. **Cleanest Mechanical Onboarding (`3` Intuitive Resource Archetypes):**
