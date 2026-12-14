@@ -14,6 +14,7 @@ import type {
   NonZalFactionId,
   PlayerId,
 } from '../../engine/types';
+import type { DeckGameplanProfile, StrategicPosture } from './gameplan';
 
 export type DeckArchetype = 'BLITZ_AGRO' | 'AGRO_MIDRANGE' | 'PING' | 'SCALER' | 'GIMMICK';
 
@@ -58,6 +59,10 @@ export interface MatchupContext {
   dangerHpThreshold: number;
   /** Runtime win-condition & card-role map derived from actor's legal decklist */
   selfWinPlan?: DeckWinPlan;
+  /** Dynamic 40-card macro gameplan & multi-turn clock profile */
+  selfGameplan?: DeckGameplanProfile;
+  /** Live strategic posture ("Who's the Beatdown?" / Two-Turn Lethal Setup) */
+  strategicPosture?: StrategicPosture;
 }
 
 const NON_ZAL_FACTIONS: NonZalFactionId[] = [
@@ -628,7 +633,7 @@ export function analyzeDeckWinPlan(
   return plan;
 }
 
-function collectOwnDeckCards(state: MatchState, actor: PlayerId): CardDefinition[] {
+export function collectOwnDeckCards(state: MatchState, actor: PlayerId): CardDefinition[] {
   const p = state.players[actor];
   const cards: CardDefinition[] = [];
   const pushIfOwned = (c: CardDefinition) => {

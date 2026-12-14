@@ -62,6 +62,12 @@ import {
 } from './genome';
 import { createHybridBot } from './hybridBot';
 import {
+  computeOpponentProjectedNextTurnLethal,
+  computeStrategicPosture,
+  detectDesperationAndScoreOuts,
+  inferDeckGameplan,
+} from './gameplan';
+import {
   DeadEndTracker,
   computeBradleyTerryElo,
   computeDeadEndPenalty,
@@ -6463,5 +6469,459 @@ test('Balance Patch 2 Round 3: CardHooks.grantsPurityTokenPlay sync (Cell-return
     chimeraPick.type,
     'ADVANCE_PHASE',
     `Expected Chimera RA2/MC2 deck to prune all dead GHR01/SRR01/ARR01 actions and pick ADVANCE_PHASE, got ${JSON.stringify(chimeraPick)}`
+  );
+});
+
+test('Deck-Based Gameplans (Skills 1-5): dynamic 40-card archetype introspection, 7-card package mulligans, Beatdown vs Control posture, Desperation cliff & out-digging, whole-turn engine sequencing, and multi-turn Crowd float & self-damage lethal guard', () => {
+  const findByNameOrThrow = (name: string): CardDefinition => {
+    const c = dataset.playableCards.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    assert.ok(c, `Missing card named "${name}"`);
+    return c!;
+  };
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+
+  // 0. Dynamic 40-card Gameplan Introspection across Core-16 / Rogue archetypes (zero deck-ID hardcoding)
+  const inspectDeck = (id: string) => {
+    const d = getPlaytestDeckOrThrow(id);
+    const cards = d.cardIds.map((cid) => getCardOrThrow(cid));
+    return inferDeckGameplan(cards, d.loyalty, Boolean(d.usesZal));
+  };
+  assert.equal(inspectDeck('playtest-drone-spam').archetype, 'SWARM_COMBO_RUSH');
+  const evenKgPlan = inspectDeck('playtest-even-kingdom');
+  assert.equal(evenKgPlan.archetype, 'RAMP_INEVITABILITY_SCALE');
+  assert.equal(evenKgPlan.isEvenKingdomRamp, true);
+  assert.equal(
+    inspectDeck('playtest-hybrid-cn3-sr1-contract-chronite-prism-deconstructor').archetype,
+    'BURN_ARTILLERY_TEMPO'
+  );
+  assert.equal(
+    inspectDeck('playtest-wacky-3-void-anchor-mana-destruction-mill-lock').archetype,
+    'ATTRITION_PRISON_CONTROL'
+  );
+  const raPlan = inspectDeck('playtest-ra-l4-summoning-stone-cadaver-foundation-blitz');
+  assert.equal(raPlan.archetype, 'GRAVEYARD_RECURSION_ENGINE');
+  assert.equal(raPlan.hasGraveyardCombo, true);
+
+  // 1. Skill 1 — Package Mulligans (`choosePackageMulligan`):
+  //    1a. Even Kingdom 7-card hand keeps `[Quarry (LV2), Stone Wall (LV4), Rotting Refuse, Keep #1]`
+  //        while surgically shipping `Keep #2` (duplicate Unique) and redundant `LV9 Firestorm` clump!
+  const evenDeck = getPlaytestDeckOrThrow('playtest-even-kingdom');
+  const agroDeck = getPlaytestDeckOrThrow('playtest-agro-arena-kingdom');
+  const kgMullBase = createInitialMatchState(evenDeck.loyalty, agroDeck.loyalty, 'MATCH');
+  const quarry = findByNameOrThrow('Quarry'); // LV2
+  const stoneWall = findByNameOrThrow('Stone Wall'); // LV4
+  const rottingRefuse = findByNameOrThrow('Rotting Refuse'); // L0 wall
+  const keepCard = findByNameOrThrow('Keep'); // Unique LV6
+  const firestorm = findByNameOrThrow('Firestorm'); // LV9
+  const kgMullState: MatchState = {
+    ...kgMullBase,
+    stage: 'MULLIGAN',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    fastSim: true,
+    players: {
+      ...kgMullBase.players,
+      P1: {
+        ...kgMullBase.players.P1,
+        hand: [quarry, stoneWall, rottingRefuse, keepCard, keepCard, firestorm, firestorm],
+        deck: evenDeck.cardIds.slice(0, 25).map((cid) => getCardOrThrow(cid)),
+      },
+    },
+  };
+  const kgMullPick = bot.chooseAction(
+    kgMullState,
+    getLegalActions(kgMullState, catalog).actions,
+    'P1',
+    makeTestRng(11101),
+    catalog
+  );
+  assert.equal(kgMullPick.type, 'SUBMIT_MULLIGAN');
+  if (kgMullPick.type === 'SUBMIT_MULLIGAN') {
+    const shipped = new Set(kgMullPick.handIndices);
+    assert.equal(shipped.has(0), false, 'Expected Even Kingdom package mulligan to KEEP LV2 Quarry');
+    assert.equal(shipped.has(1), false, 'Expected Even Kingdom package mulligan to KEEP LV4 Stone Wall bridge');
+    const keptKeeps = [3, 4].filter((idx) => !shipped.has(idx)).length;
+    assert.equal(keptKeeps, 1, `Expected package mulligan to keep at most 1 copy of Unique Keep (kept ${keptKeeps})`);
+    const keptFirestorms = [5, 6].filter((idx) => !shipped.has(idx)).length;
+    assert.ok(
+      keptFirestorms <= 1,
+      `Expected package mulligan to ship redundant LV9 Firestorm copies (kept ${keptFirestorms})`
+    );
+  }
+
+  //    1b. 2-Starter Gene Hunters 7-card hand keeps `Replicating Slimalgae` (A2 engine playable T1 via GHR01 Husks!)
+  //        even with 0 free starters in hand, while shipping redundant A3/A4 `Ultimate Lifeform` copies!
+  const ghDeck = getPlaytestDeckOrThrow('playtest-gh-l4-human-2-starter-husk-jelleagle-cube-lifeform');
+  const ghMullBase = createInitialMatchState(ghDeck.loyalty, evenDeck.loyalty, 'MATCH');
+  const slimalgae = findByNameOrThrow('Replicating Slimalgae');
+  const raptortoise = findByNameOrThrow('Raptortoise');
+  const lifeform = findByNameOrThrow('Ultimate Lifeform');
+  const jelleagle = findByNameOrThrow('Jelleagle');
+  const ghMullState: MatchState = {
+    ...ghMullBase,
+    stage: 'MULLIGAN',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    fastSim: true,
+    players: {
+      ...ghMullBase.players,
+      P1: {
+        ...ghMullBase.players.P1,
+        hand: [slimalgae, rottingRefuse, raptortoise, raptortoise, lifeform, lifeform, jelleagle],
+        deck: ghDeck.cardIds.slice(0, 25).map((cid) => getCardOrThrow(cid)),
+      },
+    },
+  };
+  const ghMullPick = bot.chooseAction(
+    ghMullState,
+    getLegalActions(ghMullState, catalog).actions,
+    'P1',
+    makeTestRng(11102),
+    catalog
+  );
+  assert.equal(ghMullPick.type, 'SUBMIT_MULLIGAN');
+  if (ghMullPick.type === 'SUBMIT_MULLIGAN') {
+    const shipped = new Set(ghMullPick.handIndices);
+    assert.equal(
+      shipped.has(0),
+      false,
+      'Expected 2-Starter GH package mulligan to KEEP Replicating Slimalgae (A2 via GHR01 Husks)'
+    );
+    const keptA3Plus = [4, 5, 6].filter((idx) => !shipped.has(idx)).length;
+    assert.ok(
+      keptA3Plus <= 1,
+      `Expected GH package mulligan to ship excess A3/A4 clunkers (kept ${keptA3Plus} of 3)`
+    );
+  }
+
+  // 2. Skill 2 — Strategic Posture ("Who's the Beatdown?" & `TWO_TURN_LETHAL_SETUP`):
+  //    2a. Fast Agro AR3/KG1 vs slow Even Kingdom adopts BEATDOWN and pushes face past a harmless 0/2 non-engine Back card!
+  const beatdownBase = createInitialMatchState(agroDeck.loyalty, evenDeck.loyalty, 'MATCH');
+  const fighter3Atk = makeBoardInstance('ag-atk', getCardOrThrow('AR025'), 'P1', 'front', 0, false);
+  fighter3Atk.currentAtk = 3;
+  fighter3Atk.currentHp = 3;
+  const harmlessBack = makeBoardInstance('opp-van-back', findByNameOrThrow('Bio Gel'), 'P2', 'back', 0, false);
+  const beatdownState: MatchState = {
+    ...beatdownBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...beatdownBase.players.P1,
+        deck: agroDeck.cardIds.slice(0, 25).map((cid) => getCardOrThrow(cid)),
+        frontSlots: [fighter3Atk, null, null],
+      },
+      P2: {
+        ...beatdownBase.players.P2,
+        life: 8,
+        deck: evenDeck.cardIds.slice(0, 25).map((cid) => getCardOrThrow(cid)),
+        backSlots: [harmlessBack, null, null],
+      },
+    },
+  };
+  const agroPlan = inferDeckGameplan(
+    agroDeck.cardIds.map((cid) => getCardOrThrow(cid)),
+    agroDeck.loyalty,
+    false
+  );
+  const beatdownPosture = computeStrategicPosture(beatdownState, 'P1', agroPlan);
+  assert.equal(beatdownPosture.mode, 'BEATDOWN');
+  const beatdownAtk = bot.chooseAction(
+    beatdownState,
+    getLegalActions(beatdownState, catalog).actions,
+    'P1',
+    makeTestRng(11103),
+    catalog
+  );
+  assert.ok(
+    beatdownAtk.type === 'DECLARE_ATTACK' && beatdownAtk.targetInstanceId === null,
+    `Expected BEATDOWN posture to attack opponent face past harmless 0-ATK non-engine Back card, got ${JSON.stringify(beatdownAtk)}`
+  );
+
+  //    2b. Slow Even Kingdom vs fast Swarm adopts CONTROL_INEVITABILITY and clears enemy Back `Collector` engine!
+  const controlBase = createInitialMatchState(evenDeck.loyalty, agroDeck.loyalty, 'MATCH');
+  const knightAtk = makeBoardInstance('kg-knt', findByNameOrThrow('Knight'), 'P1', 'front', 0, false);
+  const oppCollector = makeBoardInstance('opp-col', findByNameOrThrow('Collector'), 'P2', 'back', 0, false);
+  const controlState: MatchState = {
+    ...controlBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...controlBase.players.P1,
+        deck: evenDeck.cardIds.slice(0, 25).map((cid) => getCardOrThrow(cid)),
+        frontSlots: [knightAtk, null, null],
+      },
+      P2: {
+        ...controlBase.players.P2,
+        life: 10,
+        deck: agroDeck.cardIds.slice(0, 25).map((cid) => getCardOrThrow(cid)),
+        backSlots: [oppCollector, null, null],
+      },
+    },
+  };
+  const controlPosture = computeStrategicPosture(controlState, 'P1', evenKgPlan);
+  assert.equal(controlPosture.mode, 'CONTROL_INEVITABILITY');
+  const controlAtk = bot.chooseAction(
+    controlState,
+    getLegalActions(controlState, catalog).actions,
+    'P1',
+    makeTestRng(11104),
+    catalog
+  );
+  assert.ok(
+    controlAtk.type === 'DECLARE_ATTACK' && controlAtk.targetInstanceId === 'opp-col',
+    `Expected CONTROL_INEVITABILITY posture to clear enemy Collector engine over 2 chip face damage, got ${JSON.stringify(controlAtk)}`
+  );
+
+  // 3. Skill 3 — `DESPERATION` Survival Cliff & Unordered Deck-Multiset Out-Digging:
+  //    3a. Facing 4 unblocked enemy Front ATK at 3 HP (`oppProjectedNextTurnLethal = 4 >= 3`), bot refuses passive
+  //        Back-row play / ADVANCE_PHASE and deploys a Front chump-blocker to break guaranteed next-turn lethal!
+  const oppBoss4Atk = makeBoardInstance('opp-boss', findByNameOrThrow('Knight'), 'P2', 'front', 0, false);
+  oppBoss4Atk.currentAtk = 4;
+  oppBoss4Atk.currentHp = 4;
+  const frontBlockerCard = findByNameOrThrow('Palisade'); // LV1 Front 0/4 wall
+  const passiveBackCard = findByNameOrThrow('Quarry'); // LV1/LV2 Back building (if LV1, or Zal Back building)
+  const despBlockState: MatchState = {
+    ...kgMullBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgMullBase.players.P1,
+        life: 3,
+        resources: { ...kgMullBase.players.P1.resources, kingdomLv: 2 },
+        hand: [passiveBackCard, frontBlockerCard],
+        deck: Array.from({ length: 12 }, () => quarry),
+      },
+      P2: {
+        ...kgMullBase.players.P2,
+        life: 10,
+        frontSlots: [oppBoss4Atk, null, null],
+        deck: Array.from({ length: 12 }, () => quarry),
+      },
+    },
+  };
+  assert.equal(computeOpponentProjectedNextTurnLethal(despBlockState, 'P1'), 4);
+  const despBlockPick = bot.chooseAction(
+    despBlockState,
+    getLegalActions(despBlockState, catalog).actions,
+    'P1',
+    makeTestRng(11105),
+    catalog
+  );
+  assert.ok(
+    despBlockPick.type === 'PLAY_FROM_HAND' && despBlockPick.handIndex === 1 && despBlockPick.row === 'front',
+    `Expected DESPERATION survival cliff to deploy Front Palisade (breaking 4-ATK lethal at 3 HP), got ${JSON.stringify(despBlockPick)}`
+  );
+
+  //    3b. When hand has ZERO lethal answers at 3 HP vs 4-ATK boss, AND `p.deck` contains live outs (Palisade),
+  //        `detectDesperationAndScoreOuts` detects outs in unordered deck multiset and digs via Draw FIRST!
+  const sorcBase = createInitialMatchState(
+    { Kingdom: 1, Sorcerers: 3, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    evenDeck.loyalty,
+    'MATCH'
+  );
+  const overloadCard = findByNameOrThrow('Overload');
+  const overloadOnBack = makeBoardInstance('sr-ovl', overloadCard, 'P1', 'back', 0, false);
+  const enshroudOut = findByNameOrThrow('Enshroud');
+  const despDigState: MatchState = {
+    ...sorcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'S',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...sorcBase.players.P1,
+        life: 3,
+        hand: [quarry], // 0 Front blockers / fogs in hand
+        deck: [quarry, enshroudOut, frontBlockerCard, quarry],
+        backSlots: [overloadOnBack, null, null],
+      },
+      P2: {
+        ...sorcBase.players.P2,
+        life: 10,
+        frontSlots: [oppBoss4Atk, null, null],
+        deck: Array.from({ length: 12 }, () => quarry),
+      },
+    },
+  };
+  const despInfo = detectDesperationAndScoreOuts(despDigState, 'P1');
+  assert.equal(despInfo.isDesperate, true);
+  assert.equal(despInfo.handHasDirectAnswer, false);
+  assert.ok(despInfo.liveOutsInDeck >= 2, `Expected >= 2 live outs in deck multiset, got ${despInfo.liveOutsInDeck}`);
+  const digPick = bot.chooseAction(
+    despDigState,
+    getLegalActions(despDigState, catalog).actions,
+    'P1',
+    makeTestRng(11106),
+    catalog
+  );
+  assert.equal(
+    digPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected DESPERATION out-digger to fire Overload Draw-2 instead of advancing phase, got ${JSON.stringify(digPick)}`
+  );
+
+  // 4. Skill 4 — Whole-Turn Sequencing Planner (`Keep` before textless minion!):
+  const fodderMinion = findByNameOrThrow('Fodder'); // 0-cost textless minion
+  const keepSeqState: MatchState = {
+    ...kgMullBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgMullBase.players.P1,
+        resources: { ...kgMullBase.players.P1.resources, kingdomLv: 6 },
+        hand: [fodderMinion, keepCard],
+        deck: Array.from({ length: 15 }, () => quarry),
+      },
+      P2: {
+        ...kgMullBase.players.P2,
+        deck: Array.from({ length: 15 }, () => quarry),
+      },
+    },
+  };
+  const keepSeqPick = bot.chooseAction(
+    keepSeqState,
+    getLegalActions(keepSeqState, catalog).actions,
+    'P1',
+    makeTestRng(11107),
+    catalog
+  );
+  assert.ok(
+    keepSeqPick.type === 'PLAY_FROM_HAND' && keepSeqPick.handIndex === 1,
+    `Expected Skill 4 Whole-Turn Sequencer to deploy Keep (idx 1) BEFORE textless Fodder (idx 0), got ${JSON.stringify(keepSeqPick)}`
+  );
+
+  // 5. Skill 5 — Multi-Turn Resource Conservation (`ARR01` Crowd Float for `12B Desperation Dinosaur` & Self-Damage Lethal Guard):
+  //    5a. With 5 unexhausted Crowd Members + 1 open Back slot and `[Tired Combatant (2B), Desperation Dinosaur (12B)]`
+  //        at safe 10 HP, bot floats all 5 Crowd Members across Group phase instead of dumping 2 Crowds into 2B filler!
+  const arDeck = getPlaytestDeckOrThrow('playtest-arena-ramp');
+  const arFloatBase = createInitialMatchState(arDeck.loyalty, evenDeck.loyalty, 'MATCH');
+  const makeReadyCrowd = (idx: number): BoardCardInstance => ({
+    ...makeBoardInstance(
+      `ar-cr-${idx}`,
+      {
+        ...getCardOrThrow('AR025'),
+        name: 'Crowd Member',
+        type: 'Crowd Member',
+        faceState: 'CROWD_MEMBER',
+        originalFace: getCardOrThrow('AR025'),
+        atk: null,
+        hp: null,
+        dur: null,
+        effects: '',
+      },
+      'P1',
+      'back',
+      idx,
+      false
+    ),
+  });
+  const dino12B = findByNameOrThrow('Desperation Dinosaur');
+  const tired2B = findByNameOrThrow('Tired Combatant');
+  const arFloatState: MatchState = {
+    ...arFloatBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arFloatBase.players.P1,
+        life: 10,
+        hand: [tired2B, dino12B],
+        deck: arDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+        backSlots: [
+          makeReadyCrowd(0),
+          makeReadyCrowd(1),
+          makeReadyCrowd(2),
+          makeReadyCrowd(3),
+          makeReadyCrowd(4),
+        ],
+      },
+      P2: {
+        ...arFloatBase.players.P2,
+        deck: evenDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+      },
+    },
+  };
+  const arFloatPick = bot.chooseAction(
+    arFloatState,
+    getLegalActions(arFloatState, catalog).actions,
+    'P1',
+    makeTestRng(11108),
+    catalog
+  );
+  assert.equal(
+    arFloatPick.type,
+    'ADVANCE_PHASE',
+    `Expected Skill 5 Arena Crowd Float to preserve 5 unexhausted Crowd Members for next-turn 12B Desperation Dinosaur instead of tapping for 2B filler, got ${JSON.stringify(arFloatPick)}`
+  );
+
+  //    5b. Self-Damage Lethal Guard: at 3 HP facing a 3/6 enemy Front boss (survives 2-DMG Firestorm barrage!),
+  //        bot refuses to fire `Firestorm (Hand)` (which deals 2 self-damage -> 1 HP into 3 incoming lethal)!
+  const tankyEnemyBoss = makeBoardInstance('opp-tank', findByNameOrThrow('Knight'), 'P2', 'front', 0, false);
+  tankyEnemyBoss.currentAtk = 3;
+  tankyEnemyBoss.currentHp = 6;
+  const enemySideUnit = makeBoardInstance('opp-side', findByNameOrThrow('Quarry'), 'P2', 'back', 0, false);
+  const selfDmgGuardState: MatchState = {
+    ...kgMullBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgMullBase.players.P1,
+        life: 3,
+        resources: { ...kgMullBase.players.P1.resources, kingdomLv: 7 },
+        hand: [firestorm],
+        deck: Array.from({ length: 15 }, () => quarry),
+      },
+      P2: {
+        ...kgMullBase.players.P2,
+        life: 10,
+        frontSlots: [tankyEnemyBoss, null, null],
+        backSlots: [enemySideUnit, null, null],
+        deck: Array.from({ length: 15 }, () => quarry),
+      },
+    },
+  };
+  const selfDmgPick = bot.chooseAction(
+    selfDmgGuardState,
+    getLegalActions(selfDmgGuardState, catalog).actions,
+    'P1',
+    makeTestRng(11109),
+    catalog
+  );
+  assert.equal(
+    selfDmgPick.type,
+    'ADVANCE_PHASE',
+    `Expected Skill 5 Self-Damage Lethal Guard to refuse suicidal Firestorm (Hand) self-hit (3 HP -> 1 HP vs surviving 3/4 boss), got ${JSON.stringify(selfDmgPick)}`
   );
 });

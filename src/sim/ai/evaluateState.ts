@@ -42,6 +42,7 @@ import {
   isMerchantCheatPayoffCard,
   isOneShotCostDiscountTokenSpell,
   isOneShotSelfObliterateDrawSpell,
+  isPrimaryOnFieldEngine,
   isUnplayableOffFactionCard,
   isZalArenaCard,
   isZalCellCard,
@@ -52,6 +53,10 @@ import {
   isZalMonolithCard,
   isZalPurityCard,
 } from './factions';
+import {
+  computeOpponentProjectedNextTurnLethal,
+  hasAffordableReplyLethalBreaker,
+} from './gameplan';
 import {
   GUIDELINE_GENOME,
   lookupCardPrior,
@@ -881,14 +886,20 @@ export function evaluateState(
   const ownBoard = evaluateBoardPresenceForPlayer(state, actor, genome, matchup?.selfWinPlan);
   const oppBoard = evaluateBoardPresenceForPlayer(state, opp, genome);
 
-  // Dynamic matchup-aware danger HP threshold
+  // Dynamic matchup-aware danger HP threshold + Skill 2 Strategic Posture ("Who's the Beatdown?")
+  const stratMode = matchup?.strategicPosture?.mode;
   let ownDangerHp = 4;
+  let lifeUrgency = w.dangerHpUrgency;
   let willingToSpendExcessHp = false;
   if (w.dangerHpUrgency > 0) {
     ownDangerHp = ownBoard.blockingFrontCount === 0 ? 6 : ownBoard.blockingFrontCount === 1 ? 4 : 2;
     if (matchup) {
       if (matchup.oppProfile.hasPingThreat) ownDangerHp += 2;
       if (matchup.selfProfile.hasPlayerHealing) ownDangerHp -= 1;
+      if (stratMode === 'CONTROL_INEVITABILITY') {
+        ownDangerHp += 1;
+        lifeUrgency *= 1.35;
+      }
       ownDangerHp = Math.max(2, Math.min(9, ownDangerHp));
       willingToSpendExcessHp =
         (matchup.posture === 'SLOW_VS_SLOW' || matchup.posture === 'SLOW_VS_FAST') &&
@@ -898,29 +909,47 @@ export function evaluateState(
 
   // Non-linear Life Differential
   let score =
-    (nonLinearLifeScore(p.life, ownDangerHp, w.dangerHpUrgency, willingToSpendExcessHp) -
+    (nonLinearLifeScore(p.life, ownDangerHp, lifeUrgency, willingToSpendExcessHp) -
       nonLinearLifeScore(oppP.life, 4, 0, false) * w.oppLifeThreatMult) *
     w.lifeWeight;
 
   // Board Presence Differential
   score += (ownBoard.presenceScore - oppBoard.presenceScore * w.oppBoardThreatMult) * w.boardWeight;
 
-  // 3. Matchup-aware Face vs. Board Pressure
+  // 3. Matchup & Skill 2 Strategic Posture Face vs. Board/Engine Pressure
   if (w.faceVsBoardAggroBonus > 0 && matchup) {
     const isPingDeck = matchup.selfProfile.archetype === 'PING';
     const oppOutHealsPing = matchup.oppProfile.hasPlayerHealing && oppP.life >= 10;
-    if (isPingDeck && !oppOutHealsPing) {
+    if (stratMode === 'TWO_TURN_LETHAL_SETUP') {
+      // Pivot aggressively into closing out opponent HP within 2-turn reach!
+      score += (10 - Math.min(oppP.life, 10)) * 1.4 * w.faceVsBoardAggroBonus;
+    } else if (isPingDeck && !oppOutHealsPing) {
       // Ping deck pushes opponent face damage aggressively
       score += (10 - Math.min(oppP.life, 10)) * 1.15 * w.faceVsBoardAggroBonus;
     } else if (
-      matchup.isFaster &&
+      (stratMode === 'BEATDOWN' || matchup.isFaster) &&
       (oppBoard.blockingFrontCount <= 1 || oppP.life <= 6)
     ) {
-      // Faster non-Ping deck pushes face when opponent has few blockers or low HP
-      score += (10 - Math.min(oppP.life, 10)) * 0.7 * w.faceVsBoardAggroBonus;
-    } else if (matchup.posture === 'SLOW_VS_FAST') {
-      // Slower deck prioritizes neutralizing fast opponent Front attackers
-      score -= oppBoard.readyFrontAtkSum * 0.45 * w.faceVsBoardAggroBonus;
+      // Beatdown posture (+35% face weight) pushes opponent life before their Turn-5 sweep comes online
+      const beatdownMult = stratMode === 'BEATDOWN' ? 0.95 : 0.7;
+      score += (10 - Math.min(oppP.life, 10)) * beatdownMult * w.faceVsBoardAggroBonus;
+    } else if (stratMode === 'CONTROL_INEVITABILITY' || matchup.posture === 'SLOW_VS_FAST') {
+      // Control/Inevitability prioritizes clearing enemy attackers & active resource engines over chip face damage!
+      score -= oppBoard.readyFrontAtkSum * 0.55 * w.faceVsBoardAggroBonus;
+      let oppLiveEngines = 0;
+      for (let i = 0; i < oppBoard.controlled.length; i++) {
+        const eb = oppBoard.controlled[i];
+        if (
+          !isBoardCardInactive(eb) &&
+          !eb.effectsDisabled &&
+          (isHighPriorityInitializeEngine(eb) || isPrimaryOnFieldEngine(eb.card, genome))
+        ) {
+          oppLiveEngines += 1;
+        }
+      }
+      if (oppLiveEngines > 0) {
+        score -= oppLiveEngines * 2.2;
+      }
     }
   }
 
@@ -1007,6 +1036,22 @@ export function evaluateState(
       oppBoard.readyFrontAtkSum >= ownBoard.blockingFrontHpSum + p.life
     ) {
       score -= 26 * oppThreatMult * w.lethalUrgency;
+    }
+  }
+
+  // 4a-2. Skill 3 — DESPERATION Guaranteed Next-Turn Lethal Survival Cliff:
+  //       When on our own turn (`state.activePlayer === actor`) and opponent's surviving board + visible
+  //       repeatable pings still threaten guaranteed lethal next turn (`oppProjectedNextTurnLethal >= p.life`)
+  //       with NO affordable Reply-speed lethal breaker in hand, apply a -40.0 survival cliff so the bot
+  //       refuses passive "lose-slower" lines / premature ADVANCE_PHASE whenever ANY legal line breaks lethal!
+  if (
+    genome.generation >= 1 &&
+    state.activePlayer === actor &&
+    !actorHasImmediateLethal
+  ) {
+    const oppProjNextLethal = computeOpponentProjectedNextTurnLethal(state, actor);
+    if (oppProjNextLethal >= p.life && !hasAffordableReplyLethalBreaker(state, actor)) {
+      score -= 40.0 + Math.min(12.0, (oppProjNextLethal - p.life) * 3.0);
     }
   }
 

@@ -1180,6 +1180,10 @@ export function hasSpendableArenaTargetThisTurn(
   }
 
   const declared = getDeclaredFactionCount(p);
+  const nextTurnDrawSidelineBonus =
+    countOpenBoardSlotsForRow(state, playerId, 'back') > 0 && p.deck.length + p.hand.length > 0
+      ? 1
+      : 0;
   let canSpendCheer = false;
   let canSpendBoo = false;
   let hasLiveHighCheerBombNow = false;
@@ -1215,12 +1219,20 @@ export function hasSpendableArenaTargetThisTurn(
     } else if (
       totalReq >= 8 &&
       p.life > dangerHpThreshold &&
+      (cost.arenaBoos >= cost.arenaCheers ? p.resources.arenaBoos : p.resources.arenaCheers) === 0 &&
       totalCrowds >= Math.ceil(totalReq / 2) - 1 &&
-      readyCrowds + totalCrowds >= totalReq - 1
+      readyCrowds +
+        totalCrowds +
+        nextTurnDrawSidelineBonus +
+        (totalReq >= 10 && totalCrowds >= 5 ? 1 : 0) >=
+        totalReq - 1
     ) {
-      // Holding an 8C / 12B bomb that is NOT reachable this turn, AND our Crowd base is already
-      // large enough (>= 3-4 for 8C, >= 5-6 for 12B) to reach it next turn if we float Crowds now!
-      const needFloated = Math.min(readyCrowds, Math.max(1, totalReq - totalCrowds));
+      // Holding an 8C / 8B / 12B bomb that is NOT reachable this turn, AND our Crowd base is already
+      // large enough (>= 3-4 for 8C/8B, >= 5 for 12B on a 5-slot Back row!) to reach it next turn if we float Crowds now!
+      const needFloated = Math.min(
+        readyCrowds,
+        Math.max(1, totalReq - totalCrowds - nextTurnDrawSidelineBonus)
+      );
       if (needFloated < minNextTurnBombNeed) {
         minNextTurnBombNeed = needFloated;
         nextTurnBombResource = cost.arenaBoos >= cost.arenaCheers ? 'BOO' : 'CHEER';
@@ -1230,10 +1242,10 @@ export function hasSpendableArenaTargetThisTurn(
 
   const reservedFloatCrowds = Number.isFinite(minNextTurnBombNeed) ? minNextTurnBombNeed : 0;
 
-  // If all remaining `readyCrowds` are reserved to lock in next turn's 8C / 12B bomb (and no 8C/12B
-  // bomb is already castable right now!), hold our remaining Crowd Members unexhausted unless pooling
-  // ALREADY covers a cheap play without dipping below `reservedFloatCrowds`!
-  if (reservedFloatCrowds > 0 && readyCrowds <= reservedFloatCrowds) {
+  // Whenever `reservedFloatCrowds > 0` (and no 8C/8B/12B bomb is ALREADY castable right now!),
+  // strictly cap own-turn Crowd spending to `spareCrowds = Math.max(0, readyCrowds - reservedFloatCrowds)`
+  // so mediocre 2C/2B/3C fillers NEVER dip into the floated Crowds needed for next turn's finisher!
+  if (reservedFloatCrowds > 0 && !hasLiveHighCheerBombNow && !hasLiveHighBooBombNow) {
     const spareCrowds = Math.max(0, readyCrowds - reservedFloatCrowds);
     let canSpendWithoutDipping = false;
     let canCheerSpare = false;

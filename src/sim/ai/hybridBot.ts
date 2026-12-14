@@ -60,6 +60,7 @@ import type { SimBot } from '../bots';
 import { getLegalActions } from '../legalActions';
 import {
   cardHasPlayerHealingText,
+  collectOwnDeckCards,
   computeMatchupContext,
   type MatchupContext,
 } from './archetype';
@@ -134,6 +135,17 @@ import {
   resolveEffectiveGenome,
   type BotGenome,
 } from './genome';
+import {
+  choosePackageMulligan,
+  computeStrategicPosture,
+  detectDesperationAndScoreOuts,
+  evaluateMultiTurnDiscardHoldPenalty,
+  evaluateMultiTurnRolloutDelta,
+  inferDeckGameplan,
+  isDrawLootOrTutorAction,
+  scoreWholeTurnRolloutDelta,
+  scoreWholeTurnSequencing,
+} from './gameplan';
 import { computeBoardFingerprint, createUnstuckGuard } from './unstuck';
 
 export interface HybridBotOptions {
@@ -1622,8 +1634,13 @@ function preScorePromptCandidate(
   if (ref.kind === 'PLAYER') {
     if (harmful) {
       if (ref.playerId === opp) {
+        const stratMode = matchup?.strategicPosture?.mode;
         const pingBoost =
-          matchup?.selfProfile.archetype === 'PING' ? 18 * w.faceVsBoardAggroBonus : 0;
+          stratMode === 'TWO_TURN_LETHAL_SETUP'
+            ? 26 * Math.max(0.8, w.faceVsBoardAggroBonus)
+            : matchup?.selfProfile.archetype === 'PING' || stratMode === 'BEATDOWN'
+              ? 18 * w.faceVsBoardAggroBonus
+              : 0;
         return 30 + Math.max(0, 10 - state.players[opp].life) * 3 + pingBoost;
       }
       return -100;
@@ -3221,6 +3238,15 @@ function preScorePromptAction(
           if (prior?.buryFodderBonus) {
             fodderBonus -= prior.buryFodderBonus * 1.5;
           }
+          if (matchup?.selfGameplan && (isDiscardHandCost || isObliterateHandCost)) {
+            fodderBonus += evaluateMultiTurnDiscardHoldPenalty(
+              state,
+              actor,
+              card,
+              candHandIdx,
+              matchup.selfGameplan
+            );
+          }
           costPenalty +=
             computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 2.5 +
             fodderBonus;
@@ -3462,15 +3488,18 @@ function preScoreAction(
       const myAtk = atkFound ? (getEffectiveBoardAtk(state, actor, atkFound.instance) ?? 0) : 0;
       const myHp = atkFound ? (getEffectiveBoardHp(atkFound.instance) ?? 0) : 0;
       const atkHooks = atkFound ? getEffectiveHooksForInstance(atkFound.instance) : [];
+      const stratMode = matchup?.strategicPosture?.mode;
       const pushFaceBias =
         w.faceVsBoardAggroBonus > 0 && matchup
-          ? matchup.selfProfile.archetype === 'PING'
-            ? 14 * w.faceVsBoardAggroBonus
-            : matchup.isFaster
-              ? 8 * w.faceVsBoardAggroBonus
-              : matchup.posture === 'SLOW_VS_FAST'
-                ? -6 * w.faceVsBoardAggroBonus
-                : 0
+          ? stratMode === 'TWO_TURN_LETHAL_SETUP'
+            ? 20 * Math.max(0.8, w.faceVsBoardAggroBonus)
+            : matchup.selfProfile.archetype === 'PING' || stratMode === 'BEATDOWN'
+              ? 14 * w.faceVsBoardAggroBonus
+              : matchup.isFaster
+                ? 8 * w.faceVsBoardAggroBonus
+                : stratMode === 'CONTROL_INEVITABILITY' || matchup.posture === 'SLOW_VS_FAST'
+                  ? -8 * w.faceVsBoardAggroBonus
+                  : 0
           : 0;
 
       if (action.targetInstanceId === null) {
@@ -3507,15 +3536,27 @@ function preScoreAction(
         isMinionCard(tgtFound.instance.card);
       const kills = (effAtkDmg >= tgtHp && tgtHp > 0) || hasDeathtouch;
       const survives = myHp > tgtAtk && !hasDeathtouch;
+      const isTargetInitEngine = isHighPriorityInitializeEngine(tgtFound.instance);
+      const isTargetPrimaryEngine = isPrimaryOnFieldEngine(tgtFound.instance.card, genome);
       const clearBoardBias =
-        w.faceVsBoardAggroBonus > 0 && matchup?.posture === 'SLOW_VS_FAST'
-          ? 8 * w.faceVsBoardAggroBonus
+        w.faceVsBoardAggroBonus > 0 &&
+        (stratMode === 'CONTROL_INEVITABILITY' || matchup?.posture === 'SLOW_VS_FAST')
+          ? (isTargetInitEngine || isTargetPrimaryEngine ? 14 : 9) * w.faceVsBoardAggroBonus
+          : 0;
+      // In BEATDOWN / TWO_TURN_LETHAL_SETUP with an open lane (Back-row non-engine 0-1 ATK target),
+      // ignore harmless Back value walls and push face!
+      const beatdownIgnoreHarmlessBackPenalty =
+        (stratMode === 'BEATDOWN' || stratMode === 'TWO_TURN_LETHAL_SETUP') &&
+        tgtFound.instance.row === 'back' &&
+        tgtAtk <= 1 &&
+        !isTargetInitEngine &&
+        !isTargetPrimaryEngine
+          ? 16
           : 0;
       // Anti-Drone-Spam Combat Rule:
       // 1. Prioritize killing fragile Initialize draw/power engines (Collector, Recycler) and 1/1 Drones!
       // 2. Do NOT waste attacks chipping or ganging up on a 0-ATK passive Drone Cannon while killable
       //    enemy 1/1 Drones or <= 2 HP Initialize engines are on the field!
-      const isTargetInitEngine = isHighPriorityInitializeEngine(tgtFound.instance);
       const isTargetPassiveCannon = isDroneDependentPassiveCannon(tgtFound.instance);
       const oppHasKillableDroneOrCollector = [...oppP.frontSlots, ...oppP.backSlots].some(
         (b) =>
@@ -3530,8 +3571,19 @@ function preScoreAction(
       }
       const initKillBonus = isTargetInitEngine && kills ? 26 : 0;
 
-      if (kills && survives) return 65 + tgtThreat * 3 + clearBoardBias + initKillBonus;
-      if (kills) return 32 + tgtThreat * 2 - myHp * 1.5 + clearBoardBias * 0.6 + initKillBonus;
+      if (kills && survives) {
+        return 65 + tgtThreat * 3 + clearBoardBias + initKillBonus - beatdownIgnoreHarmlessBackPenalty;
+      }
+      if (kills) {
+        return (
+          32 +
+          tgtThreat * 2 -
+          myHp * 1.5 +
+          clearBoardBias * 0.6 +
+          initKillBonus -
+          beatdownIgnoreHarmlessBackPenalty
+        );
+      }
       if (survives && effAtkDmg > 0) return 18 + effAtkDmg * 2.5;
       // Multi-attacker / multi-Drone gang-up chip setup: keep in top-K beam whenever our combined
       // ready attackers have enough total ATK to finish off `tgtFound` this Combat phase!
@@ -3837,6 +3889,16 @@ function preScoreAction(
             });
             if (!stillHasHighBomb) {
               score -= 32;
+            }
+          } else if (spendNow.reservedFloatCrowds > 0) {
+            // Skill 5 (ARR01 Multi-Turn Crowd Float): also penalize 1-7 cost C/B fillers that would
+            // force tapping into `reservedFloatCrowds` needed to slam an 8C/8B/12B finisher next turn!
+            const deficitFromCrowds =
+              Math.max(0, parsedArena.arenaCheers - p.resources.arenaCheers) +
+              Math.max(0, parsedArena.arenaBoos - p.resources.arenaBoos) +
+              parsedArena.arenaEitherCheerOrBoo;
+            if (spendNow.readyCrowds - deficitFromCrowds < spendNow.reservedFloatCrowds) {
+              score -= 26;
             }
           }
         }
@@ -5981,6 +6043,18 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         matchup.selfProfile.archetype,
         state.players[actor].deckName
       );
+      if (genome.generation >= 1) {
+        const ownCards = collectOwnDeckCards(state, actor);
+        const gameplan = inferDeckGameplan(
+          ownCards,
+          state.players[actor].loyalty,
+          state.players[actor].usesZal
+        );
+        matchup.selfGameplan = gameplan;
+        if (state.stage === 'ACTIVE') {
+          matchup.strategicPosture = computeStrategicPosture(state, actor, gameplan);
+        }
+      }
       const rolloutBaseOpts = {
         maxPromptSteps: options.maxPromptSteps ?? genome.search.maxPromptSteps,
         maxStackSteps: options.maxStackSteps ?? genome.search.maxStackSteps,
@@ -5988,8 +6062,19 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         genome,
       };
 
-      // 1. Matchup-aware Mulligan
+      // 1. Gameplan-driven 7-card Package Mulligan (Skill 1)
       if (state.stage === 'MULLIGAN') {
+        if (genome.generation >= 1 && matchup.selfGameplan) {
+          return choosePackageMulligan(
+            state,
+            legalActions,
+            actor,
+            rng,
+            genome,
+            matchup,
+            matchup.selfGameplan
+          );
+        }
         return chooseMulliganAction(state, legalActions, actor, rng, genome, matchup);
       }
 
@@ -6010,13 +6095,40 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
       const isGsUse = !isPrompt && !isReply && state.stage === 'GS_USE';
       const activeBeam = isPrompt || isReply ? promptBeamWidth : beamWidth;
 
-      // 3. Fast 0-ply pre-scoring & diverse top-K selection
-      const scoredPool: ScoredCandidate[] = candidatePool.map((action) => ({
-        action,
-        preScore: preScoreAction(state, actor, action, cardCatalog, genome, matchup),
-        unstuckPenalty: unstuck.getActionPenalty(state, actor, action),
-        tieBreak: (rng() - 0.5) * 0.005,
-      }));
+      // 3. Fast 0-ply pre-scoring & diverse top-K selection (with Skill 3 out-digging & Skill 4 sequencing)
+      const desperation =
+        !isPrompt && !isReply && !isGsUse && genome.generation >= 1
+          ? detectDesperationAndScoreOuts(state, actor)
+          : null;
+
+      const scoredPool: ScoredCandidate[] = candidatePool.map((action) => {
+        let pre = preScoreAction(state, actor, action, cardCatalog, genome, matchup);
+        if (!isPrompt && !isReply && !isGsUse && matchup.selfGameplan) {
+          pre += scoreWholeTurnSequencing(
+            state,
+            actor,
+            action,
+            genome,
+            matchup.selfGameplan,
+            matchup.selfWinPlan,
+            cardCatalog
+          );
+          if (
+            desperation?.isDesperate &&
+            !desperation.handHasDirectAnswer &&
+            desperation.liveOutsInDeck > 0 &&
+            isDrawLootOrTutorAction(state, actor, action, cardCatalog)
+          ) {
+            pre += 36 + Math.round(desperation.deckOutDrawProbability * 18);
+          }
+        }
+        return {
+          action,
+          preScore: pre,
+          unstuckPenalty: unstuck.getActionPenalty(state, actor, action),
+          tieBreak: (rng() - 0.5) * 0.005,
+        };
+      });
 
       // Fair hidden-information prompt rule: when choosing among opponent `HAND_INDEX` candidates
       // (e.g., `Acquire` or `Zal Merchant`), NEVER simulate-peek hidden opponent hand cards via rollout;
@@ -6082,6 +6194,38 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         fromReadyFrontAtk: number
       ): number => {
         let s = evaluateState(toState, actor, genome, matchup);
+
+        // Skills 3, 4, & 5 rollout transition layer (Desperation Out-Digging, Whole-Turn Sequencing,
+        // Multi-Turn Holds, & Self-Damage Lethal Guard)
+        if (!isPrompt && !isReply && !isGsUse && matchup.selfGameplan) {
+          s += scoreWholeTurnRolloutDelta(
+            fromState,
+            act,
+            toState,
+            actor,
+            genome,
+            matchup.selfGameplan,
+            matchup.selfWinPlan
+          );
+          if (matchup.strategicPosture) {
+            s += evaluateMultiTurnRolloutDelta(
+              fromState,
+              act,
+              toState,
+              actor,
+              matchup.selfGameplan,
+              matchup.strategicPosture
+            );
+          }
+          if (
+            desperation?.isDesperate &&
+            !desperation.handHasDirectAnswer &&
+            desperation.liveOutsInDeck > 0 &&
+            isDrawLootOrTutorAction(fromState, actor, act, cardCatalog)
+          ) {
+            s += 9.5 + desperation.deckOutDrawProbability * 12.0;
+          }
+        }
 
         // Reanimators self-reshuffle wipe guard: discourage gratuitous voluntary actions
         // that wipe a stacked Reanimator Discard (>= 8) back into the Deck without paralyzing draw/win lines.
