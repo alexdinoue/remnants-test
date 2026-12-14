@@ -1162,6 +1162,223 @@ export function canReachArenaCostThisTurn(
   );
 }
 
+export interface ArenaFrontCapInfo {
+  arenaCap: number | null;
+  activeArenaFront: number;
+  openArenaFront: number;
+}
+
+export function getArenaActiveFrontSlotInfo(
+  state: MatchState,
+  playerId: PlayerId
+): ArenaFrontCapInfo {
+  const p = state.players[playerId];
+  const arTier = getEffectiveFactionTier(p, 'Arena', state);
+  const arenaCap = arTier === null ? null : arTier >= 3 ? 3 : 1;
+  let activeArenaFront = 0;
+  for (let i = 0; i < p.frontSlots.length; i++) {
+    const slot = p.frontSlots[i];
+    if (
+      slot !== null &&
+      slot.controller === playerId &&
+      !isBoardCardInactive(slot) &&
+      instHasFaction(slot, 'Arena') &&
+      !slot.customFlags?.ignoreFrontCap
+    ) {
+      activeArenaFront += 1;
+    }
+  }
+  return {
+    arenaCap,
+    activeArenaFront,
+    openArenaFront: arenaCap === null ? 5 : Math.max(0, arenaCap - activeArenaFront),
+  };
+}
+
+export interface DesiredArenaCrowdTarget {
+  desiredCrowds: number;
+  maxUsefulCrowds: number;
+  maxArenaCost: number;
+  hasTwelveBooApex: boolean;
+  hasEightCostPayoff: boolean;
+  hasSixCostPayoff: boolean;
+}
+
+/**
+ * Dynamic curve-driven Crowd Member target:
+ * Inspects our OWN remaining hand + deck multiset (unordered, zero top-deck peeking!)
+ * so ultra-low-curve Agro stops at 2-3 Crowds while 8C Legends scale to 6-7 and
+ * 12B double-Dinosaur shells scale smoothly up to 8-10 Crowds!
+ */
+export function computeDesiredArenaCrowdTarget(
+  state: MatchState,
+  playerId: PlayerId,
+  genome: BotGenome = GUIDELINE_GENOME,
+  matchup?: MatchupContext
+): DesiredArenaCrowdTarget {
+  const p = state.players[playerId];
+  const declared = getDeclaredFactionCount(p);
+  let maxArenaCost = 0;
+  let apexTwelveCount = 0;
+  let eightCostCount = 0;
+  let sixCostCount = 0;
+
+  const inspectCard = (c: CardDefinition) => {
+    if (c.isMpCard || c.faceState === 'VOID') return;
+    const base = c.originalFace ?? c;
+    const parsed = parseCardCost(base, declared);
+    const singleMax = Math.max(
+      parsed.arenaCheers,
+      parsed.arenaBoos,
+      parsed.arenaEitherCheerOrBoo
+    );
+    if (singleMax > maxArenaCost) maxArenaCost = singleMax;
+    if (singleMax >= 10) apexTwelveCount += 1;
+    else if (singleMax >= 8) eightCostCount += 1;
+    else if (singleMax >= 5) sixCostCount += 1;
+  };
+
+  for (let i = 0; i < p.hand.length; i++) inspectCard(p.hand[i]);
+  for (let i = 0; i < p.deck.length; i++) inspectCard(p.deck[i]);
+
+  const isSelfPerspective = matchup !== undefined && state.activePlayer === playerId;
+  const isBlitzCrowd =
+    (isSelfPerspective && matchup.selfProfile.crowdBuildStyle === 'BLITZ_LOW') ||
+    (!isSelfPerspective && matchup?.oppProfile.crowdBuildStyle === 'BLITZ_LOW');
+
+  let desiredCrowds: number;
+  let maxUsefulCrowds: number;
+
+  if (apexTwelveCount > 0) {
+    desiredCrowds = apexTwelveCount >= 2 ? 8 : 7;
+    maxUsefulCrowds = 10;
+  } else if (eightCostCount > 0) {
+    desiredCrowds = 6;
+    maxUsefulCrowds = 8;
+  } else if (sixCostCount > 0) {
+    desiredCrowds = 5;
+    maxUsefulCrowds = 6;
+  } else if (isBlitzCrowd || maxArenaCost <= 3) {
+    const baseBlitz = Math.max(2, Math.min(3, Math.round(genome.weights.arenaBlitzCrowdCap)));
+    desiredCrowds = maxArenaCost <= 2 ? 2 : baseBlitz;
+    maxUsefulCrowds = desiredCrowds + 1;
+  } else {
+    desiredCrowds = 3;
+    maxUsefulCrowds = 4;
+  }
+
+  return {
+    desiredCrowds,
+    maxUsefulCrowds,
+    maxArenaCost,
+    hasTwelveBooApex: apexTwelveCount > 0,
+    hasEightCostPayoff: eightCostCount > 0,
+    hasSixCostPayoff: sixCostCount > 0,
+  };
+}
+
+export interface IncomingOpponentTurnArenaProjection {
+  expectedBoos: number;
+  expectedCheers: number;
+}
+
+/**
+ * Projects incoming Boos and Cheers likely to be earned during the opponent's upcoming turn:
+ * - Passive opponent-phase Boo generators (`+1 Boo` at opponent Start & `+1 Boo` at opponent End)
+ * - Vulnerable Front defenders (`1-3 HP`) facing ready/unexhausting opponent Front attackers
+ * - Clown leave-field replacement (`+1 Cheer` instead of Boo)
+ * - Active multi-DUR mood conversion spells (`DUR >= 2` survives our End phase into opponent's turn!)
+ */
+export function estimateIncomingOpponentTurnArenaResources(
+  state: MatchState,
+  playerId: PlayerId,
+  controlledBoard?: BoardCardInstance[]
+): IncomingOpponentTurnArenaProjection {
+  const p = state.players[playerId];
+  if (!hasFactionAccess(p, 'Arena', 1, undefined, state)) {
+    return { expectedBoos: 0, expectedCheers: 0 };
+  }
+  const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+  const opp = otherPlayer(playerId);
+  const oppP = state.players[opp];
+
+  let boosBecomeCheersNextTurn = false;
+  let cheersBecomeBoosNextTurn = false;
+  let passiveOppTurnBoos = 0;
+
+  const frontDefenders: Array<{ hp: number; isClown: boolean }> = [];
+  for (let i = 0; i < board.length; i++) {
+    const b = board[i];
+    if (isBoardCardInactive(b)) continue;
+    if (!b.effectsDisabled) {
+      const eff = (b.card.effects ?? '').toLowerCase();
+      const survivesToOppTurn =
+        state.activePlayer !== playerId || b.currentDur === null || b.currentDur >= 2;
+      if (survivesToOppTurn) {
+        if (eff.includes('newly created boos will now become cheers')) {
+          boosBecomeCheersNextTurn = true;
+        }
+        if (eff.includes('newly created cheers will now become boos')) {
+          cheersBecomeBoosNextTurn = true;
+        }
+      }
+      if (eff.includes("opponent's start phase, gain 1 boo")) {
+        passiveOppTurnBoos += 2;
+      }
+    }
+    if (b.row === 'front' && !isCrowdMember(b)) {
+      const hp = getEffectiveBoardHp(b);
+      if (hp !== null && hp > 0) {
+        frontDefenders.push({ hp, isClown: Boolean(b.customFlags?.isClown) });
+      }
+    }
+  }
+
+  let oppAtkPool = 0;
+  let oppAttackers = 0;
+  for (let i = 0; i < oppP.frontSlots.length; i++) {
+    const ob = oppP.frontSlots[i];
+    if (!ob || isBoardCardInactive(ob)) continue;
+    const atk = getEffectiveBoardAtk(state, opp, ob) ?? 0;
+    if (atk > 0) {
+      oppAtkPool += atk;
+      oppAttackers += 1;
+    }
+  }
+
+  // Sort weakest Front blockers first to estimate conservative opponent Combat kills
+  frontDefenders.sort((a, b) => a.hp - b.hp);
+  let rawDeathBoos = 0;
+  let rawDeathCheers = 0;
+  let remAtk = oppAtkPool;
+  let remSwings = oppAttackers;
+  for (let i = 0; i < frontDefenders.length && remSwings > 0 && remAtk > 0; i++) {
+    const def = frontDefenders[i];
+    if (def.hp <= remAtk && def.hp <= 4) {
+      if (def.isClown) rawDeathCheers += 1;
+      else rawDeathBoos += 1;
+      remAtk -= def.hp;
+      remSwings -= 1;
+    }
+  }
+
+  let totalBoos = passiveOppTurnBoos + Math.min(3, rawDeathBoos);
+  let totalCheers = Math.min(3, rawDeathCheers);
+
+  if (boosBecomeCheersNextTurn) {
+    totalCheers += totalBoos;
+    totalBoos = 0;
+  } else if (cheersBecomeBoosNextTurn) {
+    totalBoos += totalCheers;
+    totalCheers = 0;
+  }
+
+  return {
+    expectedBoos: Math.min(4, totalBoos),
+    expectedCheers: Math.min(4, totalCheers),
+  };
+}
+
 export interface ArenaTurnSpendStatus {
   canSpendAny: boolean;
   canSpendCheer: boolean;
@@ -1169,6 +1386,8 @@ export interface ArenaTurnSpendStatus {
   hasCrowdFueledScaler: boolean;
   hasLiveHighCheerBombNow: boolean;
   hasLiveHighBooBombNow: boolean;
+  bestLiveBombReq: number;
+  bestLiveBombColor: 'CHEER' | 'BOO' | null;
   reservedFloatCrowds: number;
   nextTurnBombResource: 'CHEER' | 'BOO' | null;
   readyCrowds: number;
@@ -1185,12 +1404,78 @@ export function isArenaHandCardSpendableThisTurn(
   const p = state.players[playerId];
   if (isUnplayableOffFactionCard(state, p, card)) return false;
   const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+  const eff = (card.effects ?? '').toLowerCase();
 
   const hasActiveSoloStage = board.some(
     (b) => !isBoardCardInactive(b) && !b.effectsDisabled && isArenaSoloStageMinion(b.card)
   );
   if (hasActiveSoloStage && isMinionCard(card)) {
     return false;
+  }
+
+  if (isArenaExtraCombatSpell(card) && (state.activePlayer !== playerId || state.phase !== 'R')) {
+    return false;
+  }
+
+  // Discard-Clown summoner gate: do not tap Crowds to cast `Send in the Clowns` on 0-1 discard cards
+  // unless 1 emergency Clown prevents opponent's board lethal on an empty Front!
+  if (eff.includes('1/1 minions') && eff.includes('from your discard')) {
+    const nonVoidDisc = p.discard.filter((dc) => dc.faceState !== 'VOID').length;
+    if (nonVoidDisc === 0) return false;
+    if (nonVoidDisc === 1) {
+      const opp = otherPlayer(playerId);
+      const oppAtk = state.players[opp].frontSlots.reduce(
+        (sum, s) => sum + (s && !isBoardCardInactive(s) ? (getEffectiveBoardAtk(state, opp, s) ?? 0) : 0),
+        0
+      );
+      const hasFrontBlocker = p.frontSlots.some(
+        (s) => s !== null && !isBoardCardInactive(s) && (getEffectiveBoardHp(s) ?? 0) > 0
+      );
+      if (hasFrontBlocker || oppAtk < p.life) return false;
+    }
+  }
+
+  // 1-HP multi-destroy sweeper (`Maneater`): do not tap Crowds for it when opponent has <= 1 target
+  // and we would be forced to destroy our own minion/Crowd Member!
+  if (eff.includes('1 or less hp') && eff.includes('destroy 3')) {
+    const opp = otherPlayer(playerId);
+    const oppP = state.players[opp];
+    const oppLowHp = [...oppP.frontSlots, ...oppP.backSlots].filter(
+      (b) => b !== null && getEffectiveBoardHp(b) !== null && (getEffectiveBoardHp(b) ?? 99) <= 1
+    ).length;
+    const ownNonClownMinions = board.filter(
+      (b) => isMinionCard(b.card) && !b.customFlags?.isClown
+    ).length;
+    const ownClowns = board.filter((b) => Boolean(b.customFlags?.isClown)).length;
+    if (oppLowHp === 0 && ownNonClownMinions > 0 && ownClowns === 0) return false;
+    if (oppLowHp === 1 && ownNonClownMinions > 0 && ownClowns === 0) return false;
+  }
+
+  // 12B self-wipe Crowd-refill apex (`Desperation Dinosaur`):
+  // Do NOT mark as an active own-turn spend target when we ALREADY control an active copy (`>= 4 HP`)
+  // or already control a `>= 5` ATK non-Clown Front boss backed by `>= 7` Crowd Members (prevents tapping
+  // 12 Crowds into evaporating Boos when holding Dinosaur #2 in hand as post-removal insurance!).
+  if (isArenaSelfWipeCrowdRefillFinisher(card)) {
+    const hasHealthyDinoOnFront = board.some(
+      (b) =>
+        b.row === 'front' &&
+        !isBoardCardInactive(b) &&
+        isArenaSelfWipeCrowdRefillFinisher(b.card) &&
+        (getEffectiveBoardHp(b) ?? 0) >= 4
+    );
+    if (hasHealthyDinoOnFront) return false;
+    const nonClownFrontAtk = board.reduce(
+      (sum, b) =>
+        sum +
+        (b.row === 'front' && !isBoardCardInactive(b) && !b.customFlags?.isClown
+          ? (getEffectiveBoardAtk(state, playerId, b) ?? 0)
+          : 0),
+      0
+    );
+    const curCrowds = board.filter((b) => isCrowdMember(b)).length;
+    if (nonClownFrontAtk >= 5 && curCrowds >= 7) {
+      return false;
+    }
   }
 
   if (isBattleBlockingCombatFogCard(card)) {
@@ -1214,11 +1499,17 @@ export function isArenaHandCardSpendableThisTurn(
     if (!hasFriendlyLiveKiller) return false;
   }
 
-  // Only gate on open row slots during Group / Regroup deployment phases (never during Combat,
-  // where 3/3 Front minions still benefit from earning Combat Cheers/Boos and trading slots open!).
+  // Only gate on open row slots & Arena Front cap during Group / Regroup deployment phases!
   if (state.phase === 'G' || state.phase === 'R') {
+    const frontInfo = getArenaActiveFrontSlotInfo(state, playerId);
+    const blockedByArenaFrontCap =
+      cardHasFaction(card, 'Arena') &&
+      !doesCardIgnoreSlotLimit(card, 'front') &&
+      frontInfo.arenaCap !== null &&
+      frontInfo.activeArenaFront >= frontInfo.arenaCap;
     const canFront =
       (card.region === 'Front' || card.region === 'Any') &&
+      !blockedByArenaFrontCap &&
       (countOpenBoardSlotsForRow(state, playerId, 'front') > 0 ||
         doesCardIgnoreSlotLimit(card, 'front'));
     const canBack =
@@ -1375,6 +1666,125 @@ export function evaluateArenaConversionRule(
   return { preScore: -75, rolloutDelta: -16.5 };
 }
 
+export interface DrawPhaseHeadlineCrowdTarget {
+  instanceId: string;
+  reqCheers: number;
+  reqBoos: number;
+  color: 'CHEER' | 'BOO';
+  atk: number;
+}
+
+/**
+ * Detects when `ARENA_D_HEADLINE` (`Arena [L2]`) can flip a high-impact facedown Crowd Member
+ * (`8C Fan Favorite`, `12B Desperation Dinosaur` when 0 bosses are on Front, or `>= 6`-cost threat
+ * when hand lacks Front attackers) in Draw phase (`D`) by tapping other unexhausted Crowd Members first!
+ */
+export function findDrawPhaseHeadlineCrowdBomb(
+  state: MatchState,
+  playerId: PlayerId,
+  controlledBoard?: BoardCardInstance[]
+): DrawPhaseHeadlineCrowdTarget | null {
+  if (state.activePlayer !== playerId || state.phase !== 'D') return null;
+  const p = state.players[playerId];
+  if (!hasFactionAccess(p, 'Arena', 2, undefined, state)) return null;
+  if ((p.optUsed['ARENA_D_HEADLINE'] ?? 0) >= 1) return null;
+
+  const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+  if (
+    board.some(
+      (b) => !isBoardCardInactive(b) && !b.effectsDisabled && isArenaSoloStageMinion(b.card)
+    )
+  ) {
+    return null;
+  }
+
+  const readyCrowds = board.filter((b) => isCrowdMember(b) && !b.exhausted).length;
+  const declared = getDeclaredFactionCount(p);
+  const nonClownFrontAtk = board.reduce(
+    (sum, b) =>
+      sum +
+      (b.row === 'front' && !isBoardCardInactive(b) && !b.customFlags?.isClown
+        ? (getEffectiveBoardAtk(state, playerId, b) ?? 0)
+        : 0),
+    0
+  );
+  const handHasDino = p.hand.some(
+    (hc) => !hc.isMpCard && isArenaSelfWipeCrowdRefillFinisher(hc)
+  );
+  const handHasBigMinion = p.hand.some((hc) => {
+    if (hc.isMpCard || !isMinionCard(hc)) return false;
+    const pc = parseCardCost(hc, declared);
+    return pc.arenaCheers + pc.arenaBoos + pc.arenaEitherCheerOrBoo >= 6;
+  });
+
+  let best: DrawPhaseHeadlineCrowdTarget | null = null;
+  let bestPriority = -1;
+
+  for (let i = 0; i < p.backSlots.length; i++) {
+    const b = p.backSlots[i];
+    if (!b || !isCrowdMember(b)) continue;
+    const under = b.card.originalFace ?? b.card;
+    if (!isMinionCard(under)) continue;
+    const uEff = (under.effects ?? '').toLowerCase();
+    if (uEff.includes('1 or less hp') && uEff.includes('destroy 3')) continue;
+
+    // Skip Unique minions already active faceup on our Front/Back
+    if (
+      under.type.toLowerCase().includes('unique') &&
+      board.some((x) => !isCrowdMember(x) && !isBoardCardInactive(x) && x.card.name === under.name)
+    ) {
+      continue;
+    }
+
+    const isFreeHeadlineLegend = uEff.includes('headline 1 for free');
+    const isSelfWipeDino = isArenaSelfWipeCrowdRefillFinisher(under);
+    if (isSelfWipeDino && (nonClownFrontAtk >= 4 || handHasDino)) {
+      continue;
+    }
+
+    const pc = parseCardCost(under, declared);
+    const totalReq = pc.arenaCheers + pc.arenaBoos + pc.arenaEitherCheerOrBoo;
+    if (totalReq < 6) continue;
+    if (!isFreeHeadlineLegend && !isSelfWipeDino && handHasBigMinion) continue;
+
+    const remCrowds = Math.max(0, readyCrowds - (b.exhausted ? 0 : 1));
+    const reqC = pc.arenaCheers + (pc.arenaBoos === 0 ? pc.arenaEitherCheerOrBoo : 0);
+    const reqB = pc.arenaBoos + (pc.arenaCheers === 0 && pc.arenaCheers === 0 && pc.arenaBoos > 0 ? 0 : 0);
+    let color: 'CHEER' | 'BOO' | null = null;
+    let targetC = pc.arenaCheers;
+    let targetB = pc.arenaBoos;
+    if (pc.arenaEitherCheerOrBoo > 0 && pc.arenaCheers === 0 && pc.arenaBoos === 0) {
+      if (canReachArenaCostThisTurn(state, p, board, remCrowds, 0, pc.arenaEitherCheerOrBoo, 0)) {
+        color = 'BOO';
+        targetB = pc.arenaEitherCheerOrBoo;
+      } else if (canReachArenaCostThisTurn(state, p, board, remCrowds, pc.arenaEitherCheerOrBoo, 0, 0)) {
+        color = 'CHEER';
+        targetC = pc.arenaEitherCheerOrBoo;
+      }
+    } else if (canReachArenaCostThisTurn(state, p, board, remCrowds, reqC, pc.arenaBoos, 0)) {
+      color = pc.arenaCheers >= pc.arenaBoos ? 'CHEER' : 'BOO';
+    }
+    if (!color) continue;
+
+    const prio =
+      (isFreeHeadlineLegend ? 100 : isSelfWipeDino ? 90 : 60) +
+      (under.atk ?? 0) * 3 +
+      (b.exhausted ? 4 : 0);
+    if (prio > bestPriority) {
+      bestPriority = prio;
+      best = {
+        instanceId: b.instanceId,
+        reqCheers: targetC,
+        reqBoos: targetB,
+        color,
+        atk: under.atk ?? 0,
+      };
+    }
+  }
+
+  return best;
+}
+
 /**
  * Evaluates whether tapping unexhausted Crowd Members on the player's OWN turn has a worthwhile
  * immediate payoff vs. floating `reservedFloatCrowds` unexhausted into the opponent's turn to
@@ -1429,6 +1839,41 @@ export function hasSpendableArenaTargetThisTurn(
       hasCrowdFueledScaler: true,
       hasLiveHighCheerBombNow: false,
       hasLiveHighBooBombNow: false,
+      bestLiveBombReq: 0,
+      bestLiveBombColor: null,
+      reservedFloatCrowds: 0,
+      nextTurnBombResource: null,
+      readyCrowds,
+    };
+  }
+
+  if (state.activePlayer === playerId && state.phase === 'D') {
+    const dBomb = findDrawPhaseHeadlineCrowdBomb(state, playerId, board);
+    if (dBomb) {
+      const req = Math.max(dBomb.reqCheers, dBomb.reqBoos);
+      return {
+        canSpendAny: true,
+        canSpendCheer: dBomb.color === 'CHEER',
+        canSpendBoo: dBomb.color === 'BOO',
+        hasCrowdFueledScaler: false,
+        hasLiveHighCheerBombNow: dBomb.color === 'CHEER',
+        hasLiveHighBooBombNow: dBomb.color === 'BOO',
+        bestLiveBombReq: req,
+        bestLiveBombColor: dBomb.color,
+        reservedFloatCrowds: 0,
+        nextTurnBombResource: null,
+        readyCrowds,
+      };
+    }
+    return {
+      canSpendAny: false,
+      canSpendCheer: false,
+      canSpendBoo: false,
+      hasCrowdFueledScaler: false,
+      hasLiveHighCheerBombNow: false,
+      hasLiveHighBooBombNow: false,
+      bestLiveBombReq: 0,
+      bestLiveBombColor: null,
       reservedFloatCrowds: 0,
       nextTurnBombResource: null,
       readyCrowds,
@@ -1451,12 +1896,41 @@ export function hasSpendableArenaTargetThisTurn(
       (p.resources.arenaBoos > p.resources.arenaCheers ||
         (p.resources.arenaBoos === p.resources.arenaCheers && pureBooDemand > pureCheerDemand)));
 
+  const incoming = estimateIncomingOpponentTurnArenaResources(state, playerId, board);
+  const arTier = getEffectiveFactionTier(p, 'Arena', state) ?? 0;
+  const maxConv = hasFactionAccess(p, 'Arena', 0, undefined, state)
+    ? arTier >= 2
+      ? 2
+      : 1
+    : 0;
+  const opp = otherPlayer(playerId);
+  const oppFrontAtk = state.players[opp].frontSlots.reduce(
+    (sum, s) => sum + (s && !isBoardCardInactive(s) ? (getEffectiveBoardAtk(state, opp, s) ?? 0) : 0),
+    0
+  );
+  const hasOwnFrontBlocker = p.frontSlots.some(
+    (s) => s !== null && !isBoardCardInactive(s) && (getEffectiveBoardHp(s) ?? 0) > 0
+  );
+  const facingUnblockedLethal = !hasOwnFrontBlocker && oppFrontAtk >= p.life && oppFrontAtk > 0;
+
   let canSpendCheer = false;
   let canSpendBoo = false;
   let hasLiveHighCheerBombNow = false;
   let hasLiveHighBooBombNow = false;
+  let bestLiveBombReq = 0;
+  let bestLiveBombColor: 'CHEER' | 'BOO' | null = null;
+  let bestFloatBombReq = 0;
   let minNextTurnBombNeed = Infinity;
   let nextTurnBombResource: 'CHEER' | 'BOO' | null = null;
+
+  const registerLiveBomb = (req: number, color: 'CHEER' | 'BOO') => {
+    if (color === 'CHEER') hasLiveHighCheerBombNow = true;
+    else hasLiveHighBooBombNow = true;
+    if (req > bestLiveBombReq) {
+      bestLiveBombReq = req;
+      bestLiveBombColor = color;
+    }
+  };
 
   for (let i = 0; i < p.hand.length; i++) {
     const c = p.hand[i];
@@ -1464,6 +1938,9 @@ export function hasSpendableArenaTargetThisTurn(
     const cost = parseCardCost(c, declared);
     const totalReq = cost.arenaCheers + cost.arenaBoos + cost.arenaEitherCheerOrBoo;
     if (totalReq === 0) continue;
+
+    const isHighPayoff =
+      totalReq >= 6 || (totalReq === 5 && isArenaSoloStageMinion(c));
 
     const playableThisTurn = isArenaHandCardSpendableThisTurn(
       state,
@@ -1486,11 +1963,11 @@ export function hasSpendableArenaTargetThisTurn(
     if (reachableNow) {
       if (cost.arenaCheers > 0) {
         canSpendCheer = true;
-        if (totalReq >= 8) hasLiveHighCheerBombNow = true;
+        if (isHighPayoff) registerLiveBomb(totalReq, 'CHEER');
       }
       if (cost.arenaBoos > 0) {
         canSpendBoo = true;
-        if (totalReq >= 8) hasLiveHighBooBombNow = true;
+        if (isHighPayoff) registerLiveBomb(totalReq, 'BOO');
       }
       if (cost.arenaEitherCheerOrBoo > 0 && cost.arenaCheers === 0 && cost.arenaBoos === 0) {
         const canCheerEither = canReachArenaCostThisTurn(
@@ -1513,44 +1990,121 @@ export function hasSpendableArenaTargetThisTurn(
         );
         if (preferBooForEither && canBooEither) {
           canSpendBoo = true;
-          if (totalReq >= 8) hasLiveHighBooBombNow = true;
+          if (isHighPayoff) registerLiveBomb(totalReq, 'BOO');
         } else if (canCheerEither) {
           canSpendCheer = true;
-          if (totalReq >= 8) hasLiveHighCheerBombNow = true;
+          if (isHighPayoff) registerLiveBomb(totalReq, 'CHEER');
         } else if (canBooEither) {
           canSpendBoo = true;
-          if (totalReq >= 8) hasLiveHighBooBombNow = true;
+          if (isHighPayoff) registerLiveBomb(totalReq, 'BOO');
         }
       }
     } else if (
       !(hasActiveSoloStage && isMinionCard(c)) &&
       !isBattleBlockingCombatFogCard(c) &&
-      totalReq >= 8 &&
-      state.turnNumber <= 7 &&
-      p.life > dangerHpThreshold &&
-      (cost.arenaBoos >= cost.arenaCheers ? p.resources.arenaBoos : p.resources.arenaCheers) === 0 &&
-      totalCrowds >= Math.ceil(totalReq / 2) &&
-      readyCrowds + totalCrowds >= totalReq
+      (totalReq >= 6 || (totalReq === 5 && isArenaSoloStageMinion(c))) &&
+      readyCrowds > 0 &&
+      !facingUnblockedLethal &&
+      (p.life > Math.min(2, dangerHpThreshold) || hasOwnFrontBlocker)
     ) {
-      // Holding an 8C / 8B / 12B bomb that is NOT reachable this turn, AND our existing Crowd base
-      // (`readyCrowds + totalCrowds >= totalReq`, e.g. 4 ready Crowds -> 4 + 4 = 8C Fan Favorite!)
-      // deterministically reaches it next turn without needing phantom combat deaths!
-      const needFloated = Math.min(readyCrowds, Math.max(1, totalReq - totalCrowds));
-      if (needFloated < minNextTurnBombNeed) {
-        minNextTurnBombNeed = needFloated;
-        nextTurnBombResource =
-          cost.arenaBoos > 0 || (cost.arenaEitherCheerOrBoo > 0 && preferBooForEither)
-            ? 'BOO'
-            : 'CHEER';
+      const bombIsBoo =
+        cost.arenaBoos > 0 || (cost.arenaEitherCheerOrBoo > 0 && preferBooForEither);
+      const sidelineNextD = p.hand.length >= 2 ? 1 : 0;
+      const incSame = bombIsBoo ? incoming.expectedBoos : incoming.expectedCheers;
+      const incOther = bombIsBoo ? incoming.expectedCheers : incoming.expectedBoos;
+      const projectedNextTurn =
+        readyCrowds +
+        totalCrowds +
+        sidelineNextD +
+        incSame +
+        Math.min(maxConv, Math.floor(incOther / 2));
+      const minCrowdBase = totalReq >= 10 ? 4 : 3;
+      // Float unexhausted Crowds into opponent's turn whenever doing so reaches a 6C/6B/8C/8B/12B
+      // payoff next turn (or gets a 12B apex within 1 Boo of next-turnShowoff/Rile/trade completion)!
+      const reachesNextTurn =
+        projectedNextTurn >= totalReq || (totalReq >= 10 && totalCrowds >= 4 && projectedNextTurn >= totalReq - 2);
+      if (totalCrowds >= minCrowdBase && reachesNextTurn) {
+        const needFloated = Math.min(
+          readyCrowds,
+          Math.max(1, totalReq - totalCrowds - sidelineNextD - incSame)
+        );
+        if (
+          totalReq > bestFloatBombReq ||
+          (totalReq === bestFloatBombReq && needFloated < minNextTurnBombNeed)
+        ) {
+          bestFloatBombReq = totalReq;
+          minNextTurnBombNeed = needFloated;
+          nextTurnBombResource = bombIsBoo ? 'BOO' : 'CHEER';
+        }
       }
     }
   }
 
-  const reservedFloatCrowds = Number.isFinite(minNextTurnBombNeed) ? minNextTurnBombNeed : 0;
+  let reservedFloatCrowds = Number.isFinite(minNextTurnBombNeed) ? minNextTurnBombNeed : 0;
 
-  // Whenever `reservedFloatCrowds > 0` (and no 8C/8B/12B bomb is ALREADY castable right now!),
+  // Open-Front Chump-Blocker Allowance during Multi-Turn Crowd Float:
+  // Never float 100% of Crowds behind an EMPTY Front (`!hasOwnFrontBlocker`) into `>= 2` enemy Front ATK
+  // when spending 1-3 Crowds on an early blocker (`2B Tired Combatant`, `2C Event Organizer`, `3B Clowns`)
+  // saves 3-6 player HP AND refunds +1 Boo / +3 Cheers on opponent's turn when it dies blocking!
+  if (
+    reservedFloatCrowds > 0 &&
+    !hasLiveHighCheerBombNow &&
+    !hasLiveHighBooBombNow &&
+    !hasOwnFrontBlocker &&
+    oppFrontAtk >= 2 &&
+    readyCrowds >= 2
+  ) {
+    let minBlockerDeficit = Infinity;
+    for (let i = 0; i < p.hand.length; i++) {
+      const hc = p.hand[i];
+      if (!isArenaHandCardSpendableThisTurn(state, playerId, hc, board, dangerHpThreshold)) {
+        continue;
+      }
+      const hEff = (hc.effects ?? '').toLowerCase();
+      const isFrontDef =
+        (isMinionCard(hc) && (hc.region === 'Front' || hc.region === 'Any')) ||
+        (hEff.includes('1/1 minions') && hEff.includes('from your discard'));
+      if (!isFrontDef) continue;
+      const hCost = parseCardCost(hc, declared);
+      const hTotal = hCost.arenaCheers + hCost.arenaBoos + hCost.arenaEitherCheerOrBoo;
+      const maxBlockerCost = oppFrontAtk >= 4 ? 3 : 2;
+      if (hTotal <= 0 || hTotal > maxBlockerCost) continue;
+      if (
+        !canReachArenaCostThisTurn(
+          state,
+          p,
+          board,
+          readyCrowds,
+          hCost.arenaCheers,
+          hCost.arenaBoos,
+          hCost.arenaEitherCheerOrBoo
+        )
+      ) {
+        continue;
+      }
+      const crowdDef =
+        Math.max(0, hCost.arenaCheers - p.resources.arenaCheers) +
+        Math.max(0, hCost.arenaBoos - p.resources.arenaBoos) +
+        Math.max(
+          0,
+          hCost.arenaEitherCheerOrBoo -
+            (preferBooForEither ? p.resources.arenaBoos : p.resources.arenaCheers)
+        );
+      if (crowdDef > 0 && crowdDef < minBlockerDeficit) {
+        minBlockerDeficit = crowdDef;
+      }
+    }
+    if (minBlockerDeficit <= 3 && readyCrowds >= minBlockerDeficit) {
+      reservedFloatCrowds = Math.min(
+        reservedFloatCrowds,
+        Math.max(0, readyCrowds - minBlockerDeficit)
+      );
+    }
+  }
+
+  // Whenever `reservedFloatCrowds > 0` (and no >=6-cost bomb is ALREADY castable right now!),
   // strictly cap own-turn Crowd spending to `spareCrowds = Math.max(0, readyCrowds - reservedFloatCrowds)`
-  // so mediocre 2C/2B/3C fillers NEVER dip into the floated Crowds needed for next turn's finisher!
+  // so mediocre 1-3 cost fillers NEVER dip into the floated Crowds needed for next turn's finisher!
   if (reservedFloatCrowds > 0 && !hasLiveHighCheerBombNow && !hasLiveHighBooBombNow) {
     const spareCrowds = Math.max(0, readyCrowds - reservedFloatCrowds);
     let canSpendWithoutDipping = false;
@@ -1594,6 +2148,8 @@ export function hasSpendableArenaTargetThisTurn(
       hasCrowdFueledScaler: false,
       hasLiveHighCheerBombNow,
       hasLiveHighBooBombNow,
+      bestLiveBombReq,
+      bestLiveBombColor,
       reservedFloatCrowds,
       nextTurnBombResource,
       readyCrowds,
@@ -1607,9 +2163,13 @@ export function hasSpendableArenaTargetThisTurn(
     canSpendCheer = true;
   }
 
-  // When an 8C / 12B bomb IS reachable right now on this turn, focus our own-turn Crowd taps
+  // When a >=6-cost bomb IS reachable right now on this turn, focus our own-turn Crowd taps
   // strictly into that bomb's color so we don't split taps into the wrong resource!
-  if (hasLiveHighBooBombNow && !hasLiveHighCheerBombNow) {
+  if (bestLiveBombColor === 'BOO') {
+    canSpendCheer = false;
+  } else if (bestLiveBombColor === 'CHEER') {
+    canSpendBoo = false;
+  } else if (hasLiveHighBooBombNow && !hasLiveHighCheerBombNow) {
     canSpendCheer = false;
   } else if (hasLiveHighCheerBombNow && !hasLiveHighBooBombNow) {
     canSpendBoo = false;
@@ -1627,6 +2187,8 @@ export function hasSpendableArenaTargetThisTurn(
     hasCrowdFueledScaler: false,
     hasLiveHighCheerBombNow,
     hasLiveHighBooBombNow,
+    bestLiveBombReq,
+    bestLiveBombColor,
     reservedFloatCrowds,
     nextTurnBombResource,
     readyCrowds,
@@ -1668,10 +2230,21 @@ export function scoreOpponentTurnArenaCrowdResource(
       : 1
     : 0;
   const sidelineAllowance = p.hand.length >= 2 ? 1 : 0;
+  const incoming = estimateIncomingOpponentTurnArenaResources(state, playerId);
   const maxNextTurnCheers =
-    cheers + readyCrowds + totalCrowds + sidelineAllowance + Math.min(maxConv, Math.floor(boos / 2));
+    cheers +
+    readyCrowds +
+    totalCrowds +
+    sidelineAllowance +
+    incoming.expectedCheers +
+    Math.min(maxConv, Math.floor((boos + incoming.expectedBoos) / 2));
   const maxNextTurnBoos =
-    boos + readyCrowds + totalCrowds + sidelineAllowance + Math.min(maxConv, Math.floor(cheers / 2));
+    boos +
+    readyCrowds +
+    totalCrowds +
+    sidelineAllowance +
+    incoming.expectedBoos +
+    Math.min(maxConv, Math.floor((cheers + incoming.expectedCheers) / 2));
 
   let hasHighBooApex = false;
   let maxBooBombReq = 0;
@@ -1692,7 +2265,7 @@ export function scoreOpponentTurnArenaCrowdResource(
     if (parsed.arenaCheers > maxSingleCheer) maxSingleCheer = parsed.arenaCheers;
     if (parsed.arenaBoos > maxSingleBoo) maxSingleBoo = parsed.arenaBoos;
 
-    if (parsed.arenaBoos >= 10 && totalCrowds >= 5) {
+    if (parsed.arenaBoos >= 10 && totalCrowds >= 3) {
       hasHighBooApex = true;
       if (parsed.arenaBoos > maxBooBombReq) maxBooBombReq = parsed.arenaBoos;
     }
@@ -1716,6 +2289,21 @@ export function scoreOpponentTurnArenaCrowdResource(
         bestBombCost = parsed.arenaCheers;
         bestBombDeficit = def;
         bestReachableColor = 'CHEER';
+      }
+    }
+    if (
+      parsed.arenaEitherCheerOrBoo >= 6 &&
+      parsed.arenaCheers === 0 &&
+      parsed.arenaBoos === 0 &&
+      Math.max(maxNextTurnCheers, maxNextTurnBoos) >= parsed.arenaEitherCheerOrBoo
+    ) {
+      const wantBooSide = maxNextTurnBoos >= maxNextTurnCheers && booDemand >= cheerDemand;
+      const sidePool = wantBooSide ? boos : cheers;
+      const def = Math.max(0, parsed.arenaEitherCheerOrBoo - sidePool);
+      if (parsed.arenaEitherCheerOrBoo > bestBombCost) {
+        bestBombCost = parsed.arenaEitherCheerOrBoo;
+        bestBombDeficit = def;
+        bestReachableColor = wantBooSide ? 'BOO' : 'CHEER';
       }
     }
   }
@@ -2183,28 +2771,40 @@ export function evaluateArenaEconomy(
     return score * w.arenaWeight;
   }
 
-  // Designer guideline: Blitz Agro wants only 1-3 Crowd Members; Midrange/Ramp wants 6-7 for 8C / 12B turns!
-  const isSelfPerspective = matchup !== undefined && state.activePlayer === playerId;
-  const isBlitzCrowd =
-    (isSelfPerspective && matchup.selfProfile.crowdBuildStyle === 'BLITZ_LOW') ||
-    (!isSelfPerspective && matchup?.oppProfile.crowdBuildStyle === 'BLITZ_LOW');
-  const crowdCap = isBlitzCrowd
-    ? Math.max(2, Math.min(4, Math.round(w.arenaBlitzCrowdCap) + 1))
-    : maxSingleArenaCost >= 8
-      ? 7
-      : 6;
-
-  const perCrowdValue = isBlitzCrowd ? 3.1 : 4.85;
+  // Dynamic curve-driven Crowd Member scaling:
+  // Blitz Agro peaks at 2-3 Crowds, Midrange/Legends at 5-6, and 12B double-Dino Ramp scales up to 8-10!
+  const crowdTarget = computeDesiredArenaCrowdTarget(state, playerId, genome, matchup);
+  const isLowCurveCrowd = crowdTarget.desiredCrowds <= 3;
+  const perCrowdValue = isLowCurveCrowd ? 3.2 : 5.05;
+  const baseCrowds = Math.min(crowdCount, crowdTarget.desiredCrowds);
+  const midOverflowCrowds = Math.max(
+    0,
+    Math.min(crowdCount, crowdTarget.maxUsefulCrowds) - crowdTarget.desiredCrowds
+  );
+  const farOverflowCrowds = Math.max(0, crowdCount - crowdTarget.maxUsefulCrowds);
   score +=
-    (Math.min(crowdCount, crowdCap) * perCrowdValue + Math.max(0, crowdCount - crowdCap) * 0.55) *
+    (baseCrowds * perCrowdValue +
+      midOverflowCrowds * (perCrowdValue * 0.56) +
+      farOverflowCrowds * 0.55) *
     w.arenaCrowdWeight;
 
   const cheers = Math.max(0, p.resources.arenaCheers);
   const boos = Math.max(0, p.resources.arenaBoos);
-  // Active player in G, C, or R can spend Cheers/Boos THIS turn (C flows straight into R)!
+  const dHeadlineBomb =
+    state.activePlayer === playerId && state.phase === 'D'
+      ? findDrawPhaseHeadlineCrowdBomb(state, playerId, board)
+      : null;
+  if (dHeadlineBomb) {
+    wantCheer = Math.max(wantCheer, dHeadlineBomb.reqCheers);
+    wantBoo = Math.max(wantBoo, dHeadlineBomb.reqBoos);
+  }
+  // Active player in D (with Headline bomb), G, C, or R can spend Cheers/Boos THIS turn!
   const canSpendThisTurn =
     state.activePlayer === playerId &&
-    (state.phase === 'G' || state.phase === 'C' || state.phase === 'R');
+    (state.phase === 'G' ||
+      state.phase === 'C' ||
+      state.phase === 'R' ||
+      (state.phase === 'D' && dHeadlineBomb !== null));
 
   const alignedCheers = Math.min(cheers, wantCheer + wantEither);
   const excessCheers = Math.max(0, cheers - alignedCheers);
@@ -2217,34 +2817,44 @@ export function evaluateArenaEconomy(
   if (canSpendThisTurn) {
     const dangerHp = matchup?.dangerHpThreshold ?? 4;
     const spendStatus = hasSpendableArenaTargetThisTurn(state, playerId, board, dangerHp);
-    if (spendStatus.reservedFloatCrowds > 0 && !spendStatus.hasLiveHighBooBombNow && !spendStatus.hasLiveHighCheerBombNow) {
-      const preserved = Math.min(readyCrowds, spendStatus.reservedFloatCrowds);
-      const extraReady = Math.max(0, readyCrowds - preserved);
-      score += preserved * 4.4 + extraReady * 2.45;
+    // Continuous unexhausted Crowd potential (`1.15` + `0.40` presence = `1.55` tap cost) with
+    // zero discontinuity when unlocking a live bomb, monotonic `+0.40..+0.60` gain per spendable tap,
+    // and deficit-only `-3.4` wall below `reservedFloatCrowds`!
+    score += readyCrowds * 1.15;
+    if (
+      spendStatus.reservedFloatCrowds > 0 &&
+      !spendStatus.hasLiveHighBooBombNow &&
+      !spendStatus.hasLiveHighCheerBombNow
+    ) {
+      const floatFloor = Math.min(crowdCount, spendStatus.reservedFloatCrowds);
+      const shortfall = Math.max(0, floatFloor - readyCrowds);
+      score -= shortfall * 3.4;
     }
-    // Keep temporary End-evaporating Cheers/Boos calibrated (1.85 in G/C, 1.45 in R; 1.55 Combat-only gain)
-    // so active Arena Combat Cheer gains outscore opponent passive Boo gains AND Crowd taps beat ADVANCE_PHASE
-    // ONLY when spendable this turn, NEVER rewarding unspendable G/R Crowd taps that evaporate at End phase!
-    const spendRate = state.phase === 'R' ? 1.45 : 1.85;
+    const spendRate = state.phase === 'R' ? 1.95 : 2.15;
     if (spendStatus.canSpendAny) {
       score += alignedCheers * spendRate + Math.min(excessCheers, 3) * 0.45;
       score += alignedBoos * spendRate + Math.min(excessBoos, 3) * 0.45;
+      if (spendStatus.bestLiveBombReq >= 5) {
+        const focusNow =
+          spendStatus.bestLiveBombColor === 'BOO'
+            ? alignedBoos
+            : spendStatus.bestLiveBombColor === 'CHEER'
+              ? alignedCheers
+              : Math.max(alignedCheers, alignedBoos);
+        score += Math.min(focusNow, spendStatus.bestLiveBombReq) * 0.55;
+      }
     } else {
       if (state.phase === 'C') {
-        score += alignedCheers * 1.55 + Math.min(excessCheers, 3) * 0.35;
-        score += alignedBoos * 1.55 + Math.min(excessBoos, 3) * 0.35;
+        score += alignedCheers * 1.65 + Math.min(excessCheers, 3) * 0.35;
+        score += alignedBoos * 1.65 + Math.min(excessBoos, 3) * 0.35;
       }
       if (wantCheer + wantBoo + wantEither > 0 && spendStatus.reservedFloatCrowds === 0) {
-        score += readyCrowds * 2.45;
+        score += readyCrowds * 1.25;
       }
     }
   } else if (state.activePlayer !== playerId && w.arenaOpponentTurnBankBonus > 0) {
-    // Designer guideline: Ebb-and-flow combo rhythm — tapping Crowd Members on opponent's turn
-    // banks Cheers/Boos that persist into YOUR upcoming turn while Crowd Members unexhaust at S!
-    // Align directional bonus on >=6-cost bombs with `scoreOpponentTurnArenaCrowdResource` so leftover
-    // small Cheer pools never pull floated Crowd taps away from 12B Boo finishers!
-    const highPayoffBoost = maxSingleArenaCost >= 8 ? 1.25 : 1.0;
-    const bankRate = w.arenaOpponentTurnBankBonus * 0.55 * highPayoffBoost;
+    const highPayoffBoost = Math.max(maxSingleArenaCost, crowdTarget.maxArenaCost) >= 8 ? 1.28 : 1.0;
+    const bankRate = w.arenaOpponentTurnBankBonus * 0.56 * highPayoffBoost;
     const tapPlan = scoreOpponentTurnArenaCrowdResource(state, playerId);
     const focusPool =
       tapPlan.preferred === 'BOO'
@@ -2255,12 +2865,12 @@ export function evaluateArenaEconomy(
     const directionalBonus =
       maxSingleArenaCost >= 6
         ? tapPlan.preferred === 'BOO'
-          ? alignedBoos * 0.42
+          ? alignedBoos * 0.48
           : tapPlan.preferred === 'CHEER'
-            ? alignedCheers * 0.42
+            ? alignedCheers * 0.48
             : 0
         : 0;
-    const concentrationBonus = focusPool >= 3 ? (focusPool - 2) * 0.28 : 0;
+    const concentrationBonus = focusPool >= 3 ? (focusPool - 2) * 0.32 : 0;
     score +=
       (alignedCheers + alignedBoos) * bankRate +
       directionalBonus +
@@ -2268,18 +2878,52 @@ export function evaluateArenaEconomy(
       Math.min(excessCheers + excessBoos, 3) * (bankRate * 0.45);
   }
 
-  // Front-cap efficiency: avoid End-phase overflow destruction
-  const frontCap = getRowSlotCapacity(state, p, 'front');
+  // Front-cap & temporary over-cap Headlining efficiency:
+  // Before Regroup (`D`, `G`, `C`), temporarily Headlining attackers past Front cap is LEGAL and PROFITABLE
+  // because they get to attack in Combat (lethal, profitable trades back under cap, or End-phase +Boo/+Cheer pop)!
+  // Only penalize 0-ATK non-attackers overflowing pre-Combat, or valuable excess Front units still stranded in R/E!
+  const rowFrontCap = getRowSlotCapacity(state, p, 'front');
+  const arenaFrontInfo = getArenaActiveFrontSlotInfo(state, playerId);
   let nonIgnoredFront = 0;
+  let zeroAtkFrontOverflow = 0;
+  let expendableOneHpFront = 0;
   for (let i = 0; i < p.frontSlots.length; i++) {
     const inst = p.frontSlots[i];
-    if (inst && !doesInstanceIgnoreSlotLimit(inst, 'front')) {
+    if (!inst) continue;
+    if (!doesInstanceIgnoreSlotLimit(inst, 'front')) {
       nonIgnoredFront += 1;
     }
+    const fAtk = getEffectiveBoardAtk(state, playerId, inst) ?? 0;
+    const fHp = getEffectiveBoardHp(inst) ?? 0;
+    if (fAtk === 0 && Boolean(inst.customFlags?.tempHeadlineHp)) {
+      zeroAtkFrontOverflow += 1;
+    } else if (Boolean(inst.customFlags?.isClown) || (fAtk <= 1 && fHp <= 1)) {
+      expendableOneHpFront += 1;
+    }
   }
-  if (nonIgnoredFront > frontCap) {
-    score -= (nonIgnoredFront - frontCap) * 7.5;
-  } else if (frontCap === 1 && nonIgnoredFront === 1 && sidelinedThreats === 0) {
+  const excessRow = Math.max(0, nonIgnoredFront - rowFrontCap);
+  const excessArena =
+    arenaFrontInfo.arenaCap !== null
+      ? Math.max(0, arenaFrontInfo.activeArenaFront - arenaFrontInfo.arenaCap)
+      : 0;
+  const totalExcess = Math.max(excessRow, excessArena);
+
+  if (totalExcess > 0) {
+    const preCombatCanAttack =
+      state.activePlayer === playerId &&
+      (state.phase === 'D' || state.phase === 'G' || state.phase === 'C') &&
+      !p.kingdomSkippedBattleAndDraw &&
+      p.cannotAttackUntilStartOf === null;
+    if (preCombatCanAttack) {
+      score -= zeroAtkFrontOverflow * 6.5 + Math.max(0, totalExcess - zeroAtkFrontOverflow) * 0.6;
+    } else if ((p.extraCombatPhasesQueued ?? 0) > 0) {
+      score -= zeroAtkFrontOverflow * 5.0;
+    } else {
+      const softPopExcess = Math.min(totalExcess, expendableOneHpFront + zeroAtkFrontOverflow);
+      const hardLossExcess = Math.max(0, totalExcess - softPopExcess);
+      score -= hardLossExcess * 6.8 + softPopExcess * 1.4;
+    }
+  } else if (rowFrontCap === 1 && nonIgnoredFront === 1 && sidelinedThreats === 0) {
     score += 0.6;
   }
 

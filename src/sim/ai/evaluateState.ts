@@ -52,6 +52,7 @@ import {
   isZalMirrorCard,
   isZalMonolithCard,
   isZalPurityCard,
+  playerWantsArenaCrowds,
 } from './factions';
 import {
   computeOpponentProjectedNextTurnLethal,
@@ -398,15 +399,21 @@ function evaluateBoardPresenceForPlayer(
           }
         }
 
-        // Discount temporary until-next-Start absorb stats (`ulTempAtk` / `ulTempHp`) when the unit
-        // is exhausted, in Regroup/End phase, or in Back row and CANNOT swing before reverting at Start phase!
+        // Discount temporary until-next-Start absorb stats (`ulTempAtk` / `ulTempHp`) and EOT / Combat-end
+        // temporary ATK buffs (`tempAtkDeltaUntilEot` / `tempAtkDeltaUntilCombatEnd`) when the unit
+        // is exhausted, in Regroup/End phase, or in Back row and CANNOT swing before reverting!
         const tempAbsAtk = inst.customCounters?.ulTempAtk ?? 0;
         const tempAbsHp = inst.customCounters?.ulTempHp ?? 0;
+        const tempEotAtk =
+          Math.max(0, inst.tempAtkDeltaUntilEot ?? 0) +
+          Math.max(0, inst.tempAtkDeltaUntilCombatEnd ?? 0);
         const canSwingTempNow =
-          (tempAbsAtk > 0 || tempAbsHp > 0) && canTempAbsorbUnitSwingBeforeRevert(state, inst);
+          (tempAbsAtk > 0 || tempAbsHp > 0 || tempEotAtk > 0) &&
+          canTempAbsorbUnitSwingBeforeRevert(state, inst);
+        const totalRevertableAtk = tempAbsAtk + tempEotAtk;
         const rawScoredAtk =
-          tempAbsAtk > 0 && !canSwingTempNow
-            ? Math.max(0, effAtk - tempAbsAtk) + tempAbsAtk * 0.1
+          totalRevertableAtk > 0 && !canSwingTempNow
+            ? Math.max(0, effAtk - totalRevertableAtk) + totalRevertableAtk * 0.1
             : effAtk;
         // A Front-only minion stranded in Back row (e.g. via Zal Teleporter) without Chronites L2 Past Attack,
         // Gene Hunters L3 Move, or Arena L2 Headline cannot attack!
@@ -418,17 +425,43 @@ function evaluateBoardPresenceForPlayer(
           !hasFactionAccess(p, 'Gene Hunters', 3, undefined, state) &&
           !hasFactionAccess(p, 'Arena', 2, undefined, state);
         const scoredAtk = isStrandedFrontAttackerInBack ? rawScoredAtk * 0.35 : rawScoredAtk;
-        const scoredHp =
-          tempAbsHp > 0 && !canSwingTempNow
+        const isClown = Boolean(inst.customFlags?.isClown);
+        const isTempHeadlinedZeroAtkNonMinion =
+          Boolean(inst.customFlags?.tempHeadlineHp) && rawScoredAtk === 0 && !isMinionCard(inst.card);
+        const scoredHp = isTempHeadlinedZeroAtkNonMinion
+          ? 0
+          : tempAbsHp > 0 && !canSwingTempNow
             ? Math.max(1, effHp - tempAbsHp) + tempAbsHp * (inst.row === 'front' ? 0.45 : 0.15)
             : effHp;
 
-        // Base body & stats value (Drone tokens already receive Machines swarm bonus in factions.ts,
-        // so calibrate their raw body value realistically so 1-2 Drones trade into real cards/engines!)
-        let cardScore = isDrone ? 0.4 : 4.2;
+        // Base body & stats value (Drone & Clown tokens have compact body weight so they trade/chump/pop naturally!)
+        let cardScore = isDrone ? 0.4 : isClown ? 0.55 : 4.2;
         cardScore += isDrone
           ? scoredAtk * 2.1 + scoredHp * 1.15
-          : scoredAtk * 2.55 + scoredHp * 1.65;
+          : isClown
+            ? scoredAtk * 2.0 + scoredHp * 1.05
+            : scoredAtk * 2.55 + scoredHp * 1.65;
+
+        // First-life free-replay resilience (e.g. Comeback Champ before its first leave-field trigger)
+        // and passive opponent-turn Boo engine / destroy-immunity valuation:
+        if (!inactive && !disabled) {
+          const cEffLow = (inst.card.effects ?? '').toLowerCase();
+          if (
+            cEffLow.includes('replay it for free and exhaust it') &&
+            (inst.customCounters?.comebackCount ?? 0) === 0
+          ) {
+            cardScore += 5.4;
+          }
+          if (cEffLow.includes('immune to destroy effects') && scoredAtk >= 6) {
+            cardScore += 4.2;
+          }
+          if (
+            cEffLow.includes("opponent's start phase, gain 1 boo") &&
+            playerWantsArenaCrowds(state, playerId, controlled)
+          ) {
+            cardScore += 2.2;
+          }
+        }
 
         // Remaining DUR value (Chronites / Spells / finite Buildings) + imminent DUR<=1 expiry discount on
         // high-value continuous engines (so +1/+2 DUR extensions via Tax Collector / Extend & Zal Cell blinks are valued!)
@@ -457,7 +490,7 @@ function evaluateBoardPresenceForPlayer(
 
         // Front vs Back role value
         if (inst.row === 'front') {
-          if (isDrone) {
+          if (isDrone || isClown) {
             if (effAtk > 0) cardScore += 0.5;
           } else {
             if (effAtk > 0) cardScore += 1.0;

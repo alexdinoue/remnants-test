@@ -7586,3 +7586,236 @@ test('Wave-1 Arena & Sorcerers Replay Autopsy Coaching: ARR01 2:1 threshold conv
     'Expected Pure Sorcerers L4 NOT to burn 1-shot Implode (Hand) on a 0-ATK Palisade wall when Back-row Drain ceiling is available'
   );
 });
+
+test('Arena 30-Card Bot Mastery: Clowns discard gate, Showoff attack-then-Use, Eager giant-slay, Dino first-play & Excite anti-lock', () => {
+  const findByNameOrThrow = (name: string): CardDefinition => {
+    const found = dataset.playableCards.find((c) => c.name === name);
+    if (!found) throw new Error(`Missing card ${name}`);
+    return found;
+  };
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const arL4Base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 4, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+
+  const clowns = findByNameOrThrow('Send in the Clowns');
+  const showoff = findByNameOrThrow('Showoff');
+  const eager = findByNameOrThrow('Eager Combatant');
+  const dino = findByNameOrThrow('Desperation Dinosaur');
+  const excite = findByNameOrThrow('Excite Crowd');
+  const cheapShotter = findByNameOrThrow('Cheap Shotter');
+  const lostCrowd = findByNameOrThrow('Lost Crowd Member');
+  const wraith = findByNameOrThrow('Starved Wraith');
+  const mercenary = findByNameOrThrow('Mercenary');
+
+  // 1. Send in the Clowns NEVER casts into an empty discard pile, and casts eagerly with >= 3 discard cards!
+  const emptyDiscClownsState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        resources: { ...arL4Base.players.P1.resources, arenaBoos: 3 },
+        hand: [clowns],
+        discard: [],
+        deck: Array.from({ length: 20 }, () => lostCrowd),
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+      },
+    },
+  };
+  const emptyClownAct = bot.chooseAction(
+    emptyDiscClownsState,
+    getLegalActions(emptyDiscClownsState, catalog).actions,
+    'P1',
+    makeTestRng(13001),
+    catalog
+  );
+  assert.notEqual(
+    emptyClownAct.type,
+    'PLAY_FROM_HAND',
+    'Expected Send in the Clowns NOT to waste 3B on a 0-card discard pile'
+  );
+
+  const fullDiscClownsState: MatchState = {
+    ...emptyDiscClownsState,
+    players: {
+      ...emptyDiscClownsState.players,
+      P1: {
+        ...emptyDiscClownsState.players.P1,
+        discard: [lostCrowd, lostCrowd, lostCrowd],
+      },
+    },
+  };
+  const fullClownAct = bot.chooseAction(
+    fullDiscClownsState,
+    getLegalActions(fullDiscClownsState, catalog).actions,
+    'P1',
+    makeTestRng(13002),
+    catalog
+  );
+  assert.equal(
+    fullClownAct.type,
+    'PLAY_FROM_HAND',
+    'Expected Send in the Clowns to cast eagerly when 3 cards are in discard'
+  );
+
+  // 2. Showoff attacks FIRST while unexhausted in Combat, then pops C (Use) +2 Boos after exhausting!
+  const readyShowoffState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [cheapShotter],
+        deck: Array.from({ length: 20 }, () => lostCrowd),
+        frontSlots: [makeBoardInstance('ar-show', showoff, 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+      },
+    },
+  };
+  const showAct1 = bot.chooseAction(
+    readyShowoffState,
+    getLegalActions(readyShowoffState, catalog).actions,
+    'P1',
+    makeTestRng(13003),
+    catalog
+  );
+  assert.equal(
+    showAct1.type,
+    'DECLARE_ATTACK',
+    `Expected unexhausted Showoff to attack BEFORE setting ATK to 0 via C (Use), got ${showAct1.type}`
+  );
+
+  // 3. Eager Combatant (2/1 with +1 temporary EOT ATK) takes its 1-for-1 giant-slayer kill on 3/4 Mercenary!
+  const eagerInst = {
+    ...makeBoardInstance('ar-eager', eager, 'P1', 'front', 0, false),
+    tempAtkDeltaUntilEot: 1,
+  };
+  const eagerVsWraithState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [cheapShotter],
+        deck: Array.from({ length: 20 }, () => lostCrowd),
+        frontSlots: [eagerInst, null, null],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+        frontSlots: [makeBoardInstance('kg-merc', mercenary, 'P2', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const eagerAct = bot.chooseAction(
+    eagerVsWraithState,
+    getLegalActions(eagerVsWraithState, catalog).actions,
+    'P1',
+    makeTestRng(13004),
+    catalog
+  );
+  assert.equal(
+    eagerAct.type,
+    'DECLARE_ATTACK',
+    `Expected 2/1 Eager Combatant to giant-slay 3/4 Mercenary instead of forfeiting EOT +1 ATK, got ${eagerAct.type}`
+  );
+
+  // 4. Desperation Dinosaur (12B) plays FIRST before Showoff (2B) when 14B is available!
+  const dinoBeforeFillerState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 6,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        resources: { ...arL4Base.players.P1.resources, arenaBoos: 14 },
+        hand: [showoff, dino],
+        discard: Array.from({ length: 8 }, () => lostCrowd),
+        deck: Array.from({ length: 18 }, () => dino),
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+        frontSlots: [makeBoardInstance('sr-wr2', wraith, 'P2', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const dinoFirstAct = bot.chooseAction(
+    dinoBeforeFillerState,
+    getLegalActions(dinoBeforeFillerState, catalog).actions,
+    'P1',
+    makeTestRng(13005),
+    catalog
+  );
+  assert.equal(dinoFirstAct.type, 'PLAY_FROM_HAND');
+  if (dinoFirstAct.type === 'PLAY_FROM_HAND') {
+    assert.equal(
+      dinoFirstAct.handIndex,
+      1,
+      'Expected Desperation Dinosaur (handIndex 1) to be sequenced BEFORE Showoff (handIndex 0) so Dino (Play) does not wipe Showoff'
+    );
+  }
+
+  // 5. Excite Crowd (0) does NOT self-lock a Boo-heavy hand (Cheap Shotter 3B + Send in the Clowns 3B)!
+  const exciteBooLockState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [excite, cheapShotter, clowns],
+        discard: [lostCrowd, lostCrowd, lostCrowd],
+        deck: Array.from({ length: 20 }, () => cheapShotter),
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+      },
+    },
+  };
+  const excitePick = bot.chooseAction(
+    exciteBooLockState,
+    getLegalActions(exciteBooLockState, catalog).actions,
+    'P1',
+    makeTestRng(13006),
+    catalog
+  );
+  assert.notEqual(
+    excitePick.type,
+    'PLAY_FROM_HAND',
+    'Expected Excite Crowd NOT to be played when remaining hand is Boo-only (Cheap Shotter + Send in the Clowns)'
+  );
+});
