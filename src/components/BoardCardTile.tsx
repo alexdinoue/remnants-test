@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ArrowUp, BatteryCharging, Check, Crosshair, Flame, RotateCcw, Shield, Sparkles, Swords, Zap } from 'lucide-react';
 import { getCardScript } from '../engine/effects';
 import { hasFactionAccess } from '../engine/factionAccess';
@@ -124,6 +125,11 @@ interface BoardCardTileProps {
   onPromptTargetClick?: () => void;
   onHoverShelterRelation?: (ids: string[] | null) => void;
   isShelterHighlighted?: boolean;
+  isDraggingAny?: boolean;
+  onAttackerDragStart?: (instanceId: string) => void;
+  onAttackerDragEnd?: () => void;
+  onDropAction?: () => void;
+  onHoverAttackTarget?: (instanceId: string | null) => void;
   onSlotClick: (
     owner: PlayerId,
     row: BoardRow,
@@ -165,6 +171,11 @@ export function BoardCardTile({
   onPromptTargetClick,
   onHoverShelterRelation,
   isShelterHighlighted = false,
+  isDraggingAny = false,
+  onAttackerDragStart,
+  onAttackerDragEnd,
+  onDropAction,
+  onHoverAttackTarget,
   onSlotClick,
   onActivateBoardAbility,
   onToggleAttackMode,
@@ -177,16 +188,43 @@ export function BoardCardTile({
   const slotLocked = isSlotLocked(match, playerId, row, slotIndex);
   const { artOverrides } = useCardVisualConfig();
   const hover = useMatchCardHover(Boolean(inst));
+  const [isDragOver, setIsDragOver] = useState(false);
   const slotKey = `${playerId}:${row}:${slotIndex}`;
 
   if (!inst) {
     const isPromptSlot = Boolean(promptTarget?.eligible);
     const isPromptSlotPicked = Boolean(promptTarget && promptTarget.selectedCount > 0);
+    const canDropEmptySlot = Boolean(onDropAction) && isPlaceableTarget && !isPromptSlot;
 
     return (
       <button
         type="button"
         data-slot-key={slotKey}
+        onDragOver={
+          canDropEmptySlot
+            ? (e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (!isDragOver) setIsDragOver(true);
+              }
+            : undefined
+        }
+        onDragLeave={
+          canDropEmptySlot
+            ? () => {
+                setIsDragOver(false);
+              }
+            : undefined
+        }
+        onDrop={
+          canDropEmptySlot
+            ? (e) => {
+                e.preventDefault();
+                setIsDragOver(false);
+                onDropAction?.();
+              }
+            : undefined
+        }
         onClick={() => {
           if (isPromptSlot && onPromptTargetClick) {
             onPromptTargetClick();
@@ -205,7 +243,9 @@ export function BoardCardTile({
               : slotLocked
                 ? 'border-[#F43F5E]/70 bg-[#4C0519]/30 hover:border-[#FB7185]'
                 : isPlaceableTarget
-                  ? 'border-[#16A34A] border-dashed bg-[#16A34A]/14 hover:bg-[#16A34A]/24 shadow-[0_0_12px_rgba(22,163,74,0.28)]'
+                  ? isDragOver
+                    ? 'border-[#4ADE80] bg-[#16A34A]/32 ring-2 ring-[#4ADE80] shadow-[0_0_16px_rgba(74,222,128,0.5)]'
+                    : 'border-[#16A34A] border-dashed bg-[#16A34A]/14 hover:bg-[#16A34A]/24 shadow-[0_0_12px_rgba(22,163,74,0.28)]'
                   : destroyedGhost
                     ? 'border-[#EF4444]/60 bg-[#450A0A]/35'
                     : 'border-[#334155]/55 bg-[#0F172A]/40 hover:border-[#475569]'
@@ -396,16 +436,90 @@ export function BoardCardTile({
       ? [inst.instanceId, ...inst.shelteredIds]
       : null;
 
+  const canDragAttacker =
+    Boolean(onAttackerDragStart) &&
+    interactive &&
+    (canAttackNow || isAttackingThis) &&
+    !isPromptEligible &&
+    !isAttachMpTarget;
+
+  const canDropOccupiedTile =
+    Boolean(onDropAction) &&
+    !isPromptEligible &&
+    (isAttachMpTarget || Boolean(attackTargetCheck?.legal));
+
+  const dragOverRingClass =
+    isDragOver && canDropOccupiedTile
+      ? isAttachMpTarget
+        ? 'ring-2 ring-[#C084FC] bg-[#581C87]/55'
+        : 'ring-2 ring-[#F87171] bg-[#7F1D1D]/55'
+      : '';
+
   return (
     <div
       data-board-inst-id={inst.instanceId}
       data-slot-key={slotKey}
       data-activatable={hasActivatableEffect ? 'true' : 'false'}
       data-can-attack={canAttackNow ? 'true' : 'false'}
+      draggable={canDragAttacker}
+      onDragStart={
+        canDragAttacker
+          ? (e) => {
+              hover.onMouseLeave();
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', `atk:${inst.instanceId}`);
+              onAttackerDragStart?.(inst.instanceId);
+            }
+          : undefined
+      }
+      onDragEnd={
+        canDragAttacker
+          ? () => {
+              onAttackerDragEnd?.();
+            }
+          : undefined
+      }
+      onDragOver={
+        canDropOccupiedTile
+          ? (e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (!isDragOver) setIsDragOver(true);
+              if (attackTargetCheck?.legal && onHoverAttackTarget) {
+                onHoverAttackTarget(inst.instanceId);
+              }
+            }
+          : undefined
+      }
+      onDragLeave={
+        canDropOccupiedTile
+          ? () => {
+              setIsDragOver(false);
+              if (attackTargetCheck?.legal && onHoverAttackTarget) {
+                onHoverAttackTarget(null);
+              }
+            }
+          : undefined
+      }
+      onDrop={
+        canDropOccupiedTile
+          ? (e) => {
+              e.preventDefault();
+              setIsDragOver(false);
+              onHoverAttackTarget?.(null);
+              onDropAction?.();
+            }
+          : undefined
+      }
       onMouseEnter={(e) => {
-        hover.onMouseEnter(e);
+        if (!isDraggingAny) {
+          hover.onMouseEnter(e);
+        }
         if (relatedShelterIds && onHoverShelterRelation) {
           onHoverShelterRelation(relatedShelterIds);
+        }
+        if (attackTargetCheck?.legal && onHoverAttackTarget) {
+          onHoverAttackTarget(inst.instanceId);
         }
       }}
       onMouseLeave={() => {
@@ -413,14 +527,17 @@ export function BoardCardTile({
         if (relatedShelterIds && onHoverShelterRelation) {
           onHoverShelterRelation(null);
         }
+        if (onHoverAttackTarget) {
+          onHoverAttackTarget(null);
+        }
       }}
       onPointerDown={hover.onPointerDown}
       className={`relative overflow-hidden ${
         compactCrowd ? 'min-h-[64px]' : 'min-h-[82px]'
-      } rounded-md border transition-all flex flex-col justify-between ${frameClass} ${pulseAnimClass}`}
+      } rounded-md border transition-all flex flex-col justify-between ${frameClass} ${dragOverRingClass} ${pulseAnimClass}`}
     >
       <MatchCardHoverPortal
-        anchor={hover.anchor}
+        anchor={isDraggingAny ? null : hover.anchor}
         card={tokenInfo.activeFaceCard}
         liveStats={{
           atk: effAtk,

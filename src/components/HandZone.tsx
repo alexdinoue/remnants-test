@@ -58,6 +58,9 @@ interface HandZoneProps {
   selectedPromptIds?: ReadonlyArray<string>;
   isCostPrompt?: boolean;
   onPromptCandidateClick?: (candId: string) => void;
+  isDraggingAny?: boolean;
+  onHandDragStart?: (playerId: PlayerId, handIndex: number) => void;
+  onHandDragEnd?: () => void;
   onSelectHandCard: (playerId: PlayerId, handIndex: number | null) => void;
   onToggleFutureSide: (next: boolean) => void;
   onSubmitMulligan: (playerId: PlayerId, indices: number[]) => void;
@@ -78,6 +81,9 @@ export function HandZone({
   selectedPromptIds = [],
   isCostPrompt = false,
   onPromptCandidateClick,
+  isDraggingAny = false,
+  onHandDragStart,
+  onHandDragEnd,
   onSelectHandCard,
   onToggleFutureSide,
   onSubmitMulligan,
@@ -245,7 +251,7 @@ export function HandZone({
                   }}
                   onPointerDown={handHover.onPointerDown}
                 >
-                  {hoveredHandIdx === idx && (
+                  {!isDraggingAny && hoveredHandIdx === idx && (
                     <MatchCardHoverPortal
                       anchor={handHover.anchor}
                       card={tokenInfo.activeFaceCard}
@@ -667,13 +673,41 @@ export function HandZone({
                   : 'Unpayable'
               : null;
 
+            const canDragCard =
+              Boolean(onHandDragStart) &&
+              !isMulliganTurn &&
+              !isDiscardPrompt &&
+              !isPromptEligible &&
+              match.stage === 'ACTIVE' &&
+              (playableNow || isMp);
+
             return (
               <div
                 key={`${card.id}-${idx}-${isMp ? 'mp' : card.faceState ?? 'face'}`}
                 data-hand-index={idx}
                 data-activatable={hasLiveHandFx ? 'true' : 'false'}
                 data-playable={playableNow ? 'true' : 'false'}
+                draggable={canDragCard}
+                onDragStart={
+                  canDragCard
+                    ? (e) => {
+                        setHoveredHandIdx(null);
+                        handHover.onMouseLeave();
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', `hand:${playerId}:${idx}`);
+                        onHandDragStart?.(playerId, idx);
+                      }
+                    : undefined
+                }
+                onDragEnd={
+                  canDragCard
+                    ? () => {
+                        onHandDragEnd?.();
+                      }
+                    : undefined
+                }
                 onMouseEnter={(e) => {
+                  if (isDraggingAny) return;
                   setHoveredHandIdx(idx);
                   handHover.onMouseEnter(e);
                 }}
@@ -685,7 +719,7 @@ export function HandZone({
                 style={{ borderTopWidth: '2px', borderTopColor: accent }}
                 className={`relative overflow-hidden min-w-[144px] max-w-[205px] flex-1 shrink-0 rounded-md border transition-all flex flex-col justify-between ${containerClass}`}
               >
-                {hoveredHandIdx === idx && (
+                {!isDraggingAny && hoveredHandIdx === idx && (
                   <MatchCardHoverPortal
                     anchor={handHover.anchor}
                     card={tokenInfo.activeFaceCard}

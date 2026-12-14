@@ -6,6 +6,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  FastForward,
   Flag,
   History,
   Layers,
@@ -62,6 +63,7 @@ import {
 } from '../engine/factions';
 import { getStoredMachinePowerForPlayer } from '../engine/machines';
 import {
+  canExhaustCrowdMemberNow,
   canPlayCardAsPurityToken,
   canPlayCardWithAlternateCost,
   getDiscardCardActivations,
@@ -94,6 +96,10 @@ import {
   formatBotBrainDisplayName,
   type MatchController,
 } from '../net/matchController';
+import {
+  BattlefieldTetherOverlay,
+  type BattlefieldTetherSpec,
+} from './BattlefieldTetherOverlay';
 import { BoardCardTile, type PromptTargetVisualState } from './BoardCardTile';
 import { EffectPromptPanel } from './EffectPromptPanel';
 import { FactionEffectsPanel } from './FactionEffectsPanel';
@@ -114,6 +120,18 @@ import {
   makeBoardSlotPromptKey,
   makeHandSlotPromptKey,
 } from './promptTargetMap';
+import {
+  computeSmartPhaseAdvanceStep,
+  createDefaultReplyPhaseLocks,
+  hasAnyMutedReplyPhase,
+  loadReplyPhaseLocks,
+  makeReplyAutoPassGuardKey,
+  saveReplyPhaseLocks,
+  shouldAutoPassMutedReplyPhase,
+  toggleReplyPhaseLock,
+  type ReplyPhaseLocks,
+  type SmartPhaseAdvanceTracker,
+} from './replyPhaseLocks';
 import { resolveTokenFace } from './tokenFace';
 
 type DrawerTab = 'inspector' | 'log' | 'zones';
@@ -264,12 +282,44 @@ export function PlayerMatchView({
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
 
   // Floating state-diff combat/effect feedback state
+  const battlefieldContainerRef = useRef<HTMLDivElement | null>(null);
   const prevStateRef = useRef(state);
   const [boardPulses, setBoardPulses] = useState<Record<string, BoardInstanceVisualPulse>>({});
   const [slotGhosts, setSlotGhosts] = useState<Record<string, DestroyedSlotGhost>>({});
   const [playerPulses, setPlayerPulses] = useState<Partial<Record<PlayerId, PlayerVisualPulse>>>(
     {}
   );
+  const [recentClashTether, setRecentClashTether] = useState<{
+    id: string;
+    attackerId: string;
+    targetId: string | null;
+    targetPlayer: PlayerId;
+  } | null>(null);
+
+  // Per-Phase Reply Window Locks (Special Priority B: S · D · G · C · R · E)
+  const [replyPhaseLocks, setReplyPhaseLocks] = useState<ReplyPhaseLocks>(() =>
+    loadReplyPhaseLocks()
+  );
+  const lastAutoPassedReplyKeyRef = useRef<string | null>(null);
+
+  // Smart Phase Auto-Advance ("→ Combat" / "Pass Turn") & Batch Arena Crowd Tap
+  const [smartPhaseTracker, setSmartPhaseTracker] = useState<SmartPhaseAdvanceTracker | null>(null);
+  const lastSmartPhaseStepSeqRef = useRef<number>(-1);
+  const [batchCrowdQueue, setBatchCrowdQueue] = useState<{
+    resource: 'CHEER' | 'BOO';
+    remainingIds: string[];
+  } | null>(null);
+  const lastBatchCrowdSeqRef = useRef<number>(-1);
+
+  // Drag-and-Drop & Targeting Hover Tether state
+  const [isDraggingAction, setIsDraggingAction] = useState(false);
+  const dragDropCommittedRef = useRef(false);
+  const dragStartedUnselectedHandRef = useRef(false);
+  const dragStartedUnselectedAttackRef = useRef(false);
+  const [hoveredAttackTargetId, setHoveredAttackTargetId] = useState<string | null>(null);
+  const [hoveredDirectOpponentHp, setHoveredDirectOpponentHp] = useState(false);
+  const [isDragOverDirectHp, setIsDragOverDirectHp] = useState(false);
+  const [isDragOverNonSlotRow, setIsDragOverNonSlotRow] = useState<BoardRow | null>(null);
 
   const lastActionHover = useMatchCardHover(true);
   const floorTopHover = useMatchCardHover(true);
@@ -279,9 +329,36 @@ export function PlayerMatchView({
     prevStateRef.current = state;
     if (prev === state) return;
 
+    // Detect resolved attack on stack to show brief 750ms impact clash arrow
+    let clashCleanupTimer: number | null = null;
+    const prevTopItem =
+      prev.replyChain.active && prev.replyChain.items.length > 0
+        ? prev.replyChain.items[prev.replyChain.items.length - 1]
+        : null;
+    if (
+      prevTopItem &&
+      (prevTopItem.kind === 'DECLARE_ATTACK' || prevTopItem.kind === 'FINALIZE_BATTLE') &&
+      !state.replyChain.items.some((it) => it.id === prevTopItem.id)
+    ) {
+      const clashId = `clash-${state.nextEventSeq}`;
+      setRecentClashTether({
+        id: clashId,
+        attackerId: prevTopItem.attackerInstanceId,
+        targetId: prevTopItem.targetInstanceId,
+        targetPlayer: prevTopItem.targetPlayer,
+      });
+      clashCleanupTimer = window.setTimeout(() => {
+        setRecentClashTether((cur) => (cur?.id === clashId ? null : cur));
+      }, 750);
+    }
+
     const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
     const diffed = diffMatchStatesForVisualFeedback(prev, state, nowMs);
-    if (!diffed) return;
+    if (!diffed) {
+      return () => {
+        if (clashCleanupTimer !== null) window.clearTimeout(clashCleanupTimer);
+      };
+    }
 
     setBoardPulses((cur) => ({ ...cur, ...diffed.boardPulses }));
     setSlotGhosts((cur) => ({ ...cur, ...diffed.slotGhosts }));
@@ -313,7 +390,10 @@ export function PlayerMatchView({
       });
     }, 1180);
 
-    return () => window.clearTimeout(cleanupTimer);
+    return () => {
+      window.clearTimeout(cleanupTimer);
+      if (clashCleanupTimer !== null) window.clearTimeout(clashCleanupTimer);
+    };
   }, [state]);
 
   const promptResetKey =
@@ -519,6 +599,10 @@ export function PlayerMatchView({
     setInspectedZoneCard(null);
     setInspectedHandSlot(null);
     setAttackingInstId(null);
+    setSmartPhaseTracker(null);
+    setBatchCrowdQueue(null);
+    setHoveredAttackTargetId(null);
+    setHoveredDirectOpponentHp(false);
   }, []);
 
   const openInspector = () => {
@@ -570,6 +654,14 @@ export function PlayerMatchView({
   }, [isObserver, state.pendingPrompt, viewerSeat]);
 
   const handleUniversalCancel = useCallback((): boolean => {
+    if (smartPhaseTracker) {
+      setSmartPhaseTracker(null);
+      return true;
+    }
+    if (batchCrowdQueue) {
+      setBatchCrowdQueue(null);
+      return true;
+    }
     if (confirmingConcede) {
       setConfirmingConcede(false);
       return true;
@@ -608,7 +700,180 @@ export function PlayerMatchView({
     effectiveAttackingInstId,
     validSelectedHandIndex,
     selectedPromptIds.length,
+    smartPhaseTracker,
+    batchCrowdQueue,
   ]);
+
+  const handleToggleReplyPhaseLock = useCallback((phase: TurnPhase) => {
+    setReplyPhaseLocks((prev) => {
+      const next = toggleReplyPhaseLock(prev, phase);
+      saveReplyPhaseLocks(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetReplyPhaseLocks = useCallback(() => {
+    const defaults = createDefaultReplyPhaseLocks();
+    saveReplyPhaseLocks(defaults);
+    setReplyPhaseLocks(defaults);
+  }, []);
+
+  const anyReplyPhaseMuted = useMemo(
+    () => hasAnyMutedReplyPhase(replyPhaseLocks),
+    [replyPhaseLocks]
+  );
+
+  // Special Priority B: Auto-pass Reply Window when current phase is muted in Reply Locks
+  useEffect(() => {
+    if (
+      !shouldAutoPassMutedReplyPhase({
+        state,
+        viewerSeat,
+        isObserver,
+        locks: replyPhaseLocks,
+        holdPriority: Boolean(holdPriority),
+        fullControl,
+      })
+    ) {
+      return;
+    }
+    const guardKey = makeReplyAutoPassGuardKey(state, viewerSeat);
+    if (lastAutoPassedReplyKeyRef.current === guardKey) return;
+
+    const timer = window.setTimeout(() => {
+      if (lastAutoPassedReplyKeyRef.current === guardKey) return;
+      lastAutoPassedReplyKeyRef.current = guardKey;
+      dispatch({ type: 'PASS_PRIORITY', player: viewerSeat });
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [state, viewerSeat, isObserver, replyPhaseLocks, holdPriority, fullControl, dispatch]);
+
+  // Smart Phase Auto-Advance ("→ Combat" & "Pass Turn") reactive stepper
+  useEffect(() => {
+    if (!smartPhaseTracker) return;
+    const step = computeSmartPhaseAdvanceStep(state, smartPhaseTracker, isObserver);
+    if (step === 'STOP') {
+      setSmartPhaseTracker(null);
+      return;
+    }
+    if (lastSmartPhaseStepSeqRef.current === state.nextEventSeq) return;
+
+    const timer = window.setTimeout(() => {
+      if (lastSmartPhaseStepSeqRef.current === state.nextEventSeq) return;
+      lastSmartPhaseStepSeqRef.current = state.nextEventSeq;
+      setAttackingInstId(null);
+      dispatch({ type: 'ADVANCE_PHASE' });
+    }, 130);
+
+    return () => window.clearTimeout(timer);
+  }, [state, smartPhaseTracker, isObserver, dispatch]);
+
+  // Batch Arena Crowd Tap reactive stepper
+  useEffect(() => {
+    if (!batchCrowdQueue) return;
+    if (
+      isObserver ||
+      state.stage !== 'ACTIVE' ||
+      state.pendingPrompt !== null ||
+      batchCrowdQueue.remainingIds.length === 0
+    ) {
+      setBatchCrowdQueue(null);
+      return;
+    }
+
+    const nextReadyId = batchCrowdQueue.remainingIds.find((instId) => {
+      const found = findBoardInstance(state, instId);
+      return Boolean(
+        found &&
+          found.playerId === viewerSeat &&
+          canExhaustCrowdMemberNow(state, viewerSeat, found.instance)
+      );
+    });
+    if (!nextReadyId) {
+      setBatchCrowdQueue(null);
+      return;
+    }
+    if (lastBatchCrowdSeqRef.current === state.nextEventSeq) return;
+
+    const timer = window.setTimeout(() => {
+      if (lastBatchCrowdSeqRef.current === state.nextEventSeq) return;
+      lastBatchCrowdSeqRef.current = state.nextEventSeq;
+      setBatchCrowdQueue((prev) =>
+        prev
+          ? {
+              ...prev,
+              remainingIds: prev.remainingIds.filter((id) => id !== nextReadyId),
+            }
+          : null
+      );
+      dispatch({
+        type: 'EXHAUST_CROWD_MEMBER',
+        player: viewerSeat,
+        instanceId: nextReadyId,
+        resource: batchCrowdQueue.resource,
+      });
+    }, 85);
+
+    return () => window.clearTimeout(timer);
+  }, [state, batchCrowdQueue, isObserver, viewerSeat, dispatch]);
+
+  // Drag-and-Drop handlers
+  const handleHandDragStart = useCallback(
+    (_pid: PlayerId, idx: number) => {
+      dragDropCommittedRef.current = false;
+      dragStartedUnselectedHandRef.current = validSelectedHandIndex !== idx;
+      setIsDraggingAction(true);
+      setAttackingInstId(null);
+      setSelectedBoardInstId(null);
+      setInspectedZoneCard(null);
+      setInspectedHandSlot(null);
+      if (validSelectedHandIndex !== idx) {
+        setPlayFutureSide(false);
+        setUseAlternateCost(false);
+        setAsPurityToken(false);
+        setAttachMpOnPlayCount(0);
+        setSelectedHandIndex(idx);
+      }
+    },
+    [validSelectedHandIndex]
+  );
+
+  const handleHandDragEnd = useCallback(() => {
+    setIsDraggingAction(false);
+    setIsDragOverNonSlotRow(null);
+    if (!dragDropCommittedRef.current && dragStartedUnselectedHandRef.current) {
+      setSelectedHandIndex(null);
+      setPlayFutureSide(false);
+      setUseAlternateCost(false);
+      setAsPurityToken(false);
+      setAttachMpOnPlayCount(0);
+    }
+    dragStartedUnselectedHandRef.current = false;
+  }, []);
+
+  const handleAttackerDragStart = useCallback(
+    (instId: string) => {
+      dragDropCommittedRef.current = false;
+      dragStartedUnselectedAttackRef.current = effectiveAttackingInstId !== instId;
+      setIsDraggingAction(true);
+      setSelectedHandIndex(null);
+      setPlayFutureSide(false);
+      setAttackingInstId(instId);
+    },
+    [effectiveAttackingInstId]
+  );
+
+  const handleAttackerDragEnd = useCallback(() => {
+    setIsDraggingAction(false);
+    setIsDragOverDirectHp(false);
+    setHoveredAttackTargetId(null);
+    setHoveredDirectOpponentHp(false);
+    if (!dragDropCommittedRef.current && dragStartedUnselectedAttackRef.current) {
+      setAttackingInstId(null);
+    }
+    dragStartedUnselectedAttackRef.current = false;
+  }, []);
 
   // Turn / Priority visual state flags
   const isViewerPrompt =
@@ -1013,7 +1278,10 @@ export function PlayerMatchView({
   const stackSpotlightBoardIds = useMemo(() => {
     const ids = new Set<string>();
     if (!topReplyStackItem) return ids;
-    if (topReplyStackItem.kind === 'DECLARE_ATTACK') {
+    if (
+      topReplyStackItem.kind === 'DECLARE_ATTACK' ||
+      topReplyStackItem.kind === 'FINALIZE_BATTLE'
+    ) {
       ids.add(topReplyStackItem.attackerInstanceId);
       if (topReplyStackItem.targetInstanceId) ids.add(topReplyStackItem.targetInstanceId);
     } else if (
@@ -1024,6 +1292,90 @@ export function PlayerMatchView({
     }
     return ids;
   }, [topReplyStackItem]);
+
+  // SVG Curved Battlefield Tethers (Attack Aim, Active Floor Stack Attacks, Recent Clash, Shelter Links)
+  const activeBattlefieldTethers: BattlefieldTetherSpec[] = useMemo(() => {
+    const list: BattlefieldTetherSpec[] = [];
+
+    // 1. Live Attacker -> Hovered Legal Enemy Card or Opponent HP Pill
+    if (effectiveAttackingInstId) {
+      if (hoveredAttackTargetId) {
+        list.push({
+          id: `aim-${effectiveAttackingInstId}-${hoveredAttackTargetId}`,
+          fromSelector: `[data-board-inst-id="${effectiveAttackingInstId}"]`,
+          toSelector: `[data-board-inst-id="${hoveredAttackTargetId}"]`,
+          tone: 'attack-aim',
+          label: 'Attack',
+        });
+      } else if (hoveredDirectOpponentHp || isDragOverDirectHp) {
+        list.push({
+          id: `aim-direct-${effectiveAttackingInstId}-${oppSeat}`,
+          fromSelector: `[data-board-inst-id="${effectiveAttackingInstId}"]`,
+          toSelector: `[data-player-hp="${oppSeat}"]`,
+          tone: 'attack-aim',
+          label: 'Direct Attack',
+        });
+      }
+    }
+
+    // 2. Active Reply Chain Stack Attacks & Plays
+    if (state.replyChain.active) {
+      for (let i = 0; i < state.replyChain.items.length; i++) {
+        const item = state.replyChain.items[i];
+        const isTop = i === state.replyChain.items.length - 1;
+        if (item.kind === 'DECLARE_ATTACK' || item.kind === 'FINALIZE_BATTLE') {
+          list.push({
+            id: `stack-atk-${item.id}`,
+            fromSelector: `[data-board-inst-id="${item.attackerInstanceId}"]`,
+            toSelector: item.targetInstanceId
+              ? `[data-board-inst-id="${item.targetInstanceId}"]`
+              : `[data-player-hp="${item.targetPlayer}"]`,
+            tone: 'stack-attack',
+            label: isTop ? `SPD ${item.kind === 'DECLARE_ATTACK' ? item.spd : 'Clash'}` : undefined,
+          });
+        }
+      }
+    }
+
+    // 3. Recent Resolved Attack Clash Flash (750ms)
+    if (recentClashTether && !state.replyChain.active) {
+      list.push({
+        id: recentClashTether.id,
+        fromSelector: `[data-board-inst-id="${recentClashTether.attackerId}"]`,
+        toSelector: recentClashTether.targetId
+          ? `[data-board-inst-id="${recentClashTether.targetId}"]`
+          : `[data-player-hp="${recentClashTether.targetPlayer}"]`,
+        tone: 'recent-clash',
+      });
+    }
+
+    // 4. Hovered Shelter Building -> Sheltered Minions
+    if (hoveredShelterGroupIds && hoveredShelterGroupIds.length >= 2) {
+      const providerId = hoveredShelterGroupIds[0];
+      for (let i = 1; i < hoveredShelterGroupIds.length; i++) {
+        const childId = hoveredShelterGroupIds[i];
+        list.push({
+          id: `shelter-${providerId}-${childId}`,
+          fromSelector: `[data-board-inst-id="${providerId}"]`,
+          toSelector: `[data-board-inst-id="${childId}"]`,
+          tone: 'shelter',
+          label: i === 1 ? 'Shelter' : undefined,
+        });
+      }
+    }
+
+    return list;
+  }, [
+    effectiveAttackingInstId,
+    hoveredAttackTargetId,
+    hoveredDirectOpponentHp,
+    isDragOverDirectHp,
+    oppSeat,
+    state.replyChain.active,
+    state.replyChain.items,
+    recentClashTether,
+    hoveredShelterGroupIds,
+  ]);
 
   // Action log grouping
   const annotatedActionLog = useMemo(() => {
@@ -1347,18 +1699,93 @@ export function PlayerMatchView({
       const allCrowdTokens =
         meta.overflowEntries.length > 0 &&
         meta.overflowEntries.every(({ inst }) => inst.card.faceState === 'CROWD_MEMBER');
+      const readyCrowdIds = allowInteract
+        ? meta.overflowEntries
+            .filter(
+              ({ inst }) =>
+                inst.card.faceState === 'CROWD_MEMBER' &&
+                canExhaustCrowdMemberNow(state, pid, inst)
+            )
+            .map(({ inst }) => inst.instanceId)
+        : [];
 
       return (
         <div
           key={`${pid}-${meta.row}-nonslot`}
           aria-label={`${getDisplayName(pid)} ${meta.label} Non-Slot Tray`}
-          className="rounded-md border border-[#334155]/80 bg-[#0F172A]/60 px-2 py-1 space-y-1"
+          onDragOver={
+            meta.canPlayToNonSlotZone
+              ? (e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (isDragOverNonSlotRow !== meta.row) setIsDragOverNonSlotRow(meta.row);
+                }
+              : undefined
+          }
+          onDragLeave={
+            meta.canPlayToNonSlotZone
+              ? () => {
+                  setIsDragOverNonSlotRow((cur) => (cur === meta.row ? null : cur));
+                }
+              : undefined
+          }
+          onDrop={
+            meta.canPlayToNonSlotZone
+              ? (e) => {
+                  e.preventDefault();
+                  setIsDragOverNonSlotRow(null);
+                  dragDropCommittedRef.current = true;
+                  handleSlotClick(pid, meta.row, meta.overflowTargetIdx, null);
+                }
+              : undefined
+          }
+          className={`rounded-md border px-2 py-1 space-y-1 transition-colors ${
+            meta.canPlayToNonSlotZone && isDragOverNonSlotRow === meta.row
+              ? 'border-[#4ADE80] bg-[#16A34A]/20 ring-2 ring-[#4ADE80]'
+              : 'border-[#334155]/80 bg-[#0F172A]/60'
+          }`}
         >
-          <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wide text-[#94A3B8]">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono uppercase tracking-wide text-[#94A3B8]">
             <span>
               {meta.label} Non-Slot{allCrowdTokens ? ' · Crowd' : ''}
             </span>
-            <span className="tabular-nums">{meta.overflowEntries.length} active</span>
+            <div className="flex items-center gap-1.5">
+              {readyCrowdIds.length >= 2 && (
+                <div className="inline-flex items-center gap-1 font-sans normal-case">
+                  <button
+                    type="button"
+                    disabled={batchCrowdQueue !== null}
+                    title={`Exhaust all ${readyCrowdIds.length} ready Crowd Members for +${readyCrowdIds.length} Cheers`}
+                    onClick={() => {
+                      lastBatchCrowdSeqRef.current = -1;
+                      setBatchCrowdQueue({
+                        resource: 'CHEER',
+                        remainingIds: readyCrowdIds,
+                      });
+                    }}
+                    className="rounded bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-40 px-1.5 py-0.5 text-[10px] font-semibold text-white cursor-pointer whitespace-nowrap"
+                  >
+                    All +{readyCrowdIds.length} Cheers
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchCrowdQueue !== null}
+                    title={`Exhaust all ${readyCrowdIds.length} ready Crowd Members for +${readyCrowdIds.length} Boos`}
+                    onClick={() => {
+                      lastBatchCrowdSeqRef.current = -1;
+                      setBatchCrowdQueue({
+                        resource: 'BOO',
+                        remainingIds: readyCrowdIds,
+                      });
+                    }}
+                    className="rounded border border-[#FB923C]/80 bg-[#7C2D12]/70 hover:bg-[#9A3412] disabled:opacity-40 px-1.5 py-0.5 text-[10px] font-semibold text-[#FFEDD5] cursor-pointer whitespace-nowrap"
+                  >
+                    All +{readyCrowdIds.length} Boos
+                  </button>
+                </div>
+              )}
+              <span className="tabular-nums">{meta.overflowEntries.length} active</span>
+            </div>
           </div>
           <div
             className={`grid gap-1.5 ${
@@ -1395,6 +1822,14 @@ export function PlayerMatchView({
                   visualPulse={boardPulses[inst.instanceId] ?? null}
                   isShelterHighlighted={Boolean(hoveredShelterGroupIds?.includes(inst.instanceId))}
                   onHoverShelterRelation={setHoveredShelterGroupIds}
+                  isDraggingAny={isDraggingAction}
+                  onAttackerDragStart={allowInteract ? handleAttackerDragStart : undefined}
+                  onAttackerDragEnd={allowInteract ? handleAttackerDragEnd : undefined}
+                  onHoverAttackTarget={setHoveredAttackTargetId}
+                  onDropAction={() => {
+                    dragDropCommittedRef.current = true;
+                    handleSlotClick(pid, meta.row, slotIndex, inst);
+                  }}
                   onPromptTargetClick={
                     promptVis && promptTargetIdx
                       ? () => {
@@ -1564,6 +1999,14 @@ export function PlayerMatchView({
                     inst && hoveredShelterGroupIds?.includes(inst.instanceId)
                   )}
                   onHoverShelterRelation={setHoveredShelterGroupIds}
+                  isDraggingAny={isDraggingAction}
+                  onAttackerDragStart={allowInteract ? handleAttackerDragStart : undefined}
+                  onAttackerDragEnd={allowInteract ? handleAttackerDragEnd : undefined}
+                  onHoverAttackTarget={setHoveredAttackTargetId}
+                  onDropAction={() => {
+                    dragDropCommittedRef.current = true;
+                    handleSlotClick(pid, meta.row, idx, inst);
+                  }}
                   onPromptTargetClick={
                     promptVis && promptTargetIdx
                       ? () => {
@@ -2013,7 +2456,11 @@ export function PlayerMatchView({
 
       <div className="flex flex-col lg:flex-row items-start gap-2.5">
         {/* MAIN BATTLEFIELD COLUMN */}
-        <div className="flex-1 min-w-0 w-full space-y-1.5">
+        <div ref={battlefieldContainerRef} className="relative flex-1 min-w-0 w-full space-y-1.5">
+          <BattlefieldTetherOverlay
+            containerRef={battlefieldContainerRef}
+            tethers={activeBattlefieldTethers}
+          />
           {/* ==============================================================
            * 1. TOP: OPPONENT ZONE
            * ============================================================ */}
@@ -2085,7 +2532,19 @@ export function PlayerMatchView({
                   <button
                     type="button"
                     data-player-hp={oppSeat}
-                    onClick={() => {
+                    onMouseEnter={() => setHoveredDirectOpponentHp(true)}
+                    onMouseLeave={() => setHoveredDirectOpponentHp(false)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (!isDragOverDirectHp) setIsDragOverDirectHp(true);
+                    }}
+                    onDragLeave={() => setIsDragOverDirectHp(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragOverDirectHp(false);
+                      setHoveredDirectOpponentHp(false);
+                      dragDropCommittedRef.current = true;
                       dispatch({
                         type: 'DECLARE_ATTACK',
                         player: viewerSeat,
@@ -2095,7 +2554,22 @@ export function PlayerMatchView({
                       });
                       setAttackingInstId(null);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#F87171] bg-[#DC2626] px-2.5 py-0.5 text-xs font-bold text-white shadow-[0_0_16px_rgba(220,38,38,0.65)] ring-2 ring-[#EF4444]/60 hover:bg-[#EF4444] transition-all cursor-pointer animate-pulse"
+                    onClick={() => {
+                      setHoveredDirectOpponentHp(false);
+                      dispatch({
+                        type: 'DECLARE_ATTACK',
+                        player: viewerSeat,
+                        attackerInstanceId: effectiveAttackingInstId,
+                        targetPlayer: oppSeat,
+                        targetInstanceId: null,
+                      });
+                      setAttackingInstId(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-bold text-white transition-all cursor-pointer ${
+                      isDragOverDirectHp
+                        ? 'border-[#FEE2E2] bg-[#EF4444] ring-4 ring-[#FCA5A5] shadow-[0_0_20px_rgba(248,113,113,0.9)]'
+                        : 'border-[#F87171] bg-[#DC2626] shadow-[0_0_16px_rgba(220,38,38,0.65)] ring-2 ring-[#EF4444]/60 hover:bg-[#EF4444] animate-pulse'
+                    }`}
                   >
                     <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>
@@ -2184,6 +2658,7 @@ export function PlayerMatchView({
               selectedPromptIds={selectedPromptIds}
               isCostPrompt={Boolean(promptTargetIdx?.isCostPrompt)}
               onPromptCandidateClick={handleTogglePromptCandidateId}
+              isDraggingAny={isDraggingAction}
               onSelectHandCard={handleInspectObserverHandCard}
               onToggleFutureSide={NOOP}
               onSubmitMulligan={NOOP}
@@ -2458,27 +2933,94 @@ export function PlayerMatchView({
                       </span>
                     )}
 
-                    {/* Phase Pills (S D G C R E) */}
+                    {/* Phase Pills & Interactive Reply Window Locks (Special Priority B: S · D · G · C · R · E) */}
                     {state.stage === 'ACTIVE' && (
-                      <div
-                        aria-label="Turn phases"
-                        className="inline-flex items-center gap-0.5 rounded border border-[#334155] bg-[#0F172A] p-0.5 font-mono text-[11px]"
-                      >
-                        {PHASE_SEQUENCE.map((p) => (
-                          <span
-                            key={p}
-                            title={PHASE_LABELS[p]}
-                            className={`rounded px-1.5 py-0.5 ${
-                              state.phase === p
-                                ? isViewerTurn
-                                  ? 'bg-[#D97706] font-bold text-[#0F172A]'
-                                  : 'bg-[#475569] font-bold text-[#F8FAFC]'
-                                : 'text-[#64748B]'
-                            }`}
+                      <div className="inline-flex items-center gap-1">
+                        <div
+                          role="group"
+                          aria-label={
+                            isObserver
+                              ? 'Turn phases'
+                              : 'Turn phases and per-phase Reply Window locks'
+                          }
+                          className="inline-flex items-center gap-0.5 rounded border border-[#334155] bg-[#0F172A] p-0.5 font-mono text-[11px]"
+                        >
+                          {PHASE_SEQUENCE.map((p) => {
+                            const isCurrent = state.phase === p;
+                            const stopEnabled = replyPhaseLocks[p];
+                            if (isObserver) {
+                              return (
+                                <span
+                                  key={p}
+                                  title={PHASE_LABELS[p]}
+                                  className={`rounded px-1.5 py-0.5 ${
+                                    isCurrent
+                                      ? 'bg-[#475569] font-bold text-[#F8FAFC]'
+                                      : 'text-[#64748B]'
+                                  }`}
+                                >
+                                  {p}
+                                </span>
+                              );
+                            }
+
+                            return (
+                              <button
+                                key={p}
+                                type="button"
+                                aria-pressed={stopEnabled}
+                                aria-label={`${SHORT_PHASE_NAMES[p]} (${p}) Reply Stop ${
+                                  stopEnabled ? 'ON' : 'Muted (Auto-Pass)'
+                                }`}
+                                title={
+                                  stopEnabled
+                                    ? `${PHASE_LABELS[p]} — Reply Window Stop: ON (click to auto-pass Replies during ${SHORT_PHASE_NAMES[p]})`
+                                    : `${PHASE_LABELS[p]} — Reply Window Stop: MUTED / Auto-Pass (click to ask for Replies during ${SHORT_PHASE_NAMES[p]})`
+                                }
+                                onClick={() => handleToggleReplyPhaseLock(p)}
+                                className={`relative inline-flex flex-col items-center justify-center rounded px-1.5 py-0.5 leading-none transition-colors cursor-pointer ${
+                                  isCurrent
+                                    ? isViewerTurn
+                                      ? 'bg-[#D97706] font-bold text-[#0F172A]'
+                                      : 'bg-[#475569] font-bold text-[#F8FAFC]'
+                                    : stopEnabled
+                                      ? 'text-[#CBD5E1] hover:bg-[#1E293B]'
+                                      : 'text-[#64748B] line-through decoration-[#F43F5E] decoration-2 opacity-75 hover:opacity-100'
+                                } ${!stopEnabled && isCurrent ? 'ring-1 ring-[#F43F5E]' : ''}`}
+                              >
+                                <span
+                                  className={
+                                    !stopEnabled && isCurrent
+                                      ? 'line-through decoration-[#DC2626] decoration-2'
+                                      : ''
+                                  }
+                                >
+                                  {p}
+                                </span>
+                                <span
+                                  aria-hidden="true"
+                                  className={`mt-0.5 h-1 w-1 rounded-full ${
+                                    stopEnabled
+                                      ? isCurrent && isViewerTurn
+                                        ? 'bg-[#0F172A]/80'
+                                        : 'bg-[#A78BFA]'
+                                      : 'bg-[#F43F5E]/50'
+                                  }`}
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {!isObserver && anyReplyPhaseMuted && (
+                          <button
+                            type="button"
+                            onClick={handleResetReplyPhaseLocks}
+                            title="Re-enable Reply Window stops across all 6 phases (S·D·G·C·R·E)"
+                            className="rounded border border-[#F43F5E]/50 bg-[#4C0519]/40 hover:bg-[#4C0519]/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#FDA4AF] cursor-pointer whitespace-nowrap"
                           >
-                            {p}
-                          </span>
-                        ))}
+                            Reset Stops
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -2559,18 +3101,79 @@ export function PlayerMatchView({
                     )}
 
                     {isViewerTurn && !isViewerReplyWindow && (
-                      <button
-                        type="button"
-                        disabled={state.replyChain.active || state.pendingPrompt !== null}
-                        title="Advance to next phase (Shortcut: Space)"
-                        onClick={() => {
-                          setAttackingInstId(null);
-                          dispatch({ type: 'ADVANCE_PHASE' });
-                        }}
-                        className="rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer whitespace-nowrap"
-                      >
-                        {state.phase === 'E' ? 'End Turn' : 'Advance Phase'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={state.replyChain.active || state.pendingPrompt !== null}
+                          title="Advance to next phase (Shortcut: Space)"
+                          onClick={() => {
+                            setSmartPhaseTracker(null);
+                            setAttackingInstId(null);
+                            dispatch({ type: 'ADVANCE_PHASE' });
+                          }}
+                          className="rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          {state.phase === 'E' ? 'End Turn' : 'Advance Phase'}
+                        </button>
+
+                        {/* Smart Auto-Advance: "→ Combat" (from S/D/G) and "Pass Turn" (from S/D/G/C/R) */}
+                        {!state.replyChain.active &&
+                          state.pendingPrompt === null &&
+                          (smartPhaseTracker ? (
+                            <button
+                              type="button"
+                              onClick={() => setSmartPhaseTracker(null)}
+                              title="Stop auto-advancing phases (Shortcut: Esc)"
+                              className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B] bg-[#451A03] px-2.5 py-1 text-xs font-semibold text-[#FDE68A] cursor-pointer whitespace-nowrap animate-pulse"
+                            >
+                              <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>
+                                Stop ({smartPhaseTracker.target === 'COMBAT' ? '→ Combat' : 'Pass Turn'})
+                              </span>
+                            </button>
+                          ) : (
+                            <>
+                              {(state.phase === 'S' || state.phase === 'D' || state.phase === 'G') && (
+                                <button
+                                  type="button"
+                                  title="Auto-step phases to Combat (C); stops immediately if any Reply or prompt opens"
+                                  onClick={() => {
+                                    lastSmartPhaseStepSeqRef.current = -1;
+                                    setAttackingInstId(null);
+                                    setSmartPhaseTracker({
+                                      target: 'COMBAT',
+                                      originTurnNumber: state.turnNumber,
+                                      viewerSeat,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#475569] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#E2E8F0] hover:border-[#F59E0B] hover:text-[#FDE68A] cursor-pointer whitespace-nowrap"
+                                >
+                                  <Swords className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                                  <span>→ Combat</span>
+                                </button>
+                              )}
+                              {state.phase !== 'E' && (
+                                <button
+                                  type="button"
+                                  title="Auto-step through End Turn; stops immediately if any Reply, hand-limit discard, or prompt opens"
+                                  onClick={() => {
+                                    lastSmartPhaseStepSeqRef.current = -1;
+                                    setAttackingInstId(null);
+                                    setSmartPhaseTracker({
+                                      target: 'PASS_TURN',
+                                      originTurnNumber: state.turnNumber,
+                                      viewerSeat,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#475569] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
+                                >
+                                  <FastForward className="h-3 w-3 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                                  <span>Pass Turn</span>
+                                </button>
+                              )}
+                            </>
+                          ))}
+                      </>
                     )}
 
                     {mode === 'online-1v1' && connectionStatus === 'disconnected' && onReconnect && (
@@ -3336,6 +3939,9 @@ export function PlayerMatchView({
                 selectedPromptIds={selectedPromptIds}
                 isCostPrompt={Boolean(promptTargetIdx?.isCostPrompt)}
                 onPromptCandidateClick={handleTogglePromptCandidateId}
+                isDraggingAny={isDraggingAction}
+                onHandDragStart={handleHandDragStart}
+                onHandDragEnd={handleHandDragEnd}
                 onSelectHandCard={(_pid, idx) => {
                   setPlayFutureSide(false);
                   setUseAlternateCost(false);
