@@ -2,8 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search, Shuffle, Sparkles, X } from 'lucide-react';
 import { getFactionIconUrl } from '../data/cardArt';
+import {
+  RELEASE_FORMATS,
+  getAllowedFactionsForFormat,
+  isDeckLegalInFormat,
+} from '../engine/decks';
 import { FACTION_COLORS } from '../engine/factions';
-import type { DeckList, FactionId } from '../engine/types';
+import type { CardDefinition, DeckList, FactionId, ReleaseFormatId } from '../engine/types';
 import {
   FACTION_SHORT_LABELS,
   enrichDeckForSelector,
@@ -34,6 +39,9 @@ export interface DeckSelectorPickerProps {
   playtestDecks: DeckList[];
   customDecks: DeckList[];
   onSelectDeckId: (deckId: string) => void;
+  activeFormat?: ReleaseFormatId;
+  cardCatalog?: Map<string, CardDefinition>;
+  disabled?: boolean;
   /** Optional display label when editing an unsaved scratch draft in DeckBuilderView */
   unsavedDraftLabel?: string | null;
   /** Compact inline toolbar trigger styling (e.g. DeckBuilderView top bar) */
@@ -70,6 +78,9 @@ export function DeckSelectorPicker({
   playtestDecks,
   customDecks,
   onSelectDeckId,
+  activeFormat = 'full',
+  cardCatalog,
+  disabled = false,
   unsavedDraftLabel = null,
   compact = false,
 }: DeckSelectorPickerProps) {
@@ -80,16 +91,46 @@ export function DeckSelectorPicker({
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const enrichedDecks = useMemo(() => {
-    const customItems = customDecks.map((d) => enrichDeckForSelector(d, true));
-    const officialItems = playtestDecks.map((d) => enrichDeckForSelector(d, false));
-    return [...customItems, ...officialItems];
-  }, [customDecks, playtestDecks]);
-
-  const selectedMeta = useMemo(
-    () => enrichedDecks.find((item) => item.deck.id === selectedDeckId) ?? null,
-    [enrichedDecks, selectedDeckId]
+  const allowedFactionSet = useMemo(
+    () => getAllowedFactionsForFormat(activeFormat),
+    [activeFormat]
   );
+
+  const visibleFactionPills = useMemo(
+    () => FACTION_PILLS.filter((fp) => !fp.faction || allowedFactionSet.has(fp.faction)),
+    [allowedFactionSet]
+  );
+
+  useEffect(() => {
+    if (
+      factionFilter !== 'ALL' &&
+      !allowedFactionSet.has(factionFilter as FactionId)
+    ) {
+      setFactionFilter('ALL');
+    }
+  }, [allowedFactionSet, factionFilter]);
+
+  const enrichedDecks = useMemo(() => {
+    const filterByFormat = (list: DeckList[]) =>
+      activeFormat !== 'full' && cardCatalog
+        ? list.filter((d) => isDeckLegalInFormat(d, cardCatalog, activeFormat))
+        : list;
+    const customItems = filterByFormat(customDecks).map((d) => enrichDeckForSelector(d, true));
+    const officialItems = filterByFormat(playtestDecks).map((d) =>
+      enrichDeckForSelector(d, false)
+    );
+    return [...customItems, ...officialItems];
+  }, [customDecks, playtestDecks, activeFormat, cardCatalog]);
+
+  const selectedMeta = useMemo(() => {
+    const inFiltered = enrichedDecks.find((item) => item.deck.id === selectedDeckId);
+    if (inFiltered) return inFiltered;
+    const rawCustom = customDecks.find((d) => d.id === selectedDeckId);
+    if (rawCustom) return enrichDeckForSelector(rawCustom, true);
+    const rawOfficial = playtestDecks.find((d) => d.id === selectedDeckId);
+    if (rawOfficial) return enrichDeckForSelector(rawOfficial, false);
+    return null;
+  }, [enrichedDecks, customDecks, playtestDecks, selectedDeckId]);
 
   const groupCounts = useMemo(() => {
     const countFor = (g: DeckGroupFilter) =>
@@ -167,7 +208,12 @@ export function DeckSelectorPicker({
       { id: 'ORIGINAL_15', label: 'Core Meta', count: groupCounts.ORIGINAL_15 },
       { id: 'PURE_L4', label: 'Pure L4', count: groupCounts.PURE_L4 },
       { id: 'HYBRID', label: 'Hybrids', count: groupCounts.HYBRID },
-      { id: 'ZAL_VOID', label: 'Zal / Void', count: groupCounts.ZAL_VOID },
+      {
+        id: 'ZAL_VOID',
+        label: 'Zal / Void',
+        count: groupCounts.ZAL_VOID,
+        hidden: groupCounts.ZAL_VOID === 0,
+      },
       {
         id: 'WACKY_ROGUE',
         label: 'Wacky / Rogue',
@@ -204,6 +250,11 @@ export function DeckSelectorPicker({
                   <span className="rounded-full border border-[#334155] bg-[#0F172A] px-2 py-0.5 font-mono text-[11px] text-[#94A3B8] shrink-0">
                     {filteredDecks.length}/{enrichedDecks.length}
                   </span>
+                  {activeFormat !== 'full' && (
+                    <span className="hidden sm:inline-flex rounded-full border border-[#38BDF8]/50 bg-[#0C4A6E]/40 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD] shrink-0">
+                      {RELEASE_FORMATS[activeFormat]?.shortLabel}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -305,7 +356,7 @@ export function DeckSelectorPicker({
                   aria-label="Filter decks by faction"
                   className="flex flex-wrap items-center gap-1.5"
                 >
-                  {FACTION_PILLS.map((fp) => {
+                  {visibleFactionPills.map((fp) => {
                     const active = factionFilter === fp.id;
                     const color = fp.faction ? FACTION_COLORS[fp.faction] : '#94A3B8';
                     const iconUrl =
@@ -464,10 +515,13 @@ export function DeckSelectorPicker({
       <button
         id={id}
         type="button"
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (!disabled) setOpen(true);
+        }}
         className={`group flex items-center justify-between gap-2 rounded-md border border-[#334155] bg-[#0F172A] text-left text-[#F8FAFC] hover:border-[#D97706] focus:border-[#D97706] focus:outline-none transition-colors cursor-pointer ${
           compact ? 'px-3 py-2 text-xs min-w-[230px] max-w-[320px]' : 'w-full px-3 py-2 text-sm'
         }`}

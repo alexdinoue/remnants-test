@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeftRight,
   Bot,
   Check,
   CheckCircle2,
   Code2,
   Copy,
   Cpu,
+  ExternalLink,
   Eye,
   Globe,
+  KeyRound,
+  Lock,
   LogOut,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Shuffle,
+  Sparkles,
   Swords,
   Tv,
   UserCheck,
@@ -23,23 +28,41 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type { RemnantsDataset } from '../data/tabs';
-import { validateDeck } from '../engine/decks';
+import {
+  PUBLIC_BETA_FORMAT,
+  RELEASE_FORMATS,
+  isDeckLegalInFormat,
+  validateDeck,
+} from '../engine/decks';
 import {
   FACTION_COLORS,
   getLeadingLoyalty,
+  normalizeLeadingOrder,
   validateLoyalty,
 } from '../engine/factions';
-import type { CardDefinition, DeckList, PlayerId } from '../engine/types';
+import type {
+  CardDefinition,
+  DeckList,
+  NonZalFactionId,
+  PlayerId,
+  ReleaseFormatId,
+} from '../engine/types';
 import {
   BOT_BRAIN_OPTIONS,
   DEFAULT_BOT_BRAIN,
   resolveBotLabBrain,
   type BotLabBrain,
 } from '../net/matchController';
+import {
+  loadSavedRoomInviteToken,
+  saveRoomInviteToken,
+  type FirstPlayerPrefChoice,
+  type PlaytestPreferences,
+  type PreferredLobbyMode,
+} from '../net/playtestPreferences';
 import type { FirstPlayerPreference } from '../net/protocol';
 import { useLocalBotController } from '../net/useLocalBotController';
 import {
-  loadSavedPlayerName,
   loadStoredRoomSession,
   normalizeRoomCodeInput,
   savePlayerName,
@@ -48,9 +71,7 @@ import {
 import { DeckSelectorPicker } from './DeckSelectorPicker';
 import { PlayerMatchView } from './PlayerMatchView';
 import { parseSharedDeckInput } from './deckShare';
-
-type LobbyMode = 'solo' | 'online';
-type FirstPlayerChoice = 'random' | 'P1' | 'P2';
+import { EXTERNAL_WEB_DECKBUILDER_URL } from './releaseConfig';
 
 interface ActiveSoloSession {
   sessionId: number;
@@ -63,12 +84,20 @@ interface ActiveSoloSession {
   p1BotBrain: BotLabBrain;
   p2BotBrain: BotLabBrain;
   seed: number;
+  playerName: string;
 }
 
 interface PlayLobbyProps {
   dataset: RemnantsDataset;
   playtestDecks: DeckList[];
   customDecks: DeckList[];
+  activeFormat: ReleaseFormatId;
+  hasVaultAccess: boolean;
+  prefs: PlaytestPreferences;
+  onUpdatePrefs: (patch: Partial<PlaytestPreferences>) => void;
+  onRefreshPrefs: () => void;
+  onOpenFormatModal: () => void;
+  onSaveCustomDeck: (deck: DeckList) => void;
   selectedP1DeckId: string;
   selectedP2DeckId: string;
   onSelectP1DeckId: (deckId: string) => void;
@@ -76,7 +105,12 @@ interface PlayLobbyProps {
   onOpenDeckBuilder: (playerId: PlayerId | null, deckId?: string) => void;
   initialRoomCode?: string | null;
   initialSpectate?: boolean;
-  onRoomUrlSync?: (roomCode: string | null, spectate?: boolean) => void;
+  initialInviteToken?: string | null;
+  onRoomUrlSync?: (
+    roomCode: string | null,
+    spectate?: boolean,
+    inviteToken?: string | null
+  ) => void;
 }
 
 const FALLBACK_DECK: DeckList = {
@@ -96,12 +130,14 @@ const FALLBACK_DECK: DeckList = {
   cardIds: [],
 };
 
-const DEFAULT_AI_VS_AI_P2_BRAIN: BotLabBrain =
-  BOT_BRAIN_OPTIONS.find((opt) => opt.id === 'guideline')?.id ?? DEFAULT_BOT_BRAIN;
-
-function buildShareUrl(roomCode: string, spectate: boolean): string {
+function buildShareUrl(
+  roomCode: string,
+  spectate: boolean,
+  inviteToken?: string | null
+): string {
   if (typeof window === 'undefined') {
-    return `?room=${roomCode}${spectate ? '&spectate=1' : ''}`;
+    const inv = inviteToken ? `&invite=${encodeURIComponent(inviteToken)}` : '';
+    return `?room=${roomCode}${spectate ? '&spectate=1' : ''}${inv}`;
   }
   const url = new URL(window.location.href);
   url.search = '';
@@ -109,19 +145,30 @@ function buildShareUrl(roomCode: string, spectate: boolean): string {
   if (spectate) {
     url.searchParams.set('spectate', '1');
   }
+  if (inviteToken) {
+    url.searchParams.set('invite', inviteToken);
+  }
   return url.toString();
 }
 
 function ActiveSoloMatch({
   session,
   cardCatalog,
+  initialFullControl,
+  initialStepDelayMs,
+  onPersistFullControl,
+  onPersistStepDelayMs,
   onExitMatch,
 }: {
   session: ActiveSoloSession;
   cardCatalog: Map<string, CardDefinition>;
+  initialFullControl: boolean;
+  initialStepDelayMs: number;
+  onPersistFullControl: (hold: boolean) => void;
+  onPersistStepDelayMs: (ms: number) => void;
   onExitMatch: () => void;
 }) {
-  const [fullControl, setFullControl] = useState(false);
+  const [fullControl, setFullControl] = useState(initialFullControl);
 
   const controller = useLocalBotController({
     playerDeck: session.playerDeck,
@@ -134,17 +181,39 @@ function ActiveSoloMatch({
     p2BotBrain: session.p2BotBrain,
     cardCatalog,
     initialSeed: session.seed,
+    stepDelayMs: initialStepDelayMs,
+    playerName: session.playerName || undefined,
     fullControl,
     onExitMatch,
   });
 
+  const wrappedSetStepDelay = useCallback(
+    (ms: number) => {
+      controller.onSetBotStepDelayMs?.(ms);
+      onPersistStepDelayMs(ms);
+    },
+    [controller, onPersistStepDelayMs]
+  );
+
   return (
     <PlayerMatchView
-      controller={controller}
+      controller={{
+        ...controller,
+        onSetBotStepDelayMs: controller.onSetBotStepDelayMs
+          ? wrappedSetStepDelay
+          : undefined,
+      }}
       cardCatalog={cardCatalog}
       fullControl={fullControl}
       onToggleFullControl={
-        session.botVsBot ? undefined : () => setFullControl((prev) => !prev)
+        session.botVsBot
+          ? undefined
+          : () =>
+              setFullControl((prev) => {
+                const next = !prev;
+                onPersistFullControl(next);
+                return next;
+              })
       }
       spectator={session.botVsBot}
     />
@@ -155,6 +224,13 @@ export function PlayLobby({
   dataset,
   playtestDecks,
   customDecks,
+  activeFormat,
+  hasVaultAccess,
+  prefs,
+  onUpdatePrefs,
+  onRefreshPrefs,
+  onOpenFormatModal,
+  onSaveCustomDeck,
   selectedP1DeckId,
   selectedP2DeckId,
   onSelectP1DeckId,
@@ -162,28 +238,53 @@ export function PlayLobby({
   onOpenDeckBuilder,
   initialRoomCode = null,
   initialSpectate = false,
+  initialInviteToken = null,
   onRoomUrlSync,
 }: PlayLobbyProps) {
-  const [lobbyMode, setLobbyMode] = useState<LobbyMode>(() =>
-    initialRoomCode ? 'online' : 'solo'
+  const [lobbyMode, setLobbyMode] = useState<PreferredLobbyMode>(() =>
+    initialRoomCode ? 'online' : prefs.preferredLobbyMode
   );
   const [botVsBot, setBotVsBot] = useState<boolean>(false);
-  const [botBrain, setBotBrain] = useState<BotLabBrain>(DEFAULT_BOT_BRAIN);
-  const [p1BotBrain, setP1BotBrain] = useState<BotLabBrain>(DEFAULT_BOT_BRAIN);
-  const [p2BotBrain, setP2BotBrain] = useState<BotLabBrain>(DEFAULT_AI_VS_AI_P2_BRAIN);
-  const [firstPlayerChoice, setFirstPlayerChoice] = useState<FirstPlayerChoice>('random');
+  const [botBrain, setBotBrain] = useState<BotLabBrain>(prefs.botBrain);
+  const [p1BotBrain, setP1BotBrain] = useState<BotLabBrain>(prefs.p1BotBrain);
+  const [p2BotBrain, setP2BotBrain] = useState<BotLabBrain>(prefs.p2BotBrain);
+  const [firstPlayerChoice, setFirstPlayerChoice] = useState<FirstPlayerPrefChoice>(
+    prefs.firstPlayerChoice
+  );
   const [activeSession, setActiveSession] = useState<ActiveSoloSession | null>(null);
 
   // Online 1v1 state
   const online = useOnlineRoomController();
-  const [playerName, setPlayerName] = useState<string>(() => loadSavedPlayerName());
+  const [playerName, setPlayerName] = useState<string>(() => prefs.playerName);
   const [joinCodeInput, setJoinCodeInput] = useState<string>(() =>
     initialRoomCode ? normalizeRoomCodeInput(initialRoomCode) : ''
   );
+  const [createRoomFormat, setCreateRoomFormat] = useState<ReleaseFormatId>(() =>
+    hasVaultAccess ? activeFormat : PUBLIC_BETA_FORMAT
+  );
   const [copiedLink, setCopiedLink] = useState<'invite' | 'spectate' | null>(null);
-  const [jsonPasteOpen, setJsonPasteOpen] = useState(false);
-  const [jsonPasteText, setJsonPasteText] = useState('');
-  const [jsonPasteError, setJsonPasteError] = useState<string | null>(null);
+
+  // Universal Deck Importer state (available in both Solo and Online Room lobbies)
+  const [importTarget, setImportTarget] = useState<'P1' | 'P2' | 'ONLINE' | null>(null);
+  const [importRawText, setImportRawText] = useState('');
+  const [importCustomName, setImportCustomName] = useState('');
+  const [importLeadingSwap, setImportLeadingSwap] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  // Sync createRoomFormat when activeFormat / vault access changes
+  useEffect(() => {
+    setCreateRoomFormat(hasVaultAccess ? activeFormat : PUBLIC_BETA_FORMAT);
+  }, [hasVaultAccess, activeFormat]);
+
+  // Persist initialInviteToken for initialRoomCode immediately if present
+  useEffect(() => {
+    if (initialRoomCode && initialInviteToken) {
+      const normalized = normalizeRoomCodeInput(initialRoomCode);
+      if (normalized) {
+        saveRoomInviteToken(normalized, initialInviteToken);
+      }
+    }
+  }, [initialRoomCode, initialInviteToken]);
 
   const onlineRoomCodeRef = useRef<string | null>(null);
   onlineRoomCodeRef.current = online.roomCode;
@@ -196,23 +297,47 @@ export function PlayLobby({
     if (!normalized) return;
     if (onlineRoomCodeRef.current === normalized) return;
 
+    const savedInvite = initialInviteToken || loadSavedRoomInviteToken(normalized);
+
     if (initialSpectate) {
-      void joinOnlineRoom(normalized, loadSavedPlayerName(), 'SPECTATOR');
+      void joinOnlineRoom(normalized, prefs.playerName, 'SPECTATOR', savedInvite);
       return;
     }
 
     const stored = loadStoredRoomSession(normalized);
     if (stored?.reconnectToken) {
-      void joinOnlineRoom(normalized, stored.displayName || loadSavedPlayerName());
+      void joinOnlineRoom(
+        normalized,
+        stored.displayName || prefs.playerName,
+        undefined,
+        savedInvite
+      );
     }
-  }, [initialRoomCode, initialSpectate, joinOnlineRoom]);
+  }, [initialRoomCode, initialSpectate, initialInviteToken, joinOnlineRoom, prefs.playerName]);
+
+  // When connected to an online room (especially an invite-only full-set room), refresh parent prefs
+  // so invited friends automatically unlock Full Set 1 in React state!
+  useEffect(() => {
+    if (online.room) {
+      onRefreshPrefs();
+    }
+  }, [online.room?.roomCode, online.room?.format, onRefreshPrefs]);
 
   // Keep browser URL synced whenever connected to a room
   useEffect(() => {
     if (online.roomCode && online.seat) {
-      onRoomUrlSync?.(online.roomCode, online.seat === 'SPECTATOR');
+      const activeInvite =
+        online.inviteToken ||
+        (online.room?.inviteOnly ? loadSavedRoomInviteToken(online.roomCode) : null);
+      onRoomUrlSync?.(online.roomCode, online.seat === 'SPECTATOR', activeInvite);
     }
-  }, [online.roomCode, online.seat, onRoomUrlSync]);
+  }, [
+    online.roomCode,
+    online.seat,
+    online.inviteToken,
+    online.room?.inviteOnly,
+    onRoomUrlSync,
+  ]);
 
   // Clear copy feedback after 2s
   useEffect(() => {
@@ -221,9 +346,14 @@ export function PlayLobby({
     return () => window.clearTimeout(timer);
   }, [copiedLink]);
 
+  const handleSwitchLobbyMode = (mode: PreferredLobbyMode) => {
+    setLobbyMode(mode);
+    onUpdatePrefs({ preferredLobbyMode: mode });
+  };
+
   const handleLeaveOnlineRoom = useCallback(() => {
     online.leaveRoom();
-    onRoomUrlSync?.(null, false);
+    onRoomUrlSync?.(null, false, null);
   }, [online, onRoomUrlSync]);
 
   const cardCatalog = useMemo(
@@ -231,19 +361,48 @@ export function PlayLobby({
     [dataset.cards]
   );
 
+  // Determine the format governing deck legality in the current context:
+  // Inside an active Online Room, the room's server format is authoritative; otherwise use activeFormat.
+  const effectiveDeckFormat: ReleaseFormatId = online.room
+    ? online.room.format
+    : activeFormat;
+
+  const formatLegalPlaytestDecks = useMemo(
+    () =>
+      effectiveDeckFormat === 'full'
+        ? playtestDecks
+        : playtestDecks.filter((d) =>
+            isDeckLegalInFormat(d, cardCatalog, effectiveDeckFormat)
+          ),
+    [playtestDecks, cardCatalog, effectiveDeckFormat]
+  );
+
   const allDecks = useMemo(
     () => [...customDecks, ...playtestDecks],
     [customDecks, playtestDecks]
+  );
+
+  const formatLegalAllDecks = useMemo(
+    () =>
+      effectiveDeckFormat === 'full'
+        ? allDecks
+        : allDecks.filter((d) => isDeckLegalInFormat(d, cardCatalog, effectiveDeckFormat)),
+    [allDecks, cardCatalog, effectiveDeckFormat]
   );
 
   const resolveDeck = useCallback(
     (deckId: string, fallbackIndex: number): DeckList => {
       const found = allDecks.find((d) => d.id === deckId);
       if (found) return { ...found, leadingOrder: [...found.leadingOrder] };
-      const fb = playtestDecks[fallbackIndex] ?? playtestDecks[0] ?? FALLBACK_DECK;
+      const fb =
+        formatLegalPlaytestDecks[fallbackIndex] ??
+        formatLegalPlaytestDecks[0] ??
+        playtestDecks[fallbackIndex] ??
+        playtestDecks[0] ??
+        FALLBACK_DECK;
       return { ...fb, leadingOrder: [...fb.leadingOrder] };
     },
-    [allDecks, playtestDecks]
+    [allDecks, formatLegalPlaytestDecks, playtestDecks]
   );
 
   const playerDeck = useMemo(
@@ -256,21 +415,30 @@ export function PlayLobby({
   );
 
   const playerValidation = useMemo(
-    () => validateDeck(playerDeck, cardCatalog, { allowVoidCards: Boolean(playerDeck.usesZal) }),
-    [playerDeck, cardCatalog]
+    () =>
+      validateDeck(playerDeck, cardCatalog, {
+        format: effectiveDeckFormat,
+        allowVoidCards: effectiveDeckFormat === 'full' && Boolean(playerDeck.usesZal),
+      }),
+    [playerDeck, cardCatalog, effectiveDeckFormat]
   );
   const botValidation = useMemo(
-    () => validateDeck(botDeck, cardCatalog, { allowVoidCards: Boolean(botDeck.usesZal) }),
-    [botDeck, cardCatalog]
+    () =>
+      validateDeck(botDeck, cardCatalog, {
+        format: activeFormat,
+        allowVoidCards: activeFormat === 'full' && Boolean(botDeck.usesZal),
+      }),
+    [botDeck, cardCatalog, activeFormat]
   );
 
   const canStart = playerValidation.valid && botValidation.valid;
 
   const handleRandomizeDeck = (target: 'P1' | 'P2') => {
-    if (allDecks.length === 0) return;
+    const poolSource = formatLegalAllDecks.length > 0 ? formatLegalAllDecks : allDecks;
+    if (poolSource.length === 0) return;
     const currentId = target === 'P1' ? playerDeck.id : botDeck.id;
-    const pool = allDecks.filter((d) => d.id !== currentId);
-    const list = pool.length > 0 ? pool : allDecks;
+    const pool = poolSource.filter((d) => d.id !== currentId);
+    const list = pool.length > 0 ? pool : poolSource;
     const pick = list[Math.floor(Math.random() * list.length)];
     if (!pick) return;
     if (target === 'P1') {
@@ -300,12 +468,16 @@ export function PlayLobby({
       p1BotBrain,
       p2BotBrain,
       seed,
+      playerName,
     });
   };
 
   const handleCopyLink = async (kind: 'invite' | 'spectate') => {
     if (!online.roomCode) return;
-    const url = buildShareUrl(online.roomCode, kind === 'spectate');
+    const activeInvite =
+      online.inviteToken ||
+      (online.room?.inviteOnly ? loadSavedRoomInviteToken(online.roomCode) : null);
+    const url = buildShareUrl(online.roomCode, kind === 'spectate', activeInvite);
     try {
       await navigator.clipboard.writeText(url);
       setCopiedLink(kind);
@@ -317,28 +489,214 @@ export function PlayLobby({
   const handleSelectOnlineDeck = (deckId: string) => {
     onSelectP1DeckId(deckId);
     const chosen = resolveDeck(deckId, 0);
-    if (online.connectionStatus === 'connected' && (online.seat === 'P1' || online.seat === 'P2')) {
+    if (
+      online.connectionStatus === 'connected' &&
+      (online.seat === 'P1' || online.seat === 'P2')
+    ) {
       online.submitDeck(chosen);
     }
   };
 
-  const handleSubmitJsonDeck = () => {
-    setJsonPasteError(null);
-    const parsed = parseSharedDeckInput(jsonPasteText, cardCatalog);
+  // Live preview of pasted alexinoue.com / URL / code / text / JSON deck
+  const importPreview = useMemo(() => {
+    if (!importRawText.trim()) return null;
+    const parsed = parseSharedDeckInput(importRawText, cardCatalog);
     if (parsed.error || !parsed.deck) {
-      setJsonPasteError(parsed.error ?? 'Invalid deck link or JSON.');
+      return { deck: null, parseError: parsed.error ?? 'Invalid deck format.', hasTie: false };
+    }
+    const baseOrder = normalizeLeadingOrder(parsed.deck.loyalty, parsed.deck.leadingOrder);
+    const hasTie =
+      baseOrder.length >= 2 &&
+      parsed.deck.loyalty[baseOrder[0]] === parsed.deck.loyalty[baseOrder[1]];
+    const finalOrder: NonZalFactionId[] =
+      hasTie && importLeadingSwap
+        ? [baseOrder[1], baseOrder[0], ...baseOrder.slice(2)]
+        : baseOrder;
+    const finalName = importCustomName.trim() || parsed.deck.name;
+    const candidate: DeckList = {
+      ...parsed.deck,
+      name: finalName,
+      leadingOrder: finalOrder,
+    };
+    return { deck: candidate, parseError: null, hasTie };
+  }, [importRawText, importCustomName, importLeadingSwap, cardCatalog]);
+
+  const openImporter = (target: 'P1' | 'P2' | 'ONLINE') => {
+    setImportTarget((prev) => (prev === target ? null : target));
+    setImportRawText('');
+    setImportCustomName('');
+    setImportLeadingSwap(false);
+    setImportError(null);
+  };
+
+  const handleConfirmDeckImport = (target: 'P1' | 'P2' | 'ONLINE') => {
+    setImportError(null);
+    const formatToCheck = target === 'ONLINE' ? effectiveDeckFormat : activeFormat;
+    if (!importPreview || importPreview.parseError || !importPreview.deck) {
+      setImportError(
+        importPreview?.parseError ??
+          'Paste a shareable ?d=... URL from alexinoue.com/remnants/deck-builder/, deck code, text list, or JSON.'
+      );
       return;
     }
-    const validation = validateDeck(parsed.deck, cardCatalog, {
-      allowVoidCards: Boolean(parsed.deck.usesZal),
+
+    const deckToSave = importPreview.deck;
+    const validation = validateDeck(deckToSave, cardCatalog, {
+      format: formatToCheck,
+      allowVoidCards: formatToCheck === 'full' && Boolean(deckToSave.usesZal),
     });
+
     if (!validation.valid) {
-      setJsonPasteError(validation.errors.slice(0, 3).join(' '));
+      setImportError(validation.errors.slice(0, 3).join(' '));
       return;
     }
-    online.submitDeck(parsed.deck);
-    setJsonPasteOpen(false);
-    setJsonPasteText('');
+
+    // Always persist imported decks into My Decks (localStorage) so players keep their brews!
+    onSaveCustomDeck(deckToSave);
+
+    if (target === 'P2') {
+      onSelectP2DeckId(deckToSave.id);
+    } else {
+      onSelectP1DeckId(deckToSave.id);
+    }
+
+    if (
+      target === 'ONLINE' &&
+      online.connectionStatus === 'connected' &&
+      (online.seat === 'P1' || online.seat === 'P2')
+    ) {
+      online.submitDeck(deckToSave);
+    }
+
+    setImportTarget(null);
+    setImportRawText('');
+    setImportCustomName('');
+    setImportLeadingSwap(false);
+  };
+
+  const renderInlineDeckImporter = (target: 'P1' | 'P2' | 'ONLINE') => {
+    const isOpen = importTarget === target;
+    const previewLoyalty = importPreview?.deck
+      ? validateLoyalty(importPreview.deck.loyalty)
+      : null;
+
+    return (
+      <div className="border-t border-[#334155]/70 pt-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            aria-expanded={isOpen}
+            onClick={() => openImporter(target)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#38BDF8] hover:text-[#7DD3FC] cursor-pointer"
+          >
+            <Code2 className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
+            <span>
+              {isOpen
+                ? 'Hide Web Deckbuilder / URL Import'
+                : 'Import from Web Deckbuilder URL, Code, or JSON'}
+            </span>
+          </button>
+
+          <a
+            href={EXTERNAL_WEB_DECKBUILDER_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8] hover:text-[#E2E8F0]"
+          >
+            <span>alexinoue.com builder</span>
+            <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+          </a>
+        </div>
+
+        {isOpen && (
+          <div className="rounded-md border border-[#334155] bg-[#0F172A]/85 p-3 space-y-2.5">
+            <textarea
+              rows={3}
+              value={importRawText}
+              onChange={(e) => {
+                setImportRawText(e.target.value);
+                setImportError(null);
+              }}
+              placeholder="Paste https://alexinoue.com/remnants/deck-builder/?d=KG001:4,... link, ID:QTY code, 4x Card Name list, or JSON"
+              className="w-full rounded-md border border-[#334155] bg-[#1E293B] px-3 py-2 font-mono text-xs text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#D97706] focus:outline-none"
+            />
+
+            {importPreview?.deck && (
+              <div className="rounded border border-[#334155]/90 bg-[#1E293B]/70 p-2.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <input
+                    type="text"
+                    maxLength={48}
+                    value={importCustomName}
+                    onChange={(e) => setImportCustomName(e.target.value)}
+                    placeholder={importPreview.deck.name}
+                    aria-label="Imported deck name"
+                    className="flex-1 min-w-[160px] rounded border border-[#334155] bg-[#0F172A] px-2.5 py-1 text-xs text-[#F8FAFC] placeholder:text-[#94A3B8] focus:border-[#D97706] focus:outline-none"
+                  />
+                  <span className="font-mono text-[11px] text-[#CBD5E1]">
+                    {importPreview.deck.cardIds.length}/40 cards
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
+                  <span>
+                    Loyalty:{' '}
+                    <strong className="text-[#E2E8F0]">
+                      {previewLoyalty && previewLoyalty.declaredFactions.length > 0
+                        ? importPreview.deck.leadingOrder
+                            .map((f, idx) =>
+                              `${f} L${importPreview.deck!.loyalty[f]}${idx === 0 && importPreview.deck!.leadingOrder.length > 1 ? ' (Leading)' : ''}`
+                            )
+                            .join(' · ')
+                        : '0-Loyalty Pure Zal'}
+                      {importPreview.deck.usesZal &&
+                      previewLoyalty &&
+                      previewLoyalty.declaredFactions.length > 0
+                        ? ' + Zal'
+                        : ''}
+                    </strong>
+                  </span>
+
+                  {importPreview.hasTie && (
+                    <button
+                      type="button"
+                      onClick={() => setImportLeadingSwap((prev) => !prev)}
+                      className="inline-flex items-center gap-1 rounded border border-[#D97706]/60 bg-[#D97706]/15 px-2 py-0.5 text-[11px] font-semibold text-[#FDE68A] hover:bg-[#D97706]/25 cursor-pointer"
+                    >
+                      <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+                      <span>Swap Leading Faction</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {(importError || importPreview?.parseError) && (
+              <p className="text-xs text-[#FCA5A5]">
+                {importError ?? importPreview?.parseError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#94A3B8]">
+                Saves automatically to My Decks for reuse across games.
+              </span>
+              <button
+                type="button"
+                disabled={
+                  !importRawText.trim() ||
+                  (target === 'ONLINE' && online.connectionStatus !== 'connected')
+                }
+                onClick={() => handleConfirmDeckImport(target)}
+                className="rounded-md bg-[#D97706] px-3 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                {target === 'ONLINE' ? 'Save & Submit Deck' : 'Save to My Decks & Select'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   // =========================================================================
@@ -389,6 +747,10 @@ export function PlayLobby({
         key={activeSession.sessionId}
         session={activeSession}
         cardCatalog={cardCatalog}
+        initialFullControl={prefs.holdPriority}
+        initialStepDelayMs={prefs.botStepDelayMs}
+        onPersistFullControl={(hold) => onUpdatePrefs({ holdPriority: hold })}
+        onPersistStepDelayMs={(ms) => onUpdatePrefs({ botStepDelayMs: ms })}
         onExitMatch={() => setActiveSession(null)}
       />
     );
@@ -411,6 +773,7 @@ export function PlayLobby({
       loyaltyInfo.declaredFactions.length > 0
         ? deck.leadingOrder.map((f) => `${f} L${deck.loyalty[f]}`).join(' · ')
         : 'Mono-Zal (0 declared)';
+    const seatKey: 'P1' | 'P2' = role === 'player' ? 'P1' : 'P2';
 
     return (
       <div
@@ -461,26 +824,21 @@ export function PlayLobby({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor={`play-deck-${role}`}
-              className="text-xs font-medium text-[#CBD5E1]"
-            >
+            <label htmlFor={`play-deck-${role}`} className="text-xs font-medium text-[#CBD5E1]">
               Choose Deck
             </label>
             <div className="flex items-center gap-3">
-              {(role === 'bot' || botVsBot) && (
-                <button
-                  type="button"
-                  onClick={() => handleRandomizeDeck(role === 'player' ? 'P1' : 'P2')}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
-                >
-                  <Shuffle className="h-3 w-3" aria-hidden="true" />
-                  <span>Randomize</span>
-                </button>
-              )}
               <button
                 type="button"
-                onClick={() => onOpenDeckBuilder(role === 'player' ? 'P1' : 'P2', deck.id)}
+                onClick={() => handleRandomizeDeck(seatKey)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
+              >
+                <Shuffle className="h-3 w-3" aria-hidden="true" />
+                <span>Randomize</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenDeckBuilder(seatKey, deck.id)}
                 className="inline-flex items-center gap-1 text-xs font-medium text-[#D97706] hover:text-[#F59E0B] hover:underline cursor-pointer whitespace-nowrap"
               >
                 <Pencil className="h-3 w-3" aria-hidden="true" />
@@ -504,6 +862,8 @@ export function PlayLobby({
             selectedDeckId={deck.id}
             playtestDecks={playtestDecks}
             customDecks={customDecks}
+            activeFormat={activeFormat}
+            cardCatalog={cardCatalog}
             onSelectDeckId={onSelectId}
           />
         </div>
@@ -522,6 +882,8 @@ export function PlayLobby({
             ))}
           </ul>
         )}
+
+        {renderInlineDeckImporter(seatKey)}
       </div>
     );
   };
@@ -535,11 +897,14 @@ export function PlayLobby({
       const { room, seat } = online;
       const isPlayerSeat = seat === 'P1' || seat === 'P2';
       const mySeatMeta = isPlayerSeat ? room.players[seat] : null;
+      const youReady = Boolean(mySeatMeta?.ready);
       const onlineDeckLoyalty = validateLoyalty(playerDeck.loyalty);
       const onlineDeckLeading = getLeadingLoyalty(playerDeck.loyalty, playerDeck.leadingOrder);
       const onlineDeckAccent = onlineDeckLeading ? FACTION_COLORS[onlineDeckLeading] : '#94A3B8';
       const isSelectedDeckSubmitted =
         Boolean(mySeatMeta?.deckSubmitted) && mySeatMeta?.deckName === playerDeck.name;
+      const roomFormatSpec =
+        RELEASE_FORMATS[room.format] ?? RELEASE_FORMATS[PUBLIC_BETA_FORMAT];
 
       return (
         <div className="space-y-5">
@@ -576,6 +941,26 @@ export function PlayLobby({
                             : 'Disconnected'}
                     </span>
                   </span>
+
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                      room.inviteOnly || room.format === 'full'
+                        ? 'border-[#A78BFA]/60 bg-[#2E1065]/50 text-[#E9D5FF]'
+                        : 'border-[#38BDF8]/50 bg-[#0C4A6E]/45 text-[#BAE6FD]'
+                    }`}
+                  >
+                    {room.inviteOnly ? (
+                      <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                    ) : (
+                      <Globe className="h-2.5 w-2.5" aria-hidden="true" />
+                    )}
+                    <span>
+                      {room.inviteOnly
+                        ? `Invite-Only · ${roomFormatSpec.shortLabel}`
+                        : roomFormatSpec.shortLabel}
+                    </span>
+                  </span>
+
                   {room.spectatorCount > 0 && (
                     <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/50 bg-[#0C4A6E]/40 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]">
                       <Eye className="h-3 w-3" aria-hidden="true" />
@@ -610,7 +995,11 @@ export function PlayLobby({
                     <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
                   <span>
-                    {copiedLink === 'invite' ? 'Invite Link Copied!' : 'Copy Invite Link'}
+                    {copiedLink === 'invite'
+                      ? 'Invite Link Copied!'
+                      : room.inviteOnly
+                        ? 'Copy Private Invite Link'
+                        : 'Copy Invite Link'}
                   </span>
                 </button>
 
@@ -650,6 +1039,13 @@ export function PlayLobby({
                 </button>
               </div>
             </div>
+
+            {room.inviteOnly && (
+              <p className="text-xs text-[#C4B5FD]">
+                Private Playtest Room: send your opponent the <strong>Copy Private Invite Link</strong>{' '}
+                URL above—opening it unlocks all 8 factions for their session automatically.
+              </p>
+            )}
 
             {online.error && (
               <div
@@ -781,7 +1177,7 @@ export function PlayLobby({
             </section>
           ) : isPlayerSeat ? (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {/* Online Deck Picker + JSON Paste */}
+              {/* Online Deck Picker + Universal Web Deckbuilder Importer */}
               <section
                 style={{ borderTopWidth: '3px', borderTopColor: onlineDeckAccent }}
                 className="rounded-lg border border-[#334155] bg-[#1E293B] p-5 space-y-4"
@@ -840,6 +1236,9 @@ export function PlayLobby({
                     selectedDeckId={playerDeck.id}
                     playtestDecks={playtestDecks}
                     customDecks={customDecks}
+                    activeFormat={room.format}
+                    cardCatalog={cardCatalog}
+                    disabled={youReady}
                     onSelectDeckId={handleSelectOnlineDeck}
                   />
 
@@ -854,7 +1253,11 @@ export function PlayLobby({
 
                     <button
                       type="button"
-                      disabled={online.connectionStatus !== 'connected'}
+                      disabled={
+                        online.connectionStatus !== 'connected' ||
+                        !playerValidation.valid ||
+                        youReady
+                      }
                       onClick={() => online.submitDeck(playerDeck)}
                       className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
                         isSelectedDeckSubmitted
@@ -882,52 +1285,7 @@ export function PlayLobby({
                   </ul>
                 )}
 
-                {/* Collapsible Import Deck URL / Code / JSON */}
-                <div className="border-t border-[#334155]/70 pt-3 space-y-2">
-                  <button
-                    type="button"
-                    aria-expanded={jsonPasteOpen}
-                    onClick={() => {
-                      setJsonPasteOpen((prev) => !prev);
-                      setJsonPasteError(null);
-                    }}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                  >
-                    <Code2 className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
-                    <span>
-                      {jsonPasteOpen
-                        ? 'Hide Deck Link / Code Import'
-                        : 'Import Shareable Deck URL, Code, or JSON'}
-                    </span>
-                  </button>
-
-                  {jsonPasteOpen && (
-                    <div className="space-y-2">
-                      <textarea
-                        rows={4}
-                        value={jsonPasteText}
-                        onChange={(e) => setJsonPasteText(e.target.value)}
-                        placeholder="Paste a shareable ?d=KG001:4,... URL, ID:qty code, 4x Card Name list, or Deck JSON"
-                        className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 font-mono text-xs text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#D97706] focus:outline-none"
-                      />
-                      {jsonPasteError && (
-                        <p className="text-xs text-[#FCA5A5]">{jsonPasteError}</p>
-                      )}
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          disabled={
-                            !jsonPasteText.trim() || online.connectionStatus !== 'connected'
-                          }
-                          onClick={handleSubmitJsonDeck}
-                          className="rounded-md bg-[#D97706] px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer"
-                        >
-                          Submit Imported Deck
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                {renderInlineDeckImporter('ONLINE')}
               </section>
 
               {/* First Player Preference + Ready Up Control */}
@@ -1009,9 +1367,46 @@ export function PlayLobby({
 
     // 2. ENTRY VIEW (Not in a room yet: Display Name + Create Room + Join Room)
     const normalizedJoinCode = normalizeRoomCodeInput(joinCodeInput);
+    const joinInviteToken =
+      (normalizedJoinCode &&
+      initialRoomCode &&
+      normalizeRoomCodeInput(initialRoomCode) === normalizedJoinCode
+        ? initialInviteToken
+        : null) ||
+      (normalizedJoinCode ? loadSavedRoomInviteToken(normalizedJoinCode) : null);
 
     return (
       <div className="space-y-5">
+        {/* Private Invite Banner when arriving via ?room=CODE&invite=TOKEN */}
+        {normalizedJoinCode.length >= 4 && joinInviteToken && (
+          <section className="rounded-lg border border-[#A78BFA]/60 bg-[#2E1065]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-[#E9D5FF]">
+              <Sparkles className="h-4 w-4 text-[#C4B5FD] shrink-0" aria-hidden="true" />
+              <span>
+                Private playtest invite ready for room{' '}
+                <strong className="font-mono text-[#F8FAFC]">{normalizedJoinCode}</strong> — enter
+                your display name and click <strong>Join as Player</strong> below to unlock all 8
+                factions.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={online.isBusy}
+              onClick={() =>
+                void online.joinRoom(
+                  normalizedJoinCode,
+                  playerName,
+                  undefined,
+                  joinInviteToken
+                )
+              }
+              className="rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            >
+              Join Room {normalizedJoinCode}
+            </button>
+          </section>
+        )}
+
         {/* Display Name Bar */}
         <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-4 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-0.5">
@@ -1022,7 +1417,7 @@ export function PlayLobby({
               Your Display Name
             </label>
             <p className="text-xs text-[#94A3B8]">
-              Shown to your opponent and spectators in the lobby and match log.
+              Remembered automatically on this browser (cookie + localStorage, no login required).
             </p>
           </div>
           <input
@@ -1031,15 +1426,17 @@ export function PlayLobby({
             maxLength={24}
             value={playerName}
             onChange={(e) => {
-              setPlayerName(e.target.value);
-              savePlayerName(e.target.value);
+              const next = e.target.value;
+              setPlayerName(next);
+              savePlayerName(next);
+              onUpdatePrefs({ playerName: next });
             }}
             placeholder="e.g. Archmage"
             className="w-full sm:w-64 rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#D97706] focus:outline-none"
           />
         </section>
 
-        {/* Error Alert (with 1-click Watch as Spectator fallback if ROOM_FULL) */}
+        {/* Error Alert (with Watch as Spectator fallback if ROOM_FULL, or Passcode Modal if PLAYTEST_AUTH_REQUIRED) */}
         {online.error && (
           <div
             role="alert"
@@ -1050,11 +1447,26 @@ export function PlayLobby({
               <span>{online.error}</span>
             </span>
             <div className="flex items-center gap-2">
+              {online.lastErrorCode === 'PLAYTEST_AUTH_REQUIRED' && (
+                <button
+                  type="button"
+                  onClick={onOpenFormatModal}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#D97706]/60 bg-[#D97706]/20 px-2.5 py-1 text-xs font-semibold text-[#FDE68A] hover:bg-[#D97706]/35 cursor-pointer"
+                >
+                  <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Enter Host Passcode</span>
+                </button>
+              )}
               {online.lastErrorCode === 'ROOM_FULL' && normalizedJoinCode.length >= 4 && (
                 <button
                   type="button"
                   onClick={() =>
-                    void online.joinRoom(normalizedJoinCode, playerName, 'SPECTATOR')
+                    void online.joinRoom(
+                      normalizedJoinCode,
+                      playerName,
+                      'SPECTATOR',
+                      joinInviteToken
+                    )
                   }
                   className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/60 bg-[#0C4A6E]/50 px-2.5 py-1 text-xs font-semibold text-[#BAE6FD] hover:bg-[#0C4A6E]/80 cursor-pointer"
                 >
@@ -1077,25 +1489,105 @@ export function PlayLobby({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {/* Create Room */}
           <section className="rounded-xl border border-[#334155] bg-[#1E293B] p-6 flex flex-col justify-between space-y-5">
-            <div className="space-y-2">
-              <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#D97706]/50 bg-[#D97706]/15 text-[#FDE68A]">
-                <Plus className="h-5 w-5" aria-hidden="true" />
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#D97706]/50 bg-[#D97706]/15 text-[#FDE68A]">
+                  <Plus className="h-5 w-5" aria-hidden="true" />
+                </div>
+                {!hasVaultAccess && (
+                  <button
+                    type="button"
+                    onClick={onOpenFormatModal}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#334155] bg-[#0F172A] px-2.5 py-1 font-mono text-[11px] text-[#94A3B8] hover:border-[#D97706]/60 hover:text-[#FDE68A] cursor-pointer"
+                  >
+                    <KeyRound className="h-3 w-3" aria-hidden="true" />
+                    <span>Host Playtest Vault</span>
+                  </button>
+                )}
               </div>
-              <h2 className="text-lg font-bold text-[#F8FAFC]">Create Private Room</h2>
-              <p className="text-sm text-[#94A3B8] leading-relaxed">
-                Spin up an authoritative 1v1 match room with a 6-character code, per-seat hidden
-                hands, server-validated decks, and instant invite &amp; spectator links.
-              </p>
+
+              <div className="space-y-1">
+                <h2 className="text-lg font-bold text-[#F8FAFC]">Create Private Room</h2>
+                <p className="text-sm text-[#94A3B8] leading-relaxed">
+                  Spin up an authoritative 1v1 match room with a 6-character code, per-seat hidden
+                  hands, server-validated decks, and instant invite &amp; spectator links.
+                </p>
+              </div>
+
+              {hasVaultAccess ? (
+                <div className="space-y-1.5 pt-1">
+                  <span className="block text-xs font-medium text-[#CBD5E1]">
+                    Room Format &amp; Access
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={createRoomFormat === 'full'}
+                      onClick={() => setCreateRoomFormat('full')}
+                      className={`rounded-md border p-2.5 text-left transition-colors cursor-pointer space-y-0.5 ${
+                        createRoomFormat === 'full'
+                          ? 'border-[#A78BFA] bg-[#2E1065]/45 text-[#F8FAFC]'
+                          : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold flex items-center gap-1">
+                        <Lock className="h-3 w-3 text-[#C4B5FD]" aria-hidden="true" />
+                        <span>Full Set 1 (Invite-Only)</span>
+                      </p>
+                      <p className="text-[11px] text-[#94A3B8]">
+                        All 8 factions · Private invite link
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-pressed={createRoomFormat === 'wave1'}
+                      onClick={() => setCreateRoomFormat('wave1')}
+                      className={`rounded-md border p-2.5 text-left transition-colors cursor-pointer space-y-0.5 ${
+                        createRoomFormat === 'wave1'
+                          ? 'border-[#38BDF8] bg-[#0C4A6E]/45 text-[#F8FAFC]'
+                          : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold flex items-center gap-1">
+                        <Globe className="h-3 w-3 text-[#7DD3FC]" aria-hidden="true" />
+                        <span>Wave 1 Public Beta</span>
+                      </p>
+                      <p className="text-[11px] text-[#94A3B8]">
+                        KG · SR · AR (90-card launch pool)
+                      </p>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-md border border-[#38BDF8]/35 bg-[#0C4A6E]/20 px-3 py-2 text-xs text-[#BAE6FD]">
+                  Format: <strong>{RELEASE_FORMATS.wave1.shortLabel}</strong> —{' '}
+                  {RELEASE_FORMATS.wave1.subtitle}
+                </div>
+              )}
             </div>
 
             <button
               type="button"
               disabled={online.isBusy}
-              onClick={() => void online.createAndJoin(playerName)}
+              onClick={() =>
+                void online.createAndJoin(
+                  playerName,
+                  hasVaultAccess && createRoomFormat === 'full'
+                    ? { format: 'full', inviteOnly: true }
+                    : { format: PUBLIC_BETA_FORMAT, inviteOnly: false }
+                )
+              }
               className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#D97706] px-5 py-3 text-sm font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-45 transition-colors cursor-pointer shadow-[0_6px_20px_rgba(217,119,6,0.28)]"
             >
               <Globe className="h-4 w-4" aria-hidden="true" />
-              <span>{online.isBusy ? 'Connecting…' : 'Create Room'}</span>
+              <span>
+                {online.isBusy
+                  ? 'Connecting…'
+                  : hasVaultAccess && createRoomFormat === 'full'
+                    ? 'Create Invite-Only Full-Set Room'
+                    : 'Create Wave 1 Room'}
+              </span>
             </button>
           </section>
 
@@ -1108,8 +1600,8 @@ export function PlayLobby({
               <div className="space-y-1">
                 <h2 className="text-lg font-bold text-[#F8FAFC]">Join Existing Room</h2>
                 <p className="text-sm text-[#94A3B8]">
-                  Enter a friend&apos;s room code to sit down as Player 2 or watch live as a
-                  spectator.
+                  Enter a friend&apos;s room code (or open their private invite link) to sit down as
+                  Player 2 or watch live as a spectator.
                 </p>
               </div>
 
@@ -1128,7 +1620,12 @@ export function PlayLobby({
                   onChange={(e) => setJoinCodeInput(normalizeRoomCodeInput(e.target.value))}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && normalizedJoinCode.length >= 4 && !online.isBusy) {
-                      void online.joinRoom(normalizedJoinCode, playerName);
+                      void online.joinRoom(
+                        normalizedJoinCode,
+                        playerName,
+                        undefined,
+                        joinInviteToken
+                      );
                     }
                   }}
                   placeholder="ABCDEF"
@@ -1143,7 +1640,14 @@ export function PlayLobby({
               <button
                 type="button"
                 disabled={online.isBusy || normalizedJoinCode.length < 4}
-                onClick={() => void online.joinRoom(normalizedJoinCode, playerName)}
+                onClick={() =>
+                  void online.joinRoom(
+                    normalizedJoinCode,
+                    playerName,
+                    undefined,
+                    joinInviteToken
+                  )
+                }
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#D97706] px-4 py-2.5 text-sm font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 <Swords className="h-4 w-4" aria-hidden="true" />
@@ -1154,7 +1658,12 @@ export function PlayLobby({
                 type="button"
                 disabled={online.isBusy || normalizedJoinCode.length < 4}
                 onClick={() =>
-                  void online.joinRoom(normalizedJoinCode, playerName, 'SPECTATOR')
+                  void online.joinRoom(
+                    normalizedJoinCode,
+                    playerName,
+                    'SPECTATOR',
+                    joinInviteToken
+                  )
                 }
                 className="inline-flex items-center justify-center gap-2 rounded-lg border border-[#475569] bg-[#0F172A] px-4 py-2.5 text-sm font-semibold text-[#E2E8F0] hover:border-[#38BDF8] hover:text-[#BAE6FD] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
@@ -1168,18 +1677,34 @@ export function PlayLobby({
     );
   };
 
+  const activeFormatSpec =
+    RELEASE_FORMATS[activeFormat] ?? RELEASE_FORMATS[PUBLIC_BETA_FORMAT];
+
   return (
     <div className="mx-auto max-w-[1160px] px-4 py-6 space-y-6">
       {/* Header + Mode Switcher */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#F8FAFC]">
-            Play Remnants
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[#F8FAFC]">
+              Play Remnants
+            </h1>
+            <button
+              type="button"
+              onClick={onOpenFormatModal}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold cursor-pointer ${
+                activeFormat === 'full'
+                  ? 'border-[#A78BFA]/60 bg-[#2E1065]/45 text-[#E9D5FF] hover:border-[#C4B5FD]'
+                  : 'border-[#38BDF8]/55 bg-[#0C4A6E]/40 text-[#BAE6FD] hover:border-[#7DD3FC]'
+              }`}
+            >
+              <span>{activeFormatSpec.shortLabel}</span>
+            </button>
+          </div>
           <p className="text-sm text-[#94A3B8]">
             {lobbyMode === 'online'
-              ? 'Server-authoritative online 1v1 rooms with hidden hands, live Reply Chains, and spectator links.'
-              : 'Single-player point-of-view battlefield with hidden opponent hands, authentic Reply Chains, and tactical bot AI.'}
+              ? 'Server-authoritative online 1v1 rooms with hidden hands, live Reply Chains, post-game deck swap, and spectator links.'
+              : `${activeFormatSpec.label} — ${activeFormatSpec.subtitle}.`}
           </p>
         </div>
 
@@ -1192,7 +1717,7 @@ export function PlayLobby({
             type="button"
             role="tab"
             aria-selected={lobbyMode === 'solo'}
-            onClick={() => setLobbyMode('solo')}
+            onClick={() => handleSwitchLobbyMode('solo')}
             className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               lobbyMode === 'solo'
                 ? 'bg-[#D97706] text-[#0F172A]'
@@ -1206,7 +1731,7 @@ export function PlayLobby({
             type="button"
             role="tab"
             aria-selected={lobbyMode === 'online'}
-            onClick={() => setLobbyMode('online')}
+            onClick={() => handleSwitchLobbyMode('online')}
             className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               lobbyMode === 'online'
                 ? 'bg-[#D97706] text-[#0F172A]'
@@ -1282,7 +1807,7 @@ export function PlayLobby({
             <p className="text-xs text-[#94A3B8]">
               {botVsBot
                 ? 'Observe any two Bot Lab generations battle with Pause, Step 1 Action, Speed presets, Undo, and dual-hand reveal.'
-                : 'Challenge any evolved Bot Lab generation from single-player POV with hidden opponent hand.'}
+                : `Challenge any evolved Bot Lab generation (${formatLegalPlaytestDecks.length} official decks in active pool).`}
             </p>
           </section>
 
@@ -1325,7 +1850,11 @@ export function PlayLobby({
                         <select
                           id="ai-vs-ai-p1-brain"
                           value={p1Opt?.id ?? p1BotBrain}
-                          onChange={(e) => setP1BotBrain(resolveBotLabBrain(e.target.value))}
+                          onChange={(e) => {
+                            const next = resolveBotLabBrain(e.target.value);
+                            setP1BotBrain(next);
+                            onUpdatePrefs({ p1BotBrain: next });
+                          }}
                           className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
                         >
                           {BOT_BRAIN_OPTIONS.map((opt) => (
@@ -1358,7 +1887,11 @@ export function PlayLobby({
                         <select
                           id="ai-vs-ai-p2-brain"
                           value={p2Opt?.id ?? p2BotBrain}
-                          onChange={(e) => setP2BotBrain(resolveBotLabBrain(e.target.value))}
+                          onChange={(e) => {
+                            const next = resolveBotLabBrain(e.target.value);
+                            setP2BotBrain(next);
+                            onUpdatePrefs({ p2BotBrain: next });
+                          }}
                           className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
                         >
                           {BOT_BRAIN_OPTIONS.map((opt) => (
@@ -1392,7 +1925,11 @@ export function PlayLobby({
                       <select
                         id="solo-bot-generation"
                         value={selectedOpt?.id ?? botBrain}
-                        onChange={(e) => setBotBrain(resolveBotLabBrain(e.target.value))}
+                        onChange={(e) => {
+                          const next = resolveBotLabBrain(e.target.value);
+                          setBotBrain(next);
+                          onUpdatePrefs({ botBrain: next });
+                        }}
                         className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-sm text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
                       >
                         {BOT_BRAIN_OPTIONS.map((opt) => (
@@ -1433,7 +1970,7 @@ export function PlayLobby({
                         label: botVsBot ? 'P2 Bot' : 'Bot (P2)',
                         sub: botVsBot ? 'P2 goes first' : 'Go second',
                       },
-                    ] as Array<{ id: FirstPlayerChoice; label: string; sub: string }>
+                    ] as Array<{ id: FirstPlayerPrefChoice; label: string; sub: string }>
                   ).map((opt) => {
                     const selected = firstPlayerChoice === opt.id;
                     return (
@@ -1441,7 +1978,10 @@ export function PlayLobby({
                         key={opt.id}
                         type="button"
                         aria-pressed={selected}
-                        onClick={() => setFirstPlayerChoice(opt.id)}
+                        onClick={() => {
+                          setFirstPlayerChoice(opt.id);
+                          onUpdatePrefs({ firstPlayerChoice: opt.id });
+                        }}
                         className={`rounded-md border p-2.5 text-left transition-colors cursor-pointer space-y-0.5 ${
                           selected
                             ? 'border-[#D97706] bg-[#D97706]/15 text-[#F8FAFC]'

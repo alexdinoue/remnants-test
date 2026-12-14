@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  Layers,
   PanelRightClose,
   PanelRightOpen,
   Pause,
@@ -22,6 +23,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { RELEASE_FORMATS } from '../engine/decks';
 import { isHiddenCard } from '../engine/projection';
 import {
   getEffectiveLoyaltyAllocation,
@@ -144,6 +146,8 @@ export function PlayerMatchView({
     viewerSeat,
     mode,
     roomCode,
+    roomFormat,
+    roomInviteOnly,
     connectionStatus,
     opponentConnected,
     opponentPromptLabel,
@@ -165,6 +169,7 @@ export function PlayerMatchView({
     onUndo,
     onConcede,
     onRematch,
+    onReturnToLobby,
     onExitMatch,
   } = controller;
 
@@ -1252,6 +1257,9 @@ export function PlayerMatchView({
                   {mode === 'online-1v1' && roomCode && (
                     <span className="rounded border border-[#475569] bg-[#0F172A]/80 px-2 py-1 font-mono text-[11px] font-semibold text-[#CBD5E1]">
                       Room {roomCode}
+                      {roomFormat
+                        ? ` · ${roomInviteOnly ? 'Invite-Only' : RELEASE_FORMATS[roomFormat]?.shortLabel ?? roomFormat}`
+                        : ''}
                     </span>
                   )}
                   {isBotVsBot && onToggleRevealAllHands && (
@@ -1350,6 +1358,20 @@ export function PlayerMatchView({
                       </button>
                     );
                   })()}
+                  {!spectator && onReturnToLobby && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearSelections();
+                        onReturnToLobby();
+                      }}
+                      title="Return both players to the Room Lobby to switch or import new decks for the next game"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#38BDF8]/65 bg-[#0C4A6E]/45 px-3 py-1.5 text-xs font-semibold text-[#BAE6FD] hover:bg-[#0C4A6E]/75 cursor-pointer whitespace-nowrap"
+                    >
+                      <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Change Decks (Room Lobby)</span>
+                    </button>
+                  )}
                   {onExitMatch && (
                     <button
                       type="button"
@@ -1678,7 +1700,21 @@ export function PlayerMatchView({
                     )}
 
                     {/* Back to Lobby */}
-                    {onExitMatch && (
+                    {!spectator && onReturnToLobby && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearSelections();
+                        onReturnToLobby();
+                      }}
+                      title="Return both players to the Room Lobby to switch or import new decks for the next game"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#38BDF8]/65 bg-[#0C4A6E]/45 px-3 py-1.5 text-xs font-semibold text-[#BAE6FD] hover:bg-[#0C4A6E]/75 cursor-pointer whitespace-nowrap"
+                    >
+                      <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Change Decks (Room Lobby)</span>
+                    </button>
+                  )}
+                  {onExitMatch && (
                       <button
                         type="button"
                         onClick={onExitMatch}

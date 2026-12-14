@@ -1,8 +1,16 @@
+import { ExternalLink, Heart, KeyRound, Sparkles } from 'lucide-react';
+import { PUBLIC_BETA_FORMAT, RELEASE_FORMATS } from '../engine/decks';
+import type { ReleaseFormatId } from '../engine/types';
+import { DISCORD_INVITE_URL, SUPPORTER_URL, YOUTUBE_CHANNEL_URL } from './releaseConfig';
+
 export type WorkspaceView = 'play' | 'deckbuilder' | 'codex' | 'studio' | 'harness';
 
 interface TopBarProps {
   activeView: WorkspaceView;
   onSelectView: (view: WorkspaceView) => void;
+  activeFormat?: ReleaseFormatId;
+  playtestUnlocked?: boolean;
+  onOpenFormatModal?: () => void;
   canAccessDevTools?: boolean;
   previewPublicUi?: boolean;
   onTogglePreviewPublicUi?: () => void;
@@ -22,11 +30,16 @@ const DEV_NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
 export function TopBar({
   activeView,
   onSelectView,
+  activeFormat = PUBLIC_BETA_FORMAT,
+  playtestUnlocked = false,
+  onOpenFormatModal,
   canAccessDevTools = false,
   previewPublicUi = false,
   onTogglePreviewPublicUi,
 }: TopBarProps) {
   const showDevNav = canAccessDevTools && !previewPublicUi;
+  const formatSpec = RELEASE_FORMATS[activeFormat] ?? RELEASE_FORMATS[PUBLIC_BETA_FORMAT];
+  const isFullFormat = activeFormat === 'full';
 
   const renderNavButton = (item: { id: WorkspaceView; label: string }, isDev = false) => {
     const isActive = activeView === item.id;
@@ -83,8 +96,72 @@ export function TopBar({
           )}
         </nav>
 
-        <div className="hidden sm:flex items-center gap-2 shrink-0">
-          {canAccessDevTools && onTogglePreviewPublicUi ? (
+        <div className="flex items-center gap-2 shrink-0">
+          {DISCORD_INVITE_URL && (
+            <a
+              href={DISCORD_INVITE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden lg:inline-flex items-center gap-1 rounded-full border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-[11px] font-medium text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC]"
+            >
+              <span>Discord</span>
+              <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+            </a>
+          )}
+          {YOUTUBE_CHANNEL_URL && (
+            <a
+              href={YOUTUBE_CHANNEL_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden lg:inline-flex items-center gap-1 rounded-full border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-[11px] font-medium text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC]"
+            >
+              <span>Devlogs</span>
+              <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+            </a>
+          )}
+          {SUPPORTER_URL && (
+            <a
+              href={SUPPORTER_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Support Server Hosting (100% of gameplay & cards remain free)"
+              className="hidden xl:inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/45 bg-[#D97706]/10 px-2.5 py-1 text-[11px] font-medium text-[#FDE68A] hover:border-[#F59E0B]"
+            >
+              <Heart className="h-2.5 w-2.5 text-[#F59E0B]" aria-hidden="true" />
+              <span>Support Hosting</span>
+            </a>
+          )}
+
+          {onOpenFormatModal ? (
+            <button
+              type="button"
+              onClick={onOpenFormatModal}
+              title={`${formatSpec.label} — ${formatSpec.subtitle}`}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium transition-colors cursor-pointer ${
+                isFullFormat
+                  ? 'border-[#A78BFA]/60 bg-[#2E1065]/45 text-[#E9D5FF] hover:border-[#C4B5FD]'
+                  : 'border-[#38BDF8]/55 bg-[#0C4A6E]/40 text-[#BAE6FD] hover:border-[#7DD3FC]'
+              }`}
+            >
+              {isFullFormat ? (
+                <Sparkles className="h-3 w-3 text-[#C4B5FD] shrink-0" aria-hidden="true" />
+              ) : (
+                <KeyRound
+                  className={`h-3 w-3 shrink-0 ${
+                    playtestUnlocked || showDevNav ? 'text-[#4ADE80]' : 'text-[#7DD3FC]'
+                  }`}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{formatSpec.shortLabel}</span>
+            </button>
+          ) : (
+            <span className="rounded-full border border-[#334155] bg-[#1E293B] px-2.5 py-1 font-mono text-[11px] text-[#94A3B8]">
+              {formatSpec.shortLabel}
+            </span>
+          )}
+
+          {canAccessDevTools && onTogglePreviewPublicUi && (
             <button
               type="button"
               onClick={onTogglePreviewPublicUi}
@@ -93,7 +170,7 @@ export function TopBar({
                   ? 'Click to re-show Local / Admin tools (Card Studio & Lab / Harness)'
                   : 'Click to preview what public players see (hides Card Studio & Lab / Harness)'
               }
-              className={`rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
+              className={`hidden sm:inline-flex rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
                 previewPublicUi
                   ? 'border-[#16A34A]/60 bg-[#14532D]/40 text-[#86EFAC] hover:bg-[#14532D]/70'
                   : 'border-[#D97706]/50 bg-[#1E293B] text-[#FDE68A] hover:border-[#D97706]'
@@ -101,10 +178,6 @@ export function TopBar({
             >
               {previewPublicUi ? 'Public View · Show Admin' : 'Admin Mode · Hide Dev'}
             </button>
-          ) : (
-            <span className="rounded-full border border-[#334155] bg-[#1E293B] px-2.5 py-1 font-mono text-[11px] text-[#94A3B8]">
-              Official Canon
-            </span>
           )}
         </div>
       </div>

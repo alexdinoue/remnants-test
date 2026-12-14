@@ -28,6 +28,9 @@ import type { RemnantsDataset } from '../data/tabs';
 import {
   DEFAULT_DECK_SIZE,
   MAX_COPIES_PER_CARD,
+  RELEASE_FORMATS,
+  filterCardsByFormat,
+  getAllowedFactionsForFormat,
   getDeckEligibleCards,
   validateDeck,
 } from '../engine/decks';
@@ -51,6 +54,7 @@ import type {
   FactionId,
   NonZalFactionId,
   PlayerId,
+  ReleaseFormatId,
 } from '../engine/types';
 import {
   duplicateDeckAsCustom,
@@ -64,11 +68,13 @@ import {
   formatDeckAsReadableText,
   parseSharedDeckInput,
 } from './deckShare';
+import { EXTERNAL_WEB_DECKBUILDER_URL } from './releaseConfig';
 
 interface DeckBuilderViewProps {
   dataset: RemnantsDataset;
   playtestDecks: DeckList[];
   customDecks: DeckList[];
+  activeFormat?: ReleaseFormatId;
   initialDeckId?: string | null;
   initialSharedDeck?: DeckList | null;
   assignTargetHint?: PlayerId | null;
@@ -126,6 +132,7 @@ export function DeckBuilderView({
   dataset,
   playtestDecks,
   customDecks,
+  activeFormat = 'full',
   initialDeckId,
   initialSharedDeck = null,
   assignTargetHint,
@@ -139,9 +146,22 @@ export function DeckBuilderView({
     [dataset.cards]
   );
 
+  const allowedFactionSet = useMemo(
+    () => getAllowedFactionsForFormat(activeFormat),
+    [activeFormat]
+  );
+  const visibleFactions = useMemo(
+    () => ALL_FACTIONS.filter((f) => allowedFactionSet.has(f)),
+    [allowedFactionSet]
+  );
+  const visibleNonZalFactions = useMemo(
+    () => NON_ZAL_FACTIONS.filter((f) => allowedFactionSet.has(f)),
+    [allowedFactionSet]
+  );
+
   const eligibleCards = useMemo(
-    () => getDeckEligibleCards(dataset.playableCards),
-    [dataset.playableCards]
+    () => filterCardsByFormat(getDeckEligibleCards(dataset.playableCards), activeFormat),
+    [dataset.playableCards, activeFormat]
   );
 
   const resolveInitialDraft = (): { deck: DeckList; dirty: boolean } => {
@@ -223,9 +243,19 @@ export function DeckBuilderView({
   const isOfficialPreview = officialSource !== null;
   const isSavedCustom = customDecks.some((d) => d.id === draft.id);
 
+  useEffect(() => {
+    if (factionFilter !== 'ALL' && !allowedFactionSet.has(factionFilter)) {
+      setFactionFilter('ALL');
+    }
+  }, [allowedFactionSet, factionFilter]);
+
   const validation = useMemo(
-    () => validateDeck(draft, cardCatalog, { allowVoidCards: Boolean(draft.usesZal) }),
-    [draft, cardCatalog]
+    () =>
+      validateDeck(draft, cardCatalog, {
+        format: activeFormat,
+        allowVoidCards: activeFormat === 'full' && Boolean(draft.usesZal),
+      }),
+    [draft, cardCatalog, activeFormat]
   );
   const loyaltyInfo = useMemo(() => validateLoyalty(draft.loyalty), [draft.loyalty]);
   const orderedFactions = useMemo(
@@ -786,6 +816,8 @@ export function DeckBuilderView({
             selectedDeckId={draft.id}
             playtestDecks={playtestDecks}
             customDecks={customDecks}
+            activeFormat={activeFormat}
+            cardCatalog={cardCatalog}
             onSelectDeckId={handleSelectDeckFromPicker}
             unsavedDraftLabel={
               !isSavedCustom && !isOfficialPreview ? `Unsaved Draft: ${draft.name}` : null
@@ -916,8 +948,16 @@ export function DeckBuilderView({
                 Import or Export Deck (URL · Code · Text List · JSON)
               </h2>
               <p className="text-xs text-[#94A3B8]">
-                Compatible with shareable <code>?d=KG001:4,...</code> deck links (including
-                alexinoue.com/remnants/deck-builder/), readable <code>4x Card Name</code> lists, and
+                Compatible with shareable <code>?d=KG001:4,...</code> deck links (including{' '}
+                <a
+                  href={EXTERNAL_WEB_DECKBUILDER_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#38BDF8] underline hover:text-[#7DD3FC]"
+                >
+                  alexinoue.com/remnants/deck-builder/
+                </a>
+                ), readable <code>4x Card Name</code> lists, and
                 full Deck JSON.
               </p>
             </div>
@@ -1092,8 +1132,10 @@ export function DeckBuilderView({
               onChange={(e) => setFactionFilter(e.target.value as 'ALL' | FactionId)}
               className="w-full rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-xs text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
             >
-              <option value="ALL">All Factions</option>
-              {ALL_FACTIONS.map((f) => (
+              <option value="ALL">
+                All Factions ({RELEASE_FORMATS[activeFormat]?.shortLabel ?? 'Active Pool'})
+              </option>
+              {visibleFactions.map((f) => (
                 <option key={f} value={f}>
                   {f}
                 </option>
@@ -1549,7 +1591,7 @@ export function DeckBuilderView({
             {showManualLoyalty && (
               <div className="space-y-2 border-t border-[#334155] pt-2.5">
                 <div className="grid grid-cols-2 gap-1.5">
-                  {NON_ZAL_FACTIONS.map((faction) => {
+                  {visibleNonZalFactions.map((faction) => {
                     const lvl = draft.loyalty[faction] ?? 0;
                     const canInc =
                       loyaltyInfo.totalPoints < MAX_LOYALTY_POINTS &&
@@ -1593,22 +1635,24 @@ export function DeckBuilderView({
                   })}
                 </div>
 
-                <label className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[#CBD5E1] cursor-pointer">
-                  <span className="inline-flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={draft.usesZal}
-                      onChange={(e) =>
-                        mutateEditableDraft((prev) => ({
-                          ...prev,
-                          usesZal: e.target.checked,
-                        }))
-                      }
-                      className="rounded border-[#475569] bg-[#0F172A] accent-[#D97706]"
-                    />
-                    <span>Declare Zal (Tax T={loyaltyInfo.zalTax})</span>
-                  </span>
-                </label>
+                {allowedFactionSet.has('Zal') && (
+                  <label className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[#CBD5E1] cursor-pointer">
+                    <span className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={draft.usesZal}
+                        onChange={(e) =>
+                          mutateEditableDraft((prev) => ({
+                            ...prev,
+                            usesZal: e.target.checked,
+                          }))
+                        }
+                        className="rounded border-[#475569] bg-[#0F172A] accent-[#D97706]"
+                      />
+                      <span>Declare Zal (Tax T={loyaltyInfo.zalTax})</span>
+                    </span>
+                  </label>
+                )}
               </div>
             )}
 

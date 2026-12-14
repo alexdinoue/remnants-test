@@ -101,4 +101,22 @@ test('deckShare: imports bare ID:QTY codes, readable 4x text lists, and Deck JSO
   assert.ok(locationDeck);
   assert.equal(locationDeck.name, 'Quick Share');
   assert.equal(locationDeck.cardIds.length, 8);
+
+  // 4. Bare alexinoue.com/remnants/deck-builder/?d=... ZL003 Void/Purity link without &l=NONE
+  //    (5 factions' L1 cards would exceed 4 Loyalty points unless 0-Loyalty Purity fallback triggers)
+  const barePurityUrl =
+    'https://alexinoue.com/remnants/deck-builder/?d=ZL003:4,KG021:4,SR002:4,AR020:4,MC021:4,RA020:4,GH021:4,ZL016:4,ZL023:4,ZL027:4';
+  const barePurityParsed = parseSharedDeckInput(barePurityUrl, catalog);
+  assert.equal(barePurityParsed.error, null);
+  assert.ok(barePurityParsed.deck);
+  assert.equal(barePurityParsed.deck.usesZal, true);
+  assert.equal(barePurityParsed.deck.leadingOrder.length, 0);
+  const barePurityValidation = validateDeck(barePurityParsed.deck, catalog, {
+    allowVoidCards: true,
+  });
+  assert.equal(
+    barePurityValidation.valid,
+    true,
+    `Bare ZL003 Void URL failed validation: ${barePurityValidation.errors.join('; ')}`
+  );
 });

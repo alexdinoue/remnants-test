@@ -13,15 +13,27 @@ import {
 } from 'lucide-react';
 import { getFactionIconUrl } from '../data/cardArt';
 import { extractWelcomeOverview, type RemnantsDataset } from '../data/tabs';
-import { getDeckEligibleCards } from '../engine/decks';
+import {
+  RELEASE_FORMATS,
+  filterCardsByFormat,
+  getAllowedFactionsForFormat,
+  getDeckEligibleCards,
+} from '../engine/decks';
 import { ALL_FACTIONS, FACTION_COLORS } from '../engine/factions';
-import type { CardDefinition, FactionId, NonZalFactionId } from '../engine/types';
+import type {
+  CardDefinition,
+  FactionId,
+  NonZalFactionId,
+  ReleaseFormatId,
+} from '../engine/types';
 import { CatalogCardTile } from './CatalogCardTile';
+import { WAVE_1_FACTION_DOSSIERS, WAVE_1_WORLD_LORE } from './releaseConfig';
 
-export type CodexSection = 'factions' | 'rulebook' | 'glossary' | 'cards';
+export type CodexSection = 'factions' | 'lore' | 'rulebook' | 'glossary' | 'cards';
 
 interface CodexRulesViewProps {
   dataset: RemnantsDataset;
+  activeFormat?: ReleaseFormatId;
   initialSection?: CodexSection;
   initialFaction?: FactionId;
   onStartFactionDeck?: (faction: NonZalFactionId) => void;
@@ -87,6 +99,7 @@ function parseFactionKeywordLines(
 
 export function CodexRulesView({
   dataset,
+  activeFormat = 'full',
   initialSection = 'factions',
   initialFaction = 'Kingdom',
   onStartFactionDeck,
@@ -94,6 +107,15 @@ export function CodexRulesView({
   const [section, setSection] = useState<CodexSection>(initialSection);
   const [selectedFaction, setSelectedFaction] = useState<FactionId>(initialFaction);
   const [rulebookTopic, setRulebookTopic] = useState<RulebookTopic>('overview');
+
+  const allowedFactionSet = useMemo(
+    () => getAllowedFactionsForFormat(activeFormat),
+    [activeFormat]
+  );
+  const visibleFactions = useMemo(
+    () => ALL_FACTIONS.filter((f) => allowedFactionSet.has(f)),
+    [allowedFactionSet]
+  );
 
   // Glossary filter
   const [glossaryQuery, setGlossaryQuery] = useState('');
@@ -114,6 +136,15 @@ export function CodexRulesView({
   useEffect(() => {
     setSelectedFaction(initialFaction);
   }, [initialFaction]);
+
+  useEffect(() => {
+    if (!allowedFactionSet.has(selectedFaction)) {
+      setSelectedFaction(visibleFactions[0] ?? 'Kingdom');
+    }
+    if (cardFaction !== 'ALL' && !allowedFactionSet.has(cardFaction)) {
+      setCardFaction('ALL');
+    }
+  }, [allowedFactionSet, selectedFaction, cardFaction, visibleFactions]);
 
   const cardCatalog = useMemo(
     () => new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c])),
@@ -182,6 +213,7 @@ export function CodexRulesView({
       definition: string;
     }> = [];
     for (const rc of dataset.rulesCards) {
+      if (!allowedFactionSet.has(rc.faction)) continue;
       if (rc.id.endsWith('R02')) {
         for (const item of parseFactionKeywordLines(rc.effects)) {
           factionKeywords.push({
@@ -201,12 +233,20 @@ export function CodexRulesView({
       .filter((c) => c.text);
 
     return { generalKeywords, factionKeywords, clarifications };
-  }, [dataset]);
+  }, [dataset, allowedFactionSet]);
 
   // Physical playable cards (30 double-faced Chronites cards flip in-place via CatalogCardTile!)
   const physicalPlayableCards = useMemo(
-    () => getDeckEligibleCards(dataset.playableCards),
-    [dataset.playableCards]
+    () => filterCardsByFormat(getDeckEligibleCards(dataset.playableCards), activeFormat),
+    [dataset.playableCards, activeFormat]
+  );
+  const visibleRulesCards = useMemo(
+    () => filterCardsByFormat(dataset.rulesCards, activeFormat),
+    [dataset.rulesCards, activeFormat]
+  );
+  const visibleBackCards = useMemo(
+    () => filterCardsByFormat(dataset.backCards, activeFormat),
+    [dataset.backCards, activeFormat]
   );
 
   const filteredCodexCards = useMemo(() => {
@@ -214,8 +254,8 @@ export function CodexRulesView({
       cardPool === 'playable'
         ? physicalPlayableCards
         : cardPool === 'rules'
-          ? dataset.rulesCards
-          : dataset.backCards;
+          ? visibleRulesCards
+          : visibleBackCards;
 
     const q = cardSearch.trim().toLowerCase();
 
@@ -263,8 +303,8 @@ export function CodexRulesView({
   }, [
     cardPool,
     physicalPlayableCards,
-    dataset.rulesCards,
-    dataset.backCards,
+    visibleRulesCards,
+    visibleBackCards,
     cardCatalog,
     cardFaction,
     cardLoyalty,
@@ -302,7 +342,7 @@ export function CodexRulesView({
           aria-label="Select Faction Databank"
           className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#334155] bg-[#1E293B] p-2"
         >
-          {ALL_FACTIONS.map((faction) => {
+          {visibleFactions.map((faction) => {
             const active = selectedFaction === faction;
             const fColor = FACTION_COLORS[faction] ?? '#64748B';
             const iconUrl = getFactionIconUrl(faction, 4);
@@ -344,6 +384,11 @@ export function CodexRulesView({
             <div className="space-y-1.5 max-w-3xl">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xl font-bold text-[#F8FAFC]">{selectedFaction}</h2>
+                {WAVE_1_FACTION_DOSSIERS[selectedFaction]?.epithet && (
+                  <span className="text-sm font-medium italic text-[#FDE68A]">
+                    — {WAVE_1_FACTION_DOSSIERS[selectedFaction]?.epithet}
+                  </span>
+                )}
                 {sys?.difficulty && (
                   <span className="rounded-full border border-[#475569] bg-[#0F172A] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#CBD5E1]">
                     Complexity: {sys.difficulty}
@@ -360,6 +405,18 @@ export function CodexRulesView({
               </div>
               {brief?.identity && (
                 <p className="text-sm text-[#E2E8F0] leading-relaxed">{brief.identity}</p>
+              )}
+              {WAVE_1_FACTION_DOSSIERS[selectedFaction] && (
+                <div className="rounded-lg border border-[#334155]/90 bg-[#0F172A]/75 p-3.5 space-y-2 mt-2">
+                  <blockquote className="border-l-2 border-[#D97706] pl-3 text-xs italic text-[#FDE68A]">
+                    &ldquo;{WAVE_1_FACTION_DOSSIERS[selectedFaction]?.quote}&rdquo;
+                  </blockquote>
+                  {WAVE_1_FACTION_DOSSIERS[selectedFaction]?.paragraphs.map((para, pIdx) => (
+                    <p key={pIdx} className="text-xs leading-relaxed text-[#CBD5E1]">
+                      {para}
+                    </p>
+                  ))}
+                </div>
               )}
             </div>
 
@@ -924,8 +981,8 @@ export function CodexRulesView({
                   id: 'playable',
                   label: `Playable Cards (${physicalPlayableCards.length})`,
                 },
-                { id: 'rules', label: `Faction Rules Cards (${dataset.rulesCards.length})` },
-                { id: 'backs', label: `Tokens & Backs (${dataset.backCards.length})` },
+                { id: 'rules', label: `Faction Rules Cards (${visibleRulesCards.length})` },
+                { id: 'backs', label: `Tokens & Backs (${visibleBackCards.length})` },
               ] as Array<{ id: CardPoolView; label: string }>
             ).map((opt) => (
               <button
@@ -987,7 +1044,7 @@ export function CodexRulesView({
             className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-2 text-xs text-[#F8FAFC] focus:border-[#D97706] focus:outline-none"
           >
             <option value="ALL">All Factions</option>
-            {ALL_FACTIONS.map((f) => (
+            {visibleFactions.map((f) => (
               <option key={f} value={f}>
                 {f}
               </option>
@@ -1089,6 +1146,53 @@ export function CodexRulesView({
     </div>
   );
 
+  const renderWorldLore = () => (
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
+      <section className="lg:col-span-7 rounded-xl border border-[#334155] bg-[#1E293B] p-6 space-y-4">
+        <div className="space-y-1">
+          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#D97706]">
+            {RELEASE_FORMATS[activeFormat]?.label ?? 'Chronicle of the Realms'}
+          </span>
+          <h2 className="text-xl font-bold text-[#F8FAFC]">{WAVE_1_WORLD_LORE.worldIntroTitle}</h2>
+        </div>
+        <div className="space-y-3 text-sm leading-relaxed text-[#CBD5E1]">
+          {WAVE_1_WORLD_LORE.worldIntroParagraphs.map((p, idx) => (
+            <p key={idx} className={p === 'They were wrong.' ? 'font-semibold text-[#FDE68A]' : ''}>
+              {p}
+            </p>
+          ))}
+        </div>
+      </section>
+
+      <div className="lg:col-span-5 space-y-5">
+        <section className="rounded-xl border border-[#334155] bg-[#1E293B] p-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#F8FAFC]">{WAVE_1_WORLD_LORE.lawsTitle}</h3>
+          <p className="text-xs leading-relaxed text-[#CBD5E1]">{WAVE_1_WORLD_LORE.lawsIntro}</p>
+          <ul className="space-y-2 text-xs">
+            {WAVE_1_WORLD_LORE.lawsBullets.map((item) => (
+              <li
+                key={item.label}
+                className="rounded-lg border border-[#334155] bg-[#0F172A] p-3 space-y-1"
+              >
+                <p className="font-semibold text-[#FDE68A]">{item.label}</p>
+                <p className="text-[#CBD5E1] leading-relaxed">{item.text}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="rounded-xl border border-[#334155] bg-[#1E293B] p-5 space-y-2.5">
+          <h3 className="text-sm font-bold text-[#F8FAFC]">{WAVE_1_WORLD_LORE.invasionTitle}</h3>
+          {WAVE_1_WORLD_LORE.invasionParagraphs.map((p, idx) => (
+            <p key={idx} className="text-xs leading-relaxed text-[#CBD5E1]">
+              {p}
+            </p>
+          ))}
+        </section>
+      </div>
+    </div>
+  );
+
   return (
     <div className="mx-auto max-w-[1440px] px-4 sm:px-6 py-6 space-y-6">
       {/* Header & Top-Level Section Switcher */}
@@ -1098,8 +1202,8 @@ export function CodexRulesView({
             Codex &amp; Rules
           </h1>
           <p className="text-sm text-[#94A3B8]">
-            Official Remnants rulebook, L0–L4 Faction Databanks, keyword glossary, and complete
-            card gallery.
+            Official Remnants rulebook, L0–L4 Faction Databanks, world lore, keyword glossary, and
+            card gallery ({RELEASE_FORMATS[activeFormat]?.shortLabel ?? 'Official Canon'}).
           </p>
         </div>
 
@@ -1111,6 +1215,7 @@ export function CodexRulesView({
           {(
             [
               { id: 'factions', label: 'Faction Databanks', Icon: Shield },
+              { id: 'lore', label: 'World & Lore', Icon: Compass },
               { id: 'rulebook', label: 'Core Rulebook', Icon: BookOpen },
               { id: 'glossary', label: 'Keywords & Rulings', Icon: HelpCircle },
               { id: 'cards', label: 'Card Codex', Icon: Layers },
@@ -1139,6 +1244,7 @@ export function CodexRulesView({
       </div>
 
       {section === 'factions' && renderFactionDatabanks()}
+      {section === 'lore' && renderWorldLore()}
       {section === 'rulebook' && renderCoreRulebook()}
       {section === 'glossary' && renderGlossary()}
       {section === 'cards' && renderCardCodex()}
