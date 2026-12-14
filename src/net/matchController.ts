@@ -1,4 +1,9 @@
-import type { MatchAction, MatchState, PlayerId } from '../engine/types';
+import type {
+  MatchAction,
+  MatchState,
+  PlayerId,
+  ReleaseFormatId,
+} from '../engine/types';
 import {
   BOT_LAB_GENERATIONS,
   CHAMPION_GENOME,
@@ -92,6 +97,8 @@ export interface MatchController {
   viewerSeat: PlayerId; // Always rendered at the bottom
   mode: MatchControllerMode;
   roomCode?: string;
+  roomFormat?: ReleaseFormatId;
+  roomInviteOnly?: boolean;
   connectionStatus?: ConnectionStatus;
   opponentConnected?: boolean;
   opponentPromptLabel?: string | null;
@@ -116,5 +123,6 @@ export interface MatchController {
   onUndo?: () => void;
   onConcede?: () => void;
   onRematch?: () => void;
+  onReturnToLobby?: () => void;
   onExitMatch?: () => void;
 }

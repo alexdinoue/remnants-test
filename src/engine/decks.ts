@@ -8,11 +8,130 @@ import type {
   CardDefinition,
   DeckList,
   DeckValidationResult,
+  FactionId,
   NonZalFactionId,
+  ReleaseFormatId,
+  ReleaseFormatSpec,
 } from './types';
 
 export const DEFAULT_DECK_SIZE = 40;
 export const MAX_COPIES_PER_CARD = 4;
+
+export const PUBLIC_BETA_FORMAT: ReleaseFormatId = 'wave1';
+
+export const WAVE_1_FACTIONS: readonly FactionId[] = [
+  'Kingdom',
+  'Sorcerers',
+  'Arena',
+] as const;
+
+export const RELEASE_FORMATS: Record<ReleaseFormatId, ReleaseFormatSpec> = {
+  wave1: {
+    id: 'wave1',
+    label: 'Wave 1: The Hub Reopens (Kingdom · Sorcerers · Arena)',
+    shortLabel: 'Wave 1 Beta (KG · SR · AR)',
+    subtitle: 'Recommended · 90-card launch format',
+    storyChapterId: 'prologue-hub-reopens',
+    allowedFactions: WAVE_1_FACTIONS,
+  },
+  wave2: {
+    id: 'wave2',
+    label: 'Wave 2: The Self-Running Forge (+ Machines)',
+    shortLabel: 'Wave 2 (+ Machines)',
+    subtitle: '120-card format',
+    storyChapterId: 'act-2-self-running-forge',
+    allowedFactions: ['Kingdom', 'Sorcerers', 'Arena', 'Machines'],
+  },
+  wave3: {
+    id: 'wave3',
+    label: 'Wave 3: The Undying Cult (+ Reanimators)',
+    shortLabel: 'Wave 3 (+ Reanimators)',
+    subtitle: '150-card format',
+    storyChapterId: 'act-3-undying-cult',
+    allowedFactions: ['Kingdom', 'Sorcerers', 'Arena', 'Machines', 'Reanimators'],
+  },
+  wave4: {
+    id: 'wave4',
+    label: 'Wave 4: The Escaped Menagerie (+ Gene Hunters)',
+    shortLabel: 'Wave 4 (+ Gene Hunters)',
+    subtitle: '180-card format',
+    storyChapterId: 'act-4-escaped-menagerie',
+    allowedFactions: [
+      'Kingdom',
+      'Sorcerers',
+      'Arena',
+      'Machines',
+      'Reanimators',
+      'Gene Hunters',
+    ],
+  },
+  wave5: {
+    id: 'wave5',
+    label: 'Wave 5: Wings in Folded Time (+ Chronites)',
+    shortLabel: 'Wave 5 (+ Chronites)',
+    subtitle: '210-card physical format',
+    storyChapterId: 'act-5-wings-in-folded-time',
+    allowedFactions: [
+      'Kingdom',
+      'Sorcerers',
+      'Arena',
+      'Machines',
+      'Reanimators',
+      'Gene Hunters',
+      'Chronites',
+    ],
+  },
+  full: {
+    id: 'full',
+    label: 'Balance Lab: Full Set 1 (All 8 Factions)',
+    shortLabel: 'Full Playtest (All 8 Factions)',
+    subtitle: 'Extended Beta Vault · All 270 cards unlocked for testing',
+    storyChapterId: 'finale-old-masters-wake',
+    allowedFactions: [
+      'Kingdom',
+      'Sorcerers',
+      'Arena',
+      'Machines',
+      'Reanimators',
+      'Gene Hunters',
+      'Chronites',
+      'Zal',
+    ],
+  },
+};
+
+const FORMAT_FACTION_SETS: Record<ReleaseFormatId, ReadonlySet<FactionId>> = {
+  wave1: new Set<FactionId>(RELEASE_FORMATS.wave1.allowedFactions),
+  wave2: new Set<FactionId>(RELEASE_FORMATS.wave2.allowedFactions),
+  wave3: new Set<FactionId>(RELEASE_FORMATS.wave3.allowedFactions),
+  wave4: new Set<FactionId>(RELEASE_FORMATS.wave4.allowedFactions),
+  wave5: new Set<FactionId>(RELEASE_FORMATS.wave5.allowedFactions),
+  full: new Set<FactionId>(RELEASE_FORMATS.full.allowedFactions),
+};
+
+export function isReleaseFormatId(value: unknown): value is ReleaseFormatId {
+  return (
+    value === 'wave1' ||
+    value === 'wave2' ||
+    value === 'wave3' ||
+    value === 'wave4' ||
+    value === 'wave5' ||
+    value === 'full'
+  );
+}
+
+export function getAllowedFactionsForFormat(format: ReleaseFormatId): ReadonlySet<FactionId> {
+  return FORMAT_FACTION_SETS[format];
+}
+
+export function filterCardsByFormat<T extends Pick<CardDefinition, 'faction'>>(
+  cards: readonly T[],
+  format: ReleaseFormatId
+): T[] {
+  if (format === 'full') return [...cards];
+  const allowed = FORMAT_FACTION_SETS[format];
+  return cards.filter((card) => allowed.has(card.faction));
+}
 
 /** Deterministic Mulberry32 PRNG step for reproducible shuffles and unit tests */
 export function nextRandomFloat(seed: number): { value: number; nextSeed: number } {
@@ -52,13 +171,24 @@ export function getDeckEligibleCards(playableCards: CardDefinition[]): CardDefin
 export function validateDeck(
   deck: DeckList,
   cardCatalog: Map<string, CardDefinition>,
-  options?: { targetSize?: number; allowVoidCards?: boolean }
+  options?: {
+    targetSize?: number;
+    allowVoidCards?: boolean;
+    format?: ReleaseFormatId;
+    allowedFactions?: ReadonlySet<FactionId>;
+  }
 ): DeckValidationResult {
   const targetSize = options?.targetSize ?? DEFAULT_DECK_SIZE;
   const allowVoidCards = options?.allowVoidCards ?? false;
+  const format = options?.format;
+  const allowedFactions: ReadonlySet<FactionId> | null =
+    options?.allowedFactions ??
+    (format && format !== 'full' ? FORMAT_FACTION_SETS[format] : null);
+  const formatLabel = format ? RELEASE_FORMATS[format].shortLabel : 'this format';
   const errors: string[] = [];
   const warnings: string[] = [];
   const voidCardIds: string[] = [];
+  const disallowedFormatCards: string[] = [];
   const copyCounts: Record<string, number> = {};
   const nameCounts: Record<string, number> = {};
   const validCountByFaction: Record<NonZalFactionId, number> = {
@@ -78,6 +208,17 @@ export function validateDeck(
   }
   if (loyaltyCheck.declaredFactions.length === 0 && !deck.usesZal) {
     errors.push('Declare at least one Faction Loyalty or enable Zal.');
+  }
+
+  if (allowedFactions) {
+    if (deck.usesZal && !allowedFactions.has('Zal')) {
+      errors.push(`${formatLabel} does not include Zal.`);
+    }
+    for (const faction of NON_ZAL_FACTIONS) {
+      if ((deck.loyalty[faction] ?? 0) > 0 && !allowedFactions.has(faction)) {
+        errors.push(`${formatLabel} does not include ${faction} Loyalty.`);
+      }
+    }
   }
 
   if (deck.cardIds.length !== targetSize) {
@@ -102,6 +243,10 @@ export function validateDeck(
         `Chronites card "${card.name}" (${card.id}) is a Future reverse face; include its Past face (${card.linkedCardId ?? 'linked'}) instead.`
       );
       continue;
+    }
+
+    if (allowedFactions && !allowedFactions.has(card.faction)) {
+      disallowedFormatCards.push(`${card.name} (${card.faction})`);
     }
 
     const nameKey = card.name.trim().toLowerCase();
@@ -153,6 +298,15 @@ export function validateDeck(
 
   if (deck.usesZal && zalCount === 0) {
     warnings.push('Zal is declared, but the deck currently contains 0 Zal cards.');
+  }
+
+  if (disallowedFormatCards.length > 0) {
+    const uniqueDisallowed = Array.from(new Set(disallowedFormatCards));
+    errors.push(
+      `${disallowedFormatCards.length} card(s) from unreleased factions (${uniqueDisallowed
+        .slice(0, 4)
+        .join(', ')}) are not legal in ${formatLabel}.`
+    );
   }
 
   if (voidCardIds.length > 0) {
@@ -280,14 +434,33 @@ export function buildAllFactionCardsDeck(
   };
 }
 
+export function isDeckLegalInFormat(
+  deck: DeckList,
+  cardCatalog: Map<string, CardDefinition>,
+  format: ReleaseFormatId
+): boolean {
+  return validateDeck(deck, cardCatalog, {
+    format,
+    allowVoidCards: format === 'full' && Boolean(deck.usesZal),
+  }).valid;
+}
+
 /**
- * Returns cards legally playable under a deck's declared Loyalty and Zal settings.
+ * Returns cards legally playable under a deck's declared Loyalty, Zal, and optional release format.
  */
 export function getLegalCardsForDeck(
   deck: Pick<DeckList, 'loyalty' | 'usesZal'>,
-  playableCards: CardDefinition[]
+  playableCards: CardDefinition[],
+  options?: { format?: ReleaseFormatId; allowedFactions?: ReadonlySet<FactionId> }
 ): CardDefinition[] {
+  const allowedFactions: ReadonlySet<FactionId> | null =
+    options?.allowedFactions ??
+    (options?.format && options.format !== 'full'
+      ? FORMAT_FACTION_SETS[options.format]
+      : null);
+
   return getDeckEligibleCards(playableCards).filter((card) => {
+    if (allowedFactions && !allowedFactions.has(card.faction)) return false;
     if (card.faction === 'Zal') return deck.usesZal;
     const req = card.loyaltyLevel ?? 0;
     if (req === 0) return true;
@@ -303,9 +476,10 @@ export function getLegalCardsForDeck(
 export function autoFillDeckCards(
   deck: DeckList,
   playableCards: CardDefinition[],
-  targetSize: number = DEFAULT_DECK_SIZE
+  targetSize: number = DEFAULT_DECK_SIZE,
+  options?: { format?: ReleaseFormatId; allowedFactions?: ReadonlySet<FactionId> }
 ): string[] {
-  const legalPool = getLegalCardsForDeck(deck, playableCards).filter((card) =>
+  const legalPool = getLegalCardsForDeck(deck, playableCards, options).filter((card) =>
     card.faction === 'Zal' ? deck.usesZal : (deck.loyalty[card.faction] ?? 0) > 0
   );
   const nextIds = [...deck.cardIds];

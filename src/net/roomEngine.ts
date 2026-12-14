@@ -1,4 +1,4 @@
-import { nextRandomFloat, validateDeck } from '../engine/decks';
+import { isReleaseFormatId, nextRandomFloat, validateDeck } from '../engine/decks';
 import { NON_ZAL_FACTIONS } from '../engine/factions';
 import { getOpponentPromptLabel, projectStateForSeat } from '../engine/projection';
 import { createInitialMatchState, dispatchMatchAction, otherPlayer } from '../engine/reducer';
@@ -8,6 +8,7 @@ import type {
   MatchAction,
   MatchState,
   PlayerId,
+  ReleaseFormatId,
 } from '../engine/types';
 import { getLegalActions } from '../sim/legalActions';
 import type {
@@ -33,6 +34,9 @@ export interface AuthoritativeSeatData {
 export interface AuthoritativeRoomData {
   roomCode: string;
   phase: RoomPhase;
+  format: ReleaseFormatId;
+  inviteOnly: boolean;
+  inviteToken: string | null;
   createdAt: number;
   version: number;
   seq: number;
@@ -41,6 +45,12 @@ export interface AuthoritativeRoomData {
   seats: Record<PlayerId, AuthoritativeSeatData | null>;
   spectatorCount: number;
   matchState: MatchState | null;
+}
+
+export interface CreateRoomOptions {
+  format?: ReleaseFormatId;
+  inviteOnly?: boolean;
+  inviteToken?: string | null;
 }
 
 export type RoomBroadcastKind = 'NONE' | 'ROOM_UPDATE' | 'SNAPSHOT';
@@ -120,10 +130,25 @@ export function formatDeckSummary(deck: DeckList): string {
   return parts.length > 0 ? parts.join(' / ') : `${deck.cardIds.length} cards`;
 }
 
-export function createRoom(roomCode: string, createdAt: number): AuthoritativeRoomData {
+export function createRoom(
+  roomCode: string,
+  createdAt: number,
+  opts?: CreateRoomOptions
+): AuthoritativeRoomData {
+  const format: ReleaseFormatId =
+    opts?.format && isReleaseFormatId(opts.format) ? opts.format : 'full';
+  const inviteOnly = Boolean(opts?.inviteOnly);
+  const inviteToken =
+    inviteOnly && typeof opts?.inviteToken === 'string' && opts.inviteToken.trim().length > 0
+      ? opts.inviteToken.trim()
+      : null;
+
   return {
     roomCode: roomCode.trim().toUpperCase(),
     phase: 'LOBBY',
+    format,
+    inviteOnly,
+    inviteToken,
     createdAt,
     version: 1,
     seq: 0,
@@ -133,6 +158,38 @@ export function createRoom(roomCode: string, createdAt: number): AuthoritativeRo
     spectatorCount: 0,
     matchState: null,
   };
+}
+
+/**
+ * Normalizes a persisted room record loaded from Durable Object storage so pre-existing rooms
+ * created before format/invite fields existed upgrade seamlessly without missing-field errors.
+ */
+export function normalizeStoredRoom(raw: AuthoritativeRoomData): AuthoritativeRoomData {
+  const format: ReleaseFormatId = isReleaseFormatId(raw.format) ? raw.format : 'wave1';
+  const inviteOnly = Boolean(raw.inviteOnly);
+  const inviteToken =
+    inviteOnly && typeof raw.inviteToken === 'string' && raw.inviteToken.trim().length > 0
+      ? raw.inviteToken.trim()
+      : null;
+  return {
+    ...raw,
+    format,
+    inviteOnly,
+    inviteToken,
+  };
+}
+
+export function verifyRoomInviteToken(
+  room: Pick<AuthoritativeRoomData, 'inviteOnly' | 'inviteToken'>,
+  providedToken?: string | null
+): boolean {
+  if (!room.inviteOnly || !room.inviteToken) {
+    return true;
+  }
+  if (typeof providedToken !== 'string') {
+    return false;
+  }
+  return safeTokenEqual(room.inviteToken, providedToken.trim());
 }
 
 function toPlayerMeta(seatData: AuthoritativeSeatData | null): RoomPlayerMeta | null {
@@ -156,6 +213,8 @@ export function toRoomPublicState(room: AuthoritativeRoomData): RoomPublicState 
   return {
     roomCode: room.roomCode,
     phase: room.phase,
+    format: isReleaseFormatId(room.format) ? room.format : 'wave1',
+    inviteOnly: Boolean(room.inviteOnly),
     players: {
       P1: toPlayerMeta(room.seats.P1),
       P2: toPlayerMeta(room.seats.P2),
@@ -343,6 +402,8 @@ export function joinRoom(
     displayName?: string;
     preferredSeat?: RoomSeat;
     reconnectToken?: string;
+    inviteToken?: string;
+    holdPriority?: boolean;
     newReconnectToken: string;
   }
 ): RoomResult<{ seat: RoomSeat; reconnectToken: string | null; reconnected: boolean }> {
@@ -360,6 +421,8 @@ export function joinRoom(
             ...existing,
             displayName: updatedName,
             connected: true,
+            holdPriority:
+              opts.holdPriority !== undefined ? opts.holdPriority : existing.holdPriority,
           },
         };
         const nextMatchState = room.matchState
@@ -381,6 +444,16 @@ export function joinRoom(
         };
       }
     }
+  }
+
+  // 1.5. Enforce room invite token on private invite-only playtest rooms
+  if (!verifyRoomInviteToken(room, opts.inviteToken)) {
+    return {
+      ok: false,
+      code: 'INVITE_REQUIRED',
+      message:
+        'This is an invite-only playtest room. Open the full invite link shared by the room host.',
+    };
   }
 
   // 2. Explicit spectator join
@@ -437,7 +510,7 @@ export function joinRoom(
     deck: null,
     deckSummary: null,
     ready: false,
-    holdPriority: false,
+    holdPriority: Boolean(opts.holdPriority),
   };
 
   const nextRoom: AuthoritativeRoomData = {
@@ -518,8 +591,10 @@ export function submitDeck(
     };
   }
 
+  const roomFormat: ReleaseFormatId = isReleaseFormatId(room.format) ? room.format : 'full';
   const validation = validateDeck(deck, catalog, {
-    allowVoidCards: Boolean(deck.usesZal),
+    format: roomFormat,
+    allowVoidCards: roomFormat === 'full' && Boolean(deck.usesZal),
   });
   if (!validation.valid) {
     return {
@@ -957,5 +1032,55 @@ export function requestRematch(
     room: votedRoom,
     broadcast: 'ROOM_UPDATE',
     matchStarted: false,
+  };
+}
+
+/**
+ * Transitions a FINISHED room back to LOBBY while keeping both connected players seated
+ * with their last decks selected (`ready: false`) so players can freely swap or import new
+ * decks between games without creating a new room.
+ */
+export function returnToLobby(
+  room: AuthoritativeRoomData,
+  seat: RoomSeat
+): RoomResult {
+  if (seat === 'SPECTATOR') {
+    return {
+      ok: false,
+      code: 'SPECTATOR_READ_ONLY',
+      message: 'Spectators cannot return the room to the lobby.',
+    };
+  }
+  if (!room.seats[seat]) {
+    return {
+      ok: false,
+      code: 'SEAT_NOT_FOUND',
+      message: 'Join the room first.',
+    };
+  }
+  if (room.phase !== 'FINISHED') {
+    return {
+      ok: false,
+      code: 'INVALID_PHASE',
+      message: 'The room can only return to the deck lobby after the current match finishes.',
+    };
+  }
+
+  const nextSeats: Record<PlayerId, AuthoritativeSeatData | null> = {
+    P1: room.seats.P1 ? { ...room.seats.P1, ready: false } : null,
+    P2: room.seats.P2 ? { ...room.seats.P2, ready: false } : null,
+  };
+
+  return {
+    ok: true,
+    room: {
+      ...room,
+      phase: 'LOBBY',
+      seats: nextSeats,
+      rematchVotes: { P1: false, P2: false },
+      matchState: null,
+      version: room.version + 1,
+    },
+    broadcast: 'ROOM_UPDATE',
   };
 }

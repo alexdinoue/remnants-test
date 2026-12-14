@@ -15,12 +15,15 @@ import {
   disconnectSeat,
   dispatchRoomAction,
   joinRoom,
+  normalizeStoredRoom,
   requestRematch,
+  returnToLobby,
   setFirstPlayerPref,
   setHoldPriority,
   setReady,
   submitDeck,
   toRoomPublicState,
+  type AuthoritativeRoomData,
 } from './roomEngine';
 
 const dataset = createSeedDataset();
@@ -91,6 +94,25 @@ describe('protocol parseClientMessage', () => {
     assert.deepEqual(parseClientMessage(JSON.stringify({ type: 'REQUEST_REMATCH' })), {
       type: 'REQUEST_REMATCH',
     });
+    assert.deepEqual(parseClientMessage(JSON.stringify({ type: 'RETURN_TO_LOBBY' })), {
+      type: 'RETURN_TO_LOBBY',
+    });
+    assert.deepEqual(
+      parseClientMessage(
+        JSON.stringify({
+          type: 'JOIN',
+          displayName: 'Friend',
+          inviteToken: 'inv-42',
+          holdPriority: true,
+        })
+      ),
+      {
+        type: 'JOIN',
+        displayName: 'Friend',
+        inviteToken: 'inv-42',
+        holdPriority: true,
+      }
+    );
 
     const parsedDeckMsg = parseClientMessage(
       JSON.stringify({ type: 'SUBMIT_DECK', deck: kingdomDeck })
@@ -573,5 +595,157 @@ describe('roomEngine match flow, projection, anti-cheat & smart auto-pass', () =
       const p2Legal = getLegalActions(res.room.matchState, catalog);
       assert.equal(p2Legal.actions.length > 1, true);
     }
+  });
+
+  it('enforces Wave 1 public room deck legality while allowing all 8 factions in Full playtest rooms', () => {
+    let wave1Room = createRoom('WAVE01', 1000, { format: 'wave1' });
+    const j1 = joinRoom(wave1Room, { displayName: 'PublicTester', newReconnectToken: 'w1-tok' });
+    assert.equal(j1.ok, true);
+    if (!j1.ok) return;
+    wave1Room = j1.room;
+
+    // Pure Kingdom L4 is legal in Wave 1
+    const kgOk = submitDeck(wave1Room, 'P1', kingdomDeck, catalog);
+    assert.equal(kgOk.ok, true);
+
+    // Pure Machines L4 is rejected in Wave 1
+    const machinesDeck = starterDecks.find((d) => d.id === 'starter-machines-l4')!;
+    const mcFail = submitDeck(wave1Room, 'P1', machinesDeck, catalog);
+    assert.equal(mcFail.ok, false);
+    if (!mcFail.ok) assert.equal(mcFail.code, 'INVALID_DECK');
+
+    // Off-wave LR0 splash (GH028) is rejected in Wave 1
+    const offWaveSplash: DeckList = {
+      ...kingdomDeck,
+      cardIds: [...kingdomDeck.cardIds.slice(0, 39), 'GH028'],
+    };
+    const splashFail = submitDeck(wave1Room, 'P1', offWaveSplash, catalog);
+    assert.equal(splashFail.ok, false);
+
+    // Same Machines & off-wave splash decks succeed in a Full Set 1 room
+    let fullRoom = createRoom('FULL01', 1000, { format: 'full' });
+    const jf = joinRoom(fullRoom, { displayName: 'Playtester', newReconnectToken: 'f1-tok' });
+    assert.equal(jf.ok, true);
+    if (!jf.ok) return;
+    fullRoom = jf.room;
+    assert.equal(submitDeck(fullRoom, 'P1', machinesDeck, catalog).ok, true);
+    assert.equal(submitDeck(fullRoom, 'P1', offWaveSplash, catalog).ok, true);
+  });
+
+  it('gates invite-only playtest rooms with inviteToken, never leaks inviteToken publicly, and supports RETURN_TO_LOBBY deck swaps', () => {
+    let room = createRoom('PRIV99', 2000, {
+      format: 'full',
+      inviteOnly: true,
+      inviteToken: 'secret-invite-abc',
+    });
+
+    // Public summary never leaks inviteToken
+    const pub = toRoomPublicState(room);
+    assert.equal(pub.inviteOnly, true);
+    assert.equal(pub.format, 'full');
+    assert.equal(JSON.stringify(pub).includes('secret-invite-abc'), false);
+
+    // Uninvited player & spectator are rejected with INVITE_REQUIRED
+    const uninvitedPlayer = joinRoom(room, {
+      displayName: 'Stranger',
+      newReconnectToken: 's-tok',
+    });
+    assert.equal(uninvitedPlayer.ok, false);
+    if (!uninvitedPlayer.ok) assert.equal(uninvitedPlayer.code, 'INVITE_REQUIRED');
+
+    const uninvitedSpectator = joinRoom(room, {
+      displayName: 'Snooper',
+      preferredSeat: 'SPECTATOR',
+      inviteToken: 'wrong-token',
+      newReconnectToken: 's-tok2',
+    });
+    assert.equal(uninvitedSpectator.ok, false);
+    if (!uninvitedSpectator.ok) assert.equal(uninvitedSpectator.code, 'INVITE_REQUIRED');
+
+    // Host and invited friend join with valid inviteToken & initial holdPriority preference
+    const hostJoin = joinRoom(room, {
+      displayName: 'Alex',
+      inviteToken: 'secret-invite-abc',
+      holdPriority: true,
+      newReconnectToken: 'host-reconn',
+    });
+    assert.equal(hostJoin.ok, true);
+    if (!hostJoin.ok) return;
+    assert.equal(hostJoin.room.seats.P1?.holdPriority, true);
+    room = hostJoin.room;
+
+    const friendJoin = joinRoom(room, {
+      displayName: 'Playtester',
+      inviteToken: 'secret-invite-abc',
+      newReconnectToken: 'friend-reconn',
+    });
+    assert.equal(friendJoin.ok, true);
+    if (!friendJoin.ok) return;
+    room = friendJoin.room;
+
+    // Reconnecting with valid reconnectToken works even without re-passing inviteToken
+    room = disconnectSeat(room, 'P2');
+    const friendReconn = joinRoom(room, {
+      reconnectToken: 'friend-reconn',
+      newReconnectToken: 'unused',
+    });
+    assert.equal(friendReconn.ok, true);
+    if (!friendReconn.ok) return;
+    room = friendReconn.room;
+
+    // Submit decks, start match, finish via concede, then RETURN_TO_LOBBY to swap decks!
+    const chronitesDeck = starterDecks.find((d) => d.id === 'starter-chronites-l4')!;
+    const machinesDeck = starterDecks.find((d) => d.id === 'starter-machines-l4')!;
+    const s1 = submitDeck(room, 'P1', chronitesDeck, catalog);
+    assert.equal(s1.ok, true);
+    if (!s1.ok) return;
+    const s2 = submitDeck(s1.room, 'P2', machinesDeck, catalog);
+    assert.equal(s2.ok, true);
+    if (!s2.ok) return;
+    const r1 = setReady(s2.room, 'P1', true, catalog, 555);
+    assert.equal(r1.ok, true);
+    if (!r1.ok) return;
+    const r2 = setReady(r1.room, 'P2', true, catalog, 555);
+    assert.equal(r2.ok, true);
+    if (!r2.ok) return;
+    room = r2.room;
+    assert.equal(room.phase, 'IN_GAME');
+
+    // Cannot return to lobby mid-match
+    assert.equal(returnToLobby(room, 'P1').ok, false);
+
+    const conceded = concedeMatch(room, 'P2');
+    assert.equal(conceded.ok, true);
+    if (!conceded.ok) return;
+    room = conceded.room;
+    assert.equal(room.phase, 'FINISHED');
+
+    // Return to lobby keeps both seats & their reconnect tokens + previous decks pre-selected (ready: false)
+    const back = returnToLobby(room, 'P1');
+    assert.equal(back.ok, true);
+    if (!back.ok) return;
+    room = back.room;
+    assert.equal(room.phase, 'LOBBY');
+    assert.equal(room.matchState, null);
+    assert.equal(room.seats.P1?.displayName, 'Alex');
+    assert.equal(room.seats.P2?.displayName, 'Playtester');
+    assert.equal(room.seats.P1?.ready, false);
+    assert.equal(room.seats.P2?.ready, false);
+    assert.equal(room.seats.P1?.deck?.id, chronitesDeck.id);
+
+    // Swap decks for Game 2 in the exact same room!
+    const swap = submitDeck(room, 'P1', kingdomDeck, catalog);
+    assert.equal(swap.ok, true);
+
+    // Legacy stored room normalization defaults safely
+    const legacy = normalizeStoredRoom({
+      ...room,
+      format: undefined as unknown as AuthoritativeRoomData['format'],
+      inviteOnly: undefined as unknown as boolean,
+      inviteToken: undefined as unknown as null,
+    });
+    assert.equal(legacy.format, 'wave1');
+    assert.equal(legacy.inviteOnly, false);
+    assert.equal(legacy.inviteToken, null);
   });
 });

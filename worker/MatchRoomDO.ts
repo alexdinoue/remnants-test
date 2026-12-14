@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createSeedDataset } from '../src/data/tabs';
-import type { CardDefinition } from '../src/engine/types';
+import { PUBLIC_BETA_FORMAT } from '../src/engine/decks';
+import type { CardDefinition, ReleaseFormatId } from '../src/engine/types';
 import {
   parseClientMessage,
   type RoomPublicState,
@@ -14,17 +15,21 @@ import {
   disconnectSeat,
   dispatchRoomAction,
   joinRoom,
+  normalizeStoredRoom,
   requestRematch,
+  returnToLobby,
   setFirstPlayerPref,
   setHoldPriority,
   setReady,
   submitDeck,
   toRoomPublicState,
+  verifyRoomInviteToken,
   type AuthoritativeRoomData,
   type RoomBroadcastKind,
 } from '../src/net/roomEngine';
 
 const ROOM_STORAGE_KEY = 'room';
+const ROOM_IDLE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours of inactivity
 
 interface SocketAttachment {
   connId: string;
@@ -52,7 +57,7 @@ function generateCryptoSeed(): number {
   return (buf[0] & 0x7fffffff) || 1;
 }
 
-function generateReconnectToken(): string {
+function generateCryptoHexToken(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -64,7 +69,8 @@ export class MatchRoomDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
-      this.room = (await this.ctx.storage.get<AuthoritativeRoomData>(ROOM_STORAGE_KEY)) ?? null;
+      const stored = await this.ctx.storage.get<AuthoritativeRoomData>(ROOM_STORAGE_KEY);
+      this.room = stored ? normalizeStoredRoom(stored) : null;
     });
   }
 
@@ -72,36 +78,72 @@ export class MatchRoomDO extends DurableObject<Env> {
    * RPC: Initializes a fresh room if one does not already exist in this DO instance.
    */
   async initializeRoom(
-    roomCode: string
-  ): Promise<{ created: boolean; room: RoomPublicState }> {
+    roomCode: string,
+    options?: { format?: ReleaseFormatId; inviteOnly?: boolean }
+  ): Promise<{ created: boolean; room: RoomPublicState; inviteToken: string | null }> {
     if (this.room) {
       return {
         created: false,
         room: toRoomPublicState(this.room),
+        inviteToken: null,
       };
     }
 
-    const freshRoom = createRoom(roomCode, Date.now());
+    const format: ReleaseFormatId = options?.format ?? PUBLIC_BETA_FORMAT;
+    const inviteOnly = Boolean(options?.inviteOnly);
+    const inviteToken = inviteOnly ? generateCryptoHexToken() : null;
+
+    const freshRoom = createRoom(roomCode, Date.now(), {
+      format,
+      inviteOnly,
+      inviteToken,
+    });
     await this.ctx.storage.put(ROOM_STORAGE_KEY, freshRoom);
+    await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_TTL_MS);
     this.room = freshRoom;
 
     return {
       created: true,
       room: toRoomPublicState(freshRoom),
+      inviteToken,
     };
   }
 
   /**
-   * RPC: Returns public lobby/room metadata for HTTP room lookup.
+   * RPC: Returns public lobby/room metadata for HTTP room lookup and verifies optional invite token.
    */
-  async getRoomSummary(): Promise<{ exists: boolean; room: RoomPublicState | null }> {
+  async getRoomSummary(
+    inviteToken?: string | null
+  ): Promise<{ exists: boolean; room: RoomPublicState | null; inviteValid: boolean }> {
     if (!this.room) {
-      return { exists: false, room: null };
+      return { exists: false, room: null, inviteValid: false };
     }
     return {
       exists: true,
       room: toRoomPublicState(this.room),
+      inviteValid: verifyRoomInviteToken(this.room, inviteToken),
     };
+  }
+
+  /**
+   * Automatic room TTL cleanup after 24 hours of zero connected WebSockets.
+   */
+  async alarm(): Promise<void> {
+    if (this.ctx.getWebSockets().length > 0) {
+      await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_TTL_MS);
+      return;
+    }
+    const expiredCode = this.room?.roomCode ?? null;
+    await this.ctx.storage.deleteAll();
+    this.room = null;
+    if (expiredCode) {
+      console.log(
+        JSON.stringify({
+          event: 'room_expired_ttl',
+          roomCode: expiredCode,
+        })
+      );
+    }
   }
 
   /**
@@ -220,6 +262,11 @@ export class MatchRoomDO extends DurableObject<Env> {
         await this.applyResult(ws, res);
         return;
       }
+      case 'RETURN_TO_LOBBY': {
+        const res = returnToLobby(this.room, seat);
+        await this.applyResult(ws, res);
+        return;
+      }
     }
   }
 
@@ -267,7 +314,9 @@ export class MatchRoomDO extends DurableObject<Env> {
       displayName: msg.displayName,
       preferredSeat: msg.preferredSeat,
       reconnectToken: msg.reconnectToken,
-      newReconnectToken: generateReconnectToken(),
+      inviteToken: msg.inviteToken,
+      holdPriority: msg.holdPriority,
+      newReconnectToken: generateCryptoHexToken(),
     });
 
     if (!res.ok) {
@@ -300,6 +349,7 @@ export class MatchRoomDO extends DurableObject<Env> {
 
     // Persist first, cache second
     await this.ctx.storage.put(ROOM_STORAGE_KEY, reconciledRoom);
+    await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_TTL_MS);
     this.room = reconciledRoom;
 
     this.sendMessage(ws, {
@@ -336,6 +386,7 @@ export class MatchRoomDO extends DurableObject<Env> {
 
     // Persist first, cache second
     await this.ctx.storage.put(ROOM_STORAGE_KEY, nextRoom);
+    await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_TTL_MS);
     this.room = nextRoom;
 
     this.broadcastAll(res.broadcast);
@@ -373,6 +424,7 @@ export class MatchRoomDO extends DurableObject<Env> {
     if (nextRoom === this.room) return;
 
     await this.ctx.storage.put(ROOM_STORAGE_KEY, nextRoom);
+    await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_TTL_MS);
     this.room = nextRoom;
 
     this.broadcastToOthers(ws, 'ROOM_UPDATE');

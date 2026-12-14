@@ -625,11 +625,6 @@ export function describeEffectOp(op: EffectOp, sourceName: string): { title: str
         title: `${sourceName} — Headline Target`,
         description: 'Choose a Back card to Headline to Front.',
       };
-    case 'FACTION_CUSTOM':
-      return {
-        title: op.label ? `${sourceName} — ${op.label}` : sourceName,
-        description: op.label ? op.label : 'Resolve card effect.',
-      };
     default:
       return {
         title: sourceName,

@@ -5,10 +5,15 @@ import { createSeedDataset } from '../data/tabs';
 import { createEmptyLoyalty, getLeadingLoyalty } from './factions';
 import {
   DEFAULT_DECK_SIZE,
+  PUBLIC_BETA_FORMAT,
+  RELEASE_FORMATS,
+  WAVE_1_FACTIONS,
   autoFillDeckCards,
   buildAllFactionCardsDeck,
   createStarterDecks,
+  filterCardsByFormat,
   getLegalCardsForDeck,
+  isDeckLegalInFormat,
   shuffleCards,
   validateDeck,
 } from './decks';
@@ -199,5 +204,52 @@ test('All bundled playtest decks from data/playtest-decks.csv are valid 40-card 
       assert.equal(res.voidCardIds.length, 0);
     }
   }
+});
+
+test('Release format gating: Wave 1 restricts cards, off-wave LR0 splashes, and Loyalty to Kingdom, Sorcerers, and Arena', () => {
+  assert.equal(PUBLIC_BETA_FORMAT, 'wave1');
+  assert.deepEqual(WAVE_1_FACTIONS, ['Kingdom', 'Sorcerers', 'Arena']);
+  assert.equal(RELEASE_FORMATS.wave1.allowedFactions.length, 3);
+  assert.equal(RELEASE_FORMATS.full.allowedFactions.length, 8);
+
+  const wave1Cards = filterCardsByFormat(seedDataset.playableCards, 'wave1');
+  assert.equal(wave1Cards.length, 90, 'Wave 1 playable card pool is exactly 90 cards (30 KG + 30 SR + 30 AR)');
+  assert.ok(wave1Cards.every((c) => c.faction === 'Kingdom' || c.faction === 'Sorcerers' || c.faction === 'Arena'));
+
+  const starters = createStarterDecks(seedDataset.playableCards);
+  const kgStarter = starters.find((d) => d.id === 'starter-kingdom-l4')!;
+  const mcStarter = starters.find((d) => d.id === 'starter-machines-l4')!;
+  const zalHybrid = starters.find((d) => d.id === 'starter-hybrid-kg-sr-zal')!;
+
+  assert.equal(isDeckLegalInFormat(kgStarter, catalog, 'wave1'), true);
+  assert.equal(isDeckLegalInFormat(mcStarter, catalog, 'wave1'), false);
+  assert.equal(isDeckLegalInFormat(mcStarter, catalog, 'wave2'), true);
+  assert.equal(isDeckLegalInFormat(zalHybrid, catalog, 'wave1'), false);
+  assert.equal(isDeckLegalInFormat(zalHybrid, catalog, 'full'), true);
+
+  // Off-wave LR0 splash (GH028) is legal in Full Set 1, but rejected in Wave 1!
+  const withOffWaveLr0: DeckList = {
+    ...kgStarter,
+    cardIds: [...kgStarter.cardIds.slice(0, 39), 'GH028'],
+  };
+  assert.equal(validateDeck(withOffWaveLr0, catalog, { format: 'full' }).valid, true);
+  const w1Check = validateDeck(withOffWaveLr0, catalog, { format: 'wave1' });
+  assert.equal(w1Check.valid, false);
+  assert.ok(w1Check.errors.some((e) => e.includes('unreleased factions')));
+
+  // getLegalCardsForDeck with format: 'wave1' excludes off-wave LR0 cards
+  const wave1BuilderPool = getLegalCardsForDeck(kgStarter, seedDataset.playableCards, {
+    format: 'wave1',
+  });
+  assert.ok(
+    wave1BuilderPool.every(
+      (c) => c.faction === 'Kingdom' || c.faction === 'Sorcerers' || c.faction === 'Arena'
+    )
+  );
+
+  // Bundled playtest catalog has complete Wave 1 coverage across all 3 factions & hybrids
+  const playtests = createPlaytestDecks(seedDataset.playableCards);
+  const wave1Playtests = playtests.filter((d) => isDeckLegalInFormat(d, catalog, 'wave1'));
+  assert.ok(wave1Playtests.length >= 18, `Expected >= 18 Wave 1 playtest decks, got ${wave1Playtests.length}`);
 });
 

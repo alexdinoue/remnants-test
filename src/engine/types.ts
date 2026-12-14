@@ -10,6 +10,17 @@ export type FactionId =
 
 export type NonZalFactionId = Exclude<FactionId, 'Zal'>;
 
+export type ReleaseFormatId = 'wave1' | 'wave2' | 'wave3' | 'wave4' | 'wave5' | 'full';
+
+export interface ReleaseFormatSpec {
+  id: ReleaseFormatId;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+  storyChapterId: string;
+  allowedFactions: readonly FactionId[];
+}
+
 export type CardLayout =
   | 'Text'
   | 'Textless'

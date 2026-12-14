@@ -1,7 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PUBLIC_BETA_FORMAT } from '../engine/decks';
 import { otherPlayer } from '../engine/reducer';
-import type { DeckList, MatchAction, MatchState, PlayerId } from '../engine/types';
+import type {
+  DeckList,
+  MatchAction,
+  MatchState,
+  ReleaseFormatId,
+} from '../engine/types';
 import type { ConnectionStatus, MatchController } from './matchController';
+import {
+  LEGACY_PLAYER_NAME_KEY,
+  loadPlaytestPreferences,
+  loadSavedHostPlaytestKey,
+  loadSavedRoomInviteToken,
+  saveHostPlaytestKey,
+  savePlaytestPreferences,
+  saveRoomInviteToken,
+} from './playtestPreferences';
 import {
   parseServerMessage,
   type ClientToServerMessage,
@@ -10,14 +25,19 @@ import {
   type RoomSeat,
 } from './protocol';
 
-export const PLAYER_NAME_STORAGE_KEY = 'remnants:playerName';
+export const PLAYER_NAME_STORAGE_KEY = LEGACY_PLAYER_NAME_KEY;
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const RECONNECT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 8_000, 8_000] as const;
 const MAX_RECONNECT_ATTEMPTS = RECONNECT_BACKOFF_MS.length;
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,12}$/;
 
-const FATAL_ERROR_CODES = new Set(['ROOM_NOT_FOUND', 'ROOM_FULL', 'INVALID_ROOM_CODE']);
+const FATAL_ERROR_CODES = new Set([
+  'ROOM_NOT_FOUND',
+  'ROOM_FULL',
+  'INVALID_ROOM_CODE',
+  'INVITE_REQUIRED',
+]);
 
 export interface StoredRoomSession {
   seat: RoomSeat;
@@ -29,15 +49,24 @@ interface ActiveConnectionTarget {
   roomCode: string;
   displayName: string;
   preferredSeat?: RoomSeat;
+  inviteToken?: string;
+}
+
+export interface CreateOnlineRoomOptions {
+  format?: ReleaseFormatId;
+  inviteOnly?: boolean;
+  hostPlaytestKey?: string;
 }
 
 export interface CreateOnlineRoomResult {
   roomCode: string;
   room: RoomPublicState;
+  inviteToken: string | null;
 }
 
 export interface OnlineRoomController {
   roomCode: string | null;
+  inviteToken: string | null;
   seat: RoomSeat | null;
   room: RoomPublicState | null;
   matchState: MatchState | null;
@@ -48,8 +77,13 @@ export interface OnlineRoomController {
   lastErrorCode: string | null;
   matchController: MatchController | null;
   spectatorController: MatchController | null;
-  createAndJoin: (displayName: string) => Promise<void>;
-  joinRoom: (code: string, displayName: string, preferredSeat?: RoomSeat) => Promise<void>;
+  createAndJoin: (displayName: string, opts?: CreateOnlineRoomOptions) => Promise<void>;
+  joinRoom: (
+    code: string,
+    displayName: string,
+    preferredSeat?: RoomSeat,
+    inviteToken?: string | null
+  ) => Promise<void>;
   reconnect: () => void;
   leaveRoom: () => void;
   submitDeck: (deck: DeckList) => void;
@@ -59,6 +93,7 @@ export interface OnlineRoomController {
   dispatch: (action: MatchAction) => void;
   concede: () => void;
   requestRematch: () => void;
+  returnToLobby: () => void;
   clearError: () => void;
 }
 
@@ -71,26 +106,11 @@ function getRoomStorageKey(roomCode: string): string {
 }
 
 export function loadSavedPlayerName(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    return window.localStorage.getItem(PLAYER_NAME_STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
+  return loadPlaytestPreferences().playerName;
 }
 
 export function savePlayerName(name: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const trimmed = name.trim().slice(0, 24);
-    if (trimmed) {
-      window.localStorage.setItem(PLAYER_NAME_STORAGE_KEY, trimmed);
-    } else {
-      window.localStorage.removeItem(PLAYER_NAME_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage quota / privacy mode errors
-  }
+  savePlaytestPreferences({ playerName: name });
 }
 
 export function loadStoredRoomSession(roomCode: string): StoredRoomSession | null {
@@ -158,14 +178,73 @@ async function parseErrorResponse(
 }
 
 /**
+ * Verifies the host playtest passcode against `POST /api/playtest/verify` and persists
+ * Full Set 1 unlock state in cookies + localStorage on success.
+ */
+export async function verifyHostPlaytestKey(
+  passcode: string
+): Promise<{ ok: boolean; code?: string; message?: string }> {
+  let res: Response;
+  try {
+    res = await fetch('/api/playtest/verify', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ passcode: passcode.trim() }),
+    });
+  } catch {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message: 'Could not reach the server to verify the playtest passcode.',
+    };
+  }
+
+  if (!res.ok) {
+    const errInfo = await parseErrorResponse(
+      res,
+      'INVALID_PLAYTEST_KEY',
+      `Could not verify passcode (HTTP ${res.status}).`
+    );
+    return { ok: false, code: errInfo.code, message: errInfo.message };
+  }
+
+  saveHostPlaytestKey(passcode.trim());
+  savePlaytestPreferences({
+    playtestUnlocked: true,
+    activeFormatPref: 'full',
+  });
+  return { ok: true };
+}
+
+/**
  * Creates a fresh authoritative room on the Workers backend (`POST /api/rooms`).
  */
-export async function createOnlineRoom(): Promise<CreateOnlineRoomResult> {
+export async function createOnlineRoom(
+  opts?: CreateOnlineRoomOptions
+): Promise<CreateOnlineRoomResult> {
+  const format = opts?.format ?? PUBLIC_BETA_FORMAT;
+  const inviteOnly = opts?.inviteOnly ?? format !== PUBLIC_BETA_FORMAT;
+  const playtestKey =
+    format !== PUBLIC_BETA_FORMAT || inviteOnly
+      ? (opts?.hostPlaytestKey?.trim() || loadSavedHostPlaytestKey() || undefined)
+      : undefined;
+
   let res: Response;
   try {
     res = await fetch('/api/rooms', {
       method: 'POST',
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        format,
+        inviteOnly,
+        ...(playtestKey ? { playtestKey } : {}),
+      }),
     });
   } catch {
     throw Object.assign(
@@ -183,28 +262,45 @@ export async function createOnlineRoom(): Promise<CreateOnlineRoomResult> {
     throw Object.assign(new Error(errInfo.message), { code: errInfo.code });
   }
 
-  const body = (await res.json()) as { roomCode?: unknown; room?: unknown };
+  const body = (await res.json()) as {
+    roomCode?: unknown;
+    room?: unknown;
+    inviteToken?: unknown;
+  };
   if (typeof body.roomCode !== 'string' || !body.room || typeof body.room !== 'object') {
     throw Object.assign(new Error('Unexpected response from server when creating room.'), {
       code: 'INVALID_RESPONSE',
     });
   }
 
+  const normalizedCode = body.roomCode.toUpperCase();
+  const inviteToken =
+    typeof body.inviteToken === 'string' && body.inviteToken.trim().length > 0
+      ? body.inviteToken.trim()
+      : null;
+
+  if (inviteToken) {
+    saveRoomInviteToken(normalizedCode, inviteToken);
+  }
+
   return {
-    roomCode: body.roomCode.toUpperCase(),
+    roomCode: normalizedCode,
     room: body.room as RoomPublicState,
+    inviteToken,
   };
 }
 
 async function checkRoomExists(
-  roomCode: string
+  roomCode: string,
+  inviteToken?: string
 ): Promise<
-  | { ok: true; room: RoomPublicState }
+  | { ok: true; room: RoomPublicState; inviteValid: boolean }
   | { ok: false; code: string; message: string }
 > {
+  const query = inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : '';
   let res: Response;
   try {
-    res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}`, {
+    res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}${query}`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
@@ -234,7 +330,11 @@ async function checkRoomExists(
   }
 
   try {
-    const data = (await res.json()) as { exists?: unknown; room?: unknown };
+    const data = (await res.json()) as {
+      exists?: unknown;
+      room?: unknown;
+      inviteValid?: unknown;
+    };
     if (data.exists !== true || !data.room || typeof data.room !== 'object') {
       return {
         ok: false,
@@ -242,7 +342,11 @@ async function checkRoomExists(
         message: `Room ${roomCode} was not found.`,
       };
     }
-    return { ok: true, room: data.room as RoomPublicState };
+    return {
+      ok: true,
+      room: data.room as RoomPublicState,
+      inviteValid: data.inviteValid !== false,
+    };
   } catch {
     return {
       ok: false,
@@ -254,6 +358,7 @@ async function checkRoomExists(
 
 export function useOnlineRoomController(): OnlineRoomController {
   const [roomCode, setRoomCode] = useState<string | null>(null);
+  const [inviteToken, setInviteToken] = useState<string | null>(null);
   const [seat, setSeat] = useState<RoomSeat | null>(null);
   const [room, setRoom] = useState<RoomPublicState | null>(null);
   const [matchState, setMatchState] = useState<MatchState | null>(null);
@@ -358,8 +463,10 @@ export function useOnlineRoomController(): OnlineRoomController {
             ? null
             : loadStoredRoomSession(target.roomCode);
 
+        const savedPrefs = loadPlaytestPreferences();
         const joinMsg: Extract<ClientToServerMessage, { type: 'JOIN' }> = {
           type: 'JOIN',
+          holdPriority: savedPrefs.holdPriority,
         };
         if (target.displayName.trim()) {
           joinMsg.displayName = target.displayName.trim().slice(0, 24);
@@ -369,6 +476,9 @@ export function useOnlineRoomController(): OnlineRoomController {
         }
         if (stored?.reconnectToken) {
           joinMsg.reconnectToken = stored.reconnectToken;
+        }
+        if (target.inviteToken) {
+          joinMsg.inviteToken = target.inviteToken;
         }
 
         try {
@@ -410,6 +520,21 @@ export function useOnlineRoomController(): OnlineRoomController {
             setError(null);
             setLastErrorCode(null);
 
+            const resolvedInvite =
+              target.inviteToken ?? loadSavedRoomInviteToken(msg.roomCode) ?? null;
+            setInviteToken(resolvedInvite);
+            if (resolvedInvite) {
+              saveRoomInviteToken(msg.roomCode, resolvedInvite);
+            }
+
+            // Invited players entering a server-authorized Full/Invite-Only room automatically unlock Full Playtest locally
+            if (msg.room.inviteOnly || msg.room.format !== PUBLIC_BETA_FORMAT) {
+              savePlaytestPreferences({
+                playtestUnlocked: true,
+                activeFormatPref: msg.room.format,
+              });
+            }
+
             if ((msg.seat === 'P1' || msg.seat === 'P2') && msg.reconnectToken) {
               const effectiveName =
                 msg.room.players[msg.seat]?.displayName ?? target.displayName;
@@ -422,6 +547,7 @@ export function useOnlineRoomController(): OnlineRoomController {
                 roomCode: msg.roomCode,
                 displayName: effectiveName,
                 preferredSeat: msg.seat,
+                inviteToken: resolvedInvite ?? undefined,
               };
             }
             break;
@@ -429,6 +555,10 @@ export function useOnlineRoomController(): OnlineRoomController {
 
           case 'ROOM_UPDATE': {
             setRoom(msg.room);
+            if (msg.room.phase === 'LOBBY') {
+              setMatchState(null);
+              setOpponentPromptLabel(null);
+            }
             break;
           }
 
@@ -457,10 +587,11 @@ export function useOnlineRoomController(): OnlineRoomController {
               if (msg.code === 'ROOM_NOT_FOUND') {
                 clearStoredRoomSession(target.roomCode);
               }
-              // If rejected before joining a seat (e.g. ROOM_FULL), reset back to entry state
+              // If rejected before joining a seat (e.g. ROOM_FULL or INVITE_REQUIRED), reset back to entry state
               if (seatRef.current === null) {
                 closeActiveSocket();
                 setRoomCode(null);
+                setInviteToken(null);
                 setRoom(null);
                 setMatchState(null);
                 setOpponentPromptLabel(null);
@@ -544,7 +675,7 @@ export function useOnlineRoomController(): OnlineRoomController {
   }, [closeActiveSocket]);
 
   const createAndJoin = useCallback(
-    async (displayName: string) => {
+    async (displayName: string, opts?: CreateOnlineRoomOptions) => {
       const trimmedName = displayName.trim().slice(0, 24);
       savePlayerName(trimmedName);
 
@@ -563,10 +694,11 @@ export function useOnlineRoomController(): OnlineRoomController {
       setLastErrorCode(null);
 
       try {
-        const created = await createOnlineRoom();
+        const created = await createOnlineRoom(opts);
         if (opGen !== connectionGenRef.current) return;
 
         setRoomCode(created.roomCode);
+        setInviteToken(created.inviteToken);
         setRoom(created.room);
         setMatchState(null);
         setOpponentPromptLabel(null);
@@ -576,6 +708,7 @@ export function useOnlineRoomController(): OnlineRoomController {
             roomCode: created.roomCode,
             displayName: trimmedName,
             preferredSeat: 'P1',
+            inviteToken: created.inviteToken ?? undefined,
           },
           false
         );
@@ -595,7 +728,12 @@ export function useOnlineRoomController(): OnlineRoomController {
   );
 
   const joinRoom = useCallback(
-    async (rawCode: string, displayName: string, preferredSeat?: RoomSeat) => {
+    async (
+      rawCode: string,
+      displayName: string,
+      preferredSeat?: RoomSeat,
+      explicitInviteToken?: string | null
+    ) => {
       const code = normalizeRoomCodeInput(rawCode);
       if (!ROOM_CODE_PATTERN.test(code)) {
         setError('Enter a valid room code (4–12 letters or numbers).');
@@ -607,6 +745,9 @@ export function useOnlineRoomController(): OnlineRoomController {
       if (trimmedName) {
         savePlayerName(trimmedName);
       }
+
+      const effectiveInviteToken =
+        explicitInviteToken?.trim() || loadSavedRoomInviteToken(code) || undefined;
 
       closeActiveSocket();
       const opGen = ++connectionGenRef.current;
@@ -622,8 +763,8 @@ export function useOnlineRoomController(): OnlineRoomController {
       setError(null);
       setLastErrorCode(null);
 
-      // Verify room exists before WebSocket upgrade so missing rooms report ROOM_NOT_FOUND cleanly
-      const check = await checkRoomExists(code);
+      // Verify room exists before WebSocket upgrade so missing or invite-gated rooms report cleanly
+      const check = await checkRoomExists(code, effectiveInviteToken);
       if (opGen !== connectionGenRef.current) return;
 
       if (!check.ok) {
@@ -637,7 +778,24 @@ export function useOnlineRoomController(): OnlineRoomController {
         return;
       }
 
+      const storedSession =
+        preferredSeat === 'SPECTATOR' ? null : loadStoredRoomSession(code);
+      if (check.room.inviteOnly && !check.inviteValid && !storedSession?.reconnectToken) {
+        setIsBusy(false);
+        setConnectionStatus('disconnected');
+        setError(
+          'This is an invite-only playtest room. Open the full invite link shared by the room host.'
+        );
+        setLastErrorCode('INVITE_REQUIRED');
+        return;
+      }
+
+      if (effectiveInviteToken && check.inviteValid) {
+        saveRoomInviteToken(code, effectiveInviteToken);
+      }
+
       setRoomCode(code);
+      setInviteToken(effectiveInviteToken ?? null);
       setRoom(check.room);
       setMatchState(null);
       setOpponentPromptLabel(null);
@@ -647,6 +805,7 @@ export function useOnlineRoomController(): OnlineRoomController {
           roomCode: code,
           displayName: trimmedName,
           preferredSeat,
+          inviteToken: effectiveInviteToken,
         },
         false
       );
@@ -676,6 +835,7 @@ export function useOnlineRoomController(): OnlineRoomController {
     closeActiveSocket();
 
     setRoomCode(null);
+    setInviteToken(null);
     setSeat(null);
     setRoom(null);
     setMatchState(null);
@@ -721,6 +881,7 @@ export function useOnlineRoomController(): OnlineRoomController {
 
   const setHoldPriority = useCallback(
     (holdPriority: boolean) => {
+      savePlaytestPreferences({ holdPriority });
       sendRaw({ type: 'SET_HOLD_PRIORITY', holdPriority });
     },
     [sendRaw]
@@ -745,6 +906,10 @@ export function useOnlineRoomController(): OnlineRoomController {
     sendRaw({ type: 'REQUEST_REMATCH' });
   }, [sendRaw]);
 
+  const returnToLobby = useCallback(() => {
+    sendRaw({ type: 'RETURN_TO_LOBBY' });
+  }, [sendRaw]);
+
   const clearError = useCallback(() => {
     setError(null);
     setLastErrorCode(null);
@@ -763,6 +928,8 @@ export function useOnlineRoomController(): OnlineRoomController {
       viewerSeat: seat,
       mode: 'online-1v1',
       roomCode: room.roomCode,
+      roomFormat: room.format,
+      roomInviteOnly: room.inviteOnly,
       connectionStatus,
       opponentConnected: room.players[oppSeat]?.connected ?? false,
       opponentPromptLabel,
@@ -774,6 +941,7 @@ export function useOnlineRoomController(): OnlineRoomController {
       canUndo: false,
       onConcede: concede,
       onRematch: requestRematch,
+      onReturnToLobby: returnToLobby,
       onExitMatch: leaveRoom,
     };
   }, [
@@ -786,6 +954,7 @@ export function useOnlineRoomController(): OnlineRoomController {
     dispatch,
     concede,
     requestRematch,
+    returnToLobby,
     leaveRoom,
   ]);
 
@@ -801,6 +970,8 @@ export function useOnlineRoomController(): OnlineRoomController {
       viewerSeat: 'P1',
       mode: 'online-1v1',
       roomCode: room.roomCode,
+      roomFormat: room.format,
+      roomInviteOnly: room.inviteOnly,
       connectionStatus,
       opponentConnected: room.players.P2?.connected ?? false,
       opponentPromptLabel,
@@ -813,6 +984,7 @@ export function useOnlineRoomController(): OnlineRoomController {
 
   return {
     roomCode,
+    inviteToken,
     seat,
     room,
     matchState,
@@ -834,6 +1006,7 @@ export function useOnlineRoomController(): OnlineRoomController {
     dispatch,
     concede,
     requestRematch,
+    returnToLobby,
     clearError,
   };
 }

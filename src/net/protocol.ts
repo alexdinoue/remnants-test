@@ -1,3 +1,4 @@
+import { isReleaseFormatId } from '../engine/decks';
 import { NON_ZAL_FACTIONS } from '../engine/factions';
 import type {
   DeckList,
@@ -6,6 +7,7 @@ import type {
   MatchState,
   NonZalFactionId,
   PlayerId,
+  ReleaseFormatId,
 } from '../engine/types';
 
 export type RoomPhase = 'LOBBY' | 'IN_GAME' | 'FINISHED';
@@ -26,6 +28,8 @@ export interface RoomPlayerMeta {
 export interface RoomPublicState {
   roomCode: string;
   phase: RoomPhase;
+  format: ReleaseFormatId;
+  inviteOnly: boolean;
   players: Record<PlayerId, RoomPlayerMeta | null>;
   spectatorCount: number;
   firstPlayerPref: FirstPlayerPreference;
@@ -40,6 +44,8 @@ export type ClientToServerMessage =
       displayName?: string;
       preferredSeat?: RoomSeat;
       reconnectToken?: string;
+      inviteToken?: string;
+      holdPriority?: boolean;
     }
   | { type: 'SUBMIT_DECK'; deck: DeckList }
   | { type: 'SET_READY'; ready: boolean }
@@ -48,6 +54,7 @@ export type ClientToServerMessage =
   | { type: 'DISPATCH_ACTION'; action: MatchAction; clientSeq?: number }
   | { type: 'CONCEDE' }
   | { type: 'REQUEST_REMATCH' }
+  | { type: 'RETURN_TO_LOBBY' }
   | { type: 'PING'; ts: number };
 
 export type ServerToClientMessage =
@@ -169,6 +176,16 @@ export function parseClientMessage(raw: string): ClientToServerMessage | null {
         }
         msg.reconnectToken = parsed.reconnectToken;
       }
+      if (parsed.inviteToken !== undefined) {
+        if (typeof parsed.inviteToken !== 'string' || parsed.inviteToken.length > 128) {
+          return null;
+        }
+        msg.inviteToken = parsed.inviteToken;
+      }
+      if (parsed.holdPriority !== undefined) {
+        if (typeof parsed.holdPriority !== 'boolean') return null;
+        msg.holdPriority = parsed.holdPriority;
+      }
       return msg;
     }
 
@@ -215,6 +232,9 @@ export function parseClientMessage(raw: string): ClientToServerMessage | null {
 
     case 'REQUEST_REMATCH':
       return { type: 'REQUEST_REMATCH' };
+
+    case 'RETURN_TO_LOBBY':
+      return { type: 'RETURN_TO_LOBBY' };
 
     case 'PING': {
       if (typeof parsed.ts !== 'number' || !Number.isFinite(parsed.ts)) return null;
