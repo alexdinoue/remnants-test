@@ -150,14 +150,14 @@ test('classifyDeckProfile accurately classifies canonical playtest decks', () =>
   assert.equal(minionSorcs.archetype, 'SCALER');
   assert.ok(minionSorcs.speedScore <= 5.0, `Expected slow Sorcs speedScore, got ${minionSorcs.speedScore}`);
 
-  const handDestSorcs = classify('playtest-hand-destruction-sorcs');
+  const handDestSorcs = classify('playtest-wacky-3-void-anchor-mana-destruction-mill-lock');
   assert.equal(handDestSorcs.archetype, 'GIMMICK');
 
   const fullMachines = classify('playtest-full-machines');
   assert.equal(fullMachines.archetype, 'SCALER');
   assert.equal(fullMachines.hasPingThreat, true);
 
-  const kingdomChronites = classify('playtest-kingdom-chronites');
+  const kingdomChronites = classify('playtest-hybrid-kg2-cn2-tax-collector-flatten-snipers');
   assert.equal(kingdomChronites.archetype, 'PING');
   assert.equal(kingdomChronites.hasPingThreat, true);
 
@@ -1329,17 +1329,17 @@ test('Step 2 Runtime 40-Card Win-Con Introspection: identifies win plans & prote
   assert.equal(droneSpamPlan.primaryWinPlan, 'DRONE_SWARM');
   assert.ok(droneSpamPlan.winConCardIds.size >= 2);
 
-  const handDestPlan = analyze('playtest-hand-destruction-sorcs');
+  const handDestPlan = analyze('playtest-wacky-3-void-anchor-mana-destruction-mill-lock');
   assert.equal(handDestPlan.primaryWinPlan, 'MILL_LOCKOUT');
   assert.ok(handDestPlan.winConCardIds.size >= 2);
 
-  const kgChronPlan = analyze('playtest-kingdom-chronites');
+  const kgChronPlan = analyze('playtest-hybrid-kg2-cn2-tax-collector-flatten-snipers');
   assert.equal(kgChronPlan.primaryWinPlan, 'DIRECT_BURN');
 
-  const fullGhPlan = analyze('playtest-full-gene-hunters');
-  assert.ok(fullGhPlan.winConCardIds.size >= 2, 'Expected Full Gene Hunters 40-card deck to identify key absorb scalers/finishers');
+  const fullGhPlan = analyze('playtest-gh-l4-human-2-starter-husk-jelleagle-cube-lifeform');
+  assert.ok(fullGhPlan.winConCardIds.size >= 2, 'Expected GH L4 40-card deck to identify key absorb scalers/finishers');
 
-  const fullReanDeck = getPlaytestDeckOrThrow('playtest-full-reanimators');
+  const fullReanDeck = getPlaytestDeckOrThrow('playtest-ra-l4-summoning-stone-cadaver-foundation-blitz');
   const fullReanCards = fullReanDeck.cardIds.map((id) => getCardOrThrow(id));
   const fullReanPlan = analyzeDeckWinPlan(fullReanCards, fullReanDeck.loyalty);
   assert.ok(fullReanPlan.winConCardIds.size >= 2);

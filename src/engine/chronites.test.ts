@@ -940,16 +940,16 @@ test('Chronites Key Cards: CN005, CN020, CN022, CN026, CN034, CN035, CN045, CN04
   assert.equal(revertedEgg.currentDur, 2, 'Egg Reverted -3 DUR (5 -> 2)');
 });
 
-test('Chronites Simulation Gate: randomBot & heuristicBot run 15+ games on playtest-kingdom-chronites & starter-chronites-l4 with 0 errors/stuck/violations', () => {
+test('Chronites Simulation Gate: randomBot & heuristicBot run 15+ games on playtest-hybrid-kg2-cn2-tax-collector-flatten-snipers & starter-chronites-l4 with 0 errors/stuck/violations', () => {
   const cnStarter = starterDecks.find((d) => d.id === 'starter-chronites-l4')!;
   const kgStarter = starterDecks.find((d) => d.id === 'starter-kingdom-l4')!;
-  const playtestKgCn = playtestDecks.find((d) => d.id === 'playtest-kingdom-chronites')!;
+  const playtestKgCn = playtestDecks.find((d) => d.id === 'playtest-hybrid-kg2-cn2-tax-collector-flatten-snipers')!;
   assert.ok(cnStarter, 'starter-chronites-l4 exists');
-  assert.ok(playtestKgCn, 'playtest-kingdom-chronites exists');
+  assert.ok(playtestKgCn, 'playtest-hybrid-kg2-cn2-tax-collector-flatten-snipers exists');
 
   for (const [label, p1Deck, p2Deck] of [
     ['starter-chronites-l4 vs starter-kingdom-l4', cnStarter, kgStarter],
-    ['playtest-kingdom-chronites vs starter-chronites-l4', playtestKgCn, cnStarter],
+    ['playtest-hybrid-kg2-cn2-tax-collector-flatten-snipers vs starter-chronites-l4', playtestKgCn, cnStarter],
   ] as const) {
     const randReport = runBatchSimulation({
       p1Deck,

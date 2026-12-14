@@ -103,9 +103,12 @@ function getCardTextFlags(effects: string | undefined): CardTextFlags {
       /heal a target\s+x/i.test(eff));
   const disrupt =
     eff.length > 0 &&
-    (/(?:obliterate|discard|bury|take|put into your hand)[^.\n]*(?:player(?:'s|’s)|opponent(?:'s|’s))\s+(?:hand|deck)/i.test(
+    (/(?:obliterate|discard|bury|take|put into your hand)[^.\n]*(?:player(?:'s|’s)|opponent(?:'s|’s))\s+(?:hand|deck|discard)/i.test(
       eff
     ) ||
+      /obliterate a card in any discard|sent to[^.\n]*discard[^.\n]*obliterated|discards?[^.\n]*obliterated instead/i.test(
+        eff
+      ) ||
       /(?:opponent|opposing\s+player)\s+(?:must\s+)?(?:discard|bury|obliterate)/i.test(eff) ||
       /each\s+player\s+(?:discards|obliterates|buries)/i.test(eff) ||
       /opponents?\s+can(?:’|')?t\s+attack\s+you/i.test(eff));
@@ -257,7 +260,10 @@ export function classifyDeckProfile(
 
   // Classify macro archetype
   let archetype: DeckArchetype;
-  if ((disruptCount >= 6 || disruptRatio >= 0.16) && minionRatio < 0.35) {
+  if (
+    (disruptCount >= 6 || disruptRatio >= 0.16) &&
+    (minionRatio <= 0.45 || avgMinionAtk <= 1.25)
+  ) {
     archetype = 'GIMMICK';
   } else if (speedScore >= 7.2 && minionRatio >= 0.65 && lowCostRatio >= 0.6) {
     archetype = 'BLITZ_AGRO';
@@ -592,6 +598,13 @@ export function analyzeDeckWinPlan(
     }
     if (isRepeatable && (card.atk ?? 0) >= 3) {
       wcScore += 2.2;
+    }
+    if (
+      (loyalty.Reanimators ?? 0) >= 2 &&
+      !cantPlayFromHand &&
+      (eff.includes('reanimate') || (card.loyaltyLevel ?? 0) >= 3)
+    ) {
+      wcScore += 2.6;
     }
 
     if (wcScore >= 6.2 && !fodderIds.has(id)) {

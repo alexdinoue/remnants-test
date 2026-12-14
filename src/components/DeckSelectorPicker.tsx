@@ -164,7 +164,7 @@ export function DeckSelectorPicker({
         count: groupCounts.CUSTOM,
         hidden: groupCounts.CUSTOM === 0,
       },
-      { id: 'ORIGINAL_15', label: 'Original 15', count: groupCounts.ORIGINAL_15 },
+      { id: 'ORIGINAL_15', label: 'Core Meta', count: groupCounts.ORIGINAL_15 },
       { id: 'PURE_L4', label: 'Pure L4', count: groupCounts.PURE_L4 },
       { id: 'HYBRID', label: 'Hybrids', count: groupCounts.HYBRID },
       { id: 'ZAL_VOID', label: 'Zal / Void', count: groupCounts.ZAL_VOID },

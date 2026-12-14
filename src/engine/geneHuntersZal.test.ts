@@ -105,12 +105,19 @@ test('Coverage & Architecture Guardrail: all 27 GH + 30 ZL cards registered & ze
     assert.equal(/\b(Math\.random|Date\.now)\b/.test(src), false, `${rel} must be deterministic`);
   }
 
-  const geneConverterHeaven = playtestDecks.find((d) => d.id === 'playtest-gene-converter-heaven');
-  const handDestruction = playtestDecks.find((d) => d.id === 'playtest-hand-destruction-sorcs');
-  assert.ok(geneConverterHeaven, 'playtest-gene-converter-heaven must exist');
-  assert.ok(handDestruction, 'playtest-hand-destruction-sorcs must exist');
-  assert.equal(getDeckScriptCoverage(geneConverterHeaven, catalog).fullyScripted, true);
-  assert.equal(getDeckScriptCoverage(handDestruction, catalog).fullyScripted, true);
+  const geneConverterDeck = playtestDecks.find(
+    (d) => d.id === 'playtest-gh-l4-gene-converter-zero-cost-lr0-swarm'
+  );
+  const sorcZalDeck = playtestDecks.find(
+    (d) => d.id === 'playtest-sorcerers-l3-zal-0-cost-purity-acquire-mp-thief-wraith'
+  );
+  assert.ok(geneConverterDeck, 'playtest-gh-l4-gene-converter-zero-cost-lr0-swarm must exist');
+  assert.ok(
+    sorcZalDeck,
+    'playtest-sorcerers-l3-zal-0-cost-purity-acquire-mp-thief-wraith must exist'
+  );
+  assert.equal(getDeckScriptCoverage(geneConverterDeck, catalog).fullyScripted, true);
+  assert.equal(getDeckScriptCoverage(sorcZalDeck, catalog).fullyScripted, true);
 });
 
 test('Gene Hunters A# Absorb cost, Husk tokens, Discard persistence, Deck revert, & L3 orphan rescue', () => {
@@ -833,16 +840,20 @@ test('Zal ZL013 Barracks / ZL018 Generator overlay revert, ZL019 Zal Arena, & ZL
 });
 
 test('Batch Simulations: randomBot (15+ games) & heuristicBot (15+ games) on Gene Hunters + Zal decks with 0 errors/stalls/invariants', () => {
-  const geneConverterHeaven = playtestDecks.find((d) => d.id === 'playtest-gene-converter-heaven')!;
-  const handDestruction = playtestDecks.find((d) => d.id === 'playtest-hand-destruction-sorcs')!;
+  const geneConverterDeck = playtestDecks.find(
+    (d) => d.id === 'playtest-gh-l4-gene-converter-zero-cost-lr0-swarm'
+  )!;
+  const sorcZalDeck = playtestDecks.find(
+    (d) => d.id === 'playtest-sorcerers-l3-zal-0-cost-purity-acquire-mp-thief-wraith'
+  )!;
   const hybridZal = starterDecks.find((d) => d.id === 'starter-hybrid-kg-sr-zal')!;
-  assert.ok(geneConverterHeaven);
-  assert.ok(handDestruction);
+  assert.ok(geneConverterDeck);
+  assert.ok(sorcZalDeck);
   assert.ok(hybridZal);
 
   const randReport = runBatchSimulation({
-    p1Deck: geneConverterHeaven,
-    p2Deck: handDestruction,
+    p1Deck: geneConverterDeck,
+    p2Deck: sorcZalDeck,
     p1Bot: randomBot,
     p2Bot: randomBot,
     cardCatalog: catalog,
@@ -856,7 +867,7 @@ test('Batch Simulations: randomBot (15+ games) & heuristicBot (15+ games) on Gen
   assert.equal(randReport.terminationCounts.INVARIANT_VIOLATION, 0, JSON.stringify(randReport.sampleFailures));
 
   const heurReport1 = runBatchSimulation({
-    p1Deck: geneConverterHeaven,
+    p1Deck: geneConverterDeck,
     p2Deck: hybridZal,
     p1Bot: heuristicBot,
     p2Bot: heuristicBot,
@@ -871,8 +882,8 @@ test('Batch Simulations: randomBot (15+ games) & heuristicBot (15+ games) on Gen
   assert.equal(heurReport1.terminationCounts.INVARIANT_VIOLATION, 0, JSON.stringify(heurReport1.sampleFailures));
 
   const heurReport2 = runBatchSimulation({
-    p1Deck: handDestruction,
-    p2Deck: geneConverterHeaven,
+    p1Deck: sorcZalDeck,
+    p2Deck: geneConverterDeck,
     p1Bot: heuristicBot,
     p2Bot: heuristicBot,
     cardCatalog: catalog,

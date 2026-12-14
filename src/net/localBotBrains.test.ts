@@ -97,13 +97,17 @@ describe('Bot Lab Generation Contract & AI-vs-AI Observer Projection', () => {
   });
 
   it('projects both players hands unredacted in projectStateForObserver while redacting unrevealed decks', () => {
+    const p1Deck = playtestDecks.find((d) => d.id === 'playtest-even-kingdom')!;
+    const p2Deck = playtestDecks.find((d) => d.id === 'playtest-arena-ramp')!;
+    assert.ok(p1Deck, 'playtest-even-kingdom exists');
+    assert.ok(p2Deck, 'playtest-arena-ramp exists');
     const initial = createInitialMatchState(undefined, undefined, 'MATCH');
     const started = dispatchMatchAction(
       initial,
       {
         type: 'START_MATCH',
-        p1Deck: playtestDecks[0],
-        p2Deck: playtestDecks[1],
+        p1Deck,
+        p2Deck,
         firstPlayer: 'P1',
         seed: 20261211,
       },

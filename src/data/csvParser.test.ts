@@ -83,12 +83,12 @@ test('Multi-tab import and Repo JSON serialization round-trip cleanly', () => {
   assert.equal(restored.playableCards.length, updated.playableCards.length);
 });
 
-test('Playtest decks bake all 86 canonical & theorycrafted 40-card CSV decks (preserving explicit &l=/&z= Loyalty, categories, and ZL003 Void/Purity lists) at 100% script coverage', () => {
+test('Playtest decks bake all 82 canonical & theorycrafted 40-card CSV decks (Core-16, 21/21 pairs, Wave-1, and ZL003 Void/Purity lists) at 100% script coverage', () => {
   const dataset = createSeedDataset();
   const catalog = new Map(dataset.playableCards.map((c) => [c.id, c]));
   const playtests = createPlaytestDecks(dataset.playableCards);
 
-  assert.equal(playtests.length, 86);
+  assert.equal(playtests.length, 82);
 
   // Verify Chronites Future-face deck-builder URL normalization (CN024 -> CN023, CN030 -> CN029)
   assert.deepEqual(normalizePhysicalDeckCardIds(['CN024', 'CN030', 'CN001'], catalog), [
@@ -110,17 +110,17 @@ test('Playtest decks bake all 86 canonical & theorycrafted 40-card CSV decks (pr
   assert.ok(tieDecl.explicitLoyalty);
   assert.deepEqual(tieDecl.explicitLoyalty.leadingOrder, ['Machines', 'Kingdom']);
 
-  // Verify all 6 categories are populated with exact counts (15 + 22 + 22 + 17 + 4 + 6 = 86)
+  // Verify all 6 categories are populated with exact counts (16 + 22 + 23 + 11 + 4 + 6 = 82)
   for (const cat of PLAYTEST_DECK_CATEGORIES) {
     assert.ok(
       playtests.some((d) => d.category === cat),
       `Expected at least one playtest deck in category "${cat}"`
     );
   }
-  assert.equal(playtests.filter((d) => d.category === 'Core Playtest').length, 15);
+  assert.equal(playtests.filter((d) => d.category === 'Core Playtest').length, 16);
   assert.equal(playtests.filter((d) => d.category === 'Pure L4').length, 22);
-  assert.equal(playtests.filter((d) => d.category === 'Hybrid L2+').length, 22);
-  assert.equal(playtests.filter((d) => d.category === 'Zal & +Zal').length, 17);
+  assert.equal(playtests.filter((d) => d.category === 'Hybrid L2+').length, 23);
+  assert.equal(playtests.filter((d) => d.category === 'Zal & +Zal').length, 11);
   assert.equal(playtests.filter((d) => d.category === 'Void / Purity').length, 4);
   assert.equal(playtests.filter((d) => d.category === 'Wacky / Rogue').length, 6);
 
@@ -132,27 +132,33 @@ test('Playtest decks bake all 86 canonical & theorycrafted 40-card CSV decks (pr
   assert.ok(fullChronites.cardIds.includes('CN023') && !fullChronites.cardIds.includes('CN024'));
   assert.ok(fullChronites.cardIds.includes('CN029') && !fullChronites.cardIds.includes('CN030'));
 
-  const fullZal = playtests.find((d) => d.id === 'playtest-full-zal');
-  assert.ok(fullZal, 'Expected playtest-full-zal');
-  assert.equal(fullZal.cardIds.length, 40);
-  assert.equal(fullZal.usesZal, true);
-  assert.equal(
-    Object.values(fullZal.loyalty).reduce((sum, v) => sum + v, 0),
-    0,
-    'Full Zal should have 0 non-Zal Loyalty points'
+  const pureZal = playtests.find(
+    (d) => d.id === 'playtest-zal-core-pure-0-loyalty-barracks-monument-teleporter'
   );
-  assert.ok(fullZal.cardIds.every((id) => id.startsWith('ZL')));
+  assert.ok(pureZal, 'Expected Pure 0-Loyalty Zal Core deck');
+  assert.equal(pureZal.cardIds.length, 40);
+  assert.equal(pureZal.usesZal, true);
+  assert.equal(
+    Object.values(pureZal.loyalty).reduce((sum, v) => sum + v, 0),
+    0,
+    'Pure 0-Loyalty Zal should have 0 non-Zal Loyalty points'
+  );
+  assert.ok(pureZal.cardIds.every((id) => id.startsWith('ZL')));
 
-  const fullGeneHunters = playtests.find((d) => d.id === 'playtest-full-gene-hunters');
-  assert.ok(fullGeneHunters, 'Expected playtest-full-gene-hunters');
-  assert.equal(fullGeneHunters.cardIds.length, 40);
-  assert.equal(fullGeneHunters.loyalty['Gene Hunters'], 4);
-  assert.equal(fullGeneHunters.usesZal, false);
-  assert.ok(fullGeneHunters.cardIds.every((id) => id.startsWith('GH')));
+  const pureGeneHunters = playtests.find(
+    (d) => d.id === 'playtest-gh-l4-pure-cacupine-queen-beever-researcher-apex'
+  );
+  assert.ok(pureGeneHunters, 'Expected Pure Gene Hunters L4 deck');
+  assert.equal(pureGeneHunters.cardIds.length, 40);
+  assert.equal(pureGeneHunters.loyalty['Gene Hunters'], 4);
+  assert.equal(pureGeneHunters.usesZal, false);
+  assert.ok(pureGeneHunters.cardIds.every((id) => id.startsWith('GH')));
 
   // Verify <4-Loyalty Zal & ZL003 Void/Purity decks preserve exact sub-4 / 0 Loyalty
-  const voidZero = playtests.find((d) => d.category === 'Void / Purity' && d.cardIds.includes('SR018'));
-  assert.ok(voidZero, 'Expected 0-Loyalty Purity + Archer/Deconstructor Ping deck');
+  const voidZero = playtests.find(
+    (d) => d.cardIds.includes('ZL003') && Object.values(d.loyalty).every((v) => v === 0)
+  );
+  assert.ok(voidZero, 'Expected 0-Loyalty Purity deck');
   assert.equal(
     Object.values(voidZero.loyalty).reduce((s, v) => s + v, 0),
     0

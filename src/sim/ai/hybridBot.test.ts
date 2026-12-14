@@ -62,9 +62,12 @@ test('hybridBot is 100% deterministic for identical seeds (including singleton r
 test('hybridBot produces zero STUCK, ENGINE_ERROR, and INVARIANT_VIOLATION across all factions', () => {
   const pairs: Array<[string, string]> = [
     ['playtest-arena-ramp', 'playtest-even-kingdom'],
-    ['playtest-full-machines', 'playtest-full-reanimators'],
-    ['playtest-gene-converter-heaven', 'playtest-kingdom-chronites'],
-    ['playtest-minion-sorcs', 'playtest-hand-destruction-sorcs'],
+    ['playtest-full-machines', 'playtest-ra-l4-summoning-stone-cadaver-foundation-blitz'],
+    ['playtest-gh-l4-human-2-starter-husk-jelleagle-cube-lifeform', 'playtest-full-chronites'],
+    [
+      'playtest-sr-l4-15-spell-overload-siphon-wraith-construct',
+      'playtest-zal-core-pure-0-loyalty-barracks-monument-teleporter',
+    ],
   ];
 
   const allDecks = [...playtestDecks];

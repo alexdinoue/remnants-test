@@ -27,12 +27,14 @@ import {
 import { heuristicBot, type SimBot } from '../src/sim/bots';
 
 const CORE_DECK_IDS = [
+  'playtest-even-kingdom',
+  'playtest-sr-l4-15-spell-overload-siphon-wraith-construct',
   'playtest-arena-ramp',
   'playtest-full-machines',
-  'playtest-full-reanimators',
-  'playtest-gene-converter-heaven',
-  'playtest-minion-sorcs',
-  'playtest-kingdom-chronites',
+  'playtest-ra-l4-summoning-stone-cadaver-foundation-blitz',
+  'playtest-gh-l4-human-2-starter-husk-jelleagle-cube-lifeform',
+  'playtest-full-chronites',
+  'playtest-zal-core-pure-0-loyalty-barracks-monument-teleporter',
 ] as const;
 
 interface DeckMatchSummary {

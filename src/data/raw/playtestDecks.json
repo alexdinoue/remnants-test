@@ -1,7 +1,7 @@
 [
   {
     "index": 1,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG001:4,KG005:3,KG008:4,KG009:1,KG011:3,KG012:1,KG013:1,KG021:4,KG027:3,KG003:3,KG018:3,GH028:4,KG026:3,KG007:3",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH028:4,KG001:4,KG003:3,KG005:3,KG007:3,KG008:4,KG009:1,KG011:3,KG012:1,KG013:1,KG018:3,KG021:4,KG026:3,KG027:3&l=KG:4&n=Even+Kingdom",
     "name": "Even Kingdom",
     "notes": "No Zal",
     "howToPlay": "Try to skip drawing and combat to level up twice each turn until at least LV6",
@@ -9,638 +9,518 @@
   },
   {
     "index": 2,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH013:3,GH012:4,ZL009:4,ZL022:3,ZL016:3,GH019:3,GH026:4,ZL011:3,ZL008:2,GH011:3,ZL025:4,ZL015:2,ZL020:2",
-    "name": "Gene Converter Heaven",
-    "notes": "Zal cards",
-    "howToPlay": "Try to play non-GH cards via Gene Converter only unless it's free. Kill with Toxiguana and Adapted Virus. Zal Erasers could eventually scale if all else fails",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR006:2,SR007:3,SR012:3,SR014:3,SR016:3,SR018:4,SR024:3,SR025:4,SR030:4&l=SR:4&n=SR+L4%3A+15-Spell+Overload%2C+Siphon%2C+Wraith+%26+Construct",
+    "name": "SR L4: 15-Spell Overload, Siphon, Wraith & Construct",
+    "notes": "No Zal",
+    "howToPlay": "S-Tier Sorcerers L4 Tempo-Spell hybrid (71.7% Core-15 WR): 15 Spells (4x Overload Draw-2 recursion, Siphon, Sap Mana, Implode, Conjure) powering Immortal Construct, Starved Wraith, Deconstructor, and Mana Battery.",
     "category": "Core Playtest"
   },
   {
     "index": 3,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG028:4,KG027:4,KG020:4,AR009:4,AR011:3,AR030:4,AR025:4,AR028:4,AR021:3,AR020:3,AR024:3",
-    "name": "Agro Arena Kingdom",
-    "notes": "No Zal",
-    "howToPlay": "",
-    "category": "Core Playtest"
-  },
-  {
-    "index": 4,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL001:2,RA027:2,RA014:2,RA010:2,RA013:2,RA012:3,RA018:2,ZL020:2,ZL011:3,RA011:2,RA019:2,RA017:2,RA025:2,RA006:4,RA005:2,RA001:2,RA002:2,RA007:2",
-    "name": "Reanimator Magic Tricks",
-    "notes": "Zal cards",
-    "howToPlay": "",
-    "category": "Core Playtest"
-  },
-  {
-    "index": 5,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR007:3,SR003:4,SR025:1,SR012:3,SR008:4,SR004:4,SR005:3,SR021:4,SR016:4,SR028:2,SR009:2,SR018:2,SR026:2,SR027:2",
-    "name": "Minion Sorcs",
-    "notes": "No Zal",
-    "howToPlay": "",
-    "category": "Core Playtest"
-  },
-  {
-    "index": 6,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR024:4,SR028:4,SR006:4,SR003:4,SR027:4,SR029:4,SR025:1,ZL027:4,ZL024:3,ZL026:4,ZL022:4",
-    "name": "Hand Destruction Sorcs",
-    "notes": "Zal cards",
-    "howToPlay": "",
-    "category": "Core Playtest"
-  },
-  {
-    "index": 7,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC004:4,MC002:4,MC026:3,MC025:3,MC019:3,MC021:3,MC022:2,ZL014:2,ZL022:4,ZL015:2,ZL021:2",
-    "name": "Drone Spam",
-    "notes": "Zal cards",
-    "howToPlay": "",
-    "category": "Core Playtest"
-  },
-  {
-    "index": 8,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG028:4,KG020:3,KG006:4,KG007:4,KG018:3,KG029:2,CN027:4,CN001:4,CN057:3,CN013:3,KG008:3,KG012:1,KG013:1,KG015:1",
-    "name": "Kingdom Chronites",
-    "notes": "No Zal",
-    "howToPlay": "",
-    "category": "Core Playtest"
-  },
-  {
-    "index": 9,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA010:3,RA014:2,RA013:3,RA027:2,RA030:2,RA021:2,RA019:2,RA012:3,RA011:2,RA015:3,RA007:2,RA006:3,RA005:2,RA004:3,RA003:2,RA002:2,RA001:2",
-    "name": "Full Reanimators",
-    "notes": "No Zal",
-    "howToPlay": "",
-    "category": "Core Playtest"
-  },
-  {
-    "index": 10,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC002:4,MC001:4,MC004:4,MC025:2,MC019:2,MC014:2,MC012:2,MC007:4,MC003:3,MC009:3,MC013:2,MC020:2,MC026:2,MC011:2,MC030:2",
-    "name": "Full Machines",
-    "notes": "No Zal",
-    "howToPlay": "",
-    "category": "Core Playtest"
-  },
-  {
-    "index": 11,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR020:4,AR017:3,AR008:3,AR021:4,AR025:4,GH029:1,AR030:1,AR028:3,AR018:4,AR029:3,AR014:2,AR015:2,AR005:3,AR019:3",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR005:3,AR008:3,AR014:2,AR015:2,AR017:3,AR018:4,AR019:3,AR020:4,AR021:4,AR025:4,AR028:3,AR029:3,AR030:1,GH029:1&l=AR:4&n=Arena+Ramp",
     "name": "Arena Ramp",
     "notes": "No Zal",
     "howToPlay": "Andrea",
     "category": "Core Playtest"
   },
   {
-    "index": 12,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG014:1,KG012:1,KG008:4,KG026:4,KG018:4,GH028:4,KG021:4,KG013:1,KG003:4,KG005:4,KG009:1,KG001:4,KG011:4",
-    "name": "Andrea's Even Kingdom",
+    "index": 4,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC002:4,MC003:3,MC004:4,MC007:4,MC009:3,MC011:2,MC012:2,MC013:2,MC014:2,MC019:2,MC020:2,MC025:2,MC026:2,MC030:2&l=MC:4&n=Full+Machines",
+    "name": "Full Machines",
     "notes": "No Zal",
     "howToPlay": "",
     "category": "Core Playtest"
   },
   {
-    "index": 13,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN024:4,CN049:4,CN057:4,CN011:4,CN017:4,CN037:4,CN053:2,CN035:2,CN025:2,CN030:4,CN045:2",
+    "index": 5,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA002:3,RA006:4,RA007:2,RA008:1,RA009:2,RA010:3,RA011:3,RA012:3,RA013:3,RA014:3,RA015:3,RA016:4,RA021:2,RA024:3,RA026:1&l=RA:4&n=RA+L4%3A+Summoning+Stone%2C+Cadaver+%26+Foundation+Blitz",
+    "name": "RA L4: Summoning Stone, Cadaver & Foundation Blitz",
+    "notes": "No Zal",
+    "howToPlay": "v2 adds 0-cost Summoning Stone + Animated Foundation + Restless Ghost to pull Skeletal Scholar, Ancient Archer, and spell-immune Cadaver onto Turn 1-2 boards.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 6,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH006:3,GH007:3,GH009:2,GH010:3,GH012:4,GH014:4,GH015:2,GH018:4,GH019:4,GH022:3,GH023:4,GH028:4&l=GH:4&n=GH+L4%3A+Human+2-Starter+Husk%2C+Jelleagle%2C+Cube+%26+Lifeform",
+    "name": "GH L4: Human 2-Starter Husk, Jelleagle, Cube & Lifeform",
+    "notes": "No Zal",
+    "howToPlay": "Human-style Pure GH L4 running ONLY 2 zero-cost starters (45.0% Core-15 / 25.0% Top-8 WR, 2-2 vs Even Kingdom): GHR01 Turn-1 Husks deploy Rotting Refuse, Cacupine, and Queen Beever while Amorphous Mass re-triggers Slimalgae/Cube, Jelleagle clears boards, and Ultimate Lifeform closes.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 7,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN011:4,CN017:4,CN023:4,CN025:2,CN029:4,CN035:2,CN037:4,CN045:2,CN049:4,CN053:2,CN057:4&l=CN:4&n=Full+Chronites",
     "name": "Full Chronites",
     "notes": "No Zal",
     "howToPlay": "",
     "category": "Core Playtest"
   },
   {
-    "index": 14,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL001:2,ZL004:4,ZL012:4,ZL011:2,ZL007:2,ZL010:4,ZL018:4,ZL013:2,ZL014:4,ZL023:2,ZL022:4,ZL020:2,ZL006:4",
-    "name": "Full Zal",
+    "index": 8,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL004:4,ZL010:4,ZL013:4,ZL015:3,ZL016:4,ZL020:4,ZL021:3,ZL022:4,ZL023:3,ZL025:4,ZL026:3&l=NONE&z=1&n=Zal+Core%3A+Pure+0-Loyalty+Barracks%2C+Monument+%26+Teleporter",
+    "name": "Zal Core: Pure 0-Loyalty Barracks, Monument & Teleporter",
     "notes": "Zal cards",
-    "howToPlay": "",
+    "howToPlay": "100% Pure 0-Loyalty Zal midrange-control (60.0% Core-15 WR): Zal Barracks + Summon recur 1/2 bodies while Zal Monument (+1 HP, gated loot, C Exh player burn), 2-DMG Watchtower, Stall, Cell, and Teleporter outlast aggro.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 9,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR009:4,AR011:3,AR020:3,AR021:3,AR024:3,AR025:4,AR028:4,AR030:4,KG020:4,KG027:4,KG028:4&l=AR:3,KG:1&n=Agro+Arena+Kingdom",
+    "name": "Agro Arena Kingdom",
+    "notes": "No Zal",
+    "howToPlay": "Wave-1 fast Arena/Kingdom aggro (77.7% Core WR): Opening/Lost Crowd Members + Event Organizer flood early boards while Archer, Scholar, and Send in the Clowns push tempo.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 10,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:4,KG015:2,KG018:3,KG019:2,KG020:4,KG022:3,KG026:4,KG028:4,SR002:3,SR006:4,SR016:4,SR018:3&l=KG:2,SR:2&n=Hybrid+SR2%2FKG2%3A+Fireball%2C+Mage%2C+Crossbowman+%26+Conjure",
+    "name": "Hybrid SR2/KG2: Fireball, Mage, Crossbowman & Conjure",
+    "notes": "No Zal",
+    "howToPlay": "S-Tier Spell-Artillery hybrid (73.3% Core-15 WR, 7-1 vs Even Kingdom): Wizard cross-pays Sorcerer costs while Mage sweeps 1-HP threats, Fireball + Siphon + Crossbowman snipe engines, and Conjure refills hands.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 11,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR014:3,AR015:4,AR016:3,AR017:4,AR018:4,AR022:4,AR025:4,CN017:4,CN027:4,CN053:3,CN057:3&l=AR:2,CN:2&n=Hybrid+AR2%2FCN2%3A+Beverage+Distributor%2C+Tired+Acolyte+%26+Fighter",
+    "name": "Hybrid AR2/CN2: Beverage Distributor, Tired Acolyte & Fighter",
+    "notes": "No Zal",
+    "howToPlay": "S-Tier 'Tired' Time-Pit hybrid (76.7% Core-15 / 53.1% Top-8 WR, 8-0 vs Even Kingdom lists): Friendly Combatant sidelines Tired Combatant and Tired Acolyte/Sage for +2 Cheers off Beverage Distributor while Flatten sets enemy threats to 1 HP.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 12,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:4,CN011:2,CN017:3,CN027:4,CN031:4,CN043:4,CN057:4,SR002:3,SR016:4,SR018:4&l=CN:3,SR:1&n=Hybrid+CN3%2FSR1%3A+Contract%2C+Chronite+Prism+%26+Deconstructor",
+    "name": "Hybrid CN3/SR1: Contract, Chronite Prism & Deconstructor",
+    "notes": "No Zal",
+    "howToPlay": "S+-Tier Anti-Building Tempo Storm (90.0% Core-15 WR, AvgT=5.5, 8-0 vs Even Kingdom lists, 2-2 vs Full Machines): Contract (-2 DUR) + Deconstructor (4 DMG) demolish enemy buildings while Respawner and Chronite Prism burn out opponents.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 13,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,RA004:4,RA006:4,RA014:4,RA016:4,RA025:2,RA026:3&l=MC:2,RA:2&n=Hybrid+RA2%2FMC2%3A+Embalmed+King%2C+Living+Zapper+%26+Collector",
+    "name": "Hybrid RA2/MC2: Embalmed King, Living Zapper & Collector",
+    "notes": "No Zal",
+    "howToPlay": "Cyber-Necromancy hybrid (68.3% Core-15 / 57.8% Top-8 WR): Reanimators L2 grants Living to all Machine minions so Tired Mason and Hardened Skeleton draw off burying Zapper, then Embalmed King reanimates 5/5 Zapper for 0M/0P alongside 3/1 Rune-Carved Cadaver.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 14,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH002:4,GH010:3,GH014:4,GH018:4,MC001:4,MC003:4,MC016:4,MC017:4,ZL002:3,ZL009:4,ZL021:2&l=MC:2,GH:2&z=1&n=Hybrid+GH2%2FMC2+(%2BZal)%3A+Effect-Immune+Chimera+Host+%26+Raptortoise",
+    "name": "Hybrid GH2/MC2 (+Zal): Effect-Immune Chimera Host & Raptortoise",
+    "notes": "Zal cards",
+    "howToPlay": "Anti-Machines bio-tech hybrid (63.3% Core-15 / 62.5% Top-8 WR, 4-0 sweep vs Drone Spam, 3-1 vs Full Machines): Armored 3/2 Raptortoise ignores 1-DMG Drone Cannon & 1/1 Drones while 3/3 effect-immune Chimera hosts Genes and Teleporter pulls Back engines.",
     "category": "Core Playtest"
   },
   {
     "index": 15,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH001:2,GH007:4,GH009:2,GH012:4,GH015:2,GH014:2,GH018:4,GH019:4,GH022:4,GH024:2,GH028:2,GH023:2,GH020:2,GH002:2,GH029:2",
-    "name": "Full Gene Hunters",
-    "notes": "No Zal",
-    "howToPlay": "",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC002:4,MC003:4,MC004:4,MC019:3,MC021:3,MC022:2,MC025:3,MC026:3,ZL014:2,ZL015:2,ZL021:2,ZL022:4&l=MC:4&z=1&n=Drone+Spam",
+    "name": "Drone Spam",
+    "notes": "Zal cards",
+    "howToPlay": "Wide Machines L4 + Zal token storm: Recycler, Jumpstart, Pylon, and Command Expansion/Zal Home flood 5-6 Front slots alongside Drone Cannon and Materialize.",
     "category": "Core Playtest"
   },
   {
     "index": 16,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG001:3,KG002:2,KG007:3,KG009:1,KG016:4,KG017:3,KG018:3,KG020:4,KG022:3,KG023:4,KG026:3,KG028:4,KG029:3&l=KG:4&n=KG+L4:+Noble+Cavalry+%26+Ramp",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:3,KG020:4,KG028:4,MC003:4,MC022:2,MC023:4,SR018:4,ZL002:3,ZL003:4,ZL020:4,ZL022:4&l=NONE&z=1&n=Zal+Void%3A+0-Loyalty+Purity+(Hand)+L1+Soup+%26+4%2F4+Chimera",
+    "name": "Zal Void: 0-Loyalty Purity (Hand) L1 Soup & 4/4 Chimera",
+    "notes": "Zal + Void Cards (Purity)",
+    "howToPlay": "Patch 2 0-Loyalty Purity flagship (60.0% Core-15 / 56.3% Top-8 WR, 3-1 vs Full Machines & Even Kingdom): Reveal Purity from hand in Start phase to restore L1 staples across 5 factions as L0, then drop 0-cost 4/4 effect-immune Chimera.",
+    "category": "Core Playtest"
+  },
+  {
+    "index": 17,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG001:4,KG003:3,KG005:3,KG007:3,KG008:4,KG009:1,KG011:3,KG012:1,KG013:1,KG015:4,KG018:3,KG021:4,KG026:3,KG027:3&l=KG:4&n=KG+L4%3A+Wave+1+Even+Kingdom+(Palisade+Launch+Legal)",
+    "name": "KG L4: Wave 1 Even Kingdom (Palisade Launch Legal)",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "100% Wave-1 {KG,SR,AR}-legal Even Kingdom replacing unreleased GH028 Rotting Refuse with 4x LV1 Palisade Shelter while double-leveling via KGR01 [L2] into Keep, Castle, and Firestorm.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 18,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG001:3,KG002:2,KG007:3,KG009:1,KG016:4,KG017:3,KG018:3,KG020:4,KG022:3,KG023:4,KG026:3,KG028:4,KG029:3&l=KG:4&n=KG+L4%3A+Noble+Cavalry+%26+Ramp",
     "name": "KG L4: Noble Cavalry & Ramp",
     "notes": "No Zal",
     "howToPlay": "Fast LV ramp via Noble (+2 LV & Pay 2) into Charger rush, Mercenary LV-save, Barrier, Castle, and Firestorm.",
     "category": "Pure L4"
   },
   {
-    "index": 17,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR030:4,KG003:2,KG004:2,KG008:4,KG010:2,KG011:4,KG014:1,KG021:4,KG024:2,KG025:4,KG027:4,KG030:4,SR030:3&l=KG:4&n=KG+L4:+Keep+Vanilla+Cantrip+Legion",
+    "index": 19,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR030:4,KG003:2,KG004:2,KG008:4,KG010:2,KG011:4,KG014:1,KG021:4,KG024:2,KG025:4,KG027:4,KG030:4,SR030:3&l=KG:4&n=KG+L4%3A+Keep+Vanilla+Cantrip+Legion",
     "name": "KG L4: Keep Vanilla Cantrip Legion",
     "notes": "No Zal",
     "howToPlay": "Quarry tutors Keep (+2 ATK & Draw 1 on textless cards) to chain 0-cost LR0 vanillas (Inept Follower, Lost Crowd Member) and Kingdom beaters.",
     "category": "Pure L4"
   },
   {
-    "index": 18,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR007:4,SR008:3,SR011:3,SR012:3,SR014:3,SR016:4,SR021:3,SR025:1,SR028:2,SR030:3&l=SR:4&n=SR+L4:+Construct+%26+Whirling+Artillery",
+    "index": 20,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR003:4,SR004:4,SR005:3,SR007:3,SR008:4,SR009:2,SR012:3,SR016:4,SR018:2,SR021:4,SR025:1,SR026:2,SR027:2,SR028:2&l=SR:4&n=Minion+Sorcs",
+    "name": "Minion Sorcs",
+    "notes": "No Zal",
+    "howToPlay": "Wave-1 board-centric Sorcerers L4 (55.4% Core WR): Starved Wraith, Enforcer, Efficient Scholar, Mana Leech, and Repeater pressure Front slots backed by Mana Battery and Implode.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 21,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR007:4,SR008:3,SR011:3,SR012:3,SR014:3,SR016:4,SR021:3,SR025:1,SR028:2,SR030:3&l=SR:4&n=SR+L4%3A+Construct+%26+Whirling+Artillery",
     "name": "SR L4: Construct & Whirling Artillery",
     "notes": "No Zal",
     "howToPlay": "Showcases dormant 0/2 -> X+1 Immortal Construct, Whirling Golem field-card burst, Assistant MP draw, Mana Battery, and Implode.",
     "category": "Pure L4"
   },
   {
-    "index": 19,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR003:4,SR006:3,SR008:4,SR009:3,SR012:3,SR014:4,SR016:4,SR018:3,SR020:3,SR025:2,SR027:1,SR028:2&l=SR:4&n=SR+L4:+Implode,+Enforcer+%26+Wraith+Control",
+    "index": 22,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR003:4,SR006:3,SR008:4,SR009:3,SR012:3,SR014:4,SR016:4,SR018:3,SR020:3,SR025:2,SR027:1,SR028:2&l=SR:4&n=SR+L4%3A+Implode%2C+Enforcer+%26+Wraith+Control",
     "name": "SR L4: Implode, Enforcer & Wraith Control",
     "notes": "No Zal",
     "howToPlay": "v2 replaces passive Regenerate/Numb/Reckless Caster with 4x Enforcer, 3x Starved Wraith, and 2x Reconstitute alongside 4x Implode and 3x Inhibitor.",
     "category": "Pure L4"
   },
   {
-    "index": 20,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC002:4,MC004:3,MC005:2,MC006:3,MC008:2,MC013:3,MC014:3,MC016:4,MC017:4,MC018:3,MC021:3,MC025:2&l=MC:4&n=MC+L4:+Zapper,+Striker+%26+Firewall+Grid",
-    "name": "MC L4: Zapper, Striker & Firewall Grid",
-    "notes": "No Zal",
-    "howToPlay": "High-Store Power engine fueling 5/5 Zapper snipers, Striker overkill burn, Resource Hub Material scaling, and Firewall 0-ATK thorns.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 21,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC002:4,MC003:3,MC004:3,MC010:3,MC015:2,MC019:3,MC022:2,MC023:3,MC024:3,MC026:3,MC027:3,MC028:2,MC029:2&l=MC:4&n=MC+L4:+Nuclear+Plant,+Infiltrator+%26+Virus",
-    "name": "MC L4: Nuclear Plant, Infiltrator & Virus",
-    "notes": "No Zal",
-    "howToPlay": "Attritional Machines combining Infiltrator hand-spy burn, Oblivion Virus combat kills, Structure Sapper, Nuclear Plant +8P, and Destruction Protocol.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 22,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA002:3,RA006:4,RA007:2,RA008:1,RA009:2,RA010:3,RA011:3,RA012:3,RA013:3,RA014:3,RA015:3,RA016:4,RA021:2,RA024:3,RA026:1&l=RA:4&n=RA+L4:+Summoning+Stone,+Cadaver+%26+Foundation+Blitz",
-    "name": "RA L4: Summoning Stone, Cadaver & Foundation Blitz",
-    "notes": "No Zal",
-    "howToPlay": "v2 adds 0-cost Summoning Stone + Animated Foundation + Restless Ghost to pull Skeletal Scholar, Ancient Archer, and spell-immune Cadaver onto Turn 1-2 boards.",
-    "category": "Pure L4"
-  },
-  {
     "index": 23,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:3,RA002:2,RA003:2,RA004:3,RA006:4,RA011:3,RA012:3,RA014:2,RA015:3,RA019:2,RA021:3,RA025:3,RA027:3,RA028:2,RA029:2&l=RA:4&n=RA+L4:+Necronomicon,+Desecrated+Grounds+%26+King",
-    "name": "RA L4: Necronomicon, Desecrated Grounds & King",
-    "notes": "No Zal",
-    "howToPlay": "v2 upgrades slow Mausoleum/Nosy Neighbor slots into 3x Summoning Stone, 2x Phantom Estate, and a 3rd Necronomicon (46.2% R1 playWR).",
-    "category": "Pure L4"
-  },
-  {
-    "index": 24,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR004:3,AR005:3,AR006:4,AR007:4,AR008:3,AR009:3,AR013:3,AR015:3,AR021:4,AR023:3,AR025:4,AR027:3&l=AR:4&n=AR+L4:+Solo+Champion,+Give+Prize+%26+Encore",
-    "name": "AR L4: Solo Champion, Give Prize & Encore",
-    "notes": "No Zal",
-    "howToPlay": "Excite Crowd funnels all Crowd tokens into Cheers to power Solo Champion, Comeback Champ, Fan Favorite, +3/+3 Give Prize, and Encore Chant double-Combat turns.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 25,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR002:3,AR003:3,AR009:1,AR010:4,AR011:2,AR016:1,AR018:4,AR019:1,AR020:3,AR021:3,AR024:4,AR025:3,AR026:4,AR028:4&l=AR:4&n=AR+L4:+Rile+Crowd,+Confident+Combatant+%26+Dino",
-    "name": "AR L4: Rile Crowd, Confident Combatant & Dino",
-    "notes": "No Zal",
-    "howToPlay": "v2 trims excess 12B/8B top-end down to 1x Dinosaur + 1x Crowd-Fueled Fighter and adds 4x 1B Confident Combatant + Combo Partner for explosive early tempo.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 26,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:3,AR030:4,GH004:3,GH009:3,GH010:4,GH012:4,GH014:2,GH016:3,GH018:3,GH019:4,GH021:4,GH029:3&l=GH:4&n=GH+L4:+Consumption+Cube,+Violent+Bunker+%26+Raptortoise",
-    "name": "GH L4: Consumption Cube, Violent Bunker & Raptortoise",
-    "notes": "No Zal",
-    "howToPlay": "v2 adds real early Front ATK (4x 0-cost 2/1 Lost Crowd Member, 3x Opening Combatant, 3x 3/2 Raptortoise) alongside newly unexhausted Consumption Cube, Violent Bunker, and Gene Collector.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 27,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:4,GH003:1,GH005:4,GH007:4,GH009:3,GH012:4,GH014:4,GH018:3,GH023:3,GH028:4,GH029:3,GH030:3&l=GH:4&n=GH+L4:+Rotting+Refuse+Creature+Launcher+%26+Fungus",
-    "name": "GH L4: Rotting Refuse Creature Launcher & Fungus",
-    "notes": "No Zal",
-    "howToPlay": "v2 combines Track 1 Creature Launcher -> 0/6 Rotting Refuse 8-damage AI fix with 4x Carnivorous Fungus and 4x 0-cost Opening Combatant.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 28,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN005:3,CN007:4,CN009:3,CN023:3,CN029:3,CN037:3,CN041:3,CN043:4,CN045:2,CN057:4,CN059:4&l=CN:4&n=CN+L4:+Phoenix,+Shooting+Star+%26+Chronomancer",
-    "name": "CN L4: Phoenix, Shooting Star & Chronomancer",
-    "notes": "No Zal",
-    "howToPlay": "Grows Chronite Egg into immortal Chronite Phoenix and Ages 0-cost Chronite Capsule into 5-ATK unexhausted Shooting Star alongside Master Chronomancer.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 29,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN011:3,CN015:2,CN017:4,CN021:3,CN025:2,CN027:4,CN033:3,CN039:3,CN047:3,CN051:3,CN053:2,CN057:4&l=CN:4&n=CN+L4:+Ancient+Watcher,+Chosen+Chronite+%26+Purge",
-    "name": "CN L4: Ancient Watcher, Chosen Chronite & Purge",
-    "notes": "No Zal",
-    "howToPlay": "Direct-Future L2+ toolbox featuring Ancient Watcher mark-obliteration, Time Keeper -> Chosen Chronite DUR scaling, Purge effect-wipe, and Looper.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 30,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG004:2,KG008:4,KG011:4,KG013:2,KG020:3,KG028:3,MC001:4,MC003:4,MC004:3,MC006:3,MC013:3,MC021:3,MC022:2&l=MC:2,KG:2&n=Hybrid+KG2%2FMC2:+Keep+%26+Firewall+Drone+Foundry",
-    "name": "Hybrid KG2/MC2: Keep & Firewall Drone Foundry",
-    "notes": "No Zal",
-    "howToPlay": "Quarry finds Keep (+2 ATK turns every Recycler Drone into a 3/1!) while Firewall makes 0-ATK Stone Wall, Defender, and Drone Cannon deal 2-3 thorns damage.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 31,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH009:3,GH010:4,GH016:3,GH017:1,GH021:3,SR001:4,SR006:2,SR008:4,SR011:3,SR012:3,SR016:4,SR022:3,SR030:3&l=SR:2,GH:2&n=Hybrid+SR2%2FGH2:+Wraith,+Bunker+%26+Cube+Splice",
-    "name": "Hybrid SR2/GH2: Wraith, Bunker & Cube Splice",
-    "notes": "No Zal",
-    "howToPlay": "v2 swaps Crazed Repurposer for 3x Starved Wraith (free deck-top MP + Whirling Golem refill!), 4th Enforcer, and 4th Consumption Cube (45.5% R1 playWR).",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 32,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:2,AR009:3,AR015:4,AR018:4,AR021:1,AR024:3,AR025:4,AR030:3,RA004:3,RA006:4,RA012:3,RA014:3,RA025:3&l=RA:2,AR:2&n=Hybrid+RA2%2FAR2:+Living+Pit+%26+4x+Comeback+Champ",
-    "name": "Hybrid RA2/AR2: Living Pit & 4x Comeback Champ",
-    "notes": "No Zal",
-    "howToPlay": "v2 maximizes 100%-playWR Comeback Champ (4x) with Excite Crowd and 1B Confident Combatants while Embalmed King cheats Champ via Burying Living Arena minions.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 33,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:3,CN007:4,CN021:3,CN043:3,CN047:3,CN053:3,CN057:4,GH009:3,GH010:3,GH014:2,GH017:2,GH021:4,GH029:3&l=CN:2,GH:2&n=Hybrid+CN2%2FGH2:+Future+Flatten+%26+Bio-Collector",
-    "name": "Hybrid CN2/GH2: Future Flatten & Bio-Collector",
-    "notes": "No Zal",
-    "howToPlay": "Chronites L2 plays Future Flatten (set enemy HP to 1) for instant Gene Collector / Carnivorous Fungus Absorbs, while Time Converter discounts GH costs by 2.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 34,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:3,AR009:4,AR018:3,AR023:3,AR025:4,MC001:4,MC003:4,MC004:3,MC016:4,MC017:3,MC018:3,MC025:2&l=MC:2,AR:2&n=Hybrid+MC2%2FAR2:+Striker+Overkill+%26+Combo+Pit",
-    "name": "Hybrid MC2/AR2: Striker Overkill & Combo Pit",
-    "notes": "No Zal",
-    "howToPlay": "Combo Partner buffs Striker & Zapper by +2 ATK in Combat for lethal overkill burn while Recycler Drones farm Arena Boos and Cheers.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 35,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA004:3,RA006:4,RA007:3,RA012:3,RA014:3,RA027:2,SR001:4,SR006:2,SR008:3,SR012:3,SR016:4,SR021:3,SR024:3&l=SR:2,RA:2&n=Hybrid+SR2%2FRA2:+Living+Sorcerers+%26+Animated+Repeater",
-    "name": "Hybrid SR2/RA2: Living Sorcerers & Animated Repeater",
-    "notes": "No Zal",
-    "howToPlay": "Reanimators L2 gives Sorcerers minions Living for Bury card draw; Animated Foundation reanimates 2-HP Repeater for free and Phantom Estate recurs Enforcer/Assistant.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 36,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:3,CN027:4,CN053:3,CN057:4,KG002:2,KG007:3,KG018:3,KG020:4,KG022:3,KG026:4,KG028:4,KG029:3&l=KG:2,CN:2&n=Hybrid+KG2%2FCN2:+Tax+Collector+%26+Flatten+Snipers",
-    "name": "Hybrid KG2/CN2: Tax Collector & Flatten Snipers",
-    "notes": "No Zal",
-    "howToPlay": "Tax Collector extends Wealth, Barrier, and Shape DUR while Future Flatten sets enemy threats to 1 HP for Archer, Crossbowman, Wizard, and Mage snipes.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 37,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL002:1,ZL004:4,ZL010:4,ZL011:2,ZL012:4,ZL013:3,ZL014:3,ZL017:1,ZL018:4,ZL020:4,ZL022:4,ZL025:4,ZL028:2&l=NONE&z=1&n=Zal+Core:+Pure+0-Loyalty+Monolith+%26+4x+Watchtower",
-    "name": "Zal Core: Pure 0-Loyalty Monolith & 4x Watchtower",
-    "notes": "Zal cards",
-    "howToPlay": "v2 cuts slow 0/2 Zal Guide for 4th Zal Watchtower (2 DMG every End phase at 0 factions!), 4th Strengthen, and 0-cost Experiment: Chimera.",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 38,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA004:3,RA006:4,RA014:3,RA027:3,ZL004:4,ZL008:3,ZL009:4,ZL011:3,ZL012:4,ZL014:2,ZL022:4,ZL025:3&l=RA:2&z=1&n=Zal+Core+%2B+RA2:+Undying+Living+Zal+Swarm",
-    "name": "Zal Core + RA2: Undying Living Zal Swarm",
-    "notes": "Zal cards",
-    "howToPlay": "7-card start (T=1) exploiting Dec 12 rule where Reanimators L2 grants Living to ALL Zal minions, fueling Tired Mason/Necronomicon draws and Phantom Estate free recursion!",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 39,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH009:3,GH025:3,KG020:3,KG028:3,ZL004:4,ZL009:4,ZL011:3,ZL012:3,ZL014:3,ZL018:3,ZL022:4,ZL025:4&l=KG:1,GH:1&z=1&n=Zal+Core+%2B+KG1%2FGH1:+Repurposer+Sympathizer+Tempo",
-    "name": "Zal Core + KG1/GH1: Repurposer Sympathizer Tempo",
-    "notes": "Zal cards",
-    "howToPlay": "28-card Zal core backed by 0-cost 2/1 Sympathizers, Archer/Scholar card advantage, and Crazed Repurposer consuming Failed Merge Husks to erase Zal Tax!",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 40,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL010:3,ZL012:2,ZL013:2,ZL015:3,ZL016:4,ZL017:1,ZL018:4,ZL019:3,ZL020:4,ZL022:4,ZL024:2,ZL025:4,ZL026:4&l=NONE&z=1&n=Zal+Core:+Pure+0-Loyalty+Zal+Arena+%26+Monument+Burn",
-    "name": "Zal Core: Pure 0-Loyalty Zal Arena & Monument Burn",
-    "notes": "Zal cards",
-    "howToPlay": "v2 converts v1 Turn-40 draws into wins by replacing Subjugate/Manipulate with 4x Zal Monument (+1 HP & 1 DMG tap) + 4x 0-cost Strengthen + 2x Zal Barracks.",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 41,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH028:4,KG001:4,KG003:3,KG008:4,KG009:1,KG011:3,KG012:1,KG013:1,KG018:3,KG021:4,KG026:3,ZL011:3,ZL022:3,ZL025:3&l=KG:4&z=1&n=Even+Kingdom+%28%2BZal+%E2%80%94+6-Card+Start,+T%3D1%29",
-    "name": "Even Kingdom (+Zal — 6-Card Start, T=1)",
-    "notes": "Zal cards",
-    "howToPlay": "Matched L4 Even Kingdom swapping 9 flex slots for 3x Materialize, 3x 0-cost Strengthen, and 3x Zal Eraser (pays ZLR01 6-card start + T=1).",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 42,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR005:3,AR008:3,AR015:2,AR018:4,AR019:3,AR020:4,AR021:4,AR025:4,AR028:3,AR029:1,ZL014:3,ZL022:3,ZL025:3&l=AR:4&z=1&n=Arena+Ramp+%28%2BZal+%E2%80%94+6-Card+Start,+T%3D1%29",
-    "name": "Arena Ramp (+Zal — 6-Card Start, T=1)",
-    "notes": "Zal cards",
-    "howToPlay": "Matched L4 Arena Ramp swapping 9 flex slots for 3x Materialize, 3x 0-cost Strengthen, and 3x 0-cost Zal Home (+1 Front/Back slot).",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 43,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN027:4,CN057:3,KG006:4,KG007:4,KG008:3,KG018:3,KG020:3,KG028:4,ZL004:2,ZL009:4,ZL025:2&l=KG:2,CN:2&z=1&n=Kingdom%2FChronites+L2%2FL2+%28%2BZal+%E2%80%94+7-Card+Start,+T%3D2%29",
-    "name": "Kingdom/Chronites L2/L2 (+Zal — 7-Card Start, T=2)",
-    "notes": "Zal cards",
-    "howToPlay": "Matched L2/L2 Kingdom Chronites keeping a full 7-card start while adding 4x 0-cost 2/1 Zal Sympathizer, 2x Zal Guard, and 2x Strengthen.",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 44,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR009:4,AR011:3,AR020:3,AR021:3,AR024:3,AR025:4,AR028:4,KG020:4,KG028:4,ZL009:4,ZL025:4&l=AR:3,KG:1&z=1&n=Agro+Arena%2FKingdom+L3%2FL1+%28%2BZal+%E2%80%94+7-Card+Start,+T%3D2%29",
-    "name": "Agro Arena/Kingdom L3/L1 (+Zal — 7-Card Start, T=2)",
-    "notes": "Zal cards",
-    "howToPlay": "Matched L3/L1 Agro Arena Kingdom keeping a 7-card start while upgrading vanilla slots into 4x 0-cost 2/1 Zal Sympathizer and 4x Strengthen.",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 45,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR019:3,CN043:3,CN057:3,KG001:3,KG020:4,KG028:4,SR018:4,ZL003:4,ZL004:4,ZL022:4,ZL025:4&l=NONE&z=1&n=Zal+Void+%231:+0-Loyalty+Purity+%2B+Archer%2FDeconstructor+Ping",
-    "name": "Zal Void #1: 0-Loyalty Purity + Archer/Deconstructor Ping",
-    "notes": "Zal + Void Cards (Purity)",
-    "howToPlay": "v2 swaps Cheer-dependent Eager Combatant for 4x SR018 Deconstructor (restored to L0 via Purity (Hand) reveal in Start phase), while active Purity deploys deliberate L3/L4 Void bombs as free 2/2 Front minions!",
-    "category": "Void / Purity"
-  },
-  {
-    "index": 46,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR030:3,CN043:4,KG008:4,KG011:4,KG016:4,KG020:3,KG028:3,MC028:3,RA006:3,SR007:3,ZL003:4,ZL025:2&l=KG:3&z=1&n=Zal+Void+%232:+KG3+Noble+%2B+Purity+%2B+Keep+Void+Storm",
-    "name": "Zal Void #2: KG3 Noble + Purity + Keep Void Storm",
-    "notes": "Zal + Void Cards (Purity)",
-    "howToPlay": "v2 steps up to Kingdom L3 (still <L4 so it keeps a 7-card start at T=1!) to unlock 4x Noble (+2 LV & Pay 2 -> Turn-2/3 Keep!), where 0-cost active Purity turns all 13 off-faction Void Cards into free textless 1/1 Front minions that become 3/1 Draw-1 cantrips under Keep!",
-    "category": "Void / Purity"
-  },
-  {
-    "index": 47,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:4,AR030:4,CN007:4,CN043:4,KG020:3,KG021:4,KG028:4,MC003:4,MC011:3,MC022:2,ZL009:4&l=MC:1,KG:1,CN:1,AR:1&z=1&n=Wacky+%231:+All-L1+Rainbow+%28KG1%2FMC1%2FAR1%2FCN1%29+%2B+Sympathizer",
-    "name": "Wacky #1: All-L1 Rainbow (KG1/MC1/AR1/CN1) + Sympathizer",
-    "notes": "Zal cards",
-    "howToPlay": "v2 swaps 0-ATK Gene Husks for Machines L1 (+2 starting Material -> Turn-1 Command Expansion & Recycler Drone factory!) alongside 0-cost 3/1 Zal Sympathizer, Knight, Archer, and Trainee!",
-    "category": "Wacky / Rogue"
-  },
-  {
-    "index": 48,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:4,AR027:2,AR030:4,CN039:2,GH029:3,KG001:3,KG003:2,KG008:4,KG011:4,KG016:4,SR001:4,SR030:4&l=KG:4&n=Wacky+%232:+Single-Faction+KG4+with+23+Off-Faction+LR0+Cards",
-    "name": "Wacky #2: Single-Faction KG4 with 23 Off-Faction LR0 Cards",
-    "notes": "No Zal",
-    "howToPlay": "v2 adds 4x Noble so Keep lands 2 turns earlier while keeping 23 off-faction LR0 cards across 5 undeclared factions (Assistant, Inept Follower, Opening Combatant, Give Prize, Lost Crowd Member, Fodder, Anomaly)!",
-    "category": "Wacky / Rogue"
-  },
-  {
-    "index": 49,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:4,SR001:4,SR003:4,SR004:2,SR008:3,SR009:3,SR016:4,SR026:4,SR027:4,SR028:4,SR029:4&l=SR:3,CN:1&n=Wacky+%233:+Void+Anchor+%26+Mana+Destruction+Mill-Lock",
-    "name": "Wacky #3: Void Anchor & Mana Destruction Mill-Lock",
-    "notes": "No Zal",
-    "howToPlay": "v2 leverages Track 1 opponent-targeted Mana Destruction/Void Anchor AI fix + adds 4th Void Anchor and 3x Enforcer combat-ATK suppression.",
-    "category": "Wacky / Rogue"
-  },
-  {
-    "index": 50,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG015:3,KG028:3,MC001:4,MC002:4,MC003:4,MC004:4,MC005:2,MC006:3,MC010:4,MC013:3,MC025:3,MC026:3&l=MC:3,KG:1&n=Wacky+%234:+Zero-Attack+Firewall,+Infiltrator+%26+Cannon+Fortress",
-    "name": "Wacky #4: Zero-Attack Firewall, Infiltrator & Cannon Fortress",
-    "notes": "No Zal",
-    "howToPlay": "Wins without attacking: Palisade + Defender + Firewall punish enemy attackers for 2-3 thorns damage while Infiltrator, Drone Cannon, Archer, and Destruction Protocol burn the opponent out.",
-    "category": "Wacky / Rogue"
-  },
-  {
-    "index": 51,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA001:2,RA002:2,RA004:3,RA006:3,RA007:2,RA010:3,RA011:2,RA012:3,RA013:3,RA014:2,RA015:3,RA021:2,RA027:2,ZL004:3,ZL011:2,ZL022:3&l=RA:4&z=1&n=Reanimators+L4+Graveyard+%28%2BZal+%E2%80%94+6-Card+Start,+Living+Zal%21%29",
-    "name": "Reanimators L4 Graveyard (+Zal — 6-Card Start, Living Zal!)",
-    "notes": "Zal cards",
-    "howToPlay": "Matched L4 Reanimators swapping 8 slots for 3x Materialize (T=1 pitches Reanimate targets to Discard!), 3x 0-cost Zal Guard (Living!), and 2x Zal Eraser (Living!).",
-    "category": "Zal & +Zal"
-  },
-  {
-    "index": 52,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:2,GH009:4,GH012:3,GH014:4,GH015:2,GH018:4,GH019:4,GH021:2,GH023:4,GH028:3,GH029:4,GH030:4&l=GH:4&n=GH+L4:+Pure+Cacupine,+Queen+Beever+%26+Researcher+Apex",
-    "name": "GH L4: Pure Cacupine, Queen Beever & Researcher Apex",
-    "notes": "No Zal",
-    "howToPlay": "100% pure Gene Hunters L4 (38.3% Core-15 WR): 12 zero-cost starters (Fodder, Bio Gel, Failed Merge) unlock Turn-1 Rotting Refuse/Cacupine thorns hosts while Queen Beever spawns 2 Husks/turn for Slimalgae and Roaming Researcher.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 53,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:3,AR030:4,CN039:3,GH007:2,GH009:2,GH012:3,GH013:4,GH014:4,GH015:2,GH018:3,GH019:3,GH023:3,SR030:4&l=GH:4&n=GH+L4:+Gene+Converter+Zero-Cost+LR0+Swarm",
-    "name": "GH L4: Gene Converter Zero-Cost LR0 Swarm",
-    "notes": "No Zal",
-    "howToPlay": "No-Zal 7-card Gene Converter engine (31.7% Core-15 WR): 14 zero-cost off-faction LR0 fighters (Lost Crowd Member, Inept Follower, Opening Combatant, Anomaly alpha) each draw 1 off Gene Converter while fueling Absorb chains.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 54,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:4,SR003:4,SR006:4,SR007:4,SR010:2,SR014:3,SR018:4,SR024:3,SR025:4,SR030:4&l=SR:4&n=SR+L4:+20-Spell+Overload,+Mimic+%26+Construct+Arcana",
-    "name": "SR L4: 20-Spell Overload, Mimic & Construct Arcana",
-    "notes": "No Zal",
-    "howToPlay": "Thematic 50%-Spell Sorcerers L4 (45.8% Core-15 WR): 20 Spells (4x Overload, 4x Conjure, 4x Siphon, 3x Implode, 3x Sap Mana, 2x Mimic) stabilized by 0-MP Inept Followers, Mana Batteries, Deconstructors, and scaling Immortal Constructs.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 55,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR006:2,SR007:3,SR012:3,SR014:3,SR016:3,SR018:4,SR024:3,SR025:4,SR030:4&l=SR:4&n=SR+L4:+15-Spell+Overload,+Siphon,+Wraith+%26+Construct",
-    "name": "SR L4: 15-Spell Overload, Siphon, Wraith & Construct",
-    "notes": "No Zal",
-    "howToPlay": "S-Tier Sorcerers L4 Tempo-Spell hybrid (71.7% Core-15 WR): 15 Spells (4x Overload Draw-2 recursion, Siphon, Sap Mana, Implode, Conjure) powering Immortal Construct, Starved Wraith, Deconstructor, and Mana Battery.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 56,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:2,GH009:4,GH012:4,GH014:4,GH018:3,GH019:3,GH028:3,SR001:4,SR002:2,SR016:4,SR018:4,SR020:3&l=GH:3,SR:1&n=Hybrid+GH3%2FSR1:+Queen+Beever,+Deconstructor+%26+Siphon+Splice",
-    "name": "Hybrid GH3/SR1: Queen Beever, Deconstructor & Siphon Splice",
-    "notes": "No Zal",
-    "howToPlay": "Top Gene Hunters attrition build (45.8% Core-15 WR, 2-2 vs Drone Spam): Sorcerers L1 adds Deconstructor building-snipes, Inhibitor ATK-lock, Siphon, and Assistant/Scholar MP draws to Queen Beever + Slimalgae Husk engines.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 57,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH009:4,GH014:4,GH018:4,GH028:4,GH029:3,KG015:3,KG019:3,KG020:4,KG026:4,KG027:3,KG028:4&l=KG:2,GH:2&n=Hybrid+GH2%2FKG2:+Crossbowman,+Sapper+%26+Fungus+Hunters",
-    "name": "Hybrid GH2/KG2: Crossbowman, Sapper & Fungus Hunters",
-    "notes": "No Zal",
-    "howToPlay": "Ranged anti-engine hybrid (42.5% Core-15 WR): Kingdom Archer, Crossbowman, Palisade, and Sapper snipe enemy Collectors and buildings behind 0/6 Rotting Refuse, Carnivorous Fungus, and armored 3/2 Raptortoise.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 58,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:4,GH012:4,GH014:4,GH018:4,GH019:3,GH028:4,GH030:2,KG015:4,KG020:4,KG028:4&l=GH:3,KG:1&n=Hybrid+GH3%2FKG1:+Queen+Beever,+Palisade+%26+Royal+Fungus",
-    "name": "Hybrid GH3/KG1: Queen Beever, Palisade & Royal Fungus",
-    "notes": "No Zal",
-    "howToPlay": "Royal bio-control (35.8% Core-15 / 34.4% Top-8 WR): 0-LV Palisade Shelters Queen Beever and Archer while Scholar cantrips into Slimalgae, Carnivorous Fungus, Raptortoise, and Ultimate Lifeform.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 59,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:4,KG015:2,KG018:3,KG019:2,KG020:4,KG022:3,KG026:4,KG028:4,SR002:3,SR006:4,SR016:4,SR018:3&l=KG:2,SR:2&n=Hybrid+SR2%2FKG2:+Fireball,+Mage,+Crossbowman+%26+Conjure",
-    "name": "Hybrid SR2/KG2: Fireball, Mage, Crossbowman & Conjure",
-    "notes": "No Zal",
-    "howToPlay": "S-Tier Spell-Artillery hybrid (73.3% Core-15 WR, 7-1 vs Even Kingdom): Wizard cross-pays Sorcerer costs while Mage sweeps 1-HP threats, Fireball + Siphon + Crossbowman snipe engines, and Conjure refills hands.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 60,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR017:3,AR018:3,AR025:4,SR001:4,SR002:3,SR006:4,SR008:3,SR012:3,SR016:4,SR018:3,SR030:3&l=SR:2,AR:2&n=Hybrid+SR2%2FAR2:+Maneater,+Enforcer,+Wraith+%26+Conjure",
-    "name": "Hybrid SR2/AR2: Maneater, Enforcer, Wraith & Conjure",
-    "notes": "No Zal",
-    "howToPlay": "S-Tier anti-swarm hybrid (72.5% Core-15 WR): Sorcerers L2 GS tutors Maneater against token swarms while Opening/Tired Combatants generate Boos & Cheers alongside Conjure, Siphon, Enforcer, and Starved Wraith.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 61,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG015:4,KG020:4,KG028:4,SR002:4,SR003:4,SR006:4,SR008:3,SR009:3,SR012:3,SR016:3,SR018:4&l=SR:3,KG:1&n=Hybrid+SR3%2FKG1:+Palisade,+Mana+Battery,+Wraith+%26+Spells",
-    "name": "Hybrid SR3/KG1: Palisade, Mana Battery, Wraith & Spells",
-    "notes": "No Zal",
-    "howToPlay": "A-Tier spell control (56.7% Core-15 WR): 0-LV Palisade + Archer + Scholar stabilize early boards so Mana Battery fuels Conjure Draw-2, Siphon removal, Dispel counters, Enforcer combat-locks, and Starved Wraith.",
-    "category": "Hybrid L2+"
-  },
-  {
-    "index": 62,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH006:3,GH007:3,GH009:2,GH010:3,GH012:4,GH014:4,GH015:2,GH018:4,GH019:4,GH022:3,GH023:4,GH028:4&l=GH:4&n=GH+L4:+Human+2-Starter+Husk,+Jelleagle,+Cube+%26+Lifeform",
-    "name": "GH L4: Human 2-Starter Husk, Jelleagle, Cube & Lifeform",
-    "notes": "No Zal",
-    "howToPlay": "Human-style Pure GH L4 running ONLY 2 zero-cost starters (45.0% Core-15 / 25.0% Top-8 WR, 2-2 vs Even Kingdom): GHR01 Turn-1 Husks deploy Rotting Refuse, Cacupine, and Queen Beever while Amorphous Mass re-triggers Slimalgae/Cube, Jelleagle clears boards, and Ultimate Lifeform closes.",
-    "category": "Pure L4"
-  },
-  {
-    "index": 63,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR006:4,SR007:4,SR014:3,SR016:1,SR018:3,SR025:4,SR027:4,SR028:3,SR030:3&l=SR:4&n=SR+L4:+Enshroud,+Reconstitute,+Overload+%26+Construct+Scale",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR006:4,SR007:4,SR014:3,SR016:1,SR018:3,SR025:4,SR027:4,SR028:3,SR030:3&l=SR:4&n=SR+L4%3A+Enshroud%2C+Reconstitute%2C+Overload+%26+Construct+Scale",
     "name": "SR L4: Enshroud, Reconstitute, Overload & Construct Scale",
     "notes": "No Zal",
     "howToPlay": "Late-game Oblivion-recursion scale deck (45.8% Core-15 WR, AvgT=11.4, 3-1 vs Even Kingdom): Enshroud (Hand) blanks enemy Combat phases and Reconstitute + Mana Battery recur obliterated Enshroud, Implode, and Overload copies while Immortal Construct scales to 10/10.",
     "category": "Pure L4"
   },
   {
-    "index": 64,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR002:4,SR003:4,SR005:4,SR007:4,SR011:3,SR016:4,SR017:3,SR019:3,SR022:3,SR023:4,SR025:4&l=SR:4&n=SR+L4:+Reforger,+Reset,+Puppeted+Golem+%26+Mana+Leech",
+    "index": 24,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR002:4,SR003:4,SR005:4,SR007:4,SR011:3,SR016:4,SR017:3,SR019:3,SR022:3,SR023:4,SR025:4&l=SR:4&n=SR+L4%3A+Reforger%2C+Reset%2C+Puppeted+Golem+%26+Mana+Leech",
     "name": "SR L4: Reforger, Reset, Puppeted Golem & Mana Leech",
     "notes": "No Zal",
     "howToPlay": "Pure Sorcerers L4 Value-Golem build (50.8% Core-15 / 37.5% Top-8 WR): Reforger reverts L3 Discard-MP back into live spells and golems while Mana Leech, Reckless Caster, Reset, Puppeted Golem, Whirling Golem, and Immortal Construct out-grind midrange.",
     "category": "Pure L4"
   },
   {
-    "index": 65,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:4,CN011:3,CN027:4,CN031:4,CN037:2,CN041:3,CN043:4,CN049:3,CN055:2,CN057:4,CN059:3&l=CN:4&n=CN+L4:+Chronite+Prism,+Extend,+Expand+%26+Shooting+Star",
+    "index": 25,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR004:3,AR005:3,AR006:4,AR007:4,AR008:3,AR009:3,AR013:3,AR015:3,AR021:4,AR023:3,AR025:4,AR027:3&l=AR:4&n=AR+L4%3A+Solo+Champion%2C+Give+Prize+%26+Encore",
+    "name": "AR L4: Solo Champion, Give Prize & Encore",
+    "notes": "No Zal",
+    "howToPlay": "Excite Crowd funnels all Crowd tokens into Cheers to power Solo Champion, Comeback Champ, Fan Favorite, +3/+3 Give Prize, and Encore Chant double-Combat turns.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 26,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR002:3,AR003:3,AR009:1,AR010:4,AR011:2,AR016:1,AR018:4,AR019:1,AR020:3,AR021:3,AR024:4,AR025:3,AR026:4,AR028:4&l=AR:4&n=AR+L4%3A+Rile+Crowd%2C+Confident+Combatant+%26+Dino",
+    "name": "AR L4: Rile Crowd, Confident Combatant & Dino",
+    "notes": "No Zal",
+    "howToPlay": "v2 trims excess 12B/8B top-end down to 1x Dinosaur + 1x Crowd-Fueled Fighter and adds 4x 1B Confident Combatant + Combo Partner for explosive early tempo.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 27,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR005:2,AR007:3,AR012:3,AR014:3,AR015:4,AR016:3,AR017:3,AR018:4,AR020:3,AR021:4,AR022:4,AR025:4&l=AR:4&n=AR+L4%3A+Beverage+Distributor%2C+Comeback+Champ+%26+Fighter",
+    "name": "AR L4: Beverage Distributor, Comeback Champ & Fighter",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "100% Wave-1 Pure Arena L4 midrange: Tired Combatant + Beverage Distributor generate +2 Cheers per unexhaust/Sideline to deploy Comeback Champ, Fan Favorite, and giant Crowd-Fueled Fighters.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 28,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC002:4,MC004:3,MC005:2,MC006:3,MC008:2,MC013:3,MC014:3,MC016:4,MC017:4,MC018:3,MC021:3,MC025:2&l=MC:4&n=MC+L4%3A+Zapper%2C+Striker+%26+Firewall+Grid",
+    "name": "MC L4: Zapper, Striker & Firewall Grid",
+    "notes": "No Zal",
+    "howToPlay": "High-Store Power engine fueling 5/5 Zapper snipers, Striker overkill burn, Resource Hub Material scaling, and Firewall 0-ATK thorns.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 29,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC002:4,MC003:3,MC004:3,MC010:3,MC015:2,MC019:3,MC022:2,MC023:3,MC024:3,MC026:3,MC027:3,MC028:2,MC029:2&l=MC:4&n=MC+L4%3A+Nuclear+Plant%2C+Infiltrator+%26+Virus",
+    "name": "MC L4: Nuclear Plant, Infiltrator & Virus",
+    "notes": "No Zal",
+    "howToPlay": "Attritional Machines combining Infiltrator hand-spy burn, Oblivion Virus combat kills, Structure Sapper, Nuclear Plant +8P, and Destruction Protocol.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 30,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:3,RA002:2,RA003:2,RA004:3,RA006:4,RA011:3,RA012:3,RA014:2,RA015:3,RA019:2,RA021:3,RA025:3,RA027:3,RA028:2,RA029:2&l=RA:4&n=RA+L4%3A+Necronomicon%2C+Desecrated+Grounds+%26+King",
+    "name": "RA L4: Necronomicon, Desecrated Grounds & King",
+    "notes": "No Zal",
+    "howToPlay": "v2 upgrades slow Mausoleum/Nosy Neighbor slots into 3x Summoning Stone, 2x Phantom Estate, and a 3rd Necronomicon (46.2% R1 playWR).",
+    "category": "Pure L4"
+  },
+  {
+    "index": 31,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA002:3,RA004:4,RA005:3,RA006:4,RA007:3,RA010:3,RA011:3,RA014:3,RA016:3,RA018:2,RA022:3,RA025:3,RA029:3&l=RA:4&n=RA+L4%3A+Wandering+Spirit%2C+Mausoleum+%26+Master+Animator",
+    "name": "RA L4: Wandering Spirit, Mausoleum & Master Animator",
+    "notes": "No Zal",
+    "howToPlay": "Showcases Patch-1 reworked RA022 Wandering Spirit (DUR 3 pure slot-blocker + Play: Draw 1!) alongside Immortal Mausoleum, Altar of Desire, Final Resting Place, and Master Animator.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 32,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:3,AR030:4,GH004:3,GH009:3,GH010:4,GH012:4,GH014:2,GH016:3,GH018:3,GH019:4,GH021:4,GH029:3&l=GH:4&n=GH+L4%3A+Consumption+Cube%2C+Violent+Bunker+%26+Raptortoise",
+    "name": "GH L4: Consumption Cube, Violent Bunker & Raptortoise",
+    "notes": "No Zal",
+    "howToPlay": "v2 adds real early Front ATK (4x 0-cost 2/1 Lost Crowd Member, 3x Opening Combatant, 3x 3/2 Raptortoise) alongside newly unexhausted Consumption Cube, Violent Bunker, and Gene Collector.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 33,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:4,GH003:1,GH005:4,GH007:4,GH009:3,GH012:4,GH014:4,GH018:3,GH023:3,GH028:4,GH029:3,GH030:3&l=GH:4&n=GH+L4%3A+Rotting+Refuse+Creature+Launcher+%26+Fungus",
+    "name": "GH L4: Rotting Refuse Creature Launcher & Fungus",
+    "notes": "No Zal",
+    "howToPlay": "v2 combines Track 1 Creature Launcher -> 0/6 Rotting Refuse 8-damage AI fix with 4x Carnivorous Fungus and 4x 0-cost Opening Combatant.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 34,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:2,GH009:4,GH012:3,GH014:4,GH015:2,GH018:4,GH019:4,GH021:2,GH023:4,GH028:3,GH029:4,GH030:4&l=GH:4&n=GH+L4%3A+Pure+Cacupine%2C+Queen+Beever+%26+Researcher+Apex",
+    "name": "GH L4: Pure Cacupine, Queen Beever & Researcher Apex",
+    "notes": "No Zal",
+    "howToPlay": "100% pure Gene Hunters L4 (38.3% Core-15 WR): 12 zero-cost starters (Fodder, Bio Gel, Failed Merge) unlock Turn-1 Rotting Refuse/Cacupine thorns hosts while Queen Beever spawns 2 Husks/turn for Slimalgae and Roaming Researcher.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 35,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:3,AR030:4,CN039:3,GH007:2,GH009:2,GH012:3,GH013:4,GH014:4,GH015:2,GH018:3,GH019:3,GH023:3,SR030:4&l=GH:4&n=GH+L4%3A+Gene+Converter+Zero-Cost+LR0+Swarm",
+    "name": "GH L4: Gene Converter Zero-Cost LR0 Swarm",
+    "notes": "No Zal",
+    "howToPlay": "No-Zal 7-card Gene Converter engine (31.7% Core-15 WR): 14 zero-cost off-faction LR0 fighters (Lost Crowd Member, Inept Follower, Opening Combatant, Anomaly alpha) each draw 1 off Gene Converter while fueling Absorb chains.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 36,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN005:3,CN007:4,CN009:3,CN023:3,CN029:3,CN037:3,CN041:3,CN043:4,CN045:2,CN057:4,CN059:4&l=CN:4&n=CN+L4%3A+Phoenix%2C+Shooting+Star+%26+Chronomancer",
+    "name": "CN L4: Phoenix, Shooting Star & Chronomancer",
+    "notes": "No Zal",
+    "howToPlay": "Grows Chronite Egg into immortal Chronite Phoenix and Ages 0-cost Chronite Capsule into 5-ATK unexhausted Shooting Star alongside Master Chronomancer.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 37,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN011:3,CN015:2,CN017:4,CN021:3,CN025:2,CN027:4,CN033:3,CN039:3,CN047:3,CN051:3,CN053:2,CN057:4&l=CN:4&n=CN+L4%3A+Ancient+Watcher%2C+Chosen+Chronite+%26+Purge",
+    "name": "CN L4: Ancient Watcher, Chosen Chronite & Purge",
+    "notes": "No Zal",
+    "howToPlay": "Direct-Future L2+ toolbox featuring Ancient Watcher mark-obliteration, Time Keeper -> Chosen Chronite DUR scaling, Purge effect-wipe, and Looper.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 38,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:4,CN011:3,CN027:4,CN031:4,CN037:2,CN041:3,CN043:4,CN049:3,CN055:2,CN057:4,CN059:3&l=CN:4&n=CN+L4%3A+Chronite+Prism%2C+Extend%2C+Expand+%26+Shooting+Star",
     "name": "CN L4: Chronite Prism, Extend, Expand & Shooting Star",
     "notes": "No Zal",
     "howToPlay": "Chronites L4 multi-play & DUR-manipulation storm (58.3% Core-15 WR, 3-1 vs Even Kingdom): Expand adds permanent Past/Future slots, Extend/Contract pops Capsule into 5-ATK Shooting Star or destroys enemy buildings, and Chronite Prism burns per 3 cards played.",
     "category": "Pure L4"
   },
   {
-    "index": 66,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:3,GH012:4,GH014:4,GH019:4,GH022:4,GH023:3,GH028:3,SR001:2,SR002:2,SR016:4,SR018:4&l=GH:3,SR:1&n=Hybrid+GH3%2FSR1:+3-Starter+Amorphous+Mass,+Beever+%26+Lifeform",
-    "name": "Hybrid GH3/SR1: 3-Starter Amorphous Mass, Beever & Lifeform",
+    "index": 39,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR017:3,AR018:3,AR025:4,SR001:4,SR002:3,SR006:4,SR008:3,SR012:3,SR016:4,SR018:3,SR030:3&l=SR:2,AR:2&n=Hybrid+SR2%2FAR2%3A+Maneater%2C+Enforcer%2C+Wraith+%26+Conjure",
+    "name": "Hybrid SR2/AR2: Maneater, Enforcer, Wraith & Conjure",
     "notes": "No Zal",
-    "howToPlay": "Low-starter human-style GH3/SR1 splice (50.8% Core-15 WR with only 3 zero-cost bodies): Amorphous Mass pops and replays Efficient Scholar, Replicating Slimalgae, and Queen Beever (Play) triggers for free while Deconstructor answers buildings and Ultimate Lifeform closes.",
+    "howToPlay": "S-Tier anti-swarm hybrid (72.5% Core-15 WR): Sorcerers L2 GS tutors Maneater against token swarms while Opening/Tired Combatants generate Boos & Cheers alongside Conjure, Siphon, Enforcer, and Starved Wraith.",
     "category": "Hybrid L2+"
   },
   {
-    "index": 67,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR015:4,AR018:4,AR025:3,GH006:3,GH009:3,GH014:4,GH017:4,GH018:4,GH023:4,GH028:4&l=GH:2,AR:2&n=Hybrid+GH2%2FAR2:+Gene+Vault,+Comeback+Champ,+Maneater+%26+Jelleagle",
-    "name": "Hybrid GH2/AR2: Gene Vault, Comeback Champ, Maneater & Jelleagle",
+    "index": 40,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG015:4,KG020:4,KG028:4,SR002:4,SR003:4,SR006:4,SR008:3,SR009:3,SR012:3,SR016:3,SR018:4&l=SR:3,KG:1&n=Hybrid+SR3%2FKG1%3A+Palisade%2C+Mana+Battery%2C+Wraith+%26+Spells",
+    "name": "Hybrid SR3/KG1: Palisade, Mana Battery, Wraith & Spells",
     "notes": "No Zal",
-    "howToPlay": "Gene Vault cheat-engine hybrid (41.7% Core-15 WR): Gene Vault absorbs 6/3 Comeback Champ and Maneater from hand and deploys them via Absorb (A3/A2) without spending Cheers or Boos alongside Jelleagle and Raptortoise.",
+    "howToPlay": "A-Tier spell control (56.7% Core-15 WR): 0-LV Palisade + Archer + Scholar stabilize early boards so Mana Battery fuels Conjure Draw-2, Siphon removal, Dispel counters, Enforcer combat-locks, and Starved Wraith.",
     "category": "Hybrid L2+"
   },
   {
-    "index": 68,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:3,GH012:4,GH014:4,GH018:2,GH019:4,GH022:3,GH023:4,GH028:3,RA004:4,RA006:4,RA026:2&l=GH:3,RA:1&n=Hybrid+GH3%2FRA1:+Sacrificial+Soul,+1-HP+Slimalgae+%26+Lifeform",
-    "name": "Hybrid GH3/RA1: Sacrificial Soul, 1-HP Slimalgae & Lifeform",
-    "notes": "No Zal",
-    "howToPlay": "1-HP Bio-Reanimator splice (42.5% Core-15 WR): Tired Mason and Hardened Skeleton pitch 1-HP Replicating Slimalgae, Ultimate Lifeform, and Amorphous Mass so 0-cost Sacrificial Soul reanimates them onto the board.",
+    "index": 41,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:3,KG008:3,KG011:2,KG016:4,KG017:3,KG018:3,KG020:4,KG023:3,KG026:4,KG028:4,SR002:3,SR018:4&l=KG:3,SR:1&n=Hybrid+KG3%2FSR1%3A+Wave+1+Noble%2C+Cavalry+%26+Deconstructor",
+    "name": "Hybrid KG3/SR1: Wave 1 Noble, Cavalry & Deconstructor",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "100% Wave-1 proactive KG3/SR1 midrange: Noble (+2 LV & Pay 2) accelerates Charger and Mercenary while Sorcerers L1 adds 4x Deconstructor building hate and 3x Siphon.",
     "category": "Hybrid L2+"
   },
   {
-    "index": 69,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,SR002:3,SR006:4,SR008:3,SR016:4,SR018:4,SR030:3&l=MC:2,SR:2&n=Hybrid+SR2%2FMC2:+Collector,+Zapper,+Deconstructor+%26+Conjure",
+    "index": 42,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:3,AR015:4,AR021:3,AR025:3,AR030:4,KG008:4,KG011:4,KG018:3,KG021:4,KG027:4,KG030:4&l=KG:2,AR:2&n=Hybrid+KG2%2FAR2%3A+Wave+1+Keep%2C+Comeback+Champ+%26+Vanilla+Pit",
+    "name": "Hybrid KG2/AR2: Wave 1 Keep, Comeback Champ & Vanilla Pit",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "100% Wave-1 KG2/AR2 synergy: Quarry tutors Keep (+2 ATK & Draw 1 on textless Lost Crowd Member, Peasant, Militia, and Knight!) while Event Organizer and Excite Crowd power Comeback Champ.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 43,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR005:3,AR007:4,AR012:3,AR013:3,AR015:4,AR018:4,AR020:4,AR021:4,AR025:4,SR002:3,SR018:4&l=AR:3,SR:1&n=Hybrid+AR3%2FSR1%3A+Wave+1+Solo+Champion%2C+Maneater+%26+Deconstructor",
+    "name": "Hybrid AR3/SR1: Wave 1 Solo Champion, Maneater & Deconstructor",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "100% Wave-1 AR3/SR1 tempo: Solo Champion sidelines your Front into unexhausted Crowd Members for Fan Favorite & Comeback Champ while Deconstructor and Siphon clear enemy blockers/buildings.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 44,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG004:2,KG008:4,KG011:4,KG013:2,KG020:3,KG028:3,MC001:4,MC003:4,MC004:3,MC006:3,MC013:3,MC021:3,MC022:2&l=MC:2,KG:2&n=Hybrid+KG2%2FMC2%3A+Keep+%26+Firewall+Drone+Foundry",
+    "name": "Hybrid KG2/MC2: Keep & Firewall Drone Foundry",
+    "notes": "No Zal",
+    "howToPlay": "Quarry finds Keep (+2 ATK turns every Recycler Drone into a 3/1!) while Firewall makes 0-ATK Stone Wall, Defender, and Drone Cannon deal 2-3 thorns damage.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 45,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:3,KG018:4,KG020:4,KG021:3,KG022:3,KG026:4,KG028:4,RA004:4,RA006:4,RA007:3,RA014:2,RA025:2&l=KG:2,RA:2&n=Hybrid+KG2%2FRA2%3A+Living+Knights%2C+Animated+Wizard+%26+King",
+    "name": "Hybrid KG2/RA2: Living Knights, Animated Wizard & King",
+    "notes": "No Zal",
+    "howToPlay": "Fills the KG/RA pair: Reanimators [L2] grants Living to all Kingdom minions so burying Knight/Wizard draws cards, Animated Foundation & Phantom Estate reanimate Wizard/Mage/Crossbowman for free, and Embalmed King cheats LV4 units.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 46,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH009:4,GH014:4,GH018:4,GH028:4,GH029:3,KG015:3,KG019:3,KG020:4,KG026:4,KG027:3,KG028:4&l=KG:2,GH:2&n=Hybrid+GH2%2FKG2%3A+Crossbowman%2C+Sapper+%26+Fungus+Hunters",
+    "name": "Hybrid GH2/KG2: Crossbowman, Sapper & Fungus Hunters",
+    "notes": "No Zal",
+    "howToPlay": "Ranged anti-engine hybrid (42.5% Core-15 WR): Kingdom Archer, Crossbowman, Palisade, and Sapper snipe enemy Collectors and buildings behind 0/6 Rotting Refuse, Carnivorous Fungus, and armored 3/2 Raptortoise.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 47,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:4,GH012:4,GH014:4,GH018:4,GH019:3,GH028:4,GH030:2,KG015:4,KG020:4,KG028:4&l=GH:3,KG:1&n=Hybrid+GH3%2FKG1%3A+Queen+Beever%2C+Palisade+%26+Royal+Fungus",
+    "name": "Hybrid GH3/KG1: Queen Beever, Palisade & Royal Fungus",
+    "notes": "No Zal",
+    "howToPlay": "Royal bio-control (35.8% Core-15 / 34.4% Top-8 WR): 0-LV Palisade Shelters Queen Beever and Archer while Scholar cantrips into Slimalgae, Carnivorous Fungus, Raptortoise, and Ultimate Lifeform.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 48,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:3,CN027:4,CN053:3,CN057:4,KG002:2,KG007:3,KG018:3,KG020:4,KG022:3,KG026:4,KG028:4,KG029:3&l=KG:2,CN:2&n=Hybrid+KG2%2FCN2%3A+Tax+Collector+%26+Flatten+Snipers",
+    "name": "Hybrid KG2/CN2: Tax Collector & Flatten Snipers",
+    "notes": "No Zal",
+    "howToPlay": "Tax Collector extends Wealth, Barrier, and Shape DUR while Future Flatten sets enemy threats to 1 HP for Archer, Crossbowman, Wizard, and Mage snipes.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 49,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,SR002:3,SR006:4,SR008:3,SR016:4,SR018:4,SR030:3&l=MC:2,SR:2&n=Hybrid+SR2%2FMC2%3A+Collector%2C+Zapper%2C+Deconstructor+%26+Conjure",
     "name": "Hybrid SR2/MC2: Collector, Zapper, Deconstructor & Conjure",
     "notes": "No Zal",
     "howToPlay": "S+-Tier Arcane-Tech hybrid (85.0% Core-15 / 75.0% Top-8 WR with 0 Drone Cannons or Defenders): Conjure solves Machines' L2 card-draw bottleneck while Collector + Battery charge 5/5 Zapper 3-DMG snipes, Striker overkill, and Deconstructor building kills.",
     "category": "Hybrid L2+"
   },
   {
-    "index": 70,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR014:3,AR015:4,AR016:3,AR018:4,AR020:4,AR021:3,AR022:4,AR025:4,RA004:4,RA006:4&l=AR:3,RA:1&n=Hybrid+AR3%2FRA1:+Tired+Tribal+Beverage+Distributor+%26+Fighter",
+    "index": 50,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA004:3,RA006:4,RA007:3,RA012:3,RA014:3,RA027:2,SR001:4,SR006:2,SR008:3,SR012:3,SR016:4,SR021:3,SR024:3&l=SR:2,RA:2&n=Hybrid+SR2%2FRA2%3A+Living+Sorcerers+%26+Animated+Repeater",
+    "name": "Hybrid SR2/RA2: Living Sorcerers & Animated Repeater",
+    "notes": "No Zal",
+    "howToPlay": "Reanimators L2 gives Sorcerers minions Living for Bury card draw; Animated Foundation reanimates 2-HP Repeater for free and Phantom Estate recurs Enforcer/Assistant.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 51,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH009:3,GH010:4,GH016:3,GH017:1,GH021:3,SR001:4,SR006:2,SR008:4,SR011:3,SR012:3,SR016:4,SR022:3,SR030:3&l=SR:2,GH:2&n=Hybrid+SR2%2FGH2%3A+Wraith%2C+Bunker+%26+Cube+Splice",
+    "name": "Hybrid SR2/GH2: Wraith, Bunker & Cube Splice",
+    "notes": "No Zal",
+    "howToPlay": "v2 swaps Crazed Repurposer for 3x Starved Wraith (free deck-top MP + Whirling Golem refill!), 4th Enforcer, and 4th Consumption Cube (45.5% R1 playWR).",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 52,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:3,GH012:4,GH014:4,GH019:4,GH022:4,GH023:3,GH028:3,SR001:2,SR002:2,SR016:4,SR018:4&l=GH:3,SR:1&n=Hybrid+GH3%2FSR1%3A+3-Starter+Amorphous+Mass%2C+Beever+%26+Lifeform",
+    "name": "Hybrid GH3/SR1: 3-Starter Amorphous Mass, Beever & Lifeform",
+    "notes": "No Zal",
+    "howToPlay": "Low-starter human-style GH3/SR1 splice (50.8% Core-15 WR with only 3 zero-cost bodies): Amorphous Mass pops and replays Efficient Scholar, Replicating Slimalgae, and Queen Beever (Play) triggers for free while Deconstructor answers buildings and Ultimate Lifeform closes.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 53,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:3,AR009:4,AR018:3,AR023:3,AR025:4,MC001:4,MC003:4,MC004:3,MC016:4,MC017:3,MC018:3,MC025:2&l=MC:2,AR:2&n=Hybrid+MC2%2FAR2%3A+Striker+Overkill+%26+Combo+Pit",
+    "name": "Hybrid MC2/AR2: Striker Overkill & Combo Pit",
+    "notes": "No Zal",
+    "howToPlay": "Combo Partner buffs Striker & Zapper by +2 ATK in Combat for lethal overkill burn while Recycler Drones farm Arena Boos and Cheers.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 54,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH002:3,GH010:3,GH014:4,GH018:4,GH023:4,MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,MC023:3&l=MC:2,GH:2&n=Hybrid+MC2%2FGH2%3A+Armored+Raptortoise%2C+Collector%2C+Zapper+%26+Fungus",
+    "name": "Hybrid MC2/GH2: Armored Raptortoise, Collector, Zapper & Fungus",
+    "notes": "No Zal",
+    "howToPlay": "No-Zal 7-card MC2/GH2 midrange: Armored 3/2 Raptortoise & Cacupine control Front combat while Collector + Battery power 5/5 Zapper snipes, Striker overkill, and Carnivorous Fungus absorbs.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 55,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:3,CN027:4,CN053:4,CN057:3,MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,MC023:3&l=MC:2,CN:2&n=Hybrid+MC2%2FCN2%3A+Future+Flatten%2C+Striker+Overkill+%26+Zapper",
+    "name": "Hybrid MC2/CN2: Future Flatten, Striker Overkill & Zapper",
+    "notes": "No Zal",
+    "howToPlay": "Fills the MC/CN pair: Chronites [L2] (+1 Draw) solves Machines L2 card draw while Future Flatten sets enemy bosses to 1 HP for massive Striker overkill burn and Past-row Zapper snipes!",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 56,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:2,AR009:3,AR015:4,AR018:4,AR021:1,AR024:3,AR025:4,AR030:3,RA004:3,RA006:4,RA012:3,RA014:3,RA025:3&l=RA:2,AR:2&n=Hybrid+RA2%2FAR2%3A+Living+Pit+%26+4x+Comeback+Champ",
+    "name": "Hybrid RA2/AR2: Living Pit & 4x Comeback Champ",
+    "notes": "No Zal",
+    "howToPlay": "v2 maximizes 100%-playWR Comeback Champ (4x) with Excite Crowd and 1B Confident Combatants while Embalmed King cheats Champ via Burying Living Arena minions.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 57,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR014:3,AR015:4,AR016:3,AR018:4,AR020:4,AR021:3,AR022:4,AR025:4,RA004:4,RA006:4&l=AR:3,RA:1&n=Hybrid+AR3%2FRA1%3A+Tired+Tribal+Beverage+Distributor+%26+Fighter",
     "name": "Hybrid AR3/RA1: Tired Tribal Beverage Distributor & Fighter",
     "notes": "No Zal",
     "howToPlay": "Digital long-game 'Tired' tribal value-ramp (58.3% Core-15 / 46.9% Top-8 WR, AvgT=12.7): 8 'Tired' minions (Tired Combatant + Tired Mason) trigger Beverage Distributor (+2 Cheers on Sideline or unexhaust) to supercharge Crowd-Fueled Fighter.",
     "category": "Hybrid L2+"
   },
   {
-    "index": 71,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR014:3,AR015:4,AR016:3,AR017:4,AR018:4,AR022:4,AR025:4,CN017:4,CN027:4,CN053:3,CN057:3&l=AR:2,CN:2&n=Hybrid+AR2%2FCN2:+Beverage+Distributor,+Tired+Acolyte+%26+Fighter",
-    "name": "Hybrid AR2/CN2: Beverage Distributor, Tired Acolyte & Fighter",
+    "index": 58,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH007:3,GH009:3,GH012:4,GH014:4,GH018:2,GH019:4,GH022:3,GH023:4,GH028:3,RA004:4,RA006:4,RA026:2&l=GH:3,RA:1&n=Hybrid+GH3%2FRA1%3A+Sacrificial+Soul%2C+1-HP+Slimalgae+%26+Lifeform",
+    "name": "Hybrid GH3/RA1: Sacrificial Soul, 1-HP Slimalgae & Lifeform",
     "notes": "No Zal",
-    "howToPlay": "S-Tier 'Tired' Time-Pit hybrid (76.7% Core-15 / 53.1% Top-8 WR, 8-0 vs Even Kingdom lists): Friendly Combatant sidelines Tired Combatant and Tired Acolyte/Sage for +2 Cheers off Beverage Distributor while Flatten sets enemy threats to 1 HP.",
+    "howToPlay": "1-HP Bio-Reanimator splice (42.5% Core-15 WR): Tired Mason and Hardened Skeleton pitch 1-HP Replicating Slimalgae, Ultimate Lifeform, and Amorphous Mass so 0-cost Sacrificial Soul reanimates them onto the board.",
     "category": "Hybrid L2+"
   },
   {
-    "index": 72,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,RA004:4,RA006:4,RA014:4,RA016:4,RA025:2,RA026:3&l=MC:2,RA:2&n=Hybrid+RA2%2FMC2:+Embalmed+King,+Living+Zapper+%26+Collector",
-    "name": "Hybrid RA2/MC2: Embalmed King, Living Zapper & Collector",
+    "index": 59,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN017:4,CN027:4,CN053:3,CN057:4,RA004:4,RA006:4,RA007:3,RA014:3,RA016:4,RA025:3&l=CN:2,RA:2&n=Hybrid+RA2%2FCN2%3A+Living+Chronites%2C+Looper+%26+Phantom+Estate",
+    "name": "Hybrid RA2/CN2: Living Chronites, Looper & Phantom Estate",
     "notes": "No Zal",
-    "howToPlay": "Cyber-Necromancy hybrid (68.3% Core-15 / 57.8% Top-8 WR): Reanimators L2 grants Living to all Machine minions so Tired Mason and Hardened Skeleton draw off burying Zapper, then Embalmed King reanimates 5/5 Zapper for 0M/0P alongside 3/1 Rune-Carved Cadaver.",
+    "howToPlay": "Fills the RA/CN pair: Reanimators [L2] grants Living to all Chronites minions so CN discards/Bury trigger draws while Sacrificial Soul, Animated Foundation, and Phantom Estate recur Looper & Fledgling Chronite for free!",
     "category": "Hybrid L2+"
   },
   {
-    "index": 73,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:4,CN011:2,CN017:3,CN027:4,CN031:4,CN043:4,CN057:4,SR002:3,SR016:4,SR018:4&l=CN:3,SR:1&n=Hybrid+CN3%2FSR1:+Contract,+Chronite+Prism+%26+Deconstructor",
-    "name": "Hybrid CN3/SR1: Contract, Chronite Prism & Deconstructor",
+    "index": 60,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR012:3,AR015:4,AR018:4,AR025:3,GH006:3,GH009:3,GH014:4,GH017:4,GH018:4,GH023:4,GH028:4&l=GH:2,AR:2&n=Hybrid+GH2%2FAR2%3A+Gene+Vault%2C+Comeback+Champ%2C+Maneater+%26+Jelleagle",
+    "name": "Hybrid GH2/AR2: Gene Vault, Comeback Champ, Maneater & Jelleagle",
     "notes": "No Zal",
-    "howToPlay": "S+-Tier Anti-Building Tempo Storm (90.0% Core-15 WR, AvgT=5.5, 8-0 vs Even Kingdom lists, 2-2 vs Full Machines): Contract (-2 DUR) + Deconstructor (4 DMG) demolish enemy buildings while Respawner and Chronite Prism burn out opponents.",
+    "howToPlay": "Gene Vault cheat-engine hybrid (41.7% Core-15 WR): Gene Vault absorbs 6/3 Comeback Champ and Maneater from hand and deploys them via Absorb (A3/A2) without spending Cheers or Boos alongside Jelleagle and Raptortoise.",
     "category": "Hybrid L2+"
   },
   {
-    "index": 74,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:3,KG018:3,KG019:3,KG020:4,KG022:4,KG026:4,KG028:4,SR002:3,SR006:4,SR016:4,SR018:4&l=KG:2,SR:2&n=Hybrid+SR2%2FKG2:+Anti-Meta+Deconstructor,+Mage+%26+Sapper+Tech",
-    "name": "Hybrid SR2/KG2: Anti-Meta Deconstructor, Mage & Sapper Tech",
+    "index": 61,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:3,CN007:4,CN021:3,CN043:3,CN047:3,CN053:3,CN057:4,GH009:3,GH010:3,GH014:2,GH017:2,GH021:4,GH029:3&l=CN:2,GH:2&n=Hybrid+CN2%2FGH2%3A+Future+Flatten+%26+Bio-Collector",
+    "name": "Hybrid CN2/GH2: Future Flatten & Bio-Collector",
     "notes": "No Zal",
-    "howToPlay": "Dedicated Anti-Engine Tech shell (70.0% Core-15 / 46.9% Top-8 WR, 8-0 vs Even Kingdom & Andrea's Even Kingdom): 4x Deconstructor, 4x Mage, 3x Sapper, 4x Crossbowman, and 3x Siphon dismantle building and midrange engines while Conjure + Scholar refill hands.",
+    "howToPlay": "Chronites L2 plays Future Flatten (set enemy HP to 1) for instant Gene Collector / Carnivorous Fungus Absorbs, while Time Converter discounts GH costs by 2.",
     "category": "Hybrid L2+"
   },
   {
-    "index": 75,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL004:4,ZL010:4,ZL013:4,ZL015:3,ZL016:4,ZL020:4,ZL021:3,ZL022:4,ZL023:3,ZL025:4,ZL026:3&l=NONE&z=1&n=Zal+Core%3A+Pure+0-Loyalty+Barracks%2C+Monument+%26+Teleporter",
-    "name": "Zal Core: Pure 0-Loyalty Barracks, Monument & Teleporter",
+    "index": 62,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL002:1,ZL004:4,ZL010:4,ZL011:2,ZL012:4,ZL013:3,ZL014:3,ZL017:1,ZL018:4,ZL020:4,ZL022:4,ZL025:4,ZL028:2&l=NONE&z=1&n=Zal+Core%3A+Pure+0-Loyalty+Monolith+%26+4x+Watchtower",
+    "name": "Zal Core: Pure 0-Loyalty Monolith & 4x Watchtower",
     "notes": "Zal cards",
-    "howToPlay": "100% Pure 0-Loyalty Zal midrange-control (60.0% Core-15 WR): Zal Barracks + Summon recur 1/2 bodies while Zal Monument (+1 HP, gated loot, C Exh player burn), 2-DMG Watchtower, Stall, Cell, and Teleporter outlast aggro.",
+    "howToPlay": "v2 cuts slow 0/2 Zal Guide for 4th Zal Watchtower (2 DMG every End phase at 0 factions!), 4th Strengthen, and 0-cost Experiment: Chimera.",
     "category": "Zal & +Zal"
   },
   {
-    "index": 76,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:3,KG020:4,KG028:4,MC003:4,MC022:2,MC023:4,SR018:4,ZL002:3,ZL003:4,ZL020:4,ZL022:4&l=NONE&z=1&n=Zal+Void+%233%3A+0-Loyalty+Purity+(Hand)+L1+Soup+%26+4%2F4+Chimera",
-    "name": "Zal Void #3: 0-Loyalty Purity (Hand) L1 Soup & 4/4 Chimera",
-    "notes": "Zal + Void Cards (Purity)",
-    "howToPlay": "Patch 2 0-Loyalty Purity flagship (60.0% Core-15 / 56.3% Top-8 WR, 3-1 vs Full Machines & Even Kingdom): Reveal Purity from hand in Start phase to restore L1 staples across 5 factions as L0, then drop 0-cost 4/4 effect-immune Chimera.",
-    "category": "Void / Purity"
-  },
-  {
-    "index": 77,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:3,KG020:4,KG028:4,MC003:4,MC022:2,MC023:3,RA004:4,RA006:2,SR018:4,ZL002:2,ZL003:4,ZL009:4&l=KG:1,SR:1,MC:1,CN:1&z=1&n=Zal+Void+%234%3A+1%2F1%2F1%2F1+Rainbow+Purity+(Hand)+%26+4%2F4+Chimera",
-    "name": "Zal Void #4: 1/1/1/1 Rainbow Purity (Hand) & 4/4 Chimera",
-    "notes": "Zal + Void Cards (Purity)",
-    "howToPlay": "Patch 2 1/1/1/1 Rainbow Purity (66.7% Core-15 / 40.6% Top-8 WR): KG1/SR1/MC1/CN1 (+2M GS!) reveals Purity from hand to unlock splashed RA1 Tired Mason & Sacrificial Soul alongside 0-cost 3/1 Sympathizer and 4/4 effect-immune Chimera.",
-    "category": "Void / Purity"
-  },
-  {
-    "index": 78,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR030:4,CN039:3,GH028:4,RA020:4,SR030:4,ZL002:4,ZL005:4,ZL010:4,ZL020:4,ZL022:3,ZL025:2&l=NONE&z=1&n=Wacky+%235%3A+0-Loyalty+Zal+Merchant+Free+L0-Titans+%26+4%2F4+Chimera",
-    "name": "Wacky #5: 0-Loyalty Zal Merchant Free L0-Titans & 4/4 Chimera",
+    "index": 63,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=ZL010:3,ZL012:2,ZL013:2,ZL015:3,ZL016:4,ZL017:1,ZL018:4,ZL019:3,ZL020:4,ZL022:4,ZL024:2,ZL025:4,ZL026:4&l=NONE&z=1&n=Zal+Core%3A+Pure+0-Loyalty+Zal+Arena+%26+Monument+Burn",
+    "name": "Zal Core: Pure 0-Loyalty Zal Arena & Monument Burn",
     "notes": "Zal cards",
-    "howToPlay": "Zero-Void 0-Loyalty L0-Rainbow (46.7% Core-15 WR): Zal Merchant (G/R Use: -1 avg cost) cheats B1 2/5 Lonely Visage and A1 0/6 Rotting Refuse into play for 0 cost alongside 0-cost multi-faction L0 openers and Turn-1 4/4 Chimera.",
-    "category": "Wacky / Rogue"
-  },
-  {
-    "index": 79,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH004:4,GH029:3,GH030:4,ZL001:4,ZL002:2,ZL010:3,ZL013:4,ZL014:3,ZL016:3,ZL020:4,ZL022:3,ZL025:3&l=NONE&z=1&n=Wacky+%236%3A+0-Loyalty+Zomblight+Gene+%26+Free+Mirror+Recursion",
-    "name": "Wacky #6: 0-Loyalty Zomblight Gene & Free Mirror Recursion",
-    "notes": "Zal cards",
-    "howToPlay": "Emergent 0-Loyalty name-matcher combo (40.0% Core-15 WR): 0-cost Chimera permanently unlocks GHR01 Absorb so Bio Gel absorbs L0 Zomblight, whose Gene Consume 1 recurs Experiment: Mirror (matches \"Zomblight\"!) from discard for free!",
-    "category": "Wacky / Rogue"
-  },
-  {
-    "index": 80,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH002:4,GH010:3,GH014:4,GH018:4,MC001:4,MC003:4,MC016:4,MC017:4,ZL002:3,ZL009:4,ZL021:2&l=MC:2,GH:2&z=1&n=Hybrid+GH2%2FMC2+(%2BZal)%3A+Effect-Immune+Chimera+Host+%26+Raptortoise",
-    "name": "Hybrid GH2/MC2 (+Zal): Effect-Immune Chimera Host & Raptortoise",
-    "notes": "Zal cards",
-    "howToPlay": "Anti-Machines bio-tech hybrid (63.3% Core-15 / 62.5% Top-8 WR, 4-0 sweep vs Drone Spam, 3-1 vs Full Machines): Armored 3/2 Raptortoise ignores 1-DMG Drone Cannon & 1/1 Drones while 3/3 effect-immune Chimera hosts Genes and Teleporter pulls Back engines.",
+    "howToPlay": "v2 converts v1 Turn-40 draws into wins by replacing Subjugate/Manipulate with 4x Zal Monument (+1 HP & 1 DMG tap) + 4x 0-cost Strengthen + 2x Zal Barracks.",
     "category": "Zal & +Zal"
   },
   {
-    "index": 81,
+    "index": 64,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=RA004:3,RA006:4,RA014:3,RA027:3,ZL004:4,ZL008:3,ZL009:4,ZL011:3,ZL012:4,ZL014:2,ZL022:4,ZL025:3&l=RA:2&z=1&n=Zal+Core+%2B+RA2%3A+Undying+Living+Zal+Swarm",
+    "name": "Zal Core + RA2: Undying Living Zal Swarm",
+    "notes": "Zal cards",
+    "howToPlay": "7-card start (T=1) exploiting Dec 12 rule where Reanimators L2 grants Living to ALL Zal minions, fueling Tired Mason/Necronomicon draws and Phantom Estate free recursion!",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 65,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH009:3,GH025:3,KG020:3,KG028:3,ZL004:4,ZL009:4,ZL011:3,ZL012:3,ZL014:3,ZL018:3,ZL022:4,ZL025:4&l=KG:1,GH:1&z=1&n=Zal+Core+%2B+KG1%2FGH1%3A+Repurposer+Sympathizer+Tempo",
+    "name": "Zal Core + KG1/GH1: Repurposer Sympathizer Tempo",
+    "notes": "Zal cards",
+    "howToPlay": "28-card Zal core backed by 0-cost 2/1 Sympathizers, Archer/Scholar card advantage, and Crazed Repurposer consuming Failed Merge Husks to erase Zal Tax!",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 66,
     "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN027:4,CN053:3,CN057:4,KG018:3,KG020:4,KG026:4,KG028:4,KG029:3,ZL002:3,ZL009:4&l=CN:2,KG:2&z=1&n=Hybrid+CN2%2FKG2+(%2BZal)%3A+Past-Row+3%2F3+Effect-Immune+Chimera+Sniper",
     "name": "Hybrid CN2/KG2 (+Zal): Past-Row 3/3 Effect-Immune Chimera Sniper",
     "notes": "Zal cards",
@@ -648,7 +528,7 @@
     "category": "Zal & +Zal"
   },
   {
-    "index": 82,
+    "index": 67,
     "url": "https://alexinoue.com/remnants/deck-builder/?d=CN001:4,CN003:3,CN027:4,CN053:3,CN057:4,SR006:4,SR012:4,SR018:4,ZL002:3,ZL005:3,ZL009:4&l=SR:2,CN:2&z=1&n=Hybrid+CN2%2FSR2+(%2BZal)%3A+SR2+Tutor+Zal+Merchant+%26+Future+Obliterator",
     "name": "Hybrid CN2/SR2 (+Zal): SR2 Tutor Zal Merchant & Future Obliterator",
     "notes": "Zal cards",
@@ -656,7 +536,7 @@
     "category": "Zal & +Zal"
   },
   {
-    "index": 83,
+    "index": 68,
     "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC003:4,MC016:4,MC017:4,MC018:3,RA004:4,RA006:4,RA014:3,RA025:3,ZL002:3,ZL009:4&l=MC:2,RA:2&z=1&n=Hybrid+RA2%2FMC2+(%2BZal)%3A+Living+Zapper%2C+Embalmed+King+%26+Immortal+Chimera",
     "name": "Hybrid RA2/MC2 (+Zal): Living Zapper, Embalmed King & Immortal Chimera",
     "notes": "Zal cards",
@@ -664,7 +544,7 @@
     "category": "Zal & +Zal"
   },
   {
-    "index": 84,
+    "index": 69,
     "url": "https://alexinoue.com/remnants/deck-builder/?d=KG006:3,KG018:3,KG020:4,KG022:3,KG026:4,KG028:4,SR006:4,SR016:3,SR018:3,ZL002:3,ZL009:4,ZL017:2&l=SR:2,KG:2&z=1&n=Hybrid+SR2%2FKG2+(%2BZal)%3A+SR2+Tutor+Monolith%2C+Wizard+Cross-Pay+%26+Chimera",
     "name": "Hybrid SR2/KG2 (+Zal): SR2 Tutor Monolith, Wizard Cross-Pay & Chimera",
     "notes": "Zal cards",
@@ -672,7 +552,7 @@
     "category": "Zal & +Zal"
   },
   {
-    "index": 85,
+    "index": 70,
     "url": "https://alexinoue.com/remnants/deck-builder/?d=MC001:4,MC002:4,MC003:4,MC004:4,MC016:4,MC017:4,MC021:3,MC023:2,ZL002:2,ZL017:3,ZL029:3,ZL030:3&l=MC:3&z=1&n=Machines+L3+(%2BZal)%3A+Subjugate%2C+Monolith%2C+Manipulate+%26+Chimera",
     "name": "Machines L3 (+Zal): Subjugate, Monolith, Manipulate & Chimera",
     "notes": "Zal cards",
@@ -680,11 +560,99 @@
     "category": "Zal & +Zal"
   },
   {
-    "index": 86,
+    "index": 71,
     "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:3,AR015:4,AR017:3,AR018:4,AR020:4,AR021:4,AR022:4,AR025:4,AR030:2,ZL001:3,ZL002:3,ZL014:2&l=AR:3&z=1&n=Arena+L3+(%2BZal)%3A+Connected+Combatant+%26+Organizer+Free+Mirror",
     "name": "Arena L3 (+Zal): Connected Combatant & Organizer Free Mirror",
     "notes": "Zal cards",
     "howToPlay": "7-card start AR3 + Zal tutor engine (40.0% Core-15 WR): Experiment: Mirror has all names, so Event Organizer (\"Crowd\") searches Mirror and Connected Combatant (\"Combatant\") plays Mirror from deck for free to clone Beverage Distributor and Comeback Champ.",
     "category": "Zal & +Zal"
+  },
+  {
+    "index": 72,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=SR001:4,SR002:3,SR003:4,SR006:4,SR011:3,SR012:4,SR016:4,SR018:4,ZL003:4,ZL027:4,ZL028:2&l=SR:3&z=1&n=Sorcerers+L3+(%2BZal)%3A+0-Cost+Purity%2C+Acquire+MP-Thief+%26+Wraith",
+    "name": "Sorcerers L3 (+Zal): 0-Cost Purity, Acquire MP-Thief & Wraith",
+    "notes": "Zal cards",
+    "howToPlay": "Replaces obsolete Hand Destruction Sorcs (+26.7% WR jump): Acquire (D Use: Discard 1) steals enemy hand cards while generating SRR01 [L3] MP, and 0-cost Purity deploys stolen off-faction cards as free 1/1s alongside Starved Wraith & Whirling Golem.",
+    "category": "Zal & +Zal"
+  },
+  {
+    "index": 73,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR019:4,KG001:4,SR007:4,ZL003:4,ZL004:4,ZL010:4,ZL014:4,ZL020:4,ZL022:4,ZL025:4&l=NONE&z=1&n=Zal+Void+%231%3A+0-Loyalty+Purity+Free+2%2F2+Void-Token+Blitz",
+    "name": "Zal Void #1: 0-Loyalty Purity Free 2/2 Void-Token Blitz",
+    "notes": "Zal + Void Cards (Purity)",
+    "howToPlay": "Patch 2 0-Loyalty 2/2 token rush (46.7% Core WR): Active 0-cost Purity deploys 12 deliberate L3/L4 Void cards as free 2/2 Front minions across Zal Home extra slots backed by Strengthen and 2-DMG Watchtower.",
+    "category": "Void / Purity"
+  },
+  {
+    "index": 74,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR030:3,CN043:4,KG008:4,KG011:4,KG016:4,KG020:3,KG028:3,MC028:3,RA006:3,SR007:3,ZL003:4,ZL025:2&l=KG:3&z=1&n=Zal+Void+%232%3A+KG3+Noble+%2B+Purity+%2B+Keep+Void+Storm",
+    "name": "Zal Void #2: KG3 Noble + Purity + Keep Void Storm",
+    "notes": "Zal + Void Cards (Purity)",
+    "howToPlay": "v2 steps up to Kingdom L3 (still <L4 so it keeps a 7-card start at T=1!) to unlock 4x Noble (+2 LV & Pay 2 -> Turn-2/3 Keep!), where 0-cost active Purity turns all 13 off-faction Void Cards into free textless 1/1 Front minions that become 3/1 Draw-1 cantrips under Keep!",
+    "category": "Void / Purity"
+  },
+  {
+    "index": 75,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:4,KG020:3,KG028:4,MC003:4,MC022:2,MC023:4,SR016:4,SR018:4,ZL002:3,ZL003:4,ZL009:4&l=MC:1,SR:1&z=1&n=Zal+Void+%233%3A+1%2F1+MC1%2FSR1+Purity+(Hand)+%26+4%2F4+Chimera",
+    "name": "Zal Void #3: 1/1 MC1/SR1 Purity (Hand) & 4/4 Chimera",
+    "notes": "Zal + Void Cards (Purity)",
+    "howToPlay": "Two-Faction 1/1 Purity sweet-spot (46.7% Core WR): Machines L1 (+2M GS!) + Sorcerers L1 keeps Purity & Chimera at T-1 = 1 discard while Purity (Hand) unlocks splashed KG1 Archer/Scholar and CN1 Respawner.",
+    "category": "Void / Purity"
+  },
+  {
+    "index": 76,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:3,KG020:4,KG028:4,MC003:4,MC022:2,MC023:3,RA004:4,RA006:2,SR018:4,ZL002:2,ZL003:4,ZL009:4&l=KG:1,SR:1,MC:1,CN:1&z=1&n=Zal+Void+%234%3A+1%2F1%2F1%2F1+Rainbow+Purity+(Hand)+%26+4%2F4+Chimera",
+    "name": "Zal Void #4: 1/1/1/1 Rainbow Purity (Hand) & 4/4 Chimera",
+    "notes": "Zal + Void Cards (Purity)",
+    "howToPlay": "Patch 2 1/1/1/1 Rainbow Purity (66.7% Core-15 / 40.6% Top-8 WR): KG1/SR1/MC1/CN1 (+2M GS!) reveals Purity from hand to unlock splashed RA1 Tired Mason & Sacrificial Soul alongside 0-cost 3/1 Sympathizer and 4/4 effect-immune Chimera.",
+    "category": "Void / Purity"
+  },
+  {
+    "index": 77,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:4,AR030:4,CN007:4,CN043:4,KG020:3,KG021:4,KG028:4,MC003:4,MC011:3,MC022:2,ZL009:4&l=MC:1,KG:1,CN:1,AR:1&z=1&n=Wacky+%231%3A+All-L1+Rainbow+(KG1%2FMC1%2FAR1%2FCN1)+%2B+Sympathizer",
+    "name": "Wacky #1: All-L1 Rainbow (KG1/MC1/AR1/CN1) + Sympathizer",
+    "notes": "Zal cards",
+    "howToPlay": "v2 swaps 0-ATK Gene Husks for Machines L1 (+2 starting Material -> Turn-1 Command Expansion & Recycler Drone factory!) alongside 0-cost 3/1 Zal Sympathizer, Knight, Archer, and Trainee!",
+    "category": "Wacky / Rogue"
+  },
+  {
+    "index": 78,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR025:4,AR027:2,AR030:4,CN039:2,GH029:3,KG001:3,KG003:2,KG008:4,KG011:4,KG016:4,SR001:4,SR030:4&l=KG:4&n=Wacky+%232%3A+Single-Faction+KG4+with+23+Off-Faction+LR0+Cards",
+    "name": "Wacky #2: Single-Faction KG4 with 23 Off-Faction LR0 Cards",
+    "notes": "No Zal",
+    "howToPlay": "v2 adds 4x Noble so Keep lands 2 turns earlier while keeping 23 off-faction LR0 cards across 5 undeclared factions (Assistant, Inept Follower, Opening Combatant, Give Prize, Lost Crowd Member, Fodder, Anomaly)!",
+    "category": "Wacky / Rogue"
+  },
+  {
+    "index": 79,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=CN057:4,SR001:4,SR003:4,SR004:2,SR008:3,SR009:3,SR016:4,SR026:4,SR027:4,SR028:4,SR029:4&l=SR:3,CN:1&n=Wacky+%233%3A+Void+Anchor+%26+Mana+Destruction+Mill-Lock",
+    "name": "Wacky #3: Void Anchor & Mana Destruction Mill-Lock",
+    "notes": "No Zal",
+    "howToPlay": "v2 leverages Track 1 opponent-targeted Mana Destruction/Void Anchor AI fix + adds 4th Void Anchor and 3x Enforcer combat-ATK suppression.",
+    "category": "Wacky / Rogue"
+  },
+  {
+    "index": 80,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=KG015:3,KG028:3,MC001:4,MC002:4,MC003:4,MC004:4,MC005:2,MC006:3,MC010:4,MC013:3,MC025:3,MC026:3&l=MC:3,KG:1&n=Wacky+%234%3A+Zero-Attack+Firewall%2C+Infiltrator+%26+Cannon+Fortress",
+    "name": "Wacky #4: Zero-Attack Firewall, Infiltrator & Cannon Fortress",
+    "notes": "No Zal",
+    "howToPlay": "Wins without attacking: Palisade + Defender + Firewall punish enemy attackers for 2-3 thorns damage while Infiltrator, Drone Cannon, Archer, and Destruction Protocol burn the opponent out.",
+    "category": "Wacky / Rogue"
+  },
+  {
+    "index": 81,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR030:4,CN039:3,GH028:4,RA020:4,SR030:4,ZL002:4,ZL005:4,ZL010:4,ZL020:4,ZL022:3,ZL025:2&l=NONE&z=1&n=Wacky+%235%3A+0-Loyalty+Zal+Merchant+Free+L0-Titans+%26+4%2F4+Chimera",
+    "name": "Wacky #5: 0-Loyalty Zal Merchant Free L0-Titans & 4/4 Chimera",
+    "notes": "Zal cards",
+    "howToPlay": "Zero-Void 0-Loyalty L0-Rainbow (46.7% Core-15 WR): Zal Merchant (G/R Use: -1 avg cost) cheats B1 2/5 Lonely Visage and A1 0/6 Rotting Refuse into play for 0 cost alongside 0-cost multi-faction L0 openers and Turn-1 4/4 Chimera.",
+    "category": "Wacky / Rogue"
+  },
+  {
+    "index": 82,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=GH004:4,GH029:3,GH030:4,ZL001:4,ZL002:2,ZL010:3,ZL013:4,ZL014:3,ZL016:3,ZL020:4,ZL022:3,ZL025:3&l=NONE&z=1&n=Wacky+%236%3A+0-Loyalty+Zomblight+Gene+%26+Free+Mirror+Recursion",
+    "name": "Wacky #6: 0-Loyalty Zomblight Gene & Free Mirror Recursion",
+    "notes": "Zal cards",
+    "howToPlay": "Emergent 0-Loyalty name-matcher combo (40.0% Core-15 WR): 0-cost Chimera permanently unlocks GHR01 Absorb so Bio Gel absorbs L0 Zomblight, whose Gene Consume 1 recurs Experiment: Mirror (matches \"Zomblight\"!) from discard for free!",
+    "category": "Wacky / Rogue"
   }
 ]

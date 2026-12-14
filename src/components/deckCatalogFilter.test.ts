@@ -85,11 +85,12 @@ describe('deckCatalogFilter scalable 50+ deck classifier & search', () => {
 
   const catalog = [customDeck, orig15Deck, hybridDeck, voidPurityDeck, rainbowWackyDeck];
 
-  it('classifies Original 15, Pure L4, Hybrids, Zal/Void Purity, Wacky/Rogue, and Custom decks accurately', () => {
+  it('classifies Core Meta (Core-16), Pure L4, Hybrids, Zal/Void Purity, Wacky/Rogue, and Custom decks accurately', () => {
     assert.equal(customDeck.isCustom, true);
     assert.equal(customDeck.primaryBadgeLabel, 'Custom');
 
     assert.equal(orig15Deck.isOriginal15, true);
+    assert.equal(orig15Deck.primaryBadgeLabel, 'Core Meta');
     assert.equal(orig15Deck.isPureL4, true);
     assert.equal(orig15Deck.strategyPreview, 'Try to skip drawing and combat to level up twice');
 
@@ -131,15 +132,15 @@ describe('deckCatalogFilter scalable 50+ deck classifier & search', () => {
     );
   });
 
-  it('enriches and indexes all 51 bundled playtest decks across every group and faction filter', () => {
+  it('enriches and indexes all 82 bundled playtest decks (including Core-16 Meta Benchmark) across every group and faction filter', () => {
     const dataset = createSeedDataset();
     const bundled = createPlaytestDecks(dataset.playableCards);
-    assert.ok(bundled.length >= 51, `Expected at least 51 bundled decks, got ${bundled.length}`);
+    assert.ok(bundled.length >= 82, `Expected at least 82 bundled decks, got ${bundled.length}`);
 
     const enriched = bundled.map((d) => enrichDeckForSelector(d, false));
     assert.equal(
       filterEnrichedDecks(enriched, { group: 'ORIGINAL_15', faction: 'ALL', query: '' }).length,
-      15
+      16
     );
 
     const nonEmptyGroups: DeckGroupFilter[] = [

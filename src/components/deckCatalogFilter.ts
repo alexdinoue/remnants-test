@@ -38,24 +38,28 @@ export const FACTION_SHORT_LABELS: Record<FactionId, string> = {
   Zal: 'Zal',
 };
 
-/** Canonical slug IDs of the original 15 playtested competitive decks */
-export const ORIGINAL_15_DECK_IDS = new Set<string>([
+/** Canonical slug IDs of the Core-16 Meta Benchmark playtest decks */
+export const CORE_PLAYTEST_DECK_IDS = new Set<string>([
   'playtest-even-kingdom',
-  'playtest-gene-converter-heaven',
-  'playtest-agro-arena-kingdom',
-  'playtest-reanimator-magic-tricks',
-  'playtest-minion-sorcs',
-  'playtest-hand-destruction-sorcs',
-  'playtest-drone-spam',
-  'playtest-kingdom-chronites',
-  'playtest-full-reanimators',
-  'playtest-full-machines',
+  'playtest-sr-l4-15-spell-overload-siphon-wraith-construct',
   'playtest-arena-ramp',
-  'playtest-andreas-even-kingdom',
+  'playtest-full-machines',
+  'playtest-ra-l4-summoning-stone-cadaver-foundation-blitz',
+  'playtest-gh-l4-human-2-starter-husk-jelleagle-cube-lifeform',
   'playtest-full-chronites',
-  'playtest-full-zal',
-  'playtest-full-gene-hunters',
+  'playtest-zal-core-pure-0-loyalty-barracks-monument-teleporter',
+  'playtest-agro-arena-kingdom',
+  'playtest-hybrid-sr2-kg2-fireball-mage-crossbowman-conjure',
+  'playtest-hybrid-ar2-cn2-beverage-distributor-tired-acolyte-fighter',
+  'playtest-hybrid-cn3-sr1-contract-chronite-prism-deconstructor',
+  'playtest-hybrid-ra2-mc2-embalmed-king-living-zapper-collector',
+  'playtest-hybrid-gh2-mc2-zal-effect-immune-chimera-host-raptortoise',
+  'playtest-drone-spam',
+  'playtest-zal-void-0-loyalty-purity-hand-l1-soup-4-4-chimera',
 ]);
+
+/** Backwards-compatible alias for CORE_PLAYTEST_DECK_IDS */
+export const ORIGINAL_15_DECK_IDS = CORE_PLAYTEST_DECK_IDS;
 
 export interface DeckLoyaltyBadge {
   faction: NonZalFactionId;
@@ -104,11 +108,15 @@ export function enrichDeckForSelector(deck: DeckList, isCustom: boolean): Enrich
 
   const isOriginal15 =
     !isCustom &&
-    (ORIGINAL_15_DECK_IDS.has(deck.id) ||
-      rawCategory === 'CORE PLAYTEST' ||
-      rawCategory === 'ORIGINAL_15' ||
-      rawCategory === 'CANON_15' ||
-      rawCategory === 'CORE');
+    (rawCategory.length > 0
+      ? rawCategory === 'CORE PLAYTEST' ||
+        rawCategory === 'CORE_16' ||
+        rawCategory === 'CORE 16' ||
+        rawCategory === 'CORE META' ||
+        rawCategory === 'ORIGINAL_15' ||
+        rawCategory === 'CANON_15' ||
+        rawCategory === 'CORE'
+      : CORE_PLAYTEST_DECK_IDS.has(deck.id));
 
   const isSingleL4 =
     loyaltyInfo.declaredFactions.length === 1 &&
@@ -155,7 +163,7 @@ export function enrichDeckForSelector(deck: DeckList, isCustom: boolean): Enrich
   if (isCustom) {
     primaryBadgeLabel = 'Custom';
   } else if (isOriginal15) {
-    primaryBadgeLabel = 'Original 15';
+    primaryBadgeLabel = 'Core Meta';
   } else if (
     hasVoidPurity ||
     rawCategory === 'VOID / PURITY' ||

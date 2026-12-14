@@ -885,16 +885,20 @@ test('M0.1 Reanimators hooks: RA009 onAnyCardDestroyed, RA015 onCardDiscarded, R
   assert.equal(s12.players.P2.life, 9, 'RA012 dealt 1 direct battle damage');
 });
 
-test('Reanimators Playtest Decks (Full Reanimators & Reanimator Magic Tricks) sim pass: randomBot & heuristicBot', () => {
-  const fullRa = playtestDecks.find((d) => d.id === 'playtest-full-reanimators')!;
-  const magicRa = playtestDecks.find((d) => d.id === 'playtest-reanimator-magic-tricks')!;
+test('Reanimators Playtest Decks (RA L4 Flagship & Zal-Core RA2 Swarm) sim pass: randomBot & heuristicBot', () => {
+  const fullRa = playtestDecks.find(
+    (d) => d.id === 'playtest-ra-l4-summoning-stone-cadaver-foundation-blitz'
+  )!;
+  const zalRa = playtestDecks.find(
+    (d) => d.id === 'playtest-zal-core-ra2-undying-living-zal-swarm'
+  )!;
   const evenKg = playtestDecks.find((d) => d.id === 'playtest-even-kingdom')!;
   const kingdomStarter = starterDecks.find((d) => d.id === 'starter-kingdom-l4')!;
-  assert.ok(fullRa && magicRa && evenKg && kingdomStarter);
+  assert.ok(fullRa && zalRa && evenKg && kingdomStarter);
 
   for (const [label, p1Deck, p2Deck] of [
-    ['Full Reanimators vs Even Kingdom', fullRa, evenKg],
-    ['Reanimator Magic Tricks vs Kingdom L4', magicRa, kingdomStarter],
+    ['RA L4 Flagship vs Even Kingdom', fullRa, evenKg],
+    ['Zal-Core RA2 Swarm vs Kingdom L4', zalRa, kingdomStarter],
   ] as const) {
     const fuzzReport = runBatchSimulation({
       p1Deck,
@@ -1197,20 +1201,27 @@ test('Regression: RAR01 L2 Turn 1 Start prompts discard choice when hand > 1 & R
 });
 
 test('Regression: Reanimators starts with 7 cards (non-Zal) then discards 1 at Start of Turn 1; Zal+L4 draws 6 via ZLR01 then discards 1', () => {
-  const fullReanim = playtestDecks.find((d) => d.id === 'playtest-full-reanimators');
-  const magicTricks = playtestDecks.find((d) => d.id === 'playtest-reanimator-magic-tricks');
-  assert.ok(fullReanim, 'Full Reanimators deck exists');
-  assert.ok(magicTricks, 'Reanimator Magic Tricks deck exists');
-  assert.equal(fullReanim.usesZal, false, 'Full Reanimators does not use Zal');
-  assert.equal(magicTricks.usesZal, true, 'Reanimator Magic Tricks uses Zal (Experiment: Mirror, etc.)');
+  const fullReanim = playtestDecks.find(
+    (d) => d.id === 'playtest-ra-l4-summoning-stone-cadaver-foundation-blitz'
+  );
+  assert.ok(fullReanim, 'RA L4 playtest deck exists');
+  const ra4WithZal = {
+    ...fullReanim,
+    id: 'test-ra4-zal',
+    name: 'Test RA4 + Zal',
+    usesZal: true,
+    cardIds: [...fullReanim.cardIds.slice(0, 36), 'ZL022', 'ZL022', 'ZL004', 'ZL004'],
+  };
+  assert.equal(fullReanim.usesZal, false, 'Pure RA L4 does not use Zal');
+  assert.equal(ra4WithZal.usesZal, true, 'RA4 + Zal test deck uses Zal');
 
-  let state = createInitialMatchState(fullReanim.loyalty, magicTricks.loyalty, 'MATCH');
+  let state = createInitialMatchState(fullReanim.loyalty, ra4WithZal.loyalty, 'MATCH');
   state = dispatchMatchAction(
     state,
     {
       type: 'START_MATCH',
       p1Deck: fullReanim,
-      p2Deck: magicTricks,
+      p2Deck: ra4WithZal,
       firstPlayer: 'P1',
       seed: 12345,
     },
