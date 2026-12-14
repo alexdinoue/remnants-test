@@ -11,7 +11,7 @@ This repository (`c:\Users\udons\Documents\GitHub\remnants-test`) is organized a
 | **Track 0** | `Remnants [0] - Project Manager & Dispatcher` | `docs/tracks/README.md`, `docs/tracks/manager/HANDOFF.md` (and `AGENTS.md` when approved) | User's primary front door: decomposes requests, sequences git commits, monitors Track bloat, runs Harvest → Archive → Respawn rotations (`track-manager` skill), and spins up new Tracks (e.g., future **Track 6: Accounts & Cloud Sync**). Never edits `src/` directly. |
 | **Track 1** | `Remnants [1] - Bot Lab & AI Evolution` | `src/sim/**`, `scripts/sim.ts`, `scripts/train-bots.ts`, `data/ai/**`, `docs/AI_GUIDELINES.md`, `docs/tracks/bot-lab/HANDOFF.md` | Reads `src/engine/`, `src/data/` (never edits card stats/rules) |
 | **Track 2** | `Remnants [2] - Rules, Core Engine & Online 1v1` | `src/engine/**`, `worker/**`, `src/net/**`, `wrangler.jsonc`, `tsconfig.worker.json`, `worker-configuration.d.ts`, `docs/CANON_RULINGS.md`, `docs/tracks/rules-and-online/HANDOFF.md` | Core rules engine, format gating (`RELEASE_FORMATS`), Cloudflare Worker + `MatchRoomDO` 1v1 multiplayer, and cookie/`localStorage` preferences |
-| **Track 3** | `Remnants [3] - Card Balance & Meta Lab` | `src/data/**`, `data/playtest-decks.csv`, `docs/balance/**`, `docs/tracks/balance/HANDOFF.md` | Runs `npm.cmd run sim` read-only; curates the 82-deck (`19` Wave-1) catalog; hands off mechanic specs to Track 2 |
+| **Track 3** | `Remnants [3] - Card Balance & Meta Lab` | `src/data/**`, `data/playtest-decks.csv`, `docs/balance/**`, `docs/tracks/balance/HANDOFF.md` | Runs `npm.cmd run sim` read-only; curates the 89-deck (`26` Wave-1) catalog; hands off mechanic specs to Track 2 |
 | **Track 4** | `Remnants [4] - Player UI, Readability & Polish` | `src/components/**`, `public/**`, `src/App.tsx`, `src/index.css`, `index.html`, `docs/tracks/ui-ux/HANDOFF.md` | Reads `src/engine/projection.ts`, `src/engine/decks.ts`, `src/net/matchController.ts`, `src/net/playtestPreferences.ts`, `src/sim/bots.ts` |
 | **Track 5** | `Remnants [5] - Lore, Story Beats & Release Roadmap` | `docs/lore/**`, `docs/release/**`, `docs/tracks/lore-and-release/HANDOFF.md` | Canon Lore Bible, Wave 1–6 Story-Beat Roadmap, 100%-human Art/Audio Playbook, Extended Beta & Devlog Strategy |
 
@@ -22,12 +22,12 @@ This repository (`c:\Users\udons\Documents\GitHub\remnants-test`) is organized a
 
 ---
 
-## 2. Current Game Baseline: Wave 1 (3-Faction Beta) Soft Launch (`Dec 14, 2026`)
+## 2. Current Game Baseline: Wave 1 (3-Faction Beta) Soft Launch (`Dec 15, 2026`)
 
 - **Live Production Deployment:** `https://remnants-tcg.udonster.workers.dev` (Cloudflare Workers Static Assets + SQLite `MatchRoomDO` Durable Objects + `PLAYTEST_INVITE_SECRET`).
 - **Two-Ring Beta Model:**
-  1. **Ring 1 — Public Soft Launch (`PUBLIC_BETA_FORMAT = 'wave1'`):** Visitors opening the public link play **`Wave 1: The Hub Reopens (Kingdom · Sorcerers · Arena)`** (`90` playable cards, `19` strictly `{KG, SR, AR}`-legal bundled decks, Wave-1 Lore Codex, offline `https://alexinoue.com/remnants/deck-builder/` importer saved to `My Decks`, dual Cookie + `localStorage` settings persistence without login, and open Wave-1 Online 1v1 rooms).
-  2. **Ring 2 — Invite-Only Extended Beta Vault (`format = 'full'`):** All `8` factions (`270` playable cards + `16` rules cards + `82` zero-duplicate playtest decks) unlock via host passcode (`POST /api/playtest/verify`) or 1-click private friend room invite links (`?room=CODE&invite=TOKEN`), with post-game `RETURN_TO_LOBBY` deck swapping.
+  1. **Ring 1 — Public Soft Launch (`PUBLIC_BETA_FORMAT = 'wave1'`):** Visitors opening the public link play **`Wave 1: The Hub Reopens (Kingdom · Sorcerers · Arena)`** (`90` playable cards, `26` strictly `{KG, SR, AR}`-legal bundled decks, Wave-1 Lore Codex, offline `https://alexinoue.com/remnants/deck-builder/` importer saved to `My Decks`, dual Cookie + `localStorage` settings persistence without login, and open Wave-1 Online 1v1 rooms).
+  2. **Ring 2 — Invite-Only Extended Beta Vault (`format = 'full'`):** All `8` factions (`270` playable cards + `16` rules cards + `89` zero-duplicate playtest decks) unlock via host passcode (`POST /api/playtest/verify`) or 1-click private friend room invite links (`?room=CODE&invite=TOKEN`), with post-game `RETURN_TO_LOBBY` deck swapping.
 
 ---
 
