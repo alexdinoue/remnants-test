@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import { MousePointerClick, Sparkles, X } from 'lucide-react';
 import { describeEffectOp } from '../engine/effects';
 import type { MatchState, PlayerId } from '../engine/types';
 
@@ -8,6 +8,9 @@ interface EffectPromptPanelProps {
   onResolveTargets: (player: PlayerId, selectedTargetIds: string[]) => void;
   onResolveOption: (player: PlayerId, selectedOptionIndex: number) => void;
   onCancelCostPrompt?: (player: PlayerId) => void;
+  /** Optional controlled selection array synced with direct on-board / in-hand target clicking. */
+  selectedIds?: string[];
+  onToggleCandidateId?: (candId: string) => void;
 }
 
 export function EffectPromptPanel({
@@ -15,9 +18,11 @@ export function EffectPromptPanel({
   onResolveTargets,
   onResolveOption,
   onCancelCostPrompt,
+  selectedIds: controlledSelectedIds,
+  onToggleCandidateId,
 }: EffectPromptPanelProps) {
   const prompt = match.pendingPrompt;
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [internalSelectedIds, setInternalSelectedIds] = useState<string[]>([]);
 
   const promptResetKey =
     prompt && prompt.kind !== 'DISCARD_TO_HAND_LIMIT'
@@ -25,13 +30,14 @@ export function EffectPromptPanel({
       : null;
 
   useEffect(() => {
-    setSelectedIds([]);
+    setInternalSelectedIds([]);
   }, [promptResetKey]);
 
   if (!prompt || prompt.kind === 'DISCARD_TO_HAND_LIMIT') {
     return null;
   }
 
+  const selectedIds = controlledSelectedIds ?? internalSelectedIds;
   const actingName = match.players[prompt.player].name;
 
   if (prompt.kind === 'CHOOSE_OPTION') {
@@ -39,7 +45,7 @@ export function EffectPromptPanel({
       <section
         role="region"
         aria-label="Effect Choice Prompt"
-        className="rounded-lg border-2 border-[#A78BFA] bg-[#1E1B4B]/55 p-4 space-y-3"
+        className="rounded-lg border-2 border-[#A78BFA] bg-[#1E1B4B]/70 p-3 space-y-2.5 shadow-[0_8px_20px_rgba(15,23,42,0.8)]"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -66,7 +72,7 @@ export function EffectPromptPanel({
               key={idx}
               type="button"
               onClick={() => onResolveOption(prompt.player, idx)}
-              className="rounded-md border border-[#A78BFA]/60 bg-[#0F172A] px-3.5 py-2.5 text-left hover:border-[#C4B5FD] hover:bg-[#1E293B] transition-colors cursor-pointer space-y-0.5"
+              className="rounded-md border border-[#A78BFA]/60 bg-[#0F172A] px-3 py-2 text-left hover:border-[#C4B5FD] hover:bg-[#1E293B] transition-colors cursor-pointer space-y-0.5"
             >
               <p className="text-xs font-semibold text-[#F8FAFC]">{opt.label}</p>
               <p className="text-[11px] text-[#94A3B8]">
@@ -89,13 +95,27 @@ export function EffectPromptPanel({
   const isGsChoice = prompt.kind === 'SORCERERS_GS_CHOOSE_CARD';
   const canSkipOptional = minTargets === 0 && !isCostPrompt && !isGsChoice;
 
+  const hasDirectSpatialCandidates = prompt.candidates.some(
+    (c) =>
+      c.ref.kind === 'BOARD_CARD' ||
+      c.ref.kind === 'BOARD_SLOT' ||
+      c.ref.kind === 'PLAYER' ||
+      c.ref.kind === 'HAND_INDEX' ||
+      (c.ref.kind === 'MP_ZONE_CARD' && c.ref.zone === 'HAND') ||
+      c.ref.kind === 'STACK_ITEM'
+  );
+
   const toggleCandidate = (candId: string) => {
+    if (onToggleCandidateId) {
+      onToggleCandidateId(candId);
+      return;
+    }
     if (isSingleImmediate) {
       onResolveTargets(prompt.player, [candId]);
       return;
     }
 
-    setSelectedIds((prev) => {
+    setInternalSelectedIds((prev) => {
       if (prev.includes(candId)) {
         return prev.filter((id) => id !== candId);
       }
@@ -110,8 +130,8 @@ export function EffectPromptPanel({
     selectedIds.length >= minTargets && selectedIds.length <= maxTargets;
 
   const borderClasses = isCostPrompt
-    ? 'border-[#D97706] bg-[#451A03]/45'
-    : 'border-[#A78BFA] bg-[#1E1B4B]/55';
+    ? 'border-[#D97706] bg-[#451A03]/65'
+    : 'border-[#A78BFA] bg-[#1E1B4B]/70';
   const accentText = isCostPrompt ? 'text-[#FCD34D]' : 'text-[#C4B5FD]';
 
   const cancelButtonLabel = (() => {
@@ -127,7 +147,7 @@ export function EffectPromptPanel({
       cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
       cont.kind === 'ATTACH_MP_BATCH'
     ) {
-      return 'Cancel';
+      return 'Cancel (Esc)';
     }
     if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'DECONSTRUCTOR_BOOST') {
       return `Skip Drain (Deal ${cont.mode.baseAmount} DMG)`;
@@ -151,14 +171,14 @@ export function EffectPromptPanel({
             ? 'Cost Selection Prompt'
             : 'Effect Target Prompt'
       }
-      className={`rounded-lg border-2 p-4 space-y-3 ${borderClasses}`}
+      className={`rounded-lg border-2 p-3 space-y-2 shadow-[0_8px_20px_rgba(15,23,42,0.8)] ${borderClasses}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <Sparkles className={`h-4 w-4 shrink-0 ${accentText}`} aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-[#F8FAFC]">{prompt.title}</h2>
+          <h2 className="text-sm font-semibold text-[#F8FAFC] truncate">{prompt.title}</h2>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <span className={`font-mono text-xs tabular-nums ${accentText}`}>
             {actingName} ({prompt.player}) ·{' '}
             {isSingleImmediate
@@ -197,11 +217,19 @@ export function EffectPromptPanel({
         </div>
       </div>
 
-      <p className="text-xs text-[#CBD5E1]">{prompt.description}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#CBD5E1]">
+        <p>{prompt.description}</p>
+        {hasDirectSpatialCandidates && onToggleCandidateId && (
+          <span className="inline-flex items-center gap-1 rounded border border-[#38BDF8]/40 bg-[#0F172A]/80 px-2 py-0.5 font-mono text-[10px] text-[#BAE6FD]">
+            <MousePointerClick className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>Click highlighted board/hand targets directly or pick below</span>
+          </span>
+        )}
+      </div>
 
       <div
-        className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
-          isGsChoice ? 'max-h-[280px] overflow-y-auto pr-1' : ''
+        className={`grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3 ${
+          isGsChoice || prompt.candidates.length > 6 ? 'max-h-[210px] overflow-y-auto pr-1' : ''
         }`}
       >
         {prompt.candidates.map((cand) => {
@@ -211,17 +239,24 @@ export function EffectPromptPanel({
               key={cand.id}
               type="button"
               onClick={() => toggleCandidate(cand.id)}
-              className={`rounded-md border px-3 py-2 text-left transition-colors cursor-pointer space-y-0.5 ${
+              className={`rounded-md border px-2.5 py-1.5 text-left transition-colors cursor-pointer space-y-0.5 ${
                 isPicked
-                  ? 'border-[#D97706] bg-[#D97706]/20 text-[#F8FAFC]'
+                  ? 'border-[#D97706] bg-[#D97706]/25 text-[#F8FAFC] ring-1 ring-[#F59E0B]/60'
                   : isCostPrompt
                     ? 'border-[#D97706]/50 bg-[#0F172A] hover:border-[#F59E0B] hover:bg-[#1E293B]'
                     : 'border-[#A78BFA]/50 bg-[#0F172A] hover:border-[#C4B5FD] hover:bg-[#1E293B]'
               }`}
             >
-              <p className="truncate text-xs font-semibold text-[#F8FAFC]">{cand.label}</p>
+              <div className="flex items-center justify-between gap-1.5">
+                <p className="truncate text-xs font-semibold text-[#F8FAFC]">{cand.label}</p>
+                {isPicked && (
+                  <span className="rounded bg-[#D97706] px-1 py-px font-mono text-[9px] font-bold text-[#0F172A] shrink-0">
+                    ✓
+                  </span>
+                )}
+              </div>
               {cand.sublabel && (
-                <p className="truncate font-mono text-[11px] text-[#94A3B8]">{cand.sublabel}</p>
+                <p className="truncate font-mono text-[10px] text-[#94A3B8]">{cand.sublabel}</p>
               )}
             </button>
           );
@@ -229,12 +264,12 @@ export function EffectPromptPanel({
       </div>
 
       {!isSingleImmediate && (
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
           {minTargets === 0 && (
             <button
               type="button"
               onClick={() => onResolveTargets(prompt.player, [])}
-              className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:border-[#475569] cursor-pointer"
+              className="rounded-md border border-[#334155] bg-[#0F172A] px-3 py-1 text-xs font-medium text-[#CBD5E1] hover:border-[#475569] cursor-pointer"
             >
               Skip / Select None
             </button>
@@ -243,7 +278,7 @@ export function EffectPromptPanel({
             type="button"
             disabled={!canConfirmMulti}
             onClick={() => onResolveTargets(prompt.player, selectedIds)}
-            className="rounded-md bg-[#D97706] px-4 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer"
+            className="rounded-md bg-[#D97706] px-4 py-1 text-xs font-semibold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer"
           >
             Confirm {selectedIds.length}{' '}
             {isCostPrompt

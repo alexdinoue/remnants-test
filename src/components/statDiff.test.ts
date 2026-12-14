@@ -430,3 +430,106 @@ test('statDiff: temporary Headline HP and Mimic face compare cleanly', () => {
   assert.equal(mimicDiff.atk.printed, 4);
   assert.equal(mimicDiff.hp.printed, 5);
 });
+
+test('statDiff: Clown (1/1), live stack Purity Token (1/1 & 2/2 without customFlags), Barracks Recruit (1/2), and Generator Spell (3 SPD) report token baselines cleanly', () => {
+  const bigUnderlying = makeTestCard({ atk: 6, hp: 7, spd: 2, dur: null });
+
+  // Clown token
+  const clownCard: CardDefinition = {
+    ...bigUnderlying,
+    type: 'Minion',
+    region: 'Front',
+    cost: '0',
+    atk: 1,
+    hp: 1,
+    effects: '(Auto): Create a Cheer instead of a Boo when this card leaves the field',
+  };
+  const clownInst = makeBoardInstance('clown-1', clownCard, 'P1', 'front', 0, false, {
+    currentAtk: 1,
+    currentHp: 1,
+    maxHp: 1,
+    mimicOriginalCard: bigUnderlying,
+    customFlags: { isClownToken: true, isClown: true },
+  });
+  const clownDiff = computeBoardCardStatDiff(makeActiveState(clownInst), 'P1', clownInst);
+  assert.equal(clownDiff.isTokenFace, true);
+  assert.equal(clownDiff.hasAnyChange, false);
+  assert.equal(clownDiff.atk.printed, 1);
+  assert.equal(clownDiff.hp.printed, 1);
+
+  // Live stack.ts Purity Token (detected via card.originalFace + 2/2 effectless Minion)
+  const stackPurityCard: CardDefinition = {
+    ...bigUnderlying,
+    type: 'Minion',
+    region: 'Front',
+    cost: '0',
+    atk: 2,
+    hp: 2,
+    spd: null,
+    dur: null,
+    effects: '',
+    originalFace: bigUnderlying,
+  };
+  const stackPurityInst = makeBoardInstance('purity-stack', stackPurityCard, 'P1', 'front', 1, false, {
+    currentAtk: 2,
+    currentHp: 2,
+    maxHp: 2,
+  });
+  const stackPurityDiff = computeBoardCardStatDiff(
+    makeActiveState(stackPurityInst),
+    'P1',
+    stackPurityInst
+  );
+  assert.equal(stackPurityDiff.isTokenFace, true);
+  assert.equal(stackPurityDiff.hasAnyChange, false);
+  assert.equal(stackPurityDiff.atk.printed, 2);
+  assert.equal(stackPurityDiff.hp.printed, 2);
+
+  // ZL013 Barracks Recruit (1/2 effectless Front Minion with originalFace)
+  const recruitCard: CardDefinition = {
+    ...bigUnderlying,
+    type: 'Minion',
+    region: 'Front',
+    cost: '0',
+    atk: 1,
+    hp: 2,
+    spd: null,
+    dur: null,
+    effects: '',
+    originalFace: bigUnderlying,
+  };
+  const recruitInst = makeBoardInstance('recruit-1', recruitCard, 'P1', 'front', 2, false, {
+    currentAtk: 1,
+    currentHp: 2,
+    maxHp: 2,
+  });
+  const recruitDiff = computeBoardCardStatDiff(makeActiveState(recruitInst), 'P1', recruitInst);
+  assert.equal(recruitDiff.isTokenFace, true);
+  assert.equal(recruitDiff.hasAnyChange, false);
+  assert.equal(recruitDiff.atk.printed, 1);
+  assert.equal(recruitDiff.hp.printed, 2);
+
+  // ZL018 Generator Spell (3 SPD Back Spell)
+  const genCard: CardDefinition = {
+    ...bigUnderlying,
+    id: 'ZAL_GENERATOR_SPELL',
+    type: 'Spell',
+    region: 'Back',
+    cost: '0',
+    atk: null,
+    hp: null,
+    spd: 3,
+    dur: null,
+  };
+  const genInst = makeBoardInstance('gen-1', genCard, 'P1', 'back', 0, false, {
+    currentAtk: null,
+    currentHp: null,
+    maxHp: null,
+    customFlags: { isGeneratorSpellToken: true },
+  });
+  const genDiff = computeBoardCardStatDiff(makeActiveState(genInst), 'P1', genInst);
+  assert.equal(genDiff.isTokenFace, true);
+  assert.equal(genDiff.hasAnyChange, false);
+  assert.equal(genDiff.spd.printed, 3);
+  assert.equal(genDiff.spd.current, 3);
+});

@@ -90,6 +90,26 @@ export const BUILTIN_CARD_ART_DEFAULTS: Record<string, Partial<CardArtTransform>
   SR001: {
     boardFocalY: 34,
   },
+  TOKEN_CLOWN: {
+    artSrcOverride: '/cards/TOKEN_CLOWN.svg',
+    boardFocalY: 37,
+    trimBakedMargin: false,
+  },
+  TOKEN_PURITY: {
+    artSrcOverride: '/cards/TOKEN_ZAL.svg',
+    boardFocalY: 37,
+    trimBakedMargin: false,
+  },
+  TOKEN_ZAL_RECRUIT: {
+    artSrcOverride: '/cards/TOKEN_ZAL.svg',
+    boardFocalY: 37,
+    trimBakedMargin: false,
+  },
+  ZAL_GENERATOR_SPELL: {
+    artSrcOverride: '/cards/TOKEN_ZAL.svg',
+    boardFocalY: 37,
+    trimBakedMargin: false,
+  },
 };
 
 function clampNum(val: unknown, fallback: number, min: number, max: number): number {
