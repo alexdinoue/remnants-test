@@ -6,7 +6,7 @@ import { makeBoardInstance } from '../../engine/board';
 import { makeHuskCardDefinition } from '../../engine/geneHunters';
 import { makeDroneCardDefinition } from '../../engine/machines';
 import { createInitialMatchState, dispatchMatchAction } from '../../engine/reducer';
-import type { BoardCardInstance, CardDefinition, MatchState } from '../../engine/types';
+import type { BoardCardInstance, CardDefinition, MatchAction, MatchState } from '../../engine/types';
 import {
   BOT_LAB_GENERATIONS,
   baselineBot,
@@ -7585,4 +7585,761 @@ test('Wave-1 Arena & Sorcerers Replay Autopsy Coaching: ARR01 2:1 threshold conv
     'ACTIVATE_HAND_ABILITY',
     'Expected Pure Sorcerers L4 NOT to burn 1-shot Implode (Hand) on a 0-ATK Palisade wall when Back-row Drain ceiling is available'
   );
+});
+
+test('Arena 30-Card Bot Mastery: Clowns discard gate, Showoff attack-then-Use, Eager giant-slay, Dino first-play & Excite anti-lock', () => {
+  const findByNameOrThrow = (name: string): CardDefinition => {
+    const found = dataset.playableCards.find((c) => c.name === name);
+    if (!found) throw new Error(`Missing card ${name}`);
+    return found;
+  };
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const arL4Base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 4, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+
+  const clowns = findByNameOrThrow('Send in the Clowns');
+  const showoff = findByNameOrThrow('Showoff');
+  const eager = findByNameOrThrow('Eager Combatant');
+  const dino = findByNameOrThrow('Desperation Dinosaur');
+  const excite = findByNameOrThrow('Excite Crowd');
+  const cheapShotter = findByNameOrThrow('Cheap Shotter');
+  const lostCrowd = findByNameOrThrow('Lost Crowd Member');
+  const wraith = findByNameOrThrow('Starved Wraith');
+  const mercenary = findByNameOrThrow('Mercenary');
+
+  // 1. Send in the Clowns NEVER casts into an empty discard pile, and casts eagerly with >= 3 discard cards!
+  const emptyDiscClownsState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        resources: { ...arL4Base.players.P1.resources, arenaBoos: 3 },
+        hand: [clowns],
+        discard: [],
+        deck: Array.from({ length: 20 }, () => lostCrowd),
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+      },
+    },
+  };
+  const emptyClownAct = bot.chooseAction(
+    emptyDiscClownsState,
+    getLegalActions(emptyDiscClownsState, catalog).actions,
+    'P1',
+    makeTestRng(13001),
+    catalog
+  );
+  assert.notEqual(
+    emptyClownAct.type,
+    'PLAY_FROM_HAND',
+    'Expected Send in the Clowns NOT to waste 3B on a 0-card discard pile'
+  );
+
+  const fullDiscClownsState: MatchState = {
+    ...emptyDiscClownsState,
+    players: {
+      ...emptyDiscClownsState.players,
+      P1: {
+        ...emptyDiscClownsState.players.P1,
+        discard: [lostCrowd, lostCrowd, lostCrowd],
+      },
+    },
+  };
+  const fullClownAct = bot.chooseAction(
+    fullDiscClownsState,
+    getLegalActions(fullDiscClownsState, catalog).actions,
+    'P1',
+    makeTestRng(13002),
+    catalog
+  );
+  assert.equal(
+    fullClownAct.type,
+    'PLAY_FROM_HAND',
+    'Expected Send in the Clowns to cast eagerly when 3 cards are in discard'
+  );
+
+  // 2. Showoff attacks FIRST while unexhausted in Combat, then pops C (Use) +2 Boos after exhausting!
+  const readyShowoffState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [cheapShotter],
+        deck: Array.from({ length: 20 }, () => lostCrowd),
+        frontSlots: [makeBoardInstance('ar-show', showoff, 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+      },
+    },
+  };
+  const showAct1 = bot.chooseAction(
+    readyShowoffState,
+    getLegalActions(readyShowoffState, catalog).actions,
+    'P1',
+    makeTestRng(13003),
+    catalog
+  );
+  assert.equal(
+    showAct1.type,
+    'DECLARE_ATTACK',
+    `Expected unexhausted Showoff to attack BEFORE setting ATK to 0 via C (Use), got ${showAct1.type}`
+  );
+
+  // 3. Eager Combatant (2/1 with +1 temporary EOT ATK) takes its 1-for-1 giant-slayer kill on 3/4 Mercenary!
+  const eagerInst = {
+    ...makeBoardInstance('ar-eager', eager, 'P1', 'front', 0, false),
+    tempAtkDeltaUntilEot: 1,
+  };
+  const eagerVsWraithState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [cheapShotter],
+        deck: Array.from({ length: 20 }, () => lostCrowd),
+        frontSlots: [eagerInst, null, null],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+        frontSlots: [makeBoardInstance('kg-merc', mercenary, 'P2', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const eagerAct = bot.chooseAction(
+    eagerVsWraithState,
+    getLegalActions(eagerVsWraithState, catalog).actions,
+    'P1',
+    makeTestRng(13004),
+    catalog
+  );
+  assert.equal(
+    eagerAct.type,
+    'DECLARE_ATTACK',
+    `Expected 2/1 Eager Combatant to giant-slay 3/4 Mercenary instead of forfeiting EOT +1 ATK, got ${eagerAct.type}`
+  );
+
+  // 4. Desperation Dinosaur (12B) plays FIRST before Showoff (2B) when 14B is available!
+  const dinoBeforeFillerState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 6,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        resources: { ...arL4Base.players.P1.resources, arenaBoos: 14 },
+        hand: [showoff, dino],
+        discard: Array.from({ length: 8 }, () => lostCrowd),
+        deck: Array.from({ length: 18 }, () => dino),
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+        frontSlots: [makeBoardInstance('sr-wr2', wraith, 'P2', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const dinoFirstAct = bot.chooseAction(
+    dinoBeforeFillerState,
+    getLegalActions(dinoBeforeFillerState, catalog).actions,
+    'P1',
+    makeTestRng(13005),
+    catalog
+  );
+  assert.equal(dinoFirstAct.type, 'PLAY_FROM_HAND');
+  if (dinoFirstAct.type === 'PLAY_FROM_HAND') {
+    assert.equal(
+      dinoFirstAct.handIndex,
+      1,
+      'Expected Desperation Dinosaur (handIndex 1) to be sequenced BEFORE Showoff (handIndex 0) so Dino (Play) does not wipe Showoff'
+    );
+  }
+
+  // 5. Excite Crowd (0) does NOT self-lock a Boo-heavy hand (Cheap Shotter 3B + Send in the Clowns 3B)!
+  const exciteBooLockState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [excite, cheapShotter, clowns],
+        discard: [lostCrowd, lostCrowd, lostCrowd],
+        deck: Array.from({ length: 20 }, () => cheapShotter),
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => wraith),
+      },
+    },
+  };
+  const excitePick = bot.chooseAction(
+    exciteBooLockState,
+    getLegalActions(exciteBooLockState, catalog).actions,
+    'P1',
+    makeTestRng(13006),
+    catalog
+  );
+  assert.notEqual(
+    excitePick.type,
+    'PLAY_FROM_HAND',
+    'Expected Excite Crowd NOT to be played when remaining hand is Boo-only (Cheap Shotter + Send in the Clowns)'
+  );
+});
+
+test('Arena Iteration-3 Mastery: Double-Dino wall-clear, anti-self-wipe, 12-tap Draw Headline, Halftime pool taps, 3/3 slot trades & T1 Rile->Opening', () => {
+  const findByNameOrThrow = (name: string): CardDefinition => {
+    const found = dataset.playableCards.find((c) => c.name === name);
+    if (!found) throw new Error(`Missing card ${name}`);
+    return found;
+  };
+  const makeCrowdInst = (id: string, underCard: CardDefinition, slotIdx: number, exhausted = false) =>
+    makeBoardInstance(
+      id,
+      { ...underCard, isMpCard: false, faceState: 'CROWD_MEMBER', originalOwner: 'P1' },
+      'P1',
+      'back',
+      slotIdx,
+      exhausted,
+      { currentAtk: null, currentHp: null, maxHp: null, currentDur: null }
+    );
+
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+  const arL4Base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 4, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+
+  const dino = findByNameOrThrow('Desperation Dinosaur');
+  const fanFavorite = findByNameOrThrow('Fan Favorite');
+  const comebackChamp = findByNameOrThrow('Comeback Champ');
+  const halftimeShow = findByNameOrThrow('Halftime Show');
+  const clowns = findByNameOrThrow('Send in the Clowns');
+  const showoff = findByNameOrThrow('Showoff');
+  const tiredCombatant = findByNameOrThrow('Tired Combatant');
+  const lostCrowd = findByNameOrThrow('Lost Crowd Member');
+  const eventOrganizer = findByNameOrThrow('Event Organizer');
+  const openingCombatant = findByNameOrThrow('Opening Combatant');
+  const rileCrowd = findByNameOrThrow('Rile Crowd');
+  const cheapShotter = findByNameOrThrow('Cheap Shotter');
+  const knight = findByNameOrThrow('Knight');
+  const wizard = findByNameOrThrow('Wizard');
+  const crossbowman = findByNameOrThrow('Crossbowman');
+
+  // Helper to resolve P1's phase while P2 passively passes priority / picks option 0 on opponent prompts
+  const stepActorUntilPhaseChanges = (initial: MatchState, seedBase: number, maxSteps = 50): { state: MatchState; firstAction: MatchAction | null } => {
+    let cur = initial;
+    const startPhase = initial.phase;
+    let firstAction: MatchAction | null = null;
+    for (let step = 0; step < maxSteps && cur.stage === 'ACTIVE' && cur.phase === startPhase; step++) {
+      const { actor, actions } = getLegalActions(cur, catalog);
+      if (!actor || actions.length === 0) break;
+      let chosen: MatchAction;
+      if (actor === 'P1') {
+        chosen = bot.chooseAction(cur, actions, 'P1', makeTestRng(seedBase + step), catalog);
+        if (!firstAction) firstAction = chosen;
+      } else {
+        chosen = actions.find((a) => a.type === 'PASS_PRIORITY') ?? actions[0];
+      }
+      cur = dispatchMatchAction(cur, chosen, catalog);
+    }
+    return { state: cur, firstAction };
+  };
+
+  // --- Fix #1: Multi-Attacker Wall-Clearing & Wounded Desperation Dinosaur Combat Refill ---
+  const woundedDino1 = {
+    ...makeBoardInstance('dino-w1', dino, 'P1', 'front', 0, false),
+    currentHp: 3,
+  };
+  const woundedDino2 = {
+    ...makeBoardInstance('dino-w2', dino, 'P1', 'front', 1, false),
+    currentHp: 4,
+  };
+  const readyShowoff = makeBoardInstance('show-c1', showoff, 'P1', 'front', 2, false);
+  const wallClearCombatState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 8,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        life: 8,
+        hand: [],
+        discard: Array.from({ length: 16 }, () => lostCrowd),
+        deck: Array.from({ length: 15 }, () => lostCrowd),
+        frontSlots: [woundedDino1, woundedDino2, readyShowoff],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        life: 10,
+        deck: Array.from({ length: 15 }, () => knight),
+        frontSlots: [
+          makeBoardInstance('opp-knight', knight, 'P2', 'front', 0, true),
+          makeBoardInstance('opp-wiz', wizard, 'P2', 'front', 1, true),
+          null,
+        ],
+      },
+    },
+  };
+  const { state: afterWallClear, firstAction: firstWallAttack } = stepActorUntilPhaseChanges(
+    wallClearCombatState,
+    14001
+  );
+  assert.ok(
+    firstWallAttack?.type === 'DECLARE_ATTACK' &&
+      !(firstWallAttack.attackerInstanceId.startsWith('dino-') && firstWallAttack.targetInstanceId === 'opp-wiz'),
+    `Expected P1 not to waste an 8-ATK Dinosaur on 1/2 Wizard while 2/3 Showoff is ready, got ${JSON.stringify(firstWallAttack)}`
+  );
+  const remOppBlockers = afterWallClear.players.P2.frontSlots.filter((s) => s !== null).length;
+  assert.equal(remOppBlockers, 0, 'Expected P1 to clear both 4/4 Knight and 1/2 Wizard blockers');
+  assert.equal(
+    afterWallClear.players.P2.life,
+    2,
+    `Expected P1 to push 8 face damage (10 -> 2 HP) after clearing blockers, got ${afterWallClear.players.P2.life}`
+  );
+  const refilledCrowds = afterWallClear.players.P1.backSlots.filter(
+    (s) => s !== null && s.card.faceState === 'CROWD_MEMBER'
+  ).length;
+  assert.ok(
+    refilledCrowds >= 15,
+    `Expected double Dinosaur Combat swings to refill >= 15 Crowd Members from Discard, got ${refilledCrowds}`
+  );
+
+  // --- Fix #2: Never Self-Wipe Crowds From Hand Over an Active Boss ---
+  const fifteenCrowds = Array.from({ length: 15 }, (_, idx) =>
+    makeCrowdInst(`cw-hold-${idx}`, lostCrowd, idx, false)
+  );
+  const selfWipeTrapGroupState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 9,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        life: 9,
+        resources: { ...arL4Base.players.P1.resources, arenaBoos: 12 },
+        hand: [dino],
+        discard: Array.from({ length: 8 }, () => lostCrowd),
+        deck: Array.from({ length: 12 }, () => lostCrowd),
+        frontSlots: [
+          { ...makeBoardInstance('active-dino', dino, 'P1', 'front', 0, false), currentHp: 8 },
+          makeBoardInstance('active-show', showoff, 'P1', 'front', 1, false),
+          null,
+        ],
+        backSlots: fifteenCrowds,
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        life: 10,
+        deck: Array.from({ length: 15 }, () => knight),
+        frontSlots: [
+          makeBoardInstance('opp-w1', wizard, 'P2', 'front', 0, true),
+          makeBoardInstance('opp-c1', crossbowman, 'P2', 'front', 1, true),
+          null,
+        ],
+      },
+    },
+  };
+  const trapPick = bot.chooseAction(
+    selfWipeTrapGroupState,
+    getLegalActions(selfWipeTrapGroupState, catalog).actions,
+    'P1',
+    makeTestRng(14050),
+    catalog
+  );
+  assert.notEqual(
+    trapPick.type,
+    'PLAY_FROM_HAND',
+    'Expected P1 NEVER to self-wipe 15 Crowd Members + Showoff from hand when already controlling an 8/8 Dinosaur'
+  );
+
+  // --- Fix #3(a): PLAY_CROWD_MEMBERS_FROM_DISCARD prioritizes high-cost Front Minion bombs over fog/recursion spells ---
+  const mixedDiscard = [
+    halftimeShow,
+    clowns,
+    lostCrowd,
+    lostCrowd,
+    dino,
+    fanFavorite,
+    comebackChamp,
+    lostCrowd,
+    lostCrowd,
+    lostCrowd,
+  ];
+  const crowdPromptBase: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 7,
+    fastSim: true,
+    players: {
+      ...arL4Base.players,
+      P1: {
+        ...arL4Base.players.P1,
+        discard: mixedDiscard,
+        deck: Array.from({ length: 12 }, () => lostCrowd),
+        frontSlots: [makeBoardInstance('dino-src', dino, 'P1', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const crowdPromptState: MatchState = {
+    ...crowdPromptBase,
+    pendingPrompt: {
+      kind: 'CHOOSE_TARGETS',
+      player: 'P1',
+      title: 'Desperation Dinosaur — Play up to 8 Crowd Members from Discard',
+      description: 'Choose up to 8 cards from your Discard to put onto your Back as Crowd Members.',
+      minTargets: 0,
+      maxTargets: 8,
+      candidates: mixedDiscard.map((c, index) => ({
+        id: `disc-${index}`,
+        label: c.name,
+        ref: { kind: 'DISCARD_INDEX' as const, owner: 'P1' as const, index },
+      })),
+      activeOp: { op: 'PLAY_CROWD_MEMBERS_FROM_DISCARD', count: 8 },
+      remainingOps: [],
+      context: { actor: 'P1', sourceCard: dino, sourceInstanceId: 'dino-src' },
+    },
+  };
+  const crowdPromptPick = bot.chooseAction(
+    crowdPromptState,
+    getLegalActions(crowdPromptState, catalog).actions,
+    'P1',
+    makeTestRng(14080),
+    catalog
+  );
+  assert.equal(crowdPromptPick.type, 'RESOLVE_EFFECT_PROMPT');
+  if (crowdPromptPick.type === 'RESOLVE_EFFECT_PROMPT') {
+    const pickedIds = new Set(crowdPromptPick.selectedTargetIds ?? []);
+    assert.equal(pickedIds.size, 8, 'Expected P1 to refill the full 8 Crowd Members');
+    assert.ok(pickedIds.has('disc-4'), 'Expected Desperation Dinosaur to be prioritized into Crowd');
+    assert.ok(pickedIds.has('disc-5'), 'Expected Fan Favorite to be prioritized into Crowd');
+    assert.ok(pickedIds.has('disc-6'), 'Expected Comeback Champ to be prioritized into Crowd');
+    assert.ok(
+      !pickedIds.has('disc-0') && !pickedIds.has('disc-1'),
+      `Expected Halftime Show & Send in the Clowns to remain in Discard when discard > 8, got [${Array.from(pickedIds).join(', ')}]`
+    );
+  }
+
+  // --- Fix #3(b): 12-tap Draw-phase ARENA_D_HEADLINE flips facedown Dino #2 alongside destroy-immune Dino #1 ---
+  const drawHeadlineCrowds = [
+    ...Array.from({ length: 11 }, (_, idx) => makeCrowdInst(`cw-d-${idx}`, lostCrowd, idx, false)),
+    makeCrowdInst('cw-dino-2', dino, 11, false),
+  ];
+  const drawDoubleDinoState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'D',
+    turnNumber: 8,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        life: 9,
+        hand: [lostCrowd, lostCrowd],
+        discard: Array.from({ length: 8 }, () => lostCrowd),
+        deck: Array.from({ length: 12 }, () => lostCrowd),
+        frontSlots: [makeBoardInstance('dino-1', dino, 'P1', 'front', 0, false), null, null],
+        backSlots: drawHeadlineCrowds,
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        life: 10,
+        deck: Array.from({ length: 15 }, () => knight),
+        frontSlots: [makeBoardInstance('opp-k-d', knight, 'P2', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const { state: afterDrawHeadline } = stepActorUntilPhaseChanges(drawDoubleDinoState, 14100);
+  const activeDinosOnFront = afterDrawHeadline.players.P1.frontSlots.filter(
+    (s) => s !== null && s.card.name === 'Desperation Dinosaur' && !s.exhausted
+  ).length;
+  assert.equal(
+    activeDinosOnFront,
+    2,
+    `Expected P1 to tap 12 Crowds in Draw phase and Headline Dino #2 alongside destroy-immune Dino #1 (both surviving!), got ${activeDinosOnFront} Dinosaurs`
+  );
+
+  // --- Fix #4(a): Opponent-turn Halftime Show (6C or 6B) taps BOO to match B=2 pool instead of splitting into CHEER ---
+  let oppCombatReplyState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P2',
+    priorityPlayer: 'P2',
+    phase: 'C',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        life: 6,
+        resources: { ...arL4Base.players.P1.resources, arenaCheers: 0, arenaBoos: 2 },
+        hand: [halftimeShow, comebackChamp, eventOrganizer],
+        deck: Array.from({ length: 15 }, () => lostCrowd),
+        backSlots: [
+          makeCrowdInst('opp-cw-0', lostCrowd, 0, false),
+          makeCrowdInst('opp-cw-1', lostCrowd, 1, false),
+          makeCrowdInst('opp-cw-2', lostCrowd, 2, false),
+          makeCrowdInst('opp-cw-3', lostCrowd, 3, false),
+          null,
+        ],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        life: 10,
+        deck: Array.from({ length: 15 }, () => knight),
+        frontSlots: [
+          makeBoardInstance('p2-atk-1', knight, 'P2', 'front', 0, false),
+          makeBoardInstance('p2-atk-2', crossbowman, 'P2', 'front', 1, false),
+          null,
+        ],
+      },
+    },
+  };
+  oppCombatReplyState = dispatchMatchAction(
+    oppCombatReplyState,
+    {
+      type: 'DECLARE_ATTACK',
+      player: 'P2',
+      attackerInstanceId: 'p2-atk-1',
+      targetPlayer: 'P1',
+      targetInstanceId: null,
+    },
+    catalog
+  );
+  let halftimeCast = false;
+  for (let step = 0; step < 20 && (oppCombatReplyState.replyChain.active || oppCombatReplyState.pendingPrompt); step++) {
+    const { actor, actions } = getLegalActions(oppCombatReplyState, catalog);
+    if (!actor || actions.length === 0) break;
+    const chosen =
+      actor === 'P1'
+        ? bot.chooseAction(oppCombatReplyState, actions, 'P1', makeTestRng(14200 + step), catalog)
+        : actions.find((a) => a.type === 'PASS_PRIORITY') ?? actions[0];
+    if (actor === 'P1' && chosen.type === 'PLAY_FROM_HAND') {
+      halftimeCast = true;
+    }
+    oppCombatReplyState = dispatchMatchAction(oppCombatReplyState, chosen, catalog);
+  }
+  assert.ok(
+    halftimeCast,
+    'Expected P1 at B=2 + 4 ready Crowds to tap 4 BOOs (-> 6B) and cast Halftime Show during opponent Combat despite holding Cheer cards'
+  );
+
+  // --- Fix #4(b): Own-turn Just-In-Time Crowd tapping preserves unspent Crowds for opponent-turn Halftime Show ---
+  const jitGroupState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 6,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [showoff, halftimeShow],
+        deck: Array.from({ length: 15 }, () => lostCrowd),
+        backSlots: Array.from({ length: 12 }, (_, idx) =>
+          makeCrowdInst(`jit-cw-${idx}`, lostCrowd, idx, false)
+        ),
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 15 }, () => knight),
+        frontSlots: [makeBoardInstance('p2-k-jit', knight, 'P2', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const { state: afterJitGroup } = stepActorUntilPhaseChanges(jitGroupState, 14300);
+  const showoffDeployed = afterJitGroup.players.P1.frontSlots.some((s) => s?.card.name === 'Showoff');
+  const remReadyCrowdsAfterJit = afterJitGroup.players.P1.backSlots.filter(
+    (s) => s !== null && s.card.faceState === 'CROWD_MEMBER' && !s.exhausted
+  ).length;
+  assert.ok(showoffDeployed, 'Expected P1 to deploy Showoff (2B) in Group');
+  assert.equal(
+    remReadyCrowdsAfterJit,
+    10,
+    `Expected P1 to tap ONLY 2 Crowds for Showoff and preserve 10 unexhausted Crowds for opponent-turn Halftime Show, got ${remReadyCrowdsAfterJit}`
+  );
+
+  // --- Fix #5: 3/3 Full-Front Combat Slot-Clearing & Cheer-Farming Trades Unlock 6C Comeback Champ in Regroup ---
+  const fullFrontTradeState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [comebackChamp],
+        deck: Array.from({ length: 15 }, () => lostCrowd),
+        frontSlots: [
+          { ...makeBoardInstance('p1-tc-ready', tiredCombatant, 'P1', 'front', 0, false), currentHp: 1 },
+          { ...makeBoardInstance('p1-tc-exh', tiredCombatant, 'P1', 'front', 1, true), currentHp: 3, maxHp: 3 },
+          makeBoardInstance('p1-lcm-ready', lostCrowd, 'P1', 'front', 2, false),
+        ],
+        backSlots: Array.from({ length: 4 }, (_, idx) =>
+          makeCrowdInst(`tr-cw-${idx}`, lostCrowd, idx, false)
+        ),
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 15 }, () => knight),
+        frontSlots: [
+          makeBoardInstance('p2-wiz-tr', wizard, 'P2', 'front', 0, true),
+          makeBoardInstance('p2-cb-tr', crossbowman, 'P2', 'front', 1, true),
+          null,
+        ],
+      },
+    },
+  };
+  const { state: afterTradeCombat } = stepActorUntilPhaseChanges(fullFrontTradeState, 14400);
+  const { state: afterTradeRegroup } = stepActorUntilPhaseChanges(afterTradeCombat, 14450);
+  const landedComeback = afterTradeRegroup.players.P1.frontSlots.some(
+    (s) => s?.card.name === 'Comeback Champ'
+  );
+  assert.ok(
+    landedComeback,
+    'Expected P1 at 3/3 Front + 4 Crowds to trade expendable <=2/2 units in Combat for +2 Cheers & open slots, then slam 6C Comeback Champ in Regroup'
+  );
+
+  // --- Fix #6: Pure-Boo Turn-1 Rile Crowd (0) sequences BEFORE Opening Combatant (0) to convert first-blood Cheer -> Boo ---
+  const t1PureBooState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    firstPlayer: 'P2',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 1,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [openingCombatant, rileCrowd, cheapShotter],
+        deck: Array.from({ length: 15 }, () => cheapShotter),
+        backSlots: [makeCrowdInst('t1-cw-0', lostCrowd, 0, false), null, null, null, null],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 15 }, () => wizard),
+        frontSlots: [makeBoardInstance('p2-t1-wiz', wizard, 'P2', 'front', 0, true), null, null],
+      },
+    },
+  };
+  const { state: afterT1BooGroup, firstAction: firstT1BooAct } = stepActorUntilPhaseChanges(
+    t1PureBooState,
+    14500
+  );
+  assert.ok(
+    firstT1BooAct?.type === 'PLAY_FROM_HAND' && firstT1BooAct.handIndex === 1,
+    `Expected Turn-1 pure-Boo hand to deploy Rile Crowd (handIndex 1) BEFORE Opening Combatant (handIndex 0), got ${JSON.stringify(firstT1BooAct)}`
+  );
+  const cheapShotterLandedT1 = afterT1BooGroup.players.P1.frontSlots.some(
+    (s) => s?.card.name === 'Cheap Shotter'
+  );
+  assert.ok(
+    cheapShotterLandedT1,
+    'Expected Rile Crowd (+1B) -> Opening Combatant (+1C converted to +1B) + 1 Crowd tap (+1B) to land 3B Cheap Shotter on Turn 1'
+  );
+
+  // --- Bonus Guard: Arena [L4] Double-Dinosaur avoids attacking an active enemy attack-redirector (Noble) first when Mercenary is present ---
+  const noble = findByNameOrThrow('Noble');
+  const mercenary = findByNameOrThrow('Mercenary');
+  const doubleDinoVsNobleState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 9,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        hand: [],
+        discard: Array.from({ length: 12 }, () => lostCrowd),
+        deck: Array.from({ length: 12 }, () => lostCrowd),
+        frontSlots: [
+          makeBoardInstance('dd-1', dino, 'P1', 'front', 0, false),
+          makeBoardInstance('dd-2', dino, 'P1', 'front', 1, false),
+          null,
+        ],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        resources: { ...arL4Base.players.P2.resources, kingdomLv: 6 },
+        deck: Array.from({ length: 12 }, () => knight),
+        frontSlots: [
+          makeBoardInstance('opp-noble', noble, 'P2', 'front', 0, true),
+          makeBoardInstance('opp-merc', mercenary, 'P2', 'front', 1, true),
+          null,
+        ],
+      },
+    },
+  };
+  const vsNoblePick = bot.chooseAction(
+    doubleDinoVsNobleState,
+    getLegalActions(doubleDinoVsNobleState, catalog).actions,
+    'P1',
+    makeTestRng(14600),
+    catalog
+  );
+  assert.equal(vsNoblePick.type, 'DECLARE_ATTACK');
+  if (vsNoblePick.type === 'DECLARE_ATTACK') {
+    assert.equal(
+      vsNoblePick.targetInstanceId,
+      'opp-merc',
+      'Expected 8/10 Dinosaur under Arena [L4] to clear non-redirecting Mercenary instead of swinging into Noble (which redirects Dino #1 into Dino #2!)'
+    );
+  }
 });

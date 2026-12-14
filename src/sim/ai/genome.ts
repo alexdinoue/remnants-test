@@ -595,21 +595,135 @@ export const GUIDELINE_GENOME: BotGenome = {
       handKeepBonus: 2.2,
       mulliganPriority: 6.5,
     },
-    // Arena ramp & extra-combat finishers
+    // Arena ramp, tempo, tutors, & extra-combat finishers
     'desperation dinosaur': {
-      boardEngineBonus: 6.5,
-      handKeepBonus: 3.6,
-      mulliganPriority: -2.0,
+      boardEngineBonus: 7.4,
+      handKeepBonus: 4.2,
+      mulliganPriority: -1.5,
     },
     'fan favorite': {
-      boardEngineBonus: 5.2,
-      handKeepBonus: 3.0,
-      mulliganPriority: -1.5,
+      boardEngineBonus: 5.8,
+      handKeepBonus: 3.6,
+      mulliganPriority: -1.0,
+    },
+    'comeback champ': {
+      boardEngineBonus: 4.8,
+      handKeepBonus: 3.3,
+      mulliganPriority: 2.0,
+    },
+    'crowd-fueled fighter': {
+      boardEngineBonus: 6.2,
+      handKeepBonus: 3.6,
+      mulliganPriority: -1.0,
+    },
+    'noxious grappler': {
+      boardEngineBonus: 4.2,
+      handKeepBonus: 2.8,
+      mulliganPriority: 1.0,
+    },
+    'halftime show': {
+      boardEngineBonus: 3.0,
+      handKeepBonus: 2.8,
+      mulliganPriority: 0.5,
+    },
+    'solo champion': {
+      boardEngineBonus: 4.4,
+      handKeepBonus: 2.8,
+      mulliganPriority: 3.0,
     },
     'encore chant': {
       boardEngineBonus: 4.6,
       handKeepBonus: 2.6,
+      mulliganPriority: 4.5,
+      fragileBackEngine: true,
+    },
+    'connected combatant': {
+      boardEngineBonus: 0.2,
+      handKeepBonus: 3.0,
       mulliganPriority: 5.5,
+    },
+    'send in the clowns': {
+      boardEngineBonus: 0.5,
+      handKeepBonus: 2.8,
+      mulliganPriority: 1.0,
+    },
+    'cheap shotter': {
+      boardEngineBonus: 1.2,
+      handKeepBonus: 2.8,
+      mulliganPriority: 5.5,
+    },
+    'crowd drawer': {
+      boardEngineBonus: 2.2,
+      handKeepBonus: 2.5,
+      mulliganPriority: 6.0,
+    },
+    'beverage distributor': {
+      boardEngineBonus: 3.8,
+      handKeepBonus: 2.4,
+      mulliganPriority: 5.5,
+      fragileBackEngine: true,
+    },
+    'event organizer': {
+      boardEngineBonus: 0.2,
+      handKeepBonus: 2.5,
+      mulliganPriority: 8.0,
+    },
+    'tired combatant': {
+      boardEngineBonus: 0.3,
+      handKeepBonus: 2.3,
+      mulliganPriority: 7.5,
+    },
+    showoff: {
+      boardEngineBonus: 2.4,
+      handKeepBonus: 2.5,
+      mulliganPriority: 8.0,
+    },
+    'combo partner': {
+      boardEngineBonus: 0.4,
+      handKeepBonus: 2.1,
+      mulliganPriority: 6.5,
+    },
+    'knockout killjoy': {
+      boardEngineBonus: 0.8,
+      handKeepBonus: 2.3,
+      mulliganPriority: 6.5,
+    },
+    'eager combatant': {
+      boardEngineBonus: 0.2,
+      handKeepBonus: 2.1,
+      mulliganPriority: 7.0,
+    },
+    'tag partner': {
+      boardEngineBonus: 0.6,
+      handKeepBonus: 2.0,
+      mulliganPriority: 6.5,
+    },
+    'taunting combatant': {
+      boardEngineBonus: 1.4,
+      handKeepBonus: 2.2,
+      mulliganPriority: 5.0,
+    },
+    spoilsport: {
+      boardEngineBonus: 2.6,
+      handKeepBonus: 2.2,
+      mulliganPriority: 7.5,
+    },
+    'rile crowd': {
+      boardEngineBonus: 0.4,
+      handKeepBonus: 2.2,
+      mulliganPriority: 8.5,
+      fragileBackEngine: true,
+    },
+    'excite crowd': {
+      boardEngineBonus: 0.4,
+      handKeepBonus: 2.2,
+      mulliganPriority: 7.5,
+      fragileBackEngine: true,
+    },
+    'give prize': {
+      boardEngineBonus: 1.0,
+      handKeepBonus: 2.2,
+      mulliganPriority: 1.5,
     },
     // Gene Hunters core engines, Gene stacks, & durable hosts
     'gene converter': {

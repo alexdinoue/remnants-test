@@ -36,7 +36,9 @@ import {
   isSlotLocked,
   otherPlayer,
 } from '../engine/reducer';
+import { getDeclaredFactionCount } from '../engine/zal';
 import type {
+  BoardCardInstance,
   BoardRow,
   CardDefinition,
   MatchAction,
@@ -44,6 +46,7 @@ import type {
   PlayerId,
   PromptCandidate,
 } from '../engine/types';
+import { scoreDiscardToCrowdCandidate } from './ai/factions';
 
 export interface LegalActionsResult {
   actor: PlayerId | null;
@@ -335,6 +338,16 @@ export function getLegalActions(
               return 4;
             };
             return rank(a) - rank(b);
+          });
+        } else if (prompt.activeOp.op === 'PLAY_CROWD_MEMBERS_FROM_DISCARD') {
+          const decl = getDeclaredFactionCount(state.players[actor]);
+          orderedCandidates = [...prompt.candidates].sort((a, b) => {
+            const rank = (c: PromptCandidate): number => {
+              if (c.ref.kind !== 'DISCARD_INDEX') return -100;
+              const card = state.players[c.ref.owner].discard[c.ref.index];
+              return card ? scoreDiscardToCrowdCandidate(card, decl) : -100;
+            };
+            return rank(b) - rank(a);
           });
         }
 
@@ -769,25 +782,24 @@ export function getLegalActions(
     }
   });
 
-  // 3c. Board abilities ((Use)/(Exh)) & Crowd Member exhaust across both boards (controller === actor)
+  // 3c. Board abilities ((Use)/(Exh)) & deduplicated Crowd Member exhaust across both boards (controller === actor)
+  // Emit a single canonical unexhausted Crowd Member (lowest hidden Headline value first so hidden
+  // bomb minions stay unexhausted until last, eliminating 2*N duplicate Crowd actions on wide boards!).
+  const actorDeclCount = getDeclaredFactionCount(actorState);
+  let bestReadyCrowdToTap: BoardCardInstance | null = null;
+  let bestReadyCrowdHeadlineScore = Infinity;
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const boardP = state.players[pid];
     for (const inst of [...boardP.frontSlots, ...boardP.backSlots]) {
       if (!inst || inst.controller !== actor) continue;
       if (isCrowdMember(inst)) {
         if (!inst.exhausted) {
-          actions.push({
-            type: 'EXHAUST_CROWD_MEMBER',
-            player: actor,
-            instanceId: inst.instanceId,
-            resource: 'CHEER',
-          });
-          actions.push({
-            type: 'EXHAUST_CROWD_MEMBER',
-            player: actor,
-            instanceId: inst.instanceId,
-            resource: 'BOO',
-          });
+          const under = inst.card.originalFace ?? inst.card;
+          const hlScore = scoreDiscardToCrowdCandidate(under, actorDeclCount);
+          if (hlScore < bestReadyCrowdHeadlineScore) {
+            bestReadyCrowdHeadlineScore = hlScore;
+            bestReadyCrowdToTap = inst;
+          }
         }
         continue;
       }
@@ -802,6 +814,20 @@ export function getLegalActions(
         });
       }
     }
+  }
+  if (bestReadyCrowdToTap) {
+    actions.push({
+      type: 'EXHAUST_CROWD_MEMBER',
+      player: actor,
+      instanceId: bestReadyCrowdToTap.instanceId,
+      resource: 'CHEER',
+    });
+    actions.push({
+      type: 'EXHAUST_CROWD_MEMBER',
+      player: actor,
+      instanceId: bestReadyCrowdToTap.instanceId,
+      resource: 'BOO',
+    });
   }
 
   // 3d. Oblivion abilities ((Obl))

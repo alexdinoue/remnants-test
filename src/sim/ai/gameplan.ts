@@ -52,6 +52,7 @@ import {
   hasCardGeneEffects,
   hasSpendableArenaTargetThisTurn,
   isActivePurityTokenGranter,
+  isArenaSoloStageMinion,
   isBoardDrainDrawTwoSpell,
   isCantPlayFromHandCard,
   isConsumeThreeGrowSelfDestructGene,
@@ -2229,7 +2230,7 @@ export function evaluateMultiTurnRolloutDelta(
   const opp = otherPlayer(actor);
   let delta = 0;
 
-  // 0. Arena Multi-Turn Crowd Float Hold (`ARR01`):
+  // 0. Arena Multi-Turn Crowd Float Hold:
   //    Never dip below `reservedFloatCrowds` on our own turn for a low-cost filler when floating locks in
   //    an 8C / 8B / 12B finisher next turn (and we are not facing immediate next-turn lethal)!
   if (
@@ -2253,7 +2254,8 @@ export function evaluateMultiTurnRolloutDelta(
           const c = fromP.hand[act.handIndex];
           if (!c || c.isMpCard) return false;
           const pc = parseCardCost(c, getDeclaredFactionCount(fromP));
-          return pc.arenaCheers + pc.arenaBoos + pc.arenaEitherCheerOrBoo >= 8;
+          const req = pc.arenaCheers + pc.arenaBoos + pc.arenaEitherCheerOrBoo;
+          return req >= 6 || (req === 5 && isArenaSoloStageMinion(c));
         })();
       if (!castHighBomb && readyAfter < Math.min(spendBefore.readyCrowds, spendBefore.reservedFloatCrowds)) {
         delta -= 14.0;
@@ -2261,9 +2263,9 @@ export function evaluateMultiTurnRolloutDelta(
     }
   }
 
-  // 0b. Arena Live 8C / 8B / 12B Bomb Currency Reservation:
-  //     Never spend pooled Cheers/Boos on a 1..7-cost card (even a 2C tutor like Event Organizer!)
-  //     when an 8C/8B/12B bomb IS reachable this turn in `fromState` and becomes UNREACHABLE in `toState`!
+  // 0b. Arena Live >=6-Cost Bomb Currency Reservation:
+  //     Never spend pooled Cheers/Boos on a lower-cost card (even a 2C tutor like Event Organizer!)
+  //     when a >=6-cost bomb IS reachable this turn in `fromState` and becomes UNREACHABLE in `toState`!
   if (
     fromState.activePlayer === actor &&
     (fromState.phase === 'G' || fromState.phase === 'R') &&
@@ -2275,32 +2277,33 @@ export function evaluateMultiTurnRolloutDelta(
       const decl = getDeclaredFactionCount(fromP);
       const pCost = parseCardCost(playedCard, decl);
       const pArenaReq = pCost.arenaCheers + pCost.arenaBoos + pCost.arenaEitherCheerOrBoo;
-      if (pArenaReq > 0 && pArenaReq < 8) {
-        const spendBefore = hasSpendableArenaTargetThisTurn(fromState, actor);
-        if (spendBefore.hasLiveHighCheerBombNow || spendBefore.hasLiveHighBooBombNow) {
-          const toBoard = collectPlayerBoardCards(toState, actor);
-          const readyCrowdsAfter = toBoard.filter(
-            (b) => isCrowdMember(b) && !b.exhausted
-          ).length;
-          const stillHasReachableHighBomb = toP.hand.some((hc) => {
-            if (hc.isMpCard) return false;
-            const hcCost = parseCardCost(hc, decl);
-            if (hcCost.arenaCheers + hcCost.arenaBoos + hcCost.arenaEitherCheerOrBoo < 8) {
-              return false;
-            }
-            return canReachArenaCostThisTurn(
-              toState,
-              toP,
-              toBoard,
-              readyCrowdsAfter,
-              hcCost.arenaCheers,
-              hcCost.arenaBoos,
-              hcCost.arenaEitherCheerOrBoo
-            );
-          });
-          if (!stillHasReachableHighBomb) {
-            delta -= 16.0;
+      const spendBefore = hasSpendableArenaTargetThisTurn(fromState, actor);
+      if (pArenaReq > 0 && spendBefore.bestLiveBombReq >= 5 && pArenaReq < spendBefore.bestLiveBombReq) {
+        const toBoard = collectPlayerBoardCards(toState, actor);
+        const readyCrowdsAfter = toBoard.filter(
+          (b) => isCrowdMember(b) && !b.exhausted
+        ).length;
+        const stillHasReachableHighBomb = toP.hand.some((hc) => {
+          if (hc.isMpCard) return false;
+          const hcCost = parseCardCost(hc, decl);
+          if (
+            hcCost.arenaCheers + hcCost.arenaBoos + hcCost.arenaEitherCheerOrBoo <
+            spendBefore.bestLiveBombReq
+          ) {
+            return false;
           }
+          return canReachArenaCostThisTurn(
+            toState,
+            toP,
+            toBoard,
+            readyCrowdsAfter,
+            hcCost.arenaCheers,
+            hcCost.arenaBoos,
+            hcCost.arenaEitherCheerOrBoo
+          );
+        });
+        if (!stillHasReachableHighBomb) {
+          delta -= 16.0;
         }
       }
     }

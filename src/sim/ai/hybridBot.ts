@@ -7,6 +7,7 @@ import {
 import { hasFactionAccess } from '../../engine/factionAccess';
 import {
   NON_ZAL_FACTIONS,
+  canPayHeadlineCrowdMemberCost,
   cardHasFaction,
   computeCardAverageCost,
   doesCardMatchPayFilter,
@@ -68,6 +69,7 @@ import {
   cardHasInstantSelfLossRisk,
   computeDeckSurvivalStatus,
   computeHandCardValue,
+  computePostBlockerCombatFaceReach,
   estimateMultiResourceCost,
   evaluateState,
 } from './evaluateState';
@@ -75,10 +77,13 @@ import {
   analyzeAbsorbedGeneStack,
   analyzeSorcererMpNeeds,
   canReachArenaCostThisTurn,
+  computeDesiredArenaCrowdTarget,
   computeFieldDistinctFactionMatchCount,
   computeGeneStarterHuskTarget,
   countOpenBoardSlotsForRow,
   evaluateArenaConversionRule,
+  findDrawPhaseHeadlineCrowdBomb,
+  getArenaActiveFrontSlotInfo,
   hasCardGeneEffects,
   hasEndPhaseFrontSelfHuskGene,
   hasHighImpactOblivionTarget,
@@ -108,6 +113,7 @@ import {
   isOneShotSelfObliterateDrawSpell,
   isPrimaryOnFieldEngine,
   isRepeatableConsumeGene,
+  isSelfFieldWipeOnPlayCard,
   isSorcerersMultiExhaustNumbCard,
   isSorcerersSilenceLockdownCard,
   isTempAbsorbScalerCard,
@@ -132,8 +138,10 @@ import {
   playerWantsArenaCrowds,
   playerWantsGeneHusks,
   playerWantsSorcererMp,
+  scoreDiscardToCrowdCandidate,
   scoreGeneHostSuitability,
   scoreOpponentTurnArenaCrowdResource,
+  shouldBlockHandSelfFieldWipe,
 } from './factions';
 import {
   GUIDELINE_GENOME,
@@ -1629,6 +1637,16 @@ function preScorePromptCandidate(
     isPositiveDurModifyPrompt?: boolean;
     isZalCellBanishPrompt?: boolean;
     isSidelineTargetPrompt?: boolean;
+    isHeadlineTargetPrompt?: boolean;
+    isFreeHeadlinePrompt?: boolean;
+    isSidelineFromHandPrompt?: boolean;
+    isOpeningAttackPrompt?: boolean;
+    isManeaterTargetPrompt?: boolean;
+    isManeaterOwnSacrificePrompt?: boolean;
+    isArenaCombatantTutorPrompt?: boolean;
+    isArenaCrowdTutorPrompt?: boolean;
+    isArenaClownSummonPrompt?: boolean;
+    isArenaCrowdFromDiscardPrompt?: boolean;
     isUnexhaustTargetPrompt?: boolean;
     isPermanentBuffPrompt?: boolean;
     dealDamageAmount?: number;
@@ -1917,6 +1935,90 @@ function preScorePromptCandidate(
       return -75 - threat;
     }
 
+    if (options?.isHeadlineTargetPrompt && !options?.isEncoreHeadlineStep) {
+      const pSelf = state.players[actor];
+      const under = inst.card.originalFace ?? inst.card;
+      const underEff = (under.effects ?? '').toLowerCase();
+      if (isEnemy) {
+        // Pulling an opponent's Back card into Front (Taunting Combatant / Noxious Grappler / Fan Favorite):
+        // prioritize active continuous Back engines (Keep, Wealth, Quarry, Conjure, Siphon, Collector) & fragile spells!
+        const enemyAtk = getEffectiveBoardAtk(state, opp, inst) ?? under.atk ?? 0;
+        const enemyHp = getEffectiveBoardHp(inst);
+        const fragileSpellOrEngine =
+          enemyHp === null || enemyHp <= 3 ? 28 : Math.max(0, 14 - enemyHp * 2);
+        const continuousEngineBonus =
+          isPrimaryOnFieldEngine(inst.card, genome) ||
+          isHighPriorityInitializeEngine(inst) ||
+          (!inst.exhausted && Boolean(getCardScript(inst.card)?.abilities?.length)) ||
+          Boolean(getCardScript(inst.card)?.phaseAuto)
+            ? 22
+            : 0;
+        return 36 + threat * 1.3 + fragileSpellOrEngine + continuousEngineBonus - enemyAtk * 3.5;
+      }
+      const underAtk = isCrowdMember(inst)
+        ? (under.atk ?? 0)
+        : (getEffectiveBoardAtk(state, actor, inst) ?? under.atk ?? 0);
+      const underHp = isCrowdMember(inst)
+        ? (under.hp ?? 0)
+        : (getEffectiveBoardHp(inst) ?? under.hp ?? 0);
+      // Never Headline our own 0/null-ATK Back spell into Front as a fragile -/1 non-attacker!
+      if (!isMinionCard(under) && underAtk <= 0) {
+        return -115;
+      }
+      if (underEff.includes('1 or less hp') && underEff.includes('destroy 3')) {
+        const oppLow = [...state.players[opp].frontSlots, ...state.players[opp].backSlots].filter(
+          (b) => b !== null && getEffectiveBoardHp(b) !== null && (getEffectiveBoardHp(b) ?? 99) <= 1
+        ).length;
+        const ownNonClown = [...pSelf.frontSlots, ...pSelf.backSlots].filter(
+          (b) => b !== null && b.instanceId !== inst.instanceId && isMinionCard(b.card) && !b.customFlags?.isClown
+        ).length;
+        if (oppLow <= 1 && ownNonClown > 0) return -95;
+      }
+      if (isSelfFieldWipeOnPlayCard(under)) {
+        let activeDinoCount = 0;
+        let vulnerableNonClownFrontAtk = 0;
+        for (const b of pSelf.frontSlots) {
+          if (!b || b.instanceId === inst.instanceId || isBoardCardInactive(b)) continue;
+          if (isArenaSelfWipeCrowdRefillFinisher(b.card)) activeDinoCount += 1;
+          const bHooks = getEffectiveHooksForInstance(b);
+          const destroyImmune = bHooks.some(
+            (h) => h.immuneToDestroyEffects || h.immuneToAllCardEffects
+          );
+          if (!b.customFlags?.isClown && !destroyImmune) {
+            vulnerableNonClownFrontAtk += getEffectiveBoardAtk(state, actor, b) ?? 0;
+          }
+        }
+        if (activeDinoCount >= 2 || vulnerableNonClownFrontAtk >= 4) return -85;
+        return activeDinoCount === 1 ? 115 : 94;
+      }
+      const decl = getDeclaredFactionCount(pSelf);
+      const underCost = estimateMultiResourceCost(under, decl);
+      const prior = lookupCardPrior(genome, under);
+      const exhaustedCrowdBonus = isCrowdMember(inst) && inst.exhausted ? 8 : 0;
+      if (options.isFreeHeadlinePrompt) {
+        // Fan Favorite `(Play): Headline 1 for free` — flip our highest-cost / highest-impact hidden minion!
+        return (
+          42 +
+          underCost * 5.5 +
+          underAtk * 4.8 +
+          underHp * 2.2 +
+          (prior?.boardEngineBonus ?? 0) * 3.0 +
+          exhaustedCrowdBonus
+        );
+      }
+      if (underAtk <= 0 && !underEff.includes('search your deck')) {
+        return -75;
+      }
+      return (
+        26 +
+        underCost * 2.4 +
+        underAtk * 5.2 +
+        underHp * 2.0 +
+        (prior?.boardEngineBonus ?? 0) * 2.5 +
+        exhaustedCrowdBonus
+      );
+    }
+
     if (options?.isSidelineTargetPrompt && !options?.isEncoreSidelineStep) {
       const pSelf = state.players[actor];
       const hasTiredCheerEngine = [...pSelf.frontSlots, ...pSelf.backSlots].some(
@@ -1929,11 +2031,71 @@ function preScorePromptCandidate(
       );
       if (!isEnemy) {
         if (hasTiredCheerEngine && (inst.card.name ?? '').toLowerCase().includes('tired')) {
-          return 42;
+          return 56;
+        }
+        if (Boolean(inst.customFlags?.tempHeadlineHp) && (getEffectiveBoardAtk(state, actor, inst) ?? 0) === 0) {
+          return 52;
+        }
+        const myAtk = getEffectiveBoardAtk(state, actor, inst) ?? 0;
+        const myHp = getEffectiveBoardHp(inst) ?? 0;
+        const frontInfo = getArenaActiveFrontSlotInfo(state, actor);
+        const frontClogged =
+          frontInfo.arenaCap !== null && frontInfo.activeArenaFront >= frontInfo.arenaCap;
+        const cEff = (inst.card.effects ?? '').toLowerCase();
+        const hasReusablePlay = cEff.includes('(play):');
+        if (myAtk === 0 && !isBuildingCard(inst.card)) {
+          return 38;
+        }
+        if (frontClogged && myAtk <= 1 && myHp <= 2) {
+          return 28 + (hasReusablePlay ? 10 : 0) + (inst.exhausted ? 6 : 0);
         }
         return -65 - threat;
       }
-      return 30 + threat * 1.3;
+      const oppFrontBlockers = countActiveFrontBlockersForPlayer(state, opp);
+      const readyAtk = getReadyFrontAtkSum(state, actor);
+      const isFrontBlocker = inst.row === 'front' && (getEffectiveBoardHp(inst) ?? 0) > 0;
+      const unlocksDirectFace =
+        isFrontBlocker && oppFrontBlockers === 1 && readyAtk > 0
+          ? readyAtk >= state.players[opp].life
+            ? 55
+            : 26 + readyAtk * 3.0
+          : isFrontBlocker
+            ? 14 + (getEffectiveBoardHp(inst) ?? 0) * 2.2
+            : 0;
+      return 30 + threat * 1.3 + unlocksDirectFace;
+    }
+
+    if (options?.isOpeningAttackPrompt) {
+      if (!isEnemy) {
+        if (Boolean(inst.customFlags?.isClown)) return 18;
+        return -95 - threat;
+      }
+      const enemyAtk = getEffectiveBoardAtk(state, opp, inst) ?? 0;
+      const enemyHp = getEffectiveBoardHp(inst) ?? 1;
+      const killsOneHp = enemyHp <= 1 ? 26 : 0;
+      const survivesZeroAtk = enemyAtk === 0 ? 22 : 0;
+      return 42 + killsOneHp + survivesZeroAtk + threat * 0.9 - enemyAtk * 1.5;
+    }
+
+    if (options?.isManeaterTargetPrompt) {
+      if (!isEnemy) {
+        if (Boolean(inst.customFlags?.isClown)) return 8;
+        if (Boolean(inst.customFlags?.tempHeadlineHp) && (getEffectiveBoardAtk(state, actor, inst) ?? 0) === 0) {
+          return 12;
+        }
+        return -90 - threat;
+      }
+      return 68 + threat * 1.6;
+    }
+
+    if (options?.isManeaterOwnSacrificePrompt && !isEnemy) {
+      if (Boolean(inst.customFlags?.isClown)) return 75;
+      if (isCrowdMember(inst)) {
+        return inst.exhausted ? -18 : -48;
+      }
+      const myAtk = getEffectiveBoardAtk(state, actor, inst) ?? 0;
+      const myHp = getEffectiveBoardHp(inst) ?? 1;
+      return 20 - myAtk * 8 - myHp * 4 - threat;
     }
 
     if (harmful) {
@@ -2040,6 +2202,104 @@ function preScorePromptCandidate(
     }
     let baseScore =
       15 - computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 2.5;
+    if (options?.isSidelineFromHandPrompt) {
+      const pSelf = state.players[actor];
+      const baseId = (card.originalFace ?? card).id;
+      const copiesInHand = pSelf.hand.filter(
+        (hc) => !hc.isMpCard && (hc.originalFace ?? hc).id === baseId
+      ).length;
+      if (copiesInHand >= 2) {
+        baseScore += 16 + (copiesInHand - 2) * 5;
+      }
+      const cEff = (card.effects ?? '').toLowerCase();
+      const holdingFreeHeadlineLegend = pSelf.hand.some(
+        (hc, idx) =>
+          idx !== ref.index &&
+          !hc.isMpCard &&
+          (hc.effects ?? '').toLowerCase().includes('headline 1 for free')
+      );
+      const decl = getDeclaredFactionCount(pSelf);
+      const pCost = parseCardCost(card, decl);
+      const singleArena = Math.max(
+        pCost.arenaCheers,
+        pCost.arenaBoos,
+        pCost.arenaEitherCheerOrBoo
+      );
+      // Situational / duplicate cards make ideal Crowd Member Sideline fodder!
+      if (isBattleKillerOnlyBuffCard(card) && pSelf.destroyedInBattleInstanceIdsThisTurn.length === 0) {
+        baseScore += 14;
+      }
+      if (cEff.includes('1/1 minions') && cEff.includes('from your discard') && pSelf.discard.length < 2) {
+        baseScore += copiesInHand >= 2 ? 18 : 8;
+      }
+      if (
+        cEff.includes('immediately attack any legal target card') &&
+        state.turnNumber === 1 &&
+        state.firstPlayer === actor &&
+        [...state.players[opp].frontSlots, ...state.players[opp].backSlots].every((s) => s === null)
+      ) {
+        baseScore += 14;
+      }
+      // Pitch off-mood cards when an active mood engine or polarized hand locks them out!
+      const hasBoardExcite = [...pSelf.frontSlots, ...pSelf.backSlots].some(
+        (b) =>
+          b !== null &&
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          (b.card.effects ?? '').toLowerCase().includes('newly created boos will now become cheers')
+      );
+      const hasBoardRile = [...pSelf.frontSlots, ...pSelf.backSlots].some(
+        (b) =>
+          b !== null &&
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          (b.card.effects ?? '').toLowerCase().includes('newly created cheers will now become boos')
+      );
+      if (hasBoardExcite && cEff.includes('newly created boos will now become cheers')) {
+        baseScore += 22;
+      }
+      if (hasBoardRile && cEff.includes('newly created cheers will now become boos')) {
+        baseScore += 22;
+      }
+      if (hasBoardExcite && pCost.arenaBoos > 0) baseScore += 14;
+      if (hasBoardRile && pCost.arenaCheers > 0) baseScore += 14;
+      if (cEff.includes('newly created boos will now become cheers')) {
+        const otherBooReq = pSelf.hand.reduce(
+          (s, hc, idx) => s + (idx !== ref.index && !hc.isMpCard ? parseCardCost(hc, decl).arenaBoos : 0),
+          0
+        );
+        if (otherBooReq >= 3) baseScore += 18;
+      }
+      if (cEff.includes('newly created cheers will now become boos')) {
+        const otherCheerReq = pSelf.hand.reduce(
+          (s, hc, idx) => s + (idx !== ref.index && !hc.isMpCard ? parseCardCost(hc, decl).arenaCheers : 0),
+          0
+        );
+        if (otherCheerReq >= 3) baseScore += 18;
+      }
+      // Synergy: Sidelining a costly non-self-wiping minion while holding Fan Favorite sets up a FREE Headline!
+      if (
+        holdingFreeHeadlineLegend &&
+        isMinionCard(card) &&
+        singleArena >= 6 &&
+        !cEff.includes('destroy all cards on your field')
+      ) {
+        baseScore += 20;
+      }
+      // Protect our sole apex finisher (`12B` / `8C` / `6C`) & our sole Turn 1-2 curve play!
+      if (copiesInHand === 1 && singleArena >= 8 && !holdingFreeHeadlineLegend) {
+        baseScore -= 18;
+      }
+      if (state.turnNumber <= 2 && copiesInHand === 1 && singleArena >= 1 && singleArena <= 2 && isMinionCard(card)) {
+        const otherEarlyPlays = pSelf.hand.filter((hc, idx) => {
+          if (idx === ref.index || hc.isMpCard || !isMinionCard(hc)) return false;
+          const hpc = parseCardCost(hc, decl);
+          const hs = Math.max(hpc.arenaCheers, hpc.arenaBoos, hpc.arenaEitherCheerOrBoo);
+          return hs <= 2;
+        }).length;
+        if (otherEarlyPlays === 0) baseScore -= 16;
+      }
+    }
     if (!card.isMpCard && isHandBattleDamageFogCard(card)) {
       const fogCopies = state.players[actor].hand.filter(
         (hc) => !hc.isMpCard && isHandBattleDamageFogCard(hc)
@@ -2121,16 +2381,128 @@ function preScorePromptCandidate(
         mirrorTutorBonus -= 14;
       }
     }
+    let arenaTutorBonus = 0;
+    if (options?.isArenaCombatantTutorPrompt) {
+      const pSelf = state.players[actor];
+      const frontInfo = getArenaActiveFrontSlotInfo(state, actor);
+      const canEnterFree =
+        !cardHasFaction(card, 'Arena') ||
+        frontInfo.arenaCap === null ||
+        frontInfo.activeArenaFront < frontInfo.arenaCap;
+      const cEff = (card.effects ?? '').toLowerCase();
+      if (isZalMirrorCard(card)) {
+        const bestCopy = findBestMirrorCopyAllyScore(state, actor, null, genome);
+        if (bestCopy >= 18) arenaTutorBonus += 34;
+      } else if (
+        canEnterFree &&
+        cEff.includes('search your deck for a card with "combatant"') &&
+        (frontInfo.arenaCap === null || frontInfo.activeArenaFront <= frontInfo.arenaCap - 2)
+      ) {
+        // Chain Connected -> Connected -> 3rd Combatant when >= 2 Arena Front slots remain open!
+        arenaTutorBonus += 28;
+      } else if (
+        canEnterFree &&
+        state.phase === 'G' &&
+        cEff.includes('sideline 1') &&
+        countActiveFrontBlockersForPlayer(state, opp) >= 1
+      ) {
+        arenaTutorBonus += 26;
+      } else if (
+        canEnterFree &&
+        state.phase === 'G' &&
+        cEff.includes('deals 2 additional damage to minions with more atk') &&
+        state.players[opp].frontSlots.some(
+          (s) => s !== null && !isBoardCardInactive(s) && (getEffectiveBoardAtk(state, opp, s) ?? 0) >= 3
+        )
+      ) {
+        arenaTutorBonus += 26;
+      } else if (canEnterFree && cEff.includes('draw a card when this card is exhausted')) {
+        const hasTiredEngine = [...pSelf.frontSlots, ...pSelf.backSlots].some(
+          (b) =>
+            b !== null &&
+            !isBoardCardInactive(b) &&
+            !b.effectsDisabled &&
+            (b.card.effects ?? '').toLowerCase().includes('"tired" in its name')
+        );
+        arenaTutorBonus += (state.phase === 'R' ? 22 : 12) + (hasTiredEngine ? 18 : 0);
+      } else if (
+        canEnterFree &&
+        state.phase === 'G' &&
+        pSelf.sidelinedOrRemovedThisTurn &&
+        cEff.includes('sidelined or removed a card')
+      ) {
+        arenaTutorBonus += 20;
+      } else if (cEff.includes('immediately attack any legal target card')) {
+        const oppHasCard = [...state.players[opp].frontSlots, ...state.players[opp].backSlots].some(
+          (s) => s !== null && getEffectiveBoardHp(s) !== null
+        );
+        arenaTutorBonus += oppHasCard && !pSelf.gainedCheersThisTurn ? 10 : -24;
+      }
+    } else if (options?.isArenaCrowdTutorPrompt) {
+      const pSelf = state.players[actor];
+      const crowdCount = pSelf.backSlots.filter((s) => isCrowdMember(s)).length;
+      const crowdTarget = computeDesiredArenaCrowdTarget(state, actor, genome, matchup);
+      const cEff = (card.effects ?? '').toLowerCase();
+      const decl = getDeclaredFactionCount(pSelf);
+      let handCheerNeed = 0;
+      let handBooNeed = 0;
+      for (const hc of pSelf.hand) {
+        if (hc.isMpCard) continue;
+        const pc = parseCardCost(hc, decl);
+        handCheerNeed += pc.arenaCheers;
+        handBooNeed += pc.arenaBoos;
+      }
+      if (cEff.includes('destroy all newly made cheers and boos')) {
+        arenaTutorBonus += crowdCount >= 4 ? 26 : 6;
+      } else if (cEff.includes('if this card destroys a card, draw a card')) {
+        const oppHasSmallTarget = [...state.players[opp].frontSlots, ...state.players[opp].backSlots].some(
+          (s) => s !== null && (getEffectiveBoardHp(s) ?? 99) <= 2
+        );
+        arenaTutorBonus += oppHasSmallTarget ? 18 : 6;
+      } else if (cEff.includes('newly created cheers will now become boos')) {
+        const alreadyRile = [...pSelf.frontSlots, ...pSelf.backSlots].some(
+          (b) =>
+            b !== null &&
+            !isBoardCardInactive(b) &&
+            (b.card.effects ?? '').toLowerCase().includes('newly created cheers will now become boos')
+        );
+        arenaTutorBonus += !alreadyRile && handBooNeed > handCheerNeed ? 22 : -12;
+      } else if (cEff.includes('newly created boos will now become cheers')) {
+        const alreadyExcite = [...pSelf.frontSlots, ...pSelf.backSlots].some(
+          (b) =>
+            b !== null &&
+            !isBoardCardInactive(b) &&
+            (b.card.effects ?? '').toLowerCase().includes('newly created boos will now become cheers')
+        );
+        arenaTutorBonus += !alreadyExcite && handCheerNeed >= handBooNeed ? 20 : -12;
+      } else if ((card.cost === '0' || !card.cost) && isMinionCard(card) && (card.atk ?? 0) >= 2) {
+        arenaTutorBonus += state.turnNumber <= 3 || crowdCount < crowdTarget.desiredCrowds ? 16 : 8;
+      }
+    }
     return (
       computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 3 +
       engineBoost +
-      mirrorTutorBonus
+      mirrorTutorBonus +
+      arenaTutorBonus
     );
   }
 
   if (ref.kind === 'DISCARD_INDEX') {
     const card = state.players[ref.owner].discard[ref.index];
     if (!card) return 0;
+    if (options?.isArenaCrowdFromDiscardPrompt && !harmful) {
+      return scoreDiscardToCrowdCandidate(
+        card,
+        getDeclaredFactionCount(state.players[actor])
+      );
+    }
+    if (options?.isArenaClownSummonPrompt && !harmful) {
+      // Summon the maximum number of 1/1 Clowns using lowest-recursion-value cards first!
+      const val = card.isMpCard
+        ? 0.5
+        : computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan);
+      return 38 - Math.min(12, val * 1.5);
+    }
     if (card.isMpCard) return harmful ? 12 : -5;
     let reanimateBonus = 0;
     if (options?.isSelfReanimate && !harmful) {
@@ -2509,6 +2881,54 @@ function preScorePromptAction(
       }
     }
 
+    // Arena D (Use) — Sideline Source (`Sideline 1 from Hand` vs `Sideline 1 from Front`):
+    if (titleLow.includes('sideline source')) {
+      const frontInfo = getArenaActiveFrontSlotInfo(state, actor);
+      const frontClogged =
+        frontInfo.arenaCap !== null && frontInfo.activeArenaFront >= frontInfo.arenaCap;
+      const hasTiredCheerEngine = [...p.frontSlots, ...p.backSlots].some(
+        (b) =>
+          b !== null &&
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          (b.card.effects ?? '').toLowerCase().includes('"tired" in its name')
+      );
+      const hasTiredOnFront =
+        hasTiredCheerEngine &&
+        p.frontSlots.some((b) => b !== null && (b.card.name ?? '').toLowerCase().includes('tired'));
+      const hasZeroAtkNonBuildingFront = p.frontSlots.some(
+        (b) =>
+          b !== null &&
+          !isBuildingCard(b.card) &&
+          (Boolean(b.customFlags?.tempHeadlineHp) || (getEffectiveBoardAtk(state, actor, b) ?? 0) === 0)
+      );
+      const hasWeakFrontFodder = p.frontSlots.some(
+        (b) =>
+          b !== null &&
+          !b.customFlags?.isClown &&
+          (getEffectiveBoardAtk(state, actor, b) ?? 0) <= 1 &&
+          (getEffectiveBoardHp(b) ?? 0) <= 2
+      );
+      const handHasStrongerFrontPlay = p.hand.some(
+        (hc) =>
+          !hc.isMpCard &&
+          isMinionCard(hc) &&
+          ((hc.atk ?? 0) >= 2 || (hc.effects ?? '').toLowerCase().includes('search your deck'))
+      );
+      const preferFrontSideline =
+        hasTiredOnFront ||
+        hasZeroAtkNonBuildingFront ||
+        p.hand.length <= 1 ||
+        (frontClogged && hasWeakFrontFodder && handHasStrongerFrontPlay);
+
+      if (lbl.includes('from front')) {
+        return preferFrontSideline ? 62 : 12;
+      }
+      if (lbl.includes('from hand')) {
+        return preferFrontSideline ? 18 : 54;
+      }
+    }
+
     // Modal Combat-fog choices (e.g. "Choose First Effect" -> Draw 2 / Gain 2 HP / Heal 5 missing HP):
     if (titleLow.includes('choose first effect')) {
       if (lbl.includes('draw 2')) {
@@ -2693,6 +3113,76 @@ function preScorePromptAction(
       return scoreZalTeleporterTarget(state, actor, f.instance, genome).score;
     }
 
+    // Tag Partner C (Auto -> Use) — Tag In?:
+    // ONLY tag in a Back/Crowd card when it is a real attacker that improves damage/survival;
+    // NEVER tag in a 0/null-ATK Back spell (return < 0 so `ids.length === 0` Skip = 0 wins cleanly)!
+    if (titleLower.includes('tag in?')) {
+      if (ids.length === 0) return 0;
+      const cand = prompt.candidates.find((c) => c.id === ids[0]);
+      if (!cand || cand.ref.kind !== 'BOARD_CARD') return -120;
+      const f = findBoardInstance(state, cand.ref.instanceId);
+      if (!f || f.instance.controller !== actor) return -120;
+      const backInst = f.instance;
+      const under = backInst.card.originalFace ?? backInst.card;
+      const underEff = (under.effects ?? '').toLowerCase();
+      const newAtk = isCrowdMember(backInst)
+        ? (under.atk ?? 0)
+        : (getEffectiveBoardAtk(state, actor, backInst) ?? under.atk ?? 0);
+      const newHp = isCrowdMember(backInst)
+        ? (under.hp ?? 0)
+        : (getEffectiveBoardHp(backInst) ?? under.hp ?? 0);
+      if (!isMinionCard(under) || (newAtk <= 0 && !underEff.includes('set the hp'))) {
+        return -140;
+      }
+      if (underEff.includes('destroy all cards on your field')) {
+        return -120;
+      }
+      const tagInst = prompt.context.sourceInstanceId
+        ? findBoardInstance(state, prompt.context.sourceInstanceId)?.instance
+        : undefined;
+      const tagAtk = tagInst ? (getEffectiveBoardAtk(state, actor, tagInst) ?? 1) : 1;
+      const tagHp = tagInst ? (getEffectiveBoardHp(tagInst) ?? 3) : 3;
+      const payload =
+        prompt.activeOp.op === 'FACTION_CUSTOM'
+          ? (prompt.activeOp.payload as { attackItem?: { targetInstanceId?: string | null } } | undefined)
+          : undefined;
+      const tgtId = payload?.attackItem?.targetInstanceId ?? null;
+      const tgtInst = tgtId ? findBoardInstance(state, tgtId)?.instance : undefined;
+      const tgtAtk = tgtInst ? (getEffectiveBoardAtk(state, otherPlayer(actor), tgtInst) ?? 0) : 0;
+      const tgtHp = tgtInst ? (getEffectiveBoardHp(tgtInst) ?? 0) : 0;
+
+      const setsOneHp = underEff.includes('set the hp of any card this card attacks to 1');
+      const giantBonus =
+        underEff.includes('deals 2 additional damage to minions with more atk') &&
+        tgtInst &&
+        isMinionCard(tgtInst.card) &&
+        tgtAtk > newAtk
+          ? 2
+          : 0;
+      const effNewDmg = setsOneHp && tgtInst ? Math.max(newAtk, tgtHp) : newAtk + giantBonus;
+      const tagDies = tgtInst ? tagHp <= tgtAtk : false;
+      const newKills = tgtInst ? effNewDmg >= tgtHp && tgtHp > 0 : false;
+      const tagKills = tgtInst ? tagAtk >= tgtHp && tgtHp > 0 : false;
+
+      if (!tgtInst) {
+        // Direct face attack: only tag in if new attacker deals strictly more face damage and doesn't starve Crowd target!
+        const crowdCount = p.backSlots.filter((s) => isCrowdMember(s)).length;
+        const desired = computeDesiredArenaCrowdTarget(state, actor, genome, matchup).desiredCrowds;
+        if (
+          newAtk >= tagAtk + 2 &&
+          (newAtk >= state.players[otherPlayer(actor)].life || crowdCount >= desired)
+        ) {
+          return 25 + (newAtk - tagAtk) * 8;
+        }
+        return -35;
+      }
+
+      if ((newKills && !tagKills) || (tagDies && newHp > tgtAtk) || (tagHp === 1 && newHp >= 3)) {
+        return 42 + effNewDmg * 5 + newHp * 2;
+      }
+      return -35;
+    }
+
     if (ids.length === 0) return 0;
     const harmful = isHarmfulOp(prompt.activeOp);
     const isSelfReanimate =
@@ -2746,6 +3236,24 @@ function preScorePromptAction(
       prompt.context.sourceCard && isZalCellCard(prompt.context.sourceCard)
     );
     const isSidelineTargetPrompt = prompt.activeOp.op === 'SIDELINE_TARGET';
+    const isHeadlineTargetPrompt = prompt.activeOp.op === 'HEADLINE_TARGET';
+    const isFreeHeadlinePrompt =
+      prompt.activeOp.op === 'HEADLINE_TARGET' && Boolean(prompt.activeOp.free);
+    const isSidelineFromHandPrompt = prompt.activeOp.op === 'SIDELINE_FROM_HAND';
+    const isOpeningAttackPrompt = prompt.activeOp.op === 'OPENING_IMMEDIATE_ATTACK';
+    const isManeaterTargetPrompt = prompt.activeOp.op === 'MANEATER_PLAY';
+    const isManeaterOwnSacrificePrompt =
+      prompt.activeOp.op === 'DESTROY_TARGET' &&
+      titleLower.includes('destroy own minion');
+    const isArenaCombatantTutorPrompt =
+      prompt.activeOp.op === 'SEARCH_DECK_BY_NAME' &&
+      prompt.activeOp.nameSubstring.toLowerCase() === 'combatant';
+    const isArenaCrowdTutorPrompt =
+      prompt.activeOp.op === 'SEARCH_DECK_BY_NAME' &&
+      prompt.activeOp.nameSubstring.toLowerCase() === 'crowd';
+    const isArenaClownSummonPrompt = prompt.activeOp.op === 'SUMMON_CLOWNS_FROM_DISCARD';
+    const isArenaCrowdFromDiscardPrompt =
+      prompt.activeOp.op === 'PLAY_CROWD_MEMBERS_FROM_DISCARD';
     const isUnexhaustTargetPrompt = prompt.activeOp.op === 'UNEXHAUST_TARGET';
     const isPermanentBuffPrompt = prompt.activeOp.op === 'GRANT_PERMANENT_BUFF';
     const srcEffLower = (prompt.context.sourceCard?.effects ?? '').toLowerCase();
@@ -2782,6 +3290,16 @@ function preScorePromptAction(
         isPositiveDurModifyPrompt,
         isZalCellBanishPrompt,
         isSidelineTargetPrompt,
+        isHeadlineTargetPrompt,
+        isFreeHeadlinePrompt,
+        isSidelineFromHandPrompt,
+        isOpeningAttackPrompt,
+        isManeaterTargetPrompt,
+        isManeaterOwnSacrificePrompt,
+        isArenaCombatantTutorPrompt,
+        isArenaCrowdTutorPrompt,
+        isArenaClownSummonPrompt,
+        isArenaCrowdFromDiscardPrompt,
         isUnexhaustTargetPrompt,
         isPermanentBuffPrompt,
         dealDamageAmount,
@@ -3455,6 +3973,269 @@ function preScorePromptAction(
 }
 
 /**
+ * Under `Arena [L4]`, a player's own other Front cards are legal attack targets — meaning an
+ * active enemy redirector (`"redirect targeting to a different legal target"`, when opponent
+ * has `kingdomLv >= 2`) can redirect an `8 ATK` Dinosaur straight into our OTHER `8 ATK` Dinosaur!
+ * Clear non-redirect enemy Front units first, poke redirectors with `<= 2 ATK` teammates, and
+ * never swing a `>= 4 ATK` boss into an active redirector when doing so risks killing our own boss!
+ */
+function evaluateArenaL4RedirectFriendlyFireHazard(
+  state: MatchState,
+  actor: PlayerId,
+  attackerInst: BoardCardInstance,
+  targetInst: BoardCardInstance
+): { preScorePenalty: number; rolloutPenalty: number; blocksDinoSwing: boolean } {
+  const p = state.players[actor];
+  if (!hasFactionAccess(p, 'Arena', 4, undefined, state)) {
+    return { preScorePenalty: 0, rolloutPenalty: 0, blocksDinoSwing: false };
+  }
+  if (isBoardCardInactive(targetInst) || targetInst.effectsDisabled) {
+    return { preScorePenalty: 0, rolloutPenalty: 0, blocksDinoSwing: false };
+  }
+  const hasAttackRedirectHook = getEffectiveHooksForInstance(targetInst).some((h) =>
+    Boolean(h.onTargetedByAttack)
+  );
+  if (!hasAttackRedirectHook) {
+    return { preScorePenalty: 0, rolloutPenalty: 0, blocksDinoSwing: false };
+  }
+  const opp = otherPlayer(actor);
+  const oppP = state.players[opp];
+  if ((oppP.resources.kingdomLv ?? 0) < 2 && cardHasFaction(targetInst.card, 'Kingdom')) {
+    return { preScorePenalty: 0, rolloutPenalty: 0, blocksDinoSwing: false };
+  }
+
+  const myAtk = getEffectiveBoardAtk(state, actor, attackerInst) ?? 0;
+  const myHp = getEffectiveBoardHp(attackerInst) ?? 0;
+  if (myAtk <= 2) {
+    return { preScorePenalty: 0, rolloutPenalty: 0, blocksDinoSwing: false };
+  }
+
+  const otherAllies = p.frontSlots.filter(
+    (b): b is NonNullable<typeof b> =>
+      b !== null &&
+      b.instanceId !== attackerInst.instanceId &&
+      !isBoardCardInactive(b) &&
+      (getEffectiveBoardHp(b) ?? 0) > 0
+  );
+  if (otherAllies.length === 0) {
+    return { preScorePenalty: 0, rolloutPenalty: 0, blocksDinoSwing: false };
+  }
+
+  const oppHasNonRedirectFront = oppP.frontSlots.some(
+    (ob) =>
+      ob !== null &&
+      ob.instanceId !== targetInst.instanceId &&
+      !isBoardCardInactive(ob) &&
+      (getEffectiveBoardHp(ob) ?? 0) > 0 &&
+      !getEffectiveHooksForInstance(ob).some((h) => Boolean(h.onTargetedByAttack))
+  );
+  if (oppHasNonRedirectFront && myAtk >= 4) {
+    return { preScorePenalty: 95, rolloutPenalty: 26.0, blocksDinoSwing: true };
+  }
+
+  const risksBossFriendlyFire = otherAllies.some((ally) => {
+    const allyAtk = getEffectiveBoardAtk(state, actor, ally) ?? 0;
+    const allyHp = getEffectiveBoardHp(ally) ?? 1;
+    return (
+      allyAtk >= myHp ||
+      (allyAtk >= 4 && (myAtk >= allyHp || myAtk + allyAtk >= 12))
+    );
+  });
+  if (risksBossFriendlyFire) {
+    return { preScorePenalty: 110, rolloutPenalty: 32.0, blocksDinoSwing: true };
+  }
+
+  return { preScorePenalty: 16, rolloutPenalty: 0, blocksDinoSwing: false };
+}
+
+/**
+ * Evaluates whether trading an expendable (`<= 2/2`) Front unit in Combat (`phase === 'C'`)
+ * clears a clogged `3/3 -> 2/3` Front slot and/or farms the `+1 Cheer` (enemy kill / Clown leave)
+ * or `+1 Boo` (own non-Clown death) required to deploy a strictly stronger waiting `Regroup` Minion!
+ */
+function evaluateArenaRegroupSlotAndResourceTrade(
+  state: MatchState,
+  actor: PlayerId,
+  attackerInst: BoardCardInstance,
+  killsTarget: boolean,
+  attackerDies: boolean,
+  genome: BotGenome
+): { preScoreBonus: number; rolloutBonus: number } {
+  if (state.phase !== 'C' || state.activePlayer !== actor) {
+    return { preScoreBonus: 0, rolloutBonus: 0 };
+  }
+  const p = state.players[actor];
+  if (!hasFactionAccess(p, 'Arena', 1, undefined, state)) {
+    return { preScoreBonus: 0, rolloutBonus: 0 };
+  }
+  if (!killsTarget && !attackerDies) {
+    return { preScoreBonus: 0, rolloutBonus: 0 };
+  }
+
+  const isClown = Boolean(attackerInst.customFlags?.isClown);
+  const myAtk = getEffectiveBoardAtk(state, actor, attackerInst) ?? 0;
+  const myHp = getEffectiveBoardHp(attackerInst) ?? 0;
+  const isSmallExpendableBody = (myAtk <= 2 && myHp <= 2) || (myAtk <= 1 && myHp <= 3);
+  if (!isClown && (!isSmallExpendableBody || isPrimaryOnFieldEngine(attackerInst.card, genome))) {
+    return { preScoreBonus: 0, rolloutBonus: 0 };
+  }
+
+  const controlled = [...p.frontSlots, ...p.backSlots].filter(
+    (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
+  );
+  let boosBecomeCheers = false;
+  let cheersBecomeBoos = false;
+  let readyCrowds = 0;
+  for (let i = 0; i < controlled.length; i++) {
+    const b = controlled[i];
+    if (isCrowdMember(b) && !b.exhausted) readyCrowds += 1;
+    if (!isBoardCardInactive(b) && !b.effectsDisabled) {
+      const eff = (b.card.effects ?? '').toLowerCase();
+      if (eff.includes('newly created boos will now become cheers')) boosBecomeCheers = true;
+      if (eff.includes('newly created cheers will now become boos')) cheersBecomeBoos = true;
+    }
+  }
+
+  let rawCheers = (killsTarget ? 1 : 0) + (attackerDies && isClown ? 1 : 0);
+  let rawBoos = attackerDies && !isClown ? 1 : 0;
+  if (boosBecomeCheers) {
+    rawCheers += rawBoos;
+    rawBoos = 0;
+  } else if (cheersBecomeBoos) {
+    rawBoos += rawCheers;
+    rawCheers = 0;
+  }
+
+  let otherReadyExpendables = 0;
+  for (let i = 0; i < p.frontSlots.length; i++) {
+    const f = p.frontSlots[i];
+    if (!f || f.instanceId === attackerInst.instanceId || f.exhausted || isBoardCardInactive(f)) {
+      continue;
+    }
+    const fClown = Boolean(f.customFlags?.isClown);
+    const fAtk = getEffectiveBoardAtk(state, actor, f) ?? 0;
+    const fHp = getEffectiveBoardHp(f) ?? 0;
+    const fSmall = (fAtk <= 2 && fHp <= 2) || (fAtk <= 1 && fHp <= 3);
+    if (fClown || (fSmall && !isPrimaryOnFieldEngine(f.card, genome))) {
+      otherReadyExpendables += 1;
+    }
+  }
+  const opp = otherPlayer(actor);
+  const oppFrontTargets = state.players[opp].frontSlots.filter(
+    (s) => s !== null && !isBoardCardInactive(s) && (getEffectiveBoardHp(s) ?? 0) > 0
+  ).length;
+  const extraTrades = Math.min(otherReadyExpendables, Math.max(0, oppFrontTargets));
+  let teamExtraCheers = extraTrades;
+  let teamExtraBoos = extraTrades;
+  if (boosBecomeCheers) {
+    teamExtraCheers += teamExtraBoos;
+    teamExtraBoos = 0;
+  } else if (cheersBecomeBoos) {
+    teamExtraBoos += teamExtraCheers;
+    teamExtraCheers = 0;
+  }
+
+  const regroupSimState: MatchState = {
+    ...state,
+    phase: 'R',
+    replyChain: { ...state.replyChain, active: false },
+  };
+  const simPlayerBefore = p;
+  const simPlayerAfterThis = {
+    ...p,
+    resources: {
+      ...p.resources,
+      arenaCheers: p.resources.arenaCheers + rawCheers,
+      arenaBoos: p.resources.arenaBoos + rawBoos,
+    },
+  };
+  const simPlayerAfterTeam = {
+    ...p,
+    resources: {
+      ...p.resources,
+      arenaCheers: p.resources.arenaCheers + rawCheers + teamExtraCheers,
+      arenaBoos: p.resources.arenaBoos + rawBoos + teamExtraBoos,
+    },
+  };
+
+  const frontInfo = getArenaActiveFrontSlotInfo(state, actor);
+  const frontCloggedBefore =
+    (frontInfo.arenaCap !== null && frontInfo.activeArenaFront >= frontInfo.arenaCap) ||
+    countOpenBoardSlotsForRow(state, actor, 'front') === 0;
+  const decl = getDeclaredFactionCount(p);
+
+  let clearsSlotForPayableUpgrade = false;
+  let farmsResourceForUpgrade = false;
+
+  for (let i = 0; i < p.hand.length; i++) {
+    const hc = p.hand[i];
+    if (hc.isMpCard || !isMinionCard(hc)) continue;
+    if (!(hc.region === 'Front' || hc.region === 'Any')) continue;
+    if (shouldBlockHandSelfFieldWipe(state, actor, hc, controlled)) continue;
+    const hcStats = (hc.atk ?? 0) + (hc.hp ?? 0);
+    if (hcStats < myAtk + myHp + 3 && (hc.atk ?? 0) < myAtk + 2) continue;
+
+    const pc = parseCardCost(hc, decl);
+    const totalReq = pc.arenaCheers + pc.arenaBoos + pc.arenaEitherCheerOrBoo;
+    const zeroArenaCost = totalReq === 0 && estimateMultiResourceCost(hc, decl) === 0;
+    const reachBefore =
+      zeroArenaCost ||
+      canReachArenaCostThisTurn(
+        regroupSimState,
+        simPlayerBefore,
+        controlled,
+        readyCrowds,
+        pc.arenaCheers,
+        pc.arenaBoos,
+        pc.arenaEitherCheerOrBoo
+      );
+    const reachAfterThis =
+      zeroArenaCost ||
+      canReachArenaCostThisTurn(
+        regroupSimState,
+        simPlayerAfterThis,
+        controlled,
+        readyCrowds,
+        pc.arenaCheers,
+        pc.arenaBoos,
+        pc.arenaEitherCheerOrBoo
+      );
+    const reachAfterTeam =
+      zeroArenaCost ||
+      canReachArenaCostThisTurn(
+        regroupSimState,
+        simPlayerAfterTeam,
+        controlled,
+        readyCrowds,
+        pc.arenaCheers,
+        pc.arenaBoos,
+        pc.arenaEitherCheerOrBoo
+      );
+
+    if (frontCloggedBefore && attackerDies && reachAfterTeam) {
+      clearsSlotForPayableUpgrade = true;
+    }
+    if (!reachBefore && (rawCheers > 0 || rawBoos > 0) && (reachAfterThis || reachAfterTeam)) {
+      farmsResourceForUpgrade = true;
+    }
+  }
+
+  if (clearsSlotForPayableUpgrade) {
+    return {
+      preScoreBonus: killsTarget ? 42 : 36,
+      rolloutBonus: killsTarget ? 4.8 : 7.8,
+    };
+  }
+  if (farmsResourceForUpgrade) {
+    return {
+      preScoreBonus: 30,
+      rolloutBonus: killsTarget ? 3.5 : 5.8,
+    };
+  }
+  return { preScoreBonus: 0, rolloutBonus: 0 };
+}
+
+/**
  * Fast 0-ply action prioritizer with accurate multi-resource cost parsing (LV/M/P/MP/C/B/CN/A/Bury/T)
  * and matchup/genome-aware tactical heuristics.
  */
@@ -3600,6 +4381,39 @@ function preScoreAction(
                   : 0
           : 0;
 
+      const attEff = !atkFound?.instance.effectsDisabled
+        ? (atkFound?.instance.card.effects ?? '').toLowerCase()
+        : '';
+      const isComboPartnerAttacker =
+        attEff.includes('after this card attacks') && attEff.includes('unexhausted minion 2 atk');
+      const otherReadyFriendlyMinionExists = p.frontSlots.some(
+        (b) =>
+          b !== null &&
+          b.instanceId !== action.attackerInstanceId &&
+          !b.exhausted &&
+          !isBoardCardInactive(b) &&
+          isMinionCard(b.card) &&
+          (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 0
+      );
+      const otherReadyComboPartnerWaiting =
+        !isComboPartnerAttacker &&
+        p.frontSlots.some(
+          (b) =>
+            b !== null &&
+            b.instanceId !== action.attackerInstanceId &&
+            !b.exhausted &&
+            !isBoardCardInactive(b) &&
+            !b.effectsDisabled &&
+            (b.card.effects ?? '').toLowerCase().includes('after this card attacks') &&
+            (b.card.effects ?? '').toLowerCase().includes('unexhausted minion 2 atk')
+        );
+      const comboOrderBias =
+        isComboPartnerAttacker && otherReadyFriendlyMinionExists
+          ? 24
+          : otherReadyComboPartnerWaiting
+            ? -14
+            : 0;
+
       if (action.targetInstanceId === null) {
         const faceBonus = atkFound
           ? atkHooks.reduce(
@@ -3610,10 +4424,102 @@ function preScoreAction(
           : 0;
         const faceDmg = myAtk + faceBonus;
         if (faceDmg >= oppP.life && faceDmg > 0) return 500;
-        return faceDmg > 0 ? 50 + faceDmg * 10 + pushFaceBias : -10;
+        return faceDmg > 0 ? 50 + faceDmg * 10 + pushFaceBias + comboOrderBias : -10;
       }
       const tgtFound = findBoardInstance(state, action.targetInstanceId);
-      if (!tgtFound || tgtFound.playerId === actor) return -40;
+      if (!tgtFound) return -40;
+
+      if (tgtFound.playerId !== actor && atkFound) {
+        const redirHazard = evaluateArenaL4RedirectFriendlyFireHazard(
+          state,
+          actor,
+          atkFound.instance,
+          tgtFound.instance
+        );
+        if (redirHazard.preScorePenalty >= 90) {
+          return -redirHazard.preScorePenalty;
+        }
+      }
+
+      // Arena [L4] Intentional Own-Front Attacks:
+      // 1. Popping own 1/1 Clown (`+1 Cheer`, frees Front slot, triggers Crowd Drawer / arms Give Prize!)
+      // 2. Generating exact final `+1..+2 Boos` to unlock a `>=6B` / `12B` Regroup bomb!
+      // 3. Clearing a clogged `3/3` Arena Front slot before Regroup when holding a stronger Front minion!
+      // 4. Non-lethal sparring with Friendly Combatant (`+2 HP` to both!) or Showoff (`+1 HP`) when face is blocked!
+      if (tgtFound.playerId === actor) {
+        if (!atkFound) return -60;
+        const selfTgt = tgtFound.instance;
+        const selfTgtAtk = getEffectiveBoardAtk(state, actor, selfTgt) ?? 0;
+        const selfTgtHp = getEffectiveBoardHp(selfTgt) ?? 1;
+        const setsOneHpSelf = attEff.includes('set the hp of any card this card attacks to 1');
+        const effSelfTgtHp = setsOneHpSelf ? Math.min(selfTgtHp, 1) : selfTgtHp;
+        const killsSelfTgt = myAtk >= effSelfTgtHp && effSelfTgtHp > 0;
+        const survivesSelfTgt = myHp > selfTgtAtk;
+        const diesSelfAtt = myHp <= selfTgtAtk;
+        const isClownTarget = Boolean(selfTgt.customFlags?.isClown);
+        const isZeroAtkTempSpell = Boolean(selfTgt.customFlags?.tempHeadlineHp) && selfTgtAtk === 0;
+        const decl = getDeclaredFactionCount(p);
+        const readyCrowdsNow = p.backSlots.filter(
+          (s) => s !== null && isCrowdMember(s) && !s.exhausted
+        ).length;
+        const holdingGivePrize = p.hand.some(
+          (hc) =>
+            !hc.isMpCard &&
+            isBattleKillerOnlyBuffCard(hc) &&
+            p.resources.arenaCheers + readyCrowdsNow + (isClownTarget ? 1 : 0) >= 4
+        );
+        const isCrowdDrawerAtt = attEff.includes('if this card destroys a card, draw a card');
+
+        if (killsSelfTgt && survivesSelfTgt && (isClownTarget || isZeroAtkTempSpell)) {
+          if (holdingGivePrize || isCrowdDrawerAtt) return 72;
+          return 38;
+        }
+
+        // Check if +1 or +2 Boos from killing our own 1-HP fodder unlocks a >=6B Regroup bomb (e.g., 12B Dinosaur)!
+        const boosGained =
+          (killsSelfTgt && !isClownTarget ? 1 : 0) +
+          (diesSelfAtt && !atkFound.instance.customFlags?.isClown ? 1 : 0);
+        if (boosGained > 0 && (selfTgtHp <= 2 || isZeroAtkTempSpell) && selfTgtAtk <= 2) {
+          const curMaxBoos = p.resources.arenaBoos + readyCrowdsNow;
+          const unlocksRegroupBooBomb = p.hand.some((hc) => {
+            if (hc.isMpCard) return false;
+            const pc = parseCardCost(hc, decl);
+            return pc.arenaBoos >= 6 && curMaxBoos < pc.arenaBoos && curMaxBoos + boosGained >= pc.arenaBoos;
+          });
+          if (unlocksRegroupBooBomb) {
+            return 84;
+          }
+        }
+
+        // Friendly Combatant non-lethal sparring (`both survive -> both gain +2 HP`!) when Turn 1 or enemy blocks face:
+        if (
+          !killsSelfTgt &&
+          survivesSelfTgt &&
+          attEff.includes('they both survive, both cards gain 2 hp') &&
+          (state.turnNumber === 1 && state.firstPlayer === actor)
+        ) {
+          return 52;
+        }
+
+        // Clearing a 3/3 clogged Arena Front slot by popping a 1-HP / 0-ATK fodder when opponent has 0 Front cards:
+        const frontInfo = getArenaActiveFrontSlotInfo(state, actor);
+        const oppHasFront = oppP.frontSlots.some((s) => s !== null && getEffectiveBoardHp(s) !== null);
+        if (
+          !oppHasFront &&
+          frontInfo.arenaCap !== null &&
+          frontInfo.activeArenaFront >= frontInfo.arenaCap &&
+          killsSelfTgt &&
+          survivesSelfTgt &&
+          selfTgtAtk <= 1 &&
+          selfTgtHp <= 1 &&
+          p.hand.some((hc) => !hc.isMpCard && isMinionCard(hc) && (hc.atk ?? 0) >= 3)
+        ) {
+          return 36;
+        }
+
+        return -58;
+      }
+
       const targetBonus = atkFound
         ? atkHooks.reduce(
             (acc, h) =>
@@ -3632,15 +4538,36 @@ function preScoreAction(
             0
           )
         : 0;
-      const effAtkDmg = myAtk + targetBonus;
       const tgtAtk = getEffectiveBoardAtk(state, opp, tgtFound.instance) ?? 0;
-      const tgtHp = getEffectiveBoardHp(tgtFound.instance) ?? 0;
+      const rawTgtHp = getEffectiveBoardHp(tgtFound.instance) ?? 0;
+      const setsTargetHpOne = attEff.includes('set the hp of any card this card attacks to 1');
+      const giantSlayerBonus =
+        attEff.includes('deals 2 additional damage to minions with more atk') &&
+        isMinionCard(tgtFound.instance.card) &&
+        tgtAtk > myAtk
+          ? 2
+          : 0;
+      const effAtkDmg = myAtk + targetBonus + giantSlayerBonus;
+      const tgtHp = setsTargetHpOne && rawTgtHp > 0 ? 1 : rawTgtHp;
       const tgtThreat = quickBoardThreat(state, opp, action.targetInstanceId, genome);
       const hasDeathtouch =
         Boolean(atkFound?.instance.customFlags?.deathtouchUntilEot) &&
         isMinionCard(tgtFound.instance.card);
-      const kills = (effAtkDmg >= tgtHp && tgtHp > 0) || hasDeathtouch;
+      const targetDrainsMpOnDamage =
+        !tgtFound.instance.effectsDisabled &&
+        (tgtFound.instance.card.effects ?? '').toLowerCase().includes('drain mp equal to the damage') &&
+        tgtFound.instance.attachedMp.length >= effAtkDmg;
+      const kills = ((effAtkDmg >= tgtHp && tgtHp > 0) || hasDeathtouch) && !targetDrainsMpOnDamage;
       const survives = myHp > tgtAtk && !hasDeathtouch;
+      const sidelinesSurvivor =
+        !kills &&
+        attEff.includes('attacks a card and it survives, sideline that card') &&
+        tgtHp > 0;
+      const isCrowdDrawerKill =
+        kills && attEff.includes('if this card destroys a card, draw a card');
+      const isFirstLifeComeback =
+        attEff.includes('replay it for free and exhaust it') &&
+        (atkFound?.instance.customCounters?.comebackCount ?? 0) === 0;
       const isTargetInitEngine = isHighPriorityInitializeEngine(tgtFound.instance);
       const isTargetPrimaryEngine = isPrimaryOnFieldEngine(tgtFound.instance.card, genome);
       const clearBoardBias =
@@ -3648,8 +4575,6 @@ function preScoreAction(
         (stratMode === 'CONTROL_INEVITABILITY' || matchup?.posture === 'SLOW_VS_FAST')
           ? (isTargetInitEngine || isTargetPrimaryEngine ? 14 : 9) * w.faceVsBoardAggroBonus
           : 0;
-      // In BEATDOWN / TWO_TURN_LETHAL_SETUP with an open lane (Back-row non-engine 0-1 ATK target),
-      // ignore harmless Back value walls and push face!
       const beatdownIgnoreHarmlessBackPenalty =
         (stratMode === 'BEATDOWN' || stratMode === 'TWO_TURN_LETHAL_SETUP') &&
         tgtFound.instance.row === 'back' &&
@@ -3658,10 +4583,6 @@ function preScoreAction(
         !isTargetPrimaryEngine
           ? 16
           : 0;
-      // Anti-Drone-Spam Combat Rule:
-      // 1. Prioritize killing fragile Initialize draw/power engines (Collector, Recycler) and 1/1 Drones!
-      // 2. Do NOT waste attacks chipping or ganging up on a 0-ATK passive Drone Cannon while killable
-      //    enemy 1/1 Drones or <= 2 HP Initialize engines are on the field!
       const isTargetPassiveCannon = isDroneDependentPassiveCannon(tgtFound.instance);
       const oppHasKillableDroneOrCollector = [...oppP.frontSlots, ...oppP.backSlots].some(
         (b) =>
@@ -3675,28 +4596,157 @@ function preScoreAction(
         return -20;
       }
       const initKillBonus = isTargetInitEngine && kills ? 26 : 0;
+      const drawerBonus = isCrowdDrawerKill ? 24 : 0;
+      const cheapShotGiantBonus = setsTargetHpOne && rawTgtHp >= 3 ? rawTgtHp * 4.5 : 0;
+      const isCrowdRefillDino = Boolean(
+        atkFound &&
+          !atkFound.instance.effectsDisabled &&
+          isArenaSelfWipeCrowdRefillFinisher(atkFound.instance.card)
+      );
+      const eligCrowdRefillDisc = isCrowdRefillDino
+        ? p.discard.filter((dc) => !dc.isMpCard && dc.faceState !== 'VOID').length
+        : 0;
+      const dinoRefillAttackBonus =
+        isCrowdRefillDino && effAtkDmg > 0
+          ? Math.min(8, eligCrowdRefillDisc) * 3.2 + (myHp <= 4 ? 16 : 8)
+          : 0;
+      // Attacker Ordering: don't waste a >= 6 ATK boss on a <= 3 HP blocker when a smaller ready
+      // teammate (`otherAtk >= tgtHp && otherAtk <= myAtk - 3`) can clear it first!
+      const overkillOrderPenalty =
+        kills &&
+        myAtk >= 6 &&
+        tgtHp <= 3 &&
+        p.frontSlots.some((other) => {
+          if (
+            !other ||
+            other.instanceId === action.attackerInstanceId ||
+            other.exhausted ||
+            isBoardCardInactive(other)
+          ) {
+            return false;
+          }
+          const otherAtk = getEffectiveBoardAtk(state, actor, other) ?? 0;
+          return otherAtk >= tgtHp && otherAtk <= myAtk - 3;
+        })
+          ? 32
+          : 0;
+      const regroupTrade = atkFound
+        ? evaluateArenaRegroupSlotAndResourceTrade(
+            state,
+            actor,
+            atkFound.instance,
+            kills,
+            !survives && !isFirstLifeComeback,
+            genome
+          )
+        : { preScoreBonus: 0, rolloutBonus: 0 };
 
-      if (kills && survives) {
-        return 65 + tgtThreat * 3 + clearBoardBias + initKillBonus - beatdownIgnoreHarmlessBackPenalty;
+      // Knockout Killjoy: ramming a surviving multi-HP Front wall Sidelines it out of Front!
+      if (sidelinesSurvivor && tgtFound.instance.row === 'front') {
+        const oppBlockers = countActiveFrontBlockersForPlayer(state, opp);
+        const otherReadyAtk = Math.max(0, getReadyFrontAtkSum(state, actor) - myAtk);
+        const unlocksFace = oppBlockers === 1 && otherReadyAtk > 0 ? 28 + otherReadyAtk * 4 : 0;
+        if (survives || unlocksFace >= 36 || rawTgtHp >= 4) {
+          return (
+            (survives ? 72 : 44) +
+            tgtThreat * 2.2 +
+            rawTgtHp * 2.5 +
+            unlocksFace +
+            comboOrderBias
+          );
+        }
       }
-      if (kills) {
+      // Don't waste Knockout Killjoy on a 1-HP target when another Multi-HP surviving Front blocker exists!
+      if (
+        kills &&
+        attEff.includes('attacks a card and it survives, sideline that card') &&
+        oppP.frontSlots.some(
+          (b) =>
+            b !== null &&
+            b.instanceId !== tgtFound.instance.instanceId &&
+            (getEffectiveBoardHp(b) ?? 0) >= 3
+        ) &&
+        otherReadyFriendlyMinionExists
+      ) {
+        return 16;
+      }
+
+      if (kills && (survives || isFirstLifeComeback)) {
         return (
-          32 +
-          tgtThreat * 2 -
-          myHp * 1.5 +
-          clearBoardBias * 0.6 +
-          initKillBonus -
+          65 +
+          tgtThreat * 3 +
+          clearBoardBias +
+          initKillBonus +
+          drawerBonus +
+          cheapShotGiantBonus +
+          dinoRefillAttackBonus +
+          regroupTrade.preScoreBonus +
+          comboOrderBias -
+          overkillOrderPenalty -
           beatdownIgnoreHarmlessBackPenalty
         );
       }
-      if (survives && effAtkDmg > 0) return 18 + effAtkDmg * 2.5;
-      // Multi-attacker / multi-Drone gang-up chip setup: keep in top-K beam whenever our combined
-      // ready attackers have enough total ATK to finish off `tgtFound` this Combat phase!
-      if (effAtkDmg > 0 && tgtHp > 0) {
-        const totalReadyAtk = getReadyFrontAtkSum(state, actor) + targetBonus;
-        if (totalReadyAtk >= tgtHp) {
-          const isDrone = atkFound?.instance.card.faceState === 'DRONE';
-          return (isDrone ? 28 : 20) + tgtThreat * 1.35 - myHp * 1.4;
+      if (kills) {
+        return (
+          34 +
+          tgtThreat * 2.2 -
+          myHp * 1.4 +
+          clearBoardBias * 0.6 +
+          initKillBonus +
+          drawerBonus +
+          cheapShotGiantBonus +
+          dinoRefillAttackBonus +
+          regroupTrade.preScoreBonus +
+          comboOrderBias -
+          overkillOrderPenalty -
+          beatdownIgnoreHarmlessBackPenalty
+        );
+      }
+      if ((survives || isFirstLifeComeback) && (effAtkDmg > 0 || setsTargetHpOne)) {
+        const showoffSurviveBonus = attEff.includes('survives battle without destroying a card')
+          ? 12
+          : 0;
+        return (
+          18 +
+          effAtkDmg * 2.5 +
+          cheapShotGiantBonus +
+          showoffSurviveBonus +
+          dinoRefillAttackBonus +
+          comboOrderBias
+        );
+      }
+
+      if (regroupTrade.preScoreBonus > 0) {
+        return 26 + effAtkDmg * 2.5 + regroupTrade.preScoreBonus + comboOrderBias;
+      }
+      if (dinoRefillAttackBonus > 0) {
+        return 28 + effAtkDmg * 2.5 + dinoRefillAttackBonus + comboOrderBias;
+      }
+
+      // Multi-attacker / multi-Drone / multi-Clown gang-up chip setup: keep in top-K beam whenever our combined
+      // ready attackers (including Combo Partner's +2 ATK ally buff or Cheap Shotter's 1-HP set!) can finish off `tgtFound`!
+      if ((effAtkDmg > 0 || setsTargetHpOne) && tgtHp > 0) {
+        const comboTeamAtkBonus = isComboPartnerAttacker && otherReadyFriendlyMinionExists ? 2 : 0;
+        const otherReadyCheapShotter =
+          isComboPartnerAttacker &&
+          p.frontSlots.some(
+            (b) =>
+              b !== null &&
+              b.instanceId !== action.attackerInstanceId &&
+              !b.exhausted &&
+              !isBoardCardInactive(b) &&
+              (b.card.effects ?? '').toLowerCase().includes('set the hp of any card this card attacks to 1')
+          );
+        const totalReadyAtk =
+          getReadyFrontAtkSum(state, actor) + targetBonus + giantSlayerBonus + comboTeamAtkBonus;
+        if (isComboPartnerAttacker && otherReadyFriendlyMinionExists && (totalReadyAtk >= tgtHp || otherReadyCheapShotter)) {
+          return 38 + comboOrderBias + tgtThreat * 0.8;
+        }
+        if (totalReadyAtk >= tgtHp || setsTargetHpOne) {
+          const isSwarmToken =
+            atkFound?.instance.card.faceState === 'DRONE' ||
+            Boolean(atkFound?.instance.customFlags?.isClown);
+          return (isSwarmToken ? 30 : 20) + tgtThreat * 1.35 - myHp * 1.4 + cheapShotGiantBonus + comboOrderBias;
         }
       }
       return -8;
@@ -3942,11 +4992,11 @@ function preScoreAction(
           score += 12;
         }
       }
+      if (isSelfFieldWipeOnPlayCard(card) && shouldBlockHandSelfFieldWipe(state, actor, card)) {
+        return -120;
+      }
       if (isArenaSelfWipeCrowdRefillFinisher(card)) {
-        const ownHasBigBoss = p.frontSlots.some(
-          (b) => b !== null && !isBoardCardInactive(b) && (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 5
-        );
-        score += ownHasBigBoss ? -35 : state.phase === 'G' ? 38 : 26;
+        score += state.phase === 'G' ? 38 : 26;
       }
       // Arena lone-Front stage lock (`Solo Champion`), battle-blocking Combat fog (`Halftime Show`),
       // extra-Combat Regroup burst (`Encore Chant`), battle-killer buff (`Give Prize`), & conditional 2/2 sequencing:
@@ -4033,63 +5083,281 @@ function preScoreAction(
           score -= 18;
         }
       }
-      // Arena 8C / 12B bomb reservation: do NOT cast a cheap 1-7 cost Cheer/Boo filler card first
-      // when an 8C / 12B bomb is reachable right now and spending the filler cost would strand the bomb!
+      // Arena tactical card playbooks (`Send in the Clowns`, `Opening Combatant`, `Spoilsport`,
+      // `Connected Combatant`, `Excite/Rile Crowd`, `Taunting Combatant`, & `>=6`-cost bomb reservation):
+      if (eff.includes('1/1 minions') && eff.includes('from your discard')) {
+        const nonVoidDisc = p.discard.filter((dc) => dc.faceState !== 'VOID').length;
+        if (nonVoidDisc === 0) return -160;
+        if (nonVoidDisc === 1) {
+          const emergency =
+            countActiveFrontBlockersForPlayer(state, actor) === 0 &&
+            computeOpponentBoardAttackStats(state, opp).totalAtk >= p.life;
+          if (!emergency) return -72;
+          score += 12;
+        } else if (nonVoidDisc === 2) {
+          score += 18;
+        } else {
+          score += 34;
+        }
+      }
+      if (eff.includes('immediately attack any legal target card')) {
+        const oppHasCardTarget = [...oppP.frontSlots, ...oppP.backSlots].some(
+          (b) => b !== null && !isBoardCardInactive(b) && getEffectiveBoardHp(b) !== null
+        );
+        if (!oppHasCardTarget) {
+          const ownHasClown =
+            hasFactionAccess(p, 'Arena', 4, undefined, state) &&
+            p.frontSlots.some((b) => Boolean(b?.customFlags?.isClown));
+          if (!ownHasClown) return -78;
+        } else if (!p.gainedCheersThisTurn) {
+          // Sequence Opening Combatant FIRST before other Cheer gains to claim its free +1 Cheer!
+          score += 28;
+        }
+      }
+      if (eff.includes('search your deck for a card with "combatant"')) {
+        const frontInfo = getArenaActiveFrontSlotInfo(state, actor);
+        const deckHasMirror =
+          p.deck.some((dc) => isZalMirrorCard(dc)) &&
+          findBestMirrorCopyAllyScore(state, actor, null, genome) >= 18;
+        if (
+          !deckHasMirror &&
+          frontInfo.arenaCap !== null &&
+          frontInfo.activeArenaFront >= frontInfo.arenaCap - 1
+        ) {
+          // Playing Connected Combatant into slot 2/3 leaves 0 Arena Front slots for the tutored Combatant!
+          // In Group phase when ready attackers can trade a slot open in Combat, wait until Regroup!
+          if (state.phase === 'G' && getReadyFrontAtkSum(state, actor) > 0) {
+            score -= 34;
+          } else {
+            score -= 16;
+          }
+        } else {
+          score += 22;
+        }
+      }
+      if (
+        eff.includes('headline 1 from your field and 1 from an opponent') &&
+        oppP.backSlots.every((b) => b === null)
+      ) {
+        const needBlocker =
+          countActiveFrontBlockersForPlayer(state, actor) === 0 &&
+          computeOpponentBoardAttackStats(state, opp).totalAtk >= 3;
+        if (!needBlocker) score -= 24;
+      }
+      if (
+        eff.includes('newly created boos will now become cheers') ||
+        eff.includes('newly created cheers will now become boos')
+      ) {
+        const isExcite = eff.includes('newly created boos will now become cheers');
+        const hasFighterScaler = [...p.frontSlots, ...p.backSlots].some(
+          (b) =>
+            b !== null &&
+            !isBoardCardInactive(b) &&
+            !b.effectsDisabled &&
+            (b.card.effects ?? '').toLowerCase().includes('destroy all newly made cheers and boos')
+        );
+        if (hasFighterScaler) {
+          score += 28;
+        } else {
+          const alreadyActiveSameMood = [...p.frontSlots, ...p.backSlots].some(
+            (b) =>
+              b !== null &&
+              !isBoardCardInactive(b) &&
+              !b.effectsDisabled &&
+              (b.currentDur === null || b.currentDur >= 1) &&
+              (b.card.effects ?? '').toLowerCase().includes(
+                isExcite
+                  ? 'newly created boos will now become cheers'
+                  : 'newly created cheers will now become boos'
+              )
+          );
+          let handCheerReq = 0;
+          let handBooReq = 0;
+          let unlocksExactCardNow = false;
+          let unlocksHighPayoffNow = false;
+          let canSpendDestThisTurn = false;
+          const readyCrowdsNow = p.backSlots.filter(
+            (s) => s !== null && isCrowdMember(s) && !s.exhausted
+          ).length;
+          for (let hi = 0; hi < p.hand.length; hi++) {
+            if (hi === action.handIndex || p.hand[hi].isMpCard) continue;
+            const pc = parseCardCost(p.hand[hi], declaredCount);
+            handCheerReq += pc.arenaCheers;
+            handBooReq += pc.arenaBoos;
+            const reqDest = isExcite
+              ? pc.arenaCheers + (pc.arenaBoos === 0 ? pc.arenaEitherCheerOrBoo : 0)
+              : pc.arenaBoos + (pc.arenaCheers === 0 ? pc.arenaEitherCheerOrBoo : 0);
+            if (reqDest > 0) {
+              const curMaxDest = (isExcite ? p.resources.arenaCheers : p.resources.arenaBoos) + readyCrowdsNow;
+              if (curMaxDest + 1 >= reqDest) {
+                canSpendDestThisTurn = true;
+              }
+              if (curMaxDest < reqDest && curMaxDest + 1 >= reqDest) {
+                unlocksExactCardNow = true;
+                if (reqDest >= 5) unlocksHighPayoffNow = true;
+              }
+            }
+          }
+          // 1. Never burn a duplicate mood spell unless its +1 resource unlocks an exact card RIGHT NOW!
+          if (alreadyActiveSameMood && !unlocksExactCardNow) {
+            return -66;
+          }
+          // 2. Never lock out mixed-hand opposite-color plays (`Cheap Shotter 3B`, `Send in the Clowns 3B`,
+          //    `Comeback Champ 6C`) unless this mood spell unlocks a `>=5`-cost bomb RIGHT NOW!
+          if (isExcite && handBooReq >= 3 && !unlocksHighPayoffNow) {
+            return -72;
+          }
+          if (!isExcite && handCheerReq >= 3 && !unlocksHighPayoffNow) {
+            return -72;
+          }
+          // 3. Do not waste a finite 2-DUR mood spell into an empty unspendable pool when we also hold
+          //    opposite-color cards or have 0 spendable targets this turn (save or Sideline as a Crowd Member!).
+          if (!canSpendDestThisTurn && (isExcite ? handBooReq > 0 : handCheerReq > 0)) {
+            return -54;
+          }
+          const isPureAlignedHand = isExcite
+            ? handBooReq === 0 && handCheerReq > 0
+            : handCheerReq === 0 && handBooReq > 0;
+          const convertsReadyOpeningCombatant =
+            !alreadyActiveSameMood &&
+            !isExcite &&
+            isPureAlignedHand &&
+            !p.gainedCheersThisTurn &&
+            p.hand.some(
+              (hc, hi) =>
+                hi !== action.handIndex &&
+                !hc.isMpCard &&
+                (hc.effects ?? '').toLowerCase().includes('immediately attack any legal target card')
+            ) &&
+            [...oppP.frontSlots, ...oppP.backSlots].some(
+              (b) => b !== null && !isBoardCardInactive(b) && getEffectiveBoardHp(b) !== null
+            );
+          if (convertsReadyOpeningCombatant) {
+            score += 52;
+          } else if (unlocksHighPayoffNow) {
+            score += 32;
+          } else if (!alreadyActiveSameMood && state.turnNumber <= 2 && isPureAlignedHand) {
+            score += 26;
+          } else if (unlocksExactCardNow) {
+            score += 18;
+          }
+        }
+      }
+
+      // Arena >=6-cost payoff priority & anti-hijack / Front-slot reservation:
+      // 1. Boost high-impact Arena finishers (`12B Dinosaur`, `8C Fan Favorite`, `8C/8B Fighter`, `6C Comeback Champ`, `6B Grappler`)!
+      // 2. NEVER cast a cheaper C/B filler OR a 0-cost Front filler into slot 3/3 when doing so breaks a reachable >=6-cost bomb!
       if (hasFactionAccess(p, 'Arena', 0, undefined, state)) {
         const parsedArena = parseCardCost(card, declaredCount);
         const cardArenaReq =
           parsedArena.arenaCheers + parsedArena.arenaBoos + parsedArena.arenaEitherCheerOrBoo;
-        if (cardArenaReq > 0 && cardArenaReq < 8) {
-          const controlledArena = [...p.frontSlots, ...p.backSlots].filter(
-            (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
-          );
-          const spendNow = hasSpendableArenaTargetThisTurn(
-            state,
-            actor,
-            controlledArena,
-            matchup?.dangerHpThreshold ?? 4
-          );
-          if (spendNow.hasLiveHighBooBombNow || spendNow.hasLiveHighCheerBombNow) {
-            const simCheers = Math.max(0, p.resources.arenaCheers - parsedArena.arenaCheers);
-            const simBoos = Math.max(0, p.resources.arenaBoos - parsedArena.arenaBoos);
-            const deficitFromCrowds =
-              Math.max(0, parsedArena.arenaCheers - p.resources.arenaCheers) +
-              Math.max(0, parsedArena.arenaBoos - p.resources.arenaBoos) +
-              parsedArena.arenaEitherCheerOrBoo;
-            const simReadyCrowds = Math.max(0, spendNow.readyCrowds - deficitFromCrowds);
-            const simP = {
-              ...p,
-              resources: { ...p.resources, arenaCheers: simCheers, arenaBoos: simBoos },
-            };
-            const stillHasHighBomb = p.hand.some((hc, idx) => {
-              if (idx === action.handIndex || hc.isMpCard) return false;
-              const hcCost = parseCardCost(hc, declaredCount);
-              const totalHc =
-                hcCost.arenaCheers + hcCost.arenaBoos + hcCost.arenaEitherCheerOrBoo;
-              if (totalHc < 8) return false;
-              return canReachArenaCostThisTurn(
-                state,
-                simP,
-                controlledArena,
-                simReadyCrowds,
-                hcCost.arenaCheers,
-                hcCost.arenaBoos,
-                hcCost.arenaEitherCheerOrBoo
-              );
-            });
-            if (!stillHasHighBomb) {
-              score -= 32;
+        if (cardArenaReq >= 10) {
+          score += 52 + Math.min(8, p.discard.length) * 2.5;
+        } else if (cardArenaReq >= 8) {
+          score += 36;
+        } else if (cardArenaReq >= 6 && !isBattleBlockingCombatFogCard(card)) {
+          score += 26;
+        } else if (cardArenaReq === 5 && isArenaSoloStageMinion(card)) {
+          score += 24;
+        }
+
+        const controlledArena = [...p.frontSlots, ...p.backSlots].filter(
+          (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
+        );
+        const spendNow = hasSpendableArenaTargetThisTurn(
+          state,
+          actor,
+          controlledArena,
+          matchup?.dangerHpThreshold ?? 4
+        );
+
+        // Desperation Dinosaur first-play sequencing:
+        // When a self-wipe `12B` Dinosaur IS spendable and reachable right now in hand, ALWAYS play
+        // Dinosaur FIRST before deploying any other board card (`Showoff`, `Tired Combatant`, etc.)
+        // that Dinosaur's `(Play): Destroy all cards on your field` would immediately vaporize!
+        if (!isArenaSelfWipeCrowdRefillFinisher(card)) {
+          const hasReachableSpendableDinoInHand = p.hand.some((hc, idx) => {
+            if (idx === action.handIndex || hc.isMpCard || !isArenaSelfWipeCrowdRefillFinisher(hc)) {
+              return false;
             }
-          } else if (spendNow.reservedFloatCrowds > 0) {
-            // Skill 5 (ARR01 Multi-Turn Crowd Float): also penalize 1-7 cost C/B fillers that would
-            // force tapping into `reservedFloatCrowds` needed to slam an 8C/8B/12B finisher next turn!
-            const deficitFromCrowds =
-              Math.max(0, parsedArena.arenaCheers - p.resources.arenaCheers) +
-              Math.max(0, parsedArena.arenaBoos - p.resources.arenaBoos) +
-              parsedArena.arenaEitherCheerOrBoo;
-            if (spendNow.readyCrowds - deficitFromCrowds < spendNow.reservedFloatCrowds) {
-              score -= 26;
+            if (shouldBlockHandSelfFieldWipe(state, actor, hc, controlledArena)) {
+              return false;
             }
+            const dCost = parseCardCost(hc, declaredCount);
+            return canReachArenaCostThisTurn(
+              state,
+              p,
+              controlledArena,
+              spendNow.readyCrowds,
+              dCost.arenaCheers,
+              dCost.arenaBoos,
+              dCost.arenaEitherCheerOrBoo
+            );
+          });
+          if (hasReachableSpendableDinoInHand) {
+            score -= 88;
+          }
+        }
+
+        const takesArenaFrontSlot =
+          action.row === 'front' &&
+          cardHasFaction(card, 'Arena') &&
+          !card.effects.toLowerCase().includes('ignore front slot');
+        const frontInfoNow = getArenaActiveFrontSlotInfo(state, actor);
+        const fillsLastArenaFrontSlot =
+          takesArenaFrontSlot &&
+          frontInfoNow.arenaCap !== null &&
+          frontInfoNow.activeArenaFront >= frontInfoNow.arenaCap - 1;
+
+        if (
+          spendNow.bestLiveBombReq >= 5 &&
+          cardArenaReq < spendNow.bestLiveBombReq &&
+          (cardArenaReq > 0 || fillsLastArenaFrontSlot)
+        ) {
+          const simCheers = Math.max(0, p.resources.arenaCheers - parsedArena.arenaCheers);
+          const simBoos = Math.max(0, p.resources.arenaBoos - parsedArena.arenaBoos);
+          const deficitFromCrowds =
+            Math.max(0, parsedArena.arenaCheers - p.resources.arenaCheers) +
+            Math.max(0, parsedArena.arenaBoos - p.resources.arenaBoos) +
+            parsedArena.arenaEitherCheerOrBoo;
+          const simReadyCrowds = Math.max(0, spendNow.readyCrowds - deficitFromCrowds);
+          const simP = {
+            ...p,
+            resources: { ...p.resources, arenaCheers: simCheers, arenaBoos: simBoos },
+          };
+          const stillHasBestBomb = p.hand.some((hc, idx) => {
+            if (idx === action.handIndex || hc.isMpCard) return false;
+            const hcCost = parseCardCost(hc, declaredCount);
+            const totalHc =
+              hcCost.arenaCheers + hcCost.arenaBoos + hcCost.arenaEitherCheerOrBoo;
+            if (totalHc < spendNow.bestLiveBombReq) return false;
+            if (
+              fillsLastArenaFrontSlot &&
+              (hc.region === 'Front' || hc.region === 'Any') &&
+              cardHasFaction(hc, 'Arena')
+            ) {
+              return false;
+            }
+            return canReachArenaCostThisTurn(
+              state,
+              simP,
+              controlledArena,
+              simReadyCrowds,
+              hcCost.arenaCheers,
+              hcCost.arenaBoos,
+              hcCost.arenaEitherCheerOrBoo
+            );
+          });
+          if (!stillHasBestBomb) {
+            score -= 82;
+          }
+        } else if (cardArenaReq > 0 && cardArenaReq < 6 && spendNow.reservedFloatCrowds > 0) {
+          const deficitFromCrowds =
+            Math.max(0, parsedArena.arenaCheers - p.resources.arenaCheers) +
+            Math.max(0, parsedArena.arenaBoos - p.resources.arenaBoos) +
+            parsedArena.arenaEitherCheerOrBoo;
+          if (spendNow.readyCrowds - deficitFromCrowds < spendNow.reservedFloatCrowds) {
+            score -= 58;
           }
         }
       }
@@ -4158,9 +5426,22 @@ function preScoreAction(
         score -= attachedLen * 12;
       }
 
-      // Avoid skipping own Combat in Group phase when we have ready attackers
-      if (state.phase === 'G' && eff.includes('skip to your regroup phase')) {
-        score -= 30;
+      // Spoilsport (`G (Play): Skip to your Regroup phase`, `+2 Boos` on opponent's turn):
+      // NEVER skip Group/Combat when we have attacks or can play unexhausted attackers after Turn 1;
+      // play eagerly in Regroup (`R`) — or on Turn 1 going first with an empty enemy board!
+      if (eff.includes('skip to your regroup phase')) {
+        if (state.phase === 'R') {
+          score += 22;
+        } else if (state.phase === 'G') {
+          const isTurn1GoingFirstEmptyOpp =
+            state.turnNumber === 1 &&
+            state.firstPlayer === actor &&
+            [...oppP.frontSlots, ...oppP.backSlots].every((b) => b === null);
+          if (!isTurn1GoingFirstEmptyOpp) {
+            return -92;
+          }
+          score += 12;
+        }
       }
 
       // Reanimators deck-out reshuffle safety: avoid gratuitous heavy self-mill when deck is tiny & discard stacked
@@ -4174,20 +5455,23 @@ function preScoreAction(
       }
 
       // Anti-swarm 1-HP sweeper discipline (e.g., Maneater): only deploy when opponent controls
-      // >= 2 cards with <= 1 HP so it wipes enemy tokens instead of sacrificing our own minions!
+      // >= 2 cards with <= 1 HP (or 1 target + expendable Clown) so it never eats our own minions/Crowds!
       if (eff.includes('1 or less hp') && eff.includes('destroy 3')) {
         const oppLowHp = [...oppP.frontSlots, ...oppP.backSlots].filter(
           (b) => b !== null && getEffectiveBoardHp(b) !== null && (getEffectiveBoardHp(b) ?? 99) <= 1
         ).length;
-        const ownMinions = [...p.frontSlots, ...p.backSlots].filter(
-          (b) => b !== null && isMinionCard(b.card)
+        const ownNonClownMinions = [...p.frontSlots, ...p.backSlots].filter(
+          (b) => b !== null && isMinionCard(b.card) && !b.customFlags?.isClown
         ).length;
+        const ownClowns = p.frontSlots.filter((b) => Boolean(b?.customFlags?.isClown)).length;
         if (oppLowHp >= 3) {
-          score += 34;
+          score += 36;
         } else if (oppLowHp === 2) {
-          score += 22;
-        } else if (oppLowHp === 0 && ownMinions > 0) {
-          score -= 38;
+          score += ownClowns > 0 || ownNonClownMinions === 0 ? 28 : 14;
+        } else if (oppLowHp === 1) {
+          score += ownNonClownMinions === 0 || ownClowns >= 1 ? 8 : -68;
+        } else if (ownNonClownMinions > 0) {
+          return -85;
         }
       }
 
@@ -4413,7 +5697,13 @@ function preScoreAction(
     case 'EXHAUST_CROWD_MEMBER': {
       const isOppTurnBank =
         state.activePlayer !== actor && w.arenaOpponentTurnBankBonus > 0;
-      if (state.phase !== 'G' && state.phase !== 'R' && !isOppTurnBank) return -20;
+      const isDrawHeadlineTap =
+        state.activePlayer === actor &&
+        state.phase === 'D' &&
+        findDrawPhaseHeadlineCrowdBomb(state, actor) !== null;
+      if (state.phase !== 'G' && state.phase !== 'R' && !isOppTurnBank && !isDrawHeadlineTap) {
+        return -20;
+      }
       if (state.activePlayer === actor) {
         const dangerHp = matchup?.dangerHpThreshold ?? 4;
         const spendStatus = hasSpendableArenaTargetThisTurn(state, actor, undefined, dangerHp);
@@ -4440,9 +5730,17 @@ function preScoreAction(
           return -28;
         }
         if (action.resource === 'CHEER') {
-          return spendStatus.canSpendCheer ? 36 : spendStatus.hasCrowdFueledScaler ? 30 : -14;
+          if (spendStatus.hasCrowdFueledScaler) return 30;
+          if (!spendStatus.canSpendCheer || p.resources.arenaCheers >= spendStatus.maxSingleCheerReqNow) {
+            return -28;
+          }
+          return 36;
         }
-        return spendStatus.canSpendBoo ? 36 : spendStatus.hasCrowdFueledScaler ? 30 : -14;
+        if (spendStatus.hasCrowdFueledScaler) return 30;
+        if (!spendStatus.canSpendBoo || p.resources.arenaBoos >= spendStatus.maxSingleBooReqNow) {
+          return -28;
+        }
+        return 36;
       }
       const tapPlan = scoreOpponentTurnArenaCrowdResource(state, actor);
       return action.resource === 'CHEER' ? tapPlan.cheerScore : tapPlan.booScore;
@@ -4781,27 +6079,43 @@ function preScoreAction(
         }
         case 'ARENA_D_SIDELINE': {
           if (!playerWantsArenaCrowds(state, actor)) return -90;
+          // `ARENA_D_SIDELINE` and `ARENA_D_HEADLINE` share the 1/turn Arena `D (Use)` OPT!
+          // Never burn that OPT on Sideline when a Draw-phase Crowd-tap Headline bomb is reachable!
+          if (findDrawPhaseHeadlineCrowdBomb(state, actor) !== null) return -95;
           const crowdCount = p.backSlots.filter((s) => isCrowdMember(s)).length;
-          const declared = getDeclaredFactionCount(p);
-          let maxArenaCost = 0;
-          for (const c of p.hand) {
-            if (c.isMpCard) continue;
-            const parsed = parseCardCost(c, declared);
-            maxArenaCost = Math.max(
-              maxArenaCost,
-              parsed.arenaCheers,
-              parsed.arenaBoos,
-              parsed.arenaEitherCheerOrBoo
+          const crowdTarget = computeDesiredArenaCrowdTarget(state, actor, genome, matchup);
+          const frontInfo = getArenaActiveFrontSlotInfo(state, actor);
+          const canSidelineCloggedFront =
+            (frontInfo.arenaCap !== null &&
+              frontInfo.activeArenaFront >= frontInfo.arenaCap &&
+              p.frontSlots.some(
+                (b) =>
+                  b !== null &&
+                  !b.customFlags?.isClown &&
+                  (getEffectiveBoardAtk(state, actor, b) ?? 0) <= 1
+              )) ||
+            p.frontSlots.some(
+              (b) =>
+                b !== null &&
+                (Boolean(b.customFlags?.tempHeadlineHp) ||
+                  (!isBuildingCard(b.card) && (getEffectiveBoardAtk(state, actor, b) ?? 0) === 0))
             );
+          const minHand =
+            canSidelineCloggedFront
+              ? 0
+              : crowdCount < 4 || crowdTarget.maxArenaCost >= 8
+                ? 2
+                : 3;
+          if (crowdCount < crowdTarget.desiredCrowds && p.hand.length >= minHand) {
+            return 48;
           }
-          const isBlitz = matchup?.selfProfile.crowdBuildStyle === 'BLITZ_LOW';
-          const crowdCap = isBlitz
-            ? Math.max(2, Math.min(4, Math.round(w.arenaBlitzCrowdCap) + 1))
-            : maxArenaCost >= 8
-              ? 7
-              : 6;
-          const minHand = !isBlitz && (crowdCount < 4 || maxArenaCost >= 8) ? 2 : 3;
-          return crowdCount < crowdCap && p.hand.length >= minHand ? 32 : -12;
+          if (canSidelineCloggedFront && crowdCount < crowdTarget.maxUsefulCrowds) {
+            return 44;
+          }
+          if (crowdCount < crowdTarget.maxUsefulCrowds && p.hand.length >= 4) {
+            return 30;
+          }
+          return -16;
         }
         case 'ARENA_D_HEADLINE': {
           const hasSoloStage = [...p.frontSlots, ...p.backSlots].some(
@@ -4812,13 +6126,113 @@ function preScoreAction(
               !b.effectsDisabled &&
               isArenaSoloStageMinion(b.card)
           );
-          if (hasSoloStage) {
-            const hasNonMinionBack = p.backSlots.some(
-              (b) => b !== null && !isMinionCard(b.card.originalFace ?? b.card)
-            );
-            if (!hasNonMinionBack) return -75;
+          if (hasSoloStage) return -85;
+
+          // If a Draw-phase Crowd-tap bomb (`8C Fan Favorite` / `12B Desperation Dinosaur`) is STILL
+          // tapping Crowds to reach its pool cost, wait until those Crowd taps finish before firing `ARENA_D_HEADLINE`!
+          const dBombPlan = findDrawPhaseHeadlineCrowdBomb(state, actor);
+          if (dBombPlan) {
+            const bombInst = findBoardInstance(state, dBombPlan.instanceId)?.instance;
+            if (bombInst && !canPayHeadlineCrowdMemberCost(state, actor, bombInst).legal) {
+              return -32;
+            }
           }
-          return 24;
+
+          const crowdCount = p.backSlots.filter((s) => isCrowdMember(s)).length;
+          const crowdTarget = computeDesiredArenaCrowdTarget(state, actor, genome, matchup);
+          const decl = getDeclaredFactionCount(p);
+          let activeDinoCount = 0;
+          let vulnerableNonClownFrontAtk = 0;
+          for (const s of p.frontSlots) {
+            if (!s || isBoardCardInactive(s)) continue;
+            if (isArenaSelfWipeCrowdRefillFinisher(s.card)) activeDinoCount += 1;
+            const sHooks = getEffectiveHooksForInstance(s);
+            const destroyImmune = sHooks.some(
+              (h) => h.immuneToDestroyEffects || h.immuneToAllCardEffects
+            );
+            if (!s.customFlags?.isClown && !destroyImmune) {
+              vulnerableNonClownFrontAtk += getEffectiveBoardAtk(state, actor, s) ?? 0;
+            }
+          }
+          const oppLowHpCount = [...oppP.frontSlots, ...oppP.backSlots].filter(
+            (b) => b !== null && getEffectiveBoardHp(b) !== null && (getEffectiveBoardHp(b) ?? 99) <= 1
+          ).length;
+          const ownNonClownCount = [...p.frontSlots, ...p.backSlots].filter(
+            (b) => b !== null && isMinionCard(b.card) && !b.customFlags?.isClown
+          ).length;
+
+          // Inspect ONLY Back cards that are ACTUALLY currently payable (`canPayHeadlineCrowdMemberCost`) right now!
+          let bestHeadlineAtk = 0;
+          let bestHeadlineCost = 0;
+          let hasNonCrowdBackFighter = false;
+          for (const b of p.backSlots) {
+            if (!b) continue;
+            const under = b.card.originalFace ?? b.card;
+            if (!isMinionCard(under)) continue;
+            if (!canPayHeadlineCrowdMemberCost(state, actor, b).legal) continue;
+            const uAtk = isCrowdMember(b)
+              ? (under.atk ?? 0)
+              : (getEffectiveBoardAtk(state, actor, b) ?? under.atk ?? 0);
+            if (uAtk <= 0) continue;
+            const uEff = (under.effects ?? '').toLowerCase();
+            if (uEff.includes('1 or less hp') && uEff.includes('destroy 3') && oppLowHpCount <= 1 && ownNonClownCount > 0) {
+              continue;
+            }
+            if (isSelfFieldWipeOnPlayCard(under) && (activeDinoCount >= 2 || vulnerableNonClownFrontAtk >= 4)) {
+              continue;
+            }
+            const uCost = estimateMultiResourceCost(under, decl);
+            if (!isCrowdMember(b)) {
+              hasNonCrowdBackFighter = true;
+            }
+            if (uAtk > bestHeadlineAtk || (uAtk === bestHeadlineAtk && uCost > bestHeadlineCost)) {
+              bestHeadlineAtk = uAtk;
+              bestHeadlineCost = uCost;
+            }
+          }
+
+          if (bestHeadlineAtk <= 0) return -75;
+
+          // Temporary Over-Cap / Lethal Headline Check:
+          const oppBlocked = countActiveFrontBlockersForPlayer(state, opp) > 0;
+          const turn1Protected = state.turnNumber === 1 && state.firstPlayer === actor;
+          const curReadyAtk = getReadyFrontAtkSum(state, actor);
+          if (!oppBlocked && !turn1Protected && curReadyAtk + bestHeadlineAtk >= oppP.life) {
+            return 88;
+          }
+
+          // High-impact paid bomb already funded in D phase (`Fan Favorite` / `Desperation Dinosaur` / `>=5` ATK):
+          if (bestHeadlineAtk >= 5 || bestHeadlineCost >= 6) {
+            return 76 + bestHeadlineAtk * 2;
+          }
+
+          // Never clog our LAST open Arena Front slot (`2/3 -> 3/3`) with a weak `<=2`-ATK Crowd Member
+          // when our hand holds a `>=3`-ATK or `>=4`-cost Arena Front threat to play in Group phase!
+          const frontInfo = getArenaActiveFrontSlotInfo(state, actor);
+          if (
+            frontInfo.arenaCap !== null &&
+            frontInfo.activeArenaFront >= frontInfo.arenaCap - 1 &&
+            bestHeadlineAtk <= 2
+          ) {
+            const handHasStrongerFrontPlay = p.hand.some((hc) => {
+              if (hc.isMpCard || !isMinionCard(hc)) return false;
+              const pc = parseCardCost(hc, decl);
+              const req = pc.arenaCheers + pc.arenaBoos + pc.arenaEitherCheerOrBoo;
+              return (hc.atk ?? 0) >= 3 || req >= 4;
+            });
+            if (handHasStrongerFrontPlay) {
+              return -64;
+            }
+          }
+
+          // Never cannibalize Crowd Members below `desiredCrowds` while we still have hand cards to Sideline!
+          if (!hasNonCrowdBackFighter && crowdCount <= crowdTarget.desiredCrowds && p.hand.length >= 2) {
+            return -42;
+          }
+          if (hasNonCrowdBackFighter || crowdCount > crowdTarget.desiredCrowds || p.hand.length <= 1) {
+            return 34 + bestHeadlineAtk * 3;
+          }
+          return -28;
         }
         case 'ARENA_GR_BOOS_TO_CHEER':
         case 'ARENA_GR_CHEERS_TO_BOO':
@@ -5162,6 +6576,58 @@ function preScoreAction(
       ) {
         if (p.oblivion.length === 0) return -35;
         return hasHighImpactOblivionTarget(p) ? 54 : 42;
+      }
+      // Showoff C (Use): Set ATK 0 until Regroup -> +2 Boos!
+      // Because this is a `(Use)` ability (NOT `(Exh)`!), ALWAYS attack FIRST while unexhausted,
+      // and THEN pop `C (Use)` AFTER exhausting from attack for +2 FREE Boos!
+      if (
+        found &&
+        state.phase === 'C' &&
+        eff.includes('temporarily set atk to 0') &&
+        eff.includes('create 2 boos')
+      ) {
+        const turn1Blocked =
+          state.turnNumber === 1 &&
+          state.firstPlayer === actor &&
+          [...oppP.frontSlots, ...oppP.backSlots].every((b) => b === null);
+        const curAtk = getEffectiveBoardAtk(state, actor, found.instance) ?? 0;
+        if (!found.instance.exhausted && curAtk > 0 && !turn1Blocked) {
+          return -58;
+        }
+        const hasFighterScaler = [...p.frontSlots, ...p.backSlots].some(
+          (b) =>
+            b !== null &&
+            !isBoardCardInactive(b) &&
+            !b.effectsDisabled &&
+            (b.card.effects ?? '').toLowerCase().includes('destroy all newly made cheers and boos')
+        );
+        if (hasFighterScaler) return 72;
+        const decl = getDeclaredFactionCount(p);
+        const canSpendInRegroup = p.hand.some((hc) => {
+          if (hc.isMpCard) return false;
+          const pc = parseCardCost(hc, decl);
+          return pc.arenaBoos + pc.arenaCheers + pc.arenaEitherCheerOrBoo > 0;
+        });
+        if (found.instance.exhausted || turn1Blocked) {
+          return canSpendInRegroup ? 66 : 24;
+        }
+        return canSpendInRegroup ? 42 : -22;
+      }
+      // Noxious Grappler C (Exh): Headline an opponent Back card into Front and immediately attack it!
+      if (
+        found &&
+        state.phase === 'C' &&
+        eff.includes('headline an opponent card and then attempt to attack')
+      ) {
+        const myGAtk = getEffectiveBoardAtk(state, actor, found.instance) ?? 3;
+        const myGHp = getEffectiveBoardHp(found.instance) ?? 4;
+        const oppHasFragileBack = oppP.backSlots.some((b) => {
+          if (!b) return false;
+          const bHp = getEffectiveBoardHp(b);
+          const bAtk = getEffectiveBoardAtk(state, opp, b) ?? 0;
+          return (bHp === null || bHp <= myGAtk) && bAtk < myGHp;
+        });
+        return oppHasFragileBack ? 66 : oppP.backSlots.some(Boolean) ? 38 : -40;
       }
       // Encore Chant R (Use): Sideline 1 + Headline 1 -> Solo Front unexhaust + extra Combat phase!
       if (found && state.phase === 'R' && isArenaExtraCombatSpell(found.instance.card)) {
@@ -6325,8 +7791,10 @@ function evaluateCombatGangUpContinuation(
       const atk = attacker ? (getEffectiveBoardAtk(afterFirstHit, actor, attacker.instance) ?? 0) : 0;
       if (atk <= 0) continue;
       const hp = attacker ? (getEffectiveBoardHp(attacker.instance) ?? 0) : 0;
-      const isDrone = attacker?.instance.card.faceState === 'DRONE';
-      const costRank = (isDrone ? 0 : 10) + atk * 2 + hp;
+      const isSwarmToken =
+        attacker?.instance.card.faceState === 'DRONE' ||
+        Boolean(attacker?.instance.customFlags?.isClown);
+      const costRank = (isSwarmToken ? 0 : 10) + atk * 2 + hp;
       followUpAttacks.push({ action: a, atk, costRank });
       totalAvailAtk += atk;
     }
@@ -6336,12 +7804,12 @@ function evaluateCombatGangUpContinuation(
     return null;
   }
 
-  // Spend cheapest attackers (1/1 Drones) first to complete the gang-up kill
+  // Spend cheapest attackers (1/1 Drones & 1/1 Clowns) first to complete the gang-up kill
   followUpAttacks.sort((a, b) => a.costRank - b.costRank);
 
   let curState = afterFirstHit;
   let extraHits = 0;
-  const maxFollowUps = Math.min(3, followUpAttacks.length);
+  const maxFollowUps = Math.min(4, followUpAttacks.length);
 
   for (let i = 0; i < maxFollowUps; i++) {
     const stillAlive = findBoardInstance(curState, targetInstanceId);
@@ -6396,59 +7864,63 @@ function pruneIncidentalDeadLr0Actions(
   // Never tap Crowd Members on our own turn into End-evaporating pool Cheers/Boos when
   // `currentPool + allReadyCrowds` cannot reach ANY legal card/ability cost in hand/board this turn!
   const isOwnTurnGr =
-    st.activePlayer === actPlayer && (st.phase === 'G' || st.phase === 'R');
+    st.activePlayer === actPlayer && (st.phase === 'G' || st.phase === 'R' || st.phase === 'D');
   const hasOwnTurnCrowdTap =
     isOwnTurnGr && pool.some((a) => a.type === 'EXHAUST_CROWD_MEMBER');
   let rawHasAnyReachableArenaSpend = true;
   let hasHungryAbsorbForCrowds = false;
   if (hasOwnTurnCrowdTap) {
-    const controlledBoard = [...p.frontSlots, ...p.backSlots].filter(
-      (b): b is NonNullable<typeof b> => b !== null && b.controller === actPlayer
-    );
-    const readyCrowdsNow = controlledBoard.filter(
-      (b) => isCrowdMember(b) && !b.exhausted
-    ).length;
-    const hasCrowdScaler = controlledBoard.some(
-      (b) =>
-        !isBoardCardInactive(b) &&
-        !b.effectsDisabled &&
-        (b.card.effects ?? '').toLowerCase().includes('destroy all newly made cheers and boos')
-    );
-    const hasBoard8CReplay = controlledBoard.some(
-      (b) =>
-        !isBoardCardInactive(b) &&
-        !b.effectsDisabled &&
-        (b.card.effects ?? '').toLowerCase().includes('pay 8 cheers to replay this card') &&
-        canReachArenaCostThisTurn(st, p, controlledBoard, readyCrowdsNow, 8, 0, 0)
-    );
-    const decl = getDeclaredFactionCount(p);
-    const hasHandArenaReachable = p.hand.some((hc) => {
-      if (hc.isMpCard || hc.faceState === 'VOID') return false;
-      const c = parseCardCost(hc, decl);
-      if (c.arenaCheers + c.arenaBoos + c.arenaEitherCheerOrBoo === 0) return false;
-      return canReachArenaCostThisTurn(
-        st,
-        p,
-        controlledBoard,
-        readyCrowdsNow,
-        c.arenaCheers,
-        c.arenaBoos,
-        c.arenaEitherCheerOrBoo
+    if (st.phase === 'D') {
+      rawHasAnyReachableArenaSpend = findDrawPhaseHeadlineCrowdBomb(st, actPlayer) !== null;
+    } else {
+      const controlledBoard = [...p.frontSlots, ...p.backSlots].filter(
+        (b): b is NonNullable<typeof b> => b !== null && b.controller === actPlayer
       );
-    });
-    rawHasAnyReachableArenaSpend = hasCrowdScaler || hasBoard8CReplay || hasHandArenaReachable;
-    if (!rawHasAnyReachableArenaSpend) {
-      const nonCrowdAbsorb = controlledBoard.reduce(
-        (acc, b) =>
-          acc + (!isBoardCardInactive(b) && !isCrowdMember(b) ? getAbsorbableUnitCountForInstance(b) : 0),
-        0
+      const readyCrowdsNow = controlledBoard.filter(
+        (b) => isCrowdMember(b) && !b.exhausted
+      ).length;
+      const hasCrowdScaler = controlledBoard.some(
+        (b) =>
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          (b.card.effects ?? '').toLowerCase().includes('destroy all newly made cheers and boos')
       );
-      hasHungryAbsorbForCrowds = p.hand.some(
-        (hc) =>
-          !hc.isMpCard &&
-          hc.faceState !== 'VOID' &&
-          parseCardCost(hc, decl).geneAbsorb > nonCrowdAbsorb
+      const hasBoard8CReplay = controlledBoard.some(
+        (b) =>
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          (b.card.effects ?? '').toLowerCase().includes('pay 8 cheers to replay this card') &&
+          canReachArenaCostThisTurn(st, p, controlledBoard, readyCrowdsNow, 8, 0, 0)
       );
+      const decl = getDeclaredFactionCount(p);
+      const hasHandArenaReachable = p.hand.some((hc) => {
+        if (hc.isMpCard || hc.faceState === 'VOID') return false;
+        const c = parseCardCost(hc, decl);
+        if (c.arenaCheers + c.arenaBoos + c.arenaEitherCheerOrBoo === 0) return false;
+        return canReachArenaCostThisTurn(
+          st,
+          p,
+          controlledBoard,
+          readyCrowdsNow,
+          c.arenaCheers,
+          c.arenaBoos,
+          c.arenaEitherCheerOrBoo
+        );
+      });
+      rawHasAnyReachableArenaSpend = hasCrowdScaler || hasBoard8CReplay || hasHandArenaReachable;
+      if (!rawHasAnyReachableArenaSpend) {
+        const nonCrowdAbsorb = controlledBoard.reduce(
+          (acc, b) =>
+            acc + (!isBoardCardInactive(b) && !isCrowdMember(b) ? getAbsorbableUnitCountForInstance(b) : 0),
+          0
+        );
+        hasHungryAbsorbForCrowds = p.hand.some(
+          (hc) =>
+            !hc.isMpCard &&
+            hc.faceState !== 'VOID' &&
+            parseCardCost(hc, decl).geneAbsorb > nonCrowdAbsorb
+        );
+      }
     }
   }
 
@@ -6951,49 +8423,46 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               s -= (beforeEngines - afterEngines) * 14.0;
             }
 
-            // Arena 12B Self-Wipe + Crowd-Refill Finisher (Desperation Dinosaur) & 8C/12B Bomb Reservation:
-            if (isArenaCrowdRefillFinisher) {
+            // Arena Self-Wipe Guard, Regroup Pool-Evaporation Refund & 12B/8C Bomb Reservation:
+            const blockedSelfFieldWipe = Boolean(
+              playedFace &&
+                !act.asPurityToken &&
+                isSelfFieldWipeOnPlayCard(playedFace) &&
+                shouldBlockHandSelfFieldWipe(fromState, actor, playedFace)
+            );
+            if (
+              !blockedSelfFieldWipe &&
+              !act.asPurityToken &&
+              fromState.phase === 'R' &&
+              fromState.activePlayer === actor &&
+              (fromState.players[actor].extraCombatPhasesQueued ?? 0) === 0
+            ) {
+              // Any Cheers/Boos spent on a real `PLAY_FROM_HAND` in Regroup (`R`) would otherwise
+              // evaporate to 0 at End phase (`E`), so refund their evaporating pool evaluation weight
+              // strictly on `PLAY_FROM_HAND` (never on stalling Crowd-tap / conversion actions!).
               const fromP = fromState.players[actor];
               const toP = toState.players[actor];
-              const ownHadBigFrontBoss = fromP.frontSlots.some(
+              const spentPool =
+                Math.max(0, fromP.resources.arenaCheers - toP.resources.arenaCheers) +
+                Math.max(0, fromP.resources.arenaBoos - toP.resources.arenaBoos);
+              if (spentPool > 0) {
+                s += spentPool * 2.15 * genome.weights.arenaWeight;
+              }
+            }
+            if (blockedSelfFieldWipe) {
+              s -= 35.0;
+            } else if (isArenaCrowdRefillFinisher) {
+              const toP = toState.players[actor];
+              const finisherReadyInFront = toP.frontSlots.some(
                 (b) =>
                   b !== null &&
+                  !b.exhausted &&
                   !isBoardCardInactive(b) &&
-                  (getEffectiveBoardAtk(fromState, actor, b) ?? 0) >= 5
+                  isArenaSelfWipeCrowdRefillFinisher(b.card)
               );
-              if (ownHadBigFrontBoss) {
-                s -= 18.0;
-              } else {
-                const eligibleDiscardForCrowds = toP.discard.filter(
-                  (c) => !c.isMpCard && c.faceState !== 'VOID'
-                ).length;
-                const backCap = getRowSlotCapacity(toState, toP, 'back');
-                const refillCrowds = Math.min(8, backCap, eligibleDiscardForCrowds);
-                const finisherReadyInFront = toP.frontSlots.some(
-                  (b) =>
-                    b !== null &&
-                    !b.exhausted &&
-                    !isBoardCardInactive(b) &&
-                    isArenaSelfWipeCrowdRefillFinisher(b.card)
-                );
-                const attackLocked =
-                  toP.cannotAttackUntilStartOf !== null || toP.kingdomSkippedBattleAndDraw;
-                if (fromState.phase === 'G' && finisherReadyInFront && !attackLocked) {
-                  s +=
-                    refillCrowds *
-                      4.85 *
-                      genome.weights.arenaCrowdWeight *
-                      genome.weights.arenaWeight +
-                    16.5;
-                } else {
-                  s +=
-                    refillCrowds *
-                      3.65 *
-                      genome.weights.arenaCrowdWeight *
-                      genome.weights.arenaWeight +
-                    14.0;
-                }
-              }
+              const attackLocked =
+                toP.cannotAttackUntilStartOf !== null || toP.kingdomSkippedBattleAndDraw;
+              s += fromState.phase === 'G' && finisherReadyInFront && !attackLocked ? 14.0 : 8.5;
             } else if (
               playedFace &&
               !act.asPurityToken &&
@@ -7533,6 +9002,25 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             if (
               abilInst &&
               fromState.phase === 'C' &&
+              abilEff.includes('temporarily set atk to 0') &&
+              abilEff.includes('create 2 boos')
+            ) {
+              const oppId = otherPlayer(actor);
+              const turn1Blocked =
+                fromState.turnNumber === 1 &&
+                fromState.firstPlayer === actor &&
+                [...fromState.players[oppId].frontSlots, ...fromState.players[oppId].backSlots].every(
+                  (b) => b === null
+                );
+              if (!abilInst.exhausted && (getEffectiveBoardAtk(fromState, actor, abilInst) ?? 0) > 0 && !turn1Blocked) {
+                s -= 14.0;
+              } else if (abilInst.exhausted || turn1Blocked) {
+                s += 3.2;
+              }
+            }
+            if (
+              abilInst &&
+              fromState.phase === 'C' &&
               abilEff.includes('allow your opponent to choose') &&
               hasFactionAccess(fromState.players[actor], 'Arena', 4, undefined, fromState) &&
               fromState.players[actor].frontSlots.some(
@@ -7543,10 +9031,64 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             }
           }
 
-          // 5. Anti-Drone-Spam Combat Focus in rollout (including gang-up):
-          //    do NOT attack a 0-ATK passive Drone Cannon while killable enemy 1/1 Drones or <=2 HP Collectors remain!
+          // 5. Anti-Drone-Spam & Arena [L4] Self-Attack Discipline in rollout:
           if (act.type === 'DECLARE_ATTACK' && act.targetInstanceId !== null) {
             const tgtF = findBoardInstance(fromState, act.targetInstanceId);
+            if (tgtF && tgtF.playerId === actor) {
+              const preSelf = preScoreAction(fromState, actor, act, cardCatalog, genome, matchup);
+              if (preSelf < 0) {
+                s -= 38.0;
+              } else if (preSelf >= 70) {
+                s += 6.5;
+              }
+            } else if (tgtF && tgtF.playerId !== actor) {
+              // Reward 1-for-1 giant-slayer up-trades (`Eager Combatant` / `Cheap Shotter` destroying a >=6-stat threat),
+              // wounded `<= 4 HP` Crowd-refill Dinosaur swings, and `3/3` full-Front slot-clearing / Cheer-Boo-farming trades!
+              const attF = findBoardInstance(fromState, act.attackerInstanceId);
+              const targetDestroyed = !findBoardInstance(toState, act.targetInstanceId);
+              const attackerDied = Boolean(attF && !findBoardInstance(toState, act.attackerInstanceId));
+              if (attF && targetDestroyed) {
+                const attEff = (attF.instance.card.effects ?? '').toLowerCase();
+                const isGiantSlayer =
+                  attEff.includes('deals 2 additional damage to minions with more atk') ||
+                  attEff.includes('set the hp of any card this card attacks to 1');
+                const tgtStats =
+                  (getEffectiveBoardAtk(fromState, tgtF.playerId, tgtF.instance) ?? 0) +
+                  (getEffectiveBoardHp(tgtF.instance) ?? 0);
+                const attBaseStats = (attF.instance.card.atk ?? 0) + (attF.instance.card.hp ?? 0);
+                if (isGiantSlayer && tgtStats >= attBaseStats + 4) {
+                  s += 3.6;
+                }
+              }
+              if (
+                attF &&
+                !attF.instance.effectsDisabled &&
+                isArenaSelfWipeCrowdRefillFinisher(attF.instance.card) &&
+                (getEffectiveBoardHp(attF.instance) ?? 10) <= 4
+              ) {
+                s += 5.5;
+              }
+              if (attF) {
+                const redirHazard = evaluateArenaL4RedirectFriendlyFireHazard(
+                  fromState,
+                  actor,
+                  attF.instance,
+                  tgtF.instance
+                );
+                if (redirHazard.rolloutPenalty > 0) {
+                  s -= redirHazard.rolloutPenalty;
+                }
+                const regTrade = evaluateArenaRegroupSlotAndResourceTrade(
+                  fromState,
+                  actor,
+                  attF.instance,
+                  targetDestroyed,
+                  attackerDied,
+                  genome
+                );
+                s += regTrade.rolloutBonus;
+              }
+            }
             if (tgtF && isDroneDependentPassiveCannon(tgtF.instance)) {
               const oppId = otherPlayer(actor);
               const oppBoard = [
@@ -7591,8 +9133,12 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 }
               }
             }
-            if (act.ruleId === 'ARENA_D_SIDELINE' && !playerWantsArenaCrowds(fromState, actor)) {
-              s -= 14.0;
+            if (act.ruleId === 'ARENA_D_SIDELINE') {
+              if (!playerWantsArenaCrowds(fromState, actor)) {
+                s -= 14.0;
+              } else if (findDrawPhaseHeadlineCrowdBomb(fromState, actor) !== null) {
+                s -= 25.0;
+              }
             }
             if (
               act.ruleId === 'ARENA_GR_BOOS_TO_CHEER' ||
@@ -7607,21 +9153,25 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             }
             if (act.ruleId === 'ARENA_D_HEADLINE') {
               const fromP = fromState.players[actor];
-              const hasSolo = [...fromP.frontSlots, ...fromP.backSlots].some(
-                (b) =>
-                  b !== null &&
-                  b.controller === actor &&
-                  !isBoardCardInactive(b) &&
-                  !b.effectsDisabled &&
-                  isArenaSoloStageMinion(b.card)
-              );
+              const preHl = preScoreAction(fromState, actor, act, cardCatalog, genome, matchup);
+              if (preHl < 0) {
+                s -= 14.5;
+              }
               if (
-                hasSolo &&
-                !fromP.backSlots.some(
-                  (b) => b !== null && !isMinionCard(b.card.originalFace ?? b.card)
+                toState.players[actor].frontSlots.some(
+                  (b) =>
+                    b !== null &&
+                    Boolean(b.customFlags?.tempHeadlineHp) &&
+                    (getEffectiveBoardAtk(toState, actor, b) ?? 0) === 0
+                ) &&
+                !fromP.frontSlots.some(
+                  (b) =>
+                    b !== null &&
+                    Boolean(b.customFlags?.tempHeadlineHp) &&
+                    (getEffectiveBoardAtk(fromState, actor, b) ?? 0) === 0
                 )
               ) {
-                s -= 18.0;
+                s -= 16.0;
               }
             }
             if (
@@ -7702,9 +9252,213 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 if (!hasHungryAbsorb) {
                   s -= 11.5;
                 }
+              } else if (
+                !spendFrom.hasCrowdFueledScaler &&
+                ((act.resource === 'CHEER' &&
+                  (!spendFrom.canSpendCheer ||
+                    fromState.players[actor].resources.arenaCheers >=
+                      spendFrom.maxSingleCheerReqNow)) ||
+                  (act.resource === 'BOO' &&
+                    (!spendFrom.canSpendBoo ||
+                      fromState.players[actor].resources.arenaBoos >=
+                        spendFrom.maxSingleBooReqNow)))
+              ) {
+                s -= 12.0;
+              }
+            } else {
+              const oppPlan = scoreOpponentTurnArenaCrowdResource(fromState, actor);
+              if (
+                (oppPlan.preferred === 'BOO' && act.resource === 'CHEER') ||
+                (oppPlan.preferred === 'CHEER' && act.resource === 'BOO')
+              ) {
+                s -= 4.5;
               }
             }
           }
+          // Arena 2-ply horizon & tactical rollout guards:
+          // - Prevent 0-5 cost fillers from hijacking resources or the 3rd Arena Front slot away from a castable >=6-cost bomb!
+          // - Prevent dipping into `reservedFloatCrowds` needed for next turn's 6C/8C/12B finisher!
+          // - Enforce Send in the Clowns (<2 discard), Opening Combatant (targetless), Spoilsport (G skip),
+          //   Maneater (self-cannibalize), and redundant/off-mood Excite/Rile Crowd discipline in 2-ply leaf scores!
+          if (act.type === 'PLAY_FROM_HAND' && !act.asPurityToken) {
+            const fromP = fromState.players[actor];
+            const playedCard = fromP.hand[act.handIndex];
+            if (playedCard && !playedCard.isMpCard) {
+              const pEff = (playedCard.effects ?? '').toLowerCase();
+              const oppId = otherPlayer(actor);
+              const oppFrom = fromState.players[oppId];
+
+              if (pEff.includes('1/1 minions') && pEff.includes('from your discard')) {
+                const nonVoidDisc = fromP.discard.filter((dc) => dc.faceState !== 'VOID').length;
+                if (nonVoidDisc === 0) {
+                  s -= 26.0;
+                } else if (nonVoidDisc === 1) {
+                  const emergency =
+                    countActiveFrontBlockersForPlayer(fromState, actor) === 0 &&
+                    computeOpponentBoardAttackStats(fromState, oppId).totalAtk >= fromP.life;
+                  if (!emergency) s -= 14.5;
+                }
+              }
+              if (pEff.includes('immediately attack any legal target card')) {
+                const oppHasCard = [...oppFrom.frontSlots, ...oppFrom.backSlots].some(
+                  (b) => b !== null && !isBoardCardInactive(b) && getEffectiveBoardHp(b) !== null
+                );
+                const ownHasClown =
+                  hasFactionAccess(fromP, 'Arena', 4, undefined, fromState) &&
+                  fromP.frontSlots.some((b) => Boolean(b?.customFlags?.isClown));
+                if (!oppHasCard && !ownHasClown) {
+                  s -= 14.0;
+                }
+              }
+              if (fromState.phase === 'G' && pEff.includes('skip to your regroup phase')) {
+                const isT1Empty =
+                  fromState.turnNumber === 1 &&
+                  fromState.firstPlayer === actor &&
+                  [...oppFrom.frontSlots, ...oppFrom.backSlots].every((b) => b === null);
+                if (!isT1Empty) {
+                  s -= 18.0;
+                }
+              }
+              if (pEff.includes('1 or less hp') && pEff.includes('destroy 3')) {
+                const oppLow = [...oppFrom.frontSlots, ...oppFrom.backSlots].filter(
+                  (b) => b !== null && getEffectiveBoardHp(b) !== null && (getEffectiveBoardHp(b) ?? 99) <= 1
+                ).length;
+                const ownNonClown = [...fromP.frontSlots, ...fromP.backSlots].filter(
+                  (b) => b !== null && isMinionCard(b.card) && !b.customFlags?.isClown
+                ).length;
+                const ownClowns = fromP.frontSlots.filter((b) => Boolean(b?.customFlags?.isClown)).length;
+                if (oppLow <= 1 && ownNonClown > 0 && ownClowns === 0) {
+                  s -= 14.0;
+                }
+              }
+              if (
+                pEff.includes('newly created boos will now become cheers') ||
+                pEff.includes('newly created cheers will now become boos')
+              ) {
+                const preMood = preScoreAction(fromState, actor, act, cardCatalog, genome, matchup);
+                if (preMood < 0) {
+                  s -= 13.5;
+                } else if (fromState.turnNumber <= 2) {
+                  const isExcite = pEff.includes('newly created boos will now become cheers');
+                  const alreadySame = [...fromP.frontSlots, ...fromP.backSlots].some(
+                    (b) =>
+                      b !== null &&
+                      !isBoardCardInactive(b) &&
+                      !b.effectsDisabled &&
+                      (b.currentDur === null || b.currentDur >= 1) &&
+                      (b.card.effects ?? '').toLowerCase().includes(
+                        isExcite
+                          ? 'newly created boos will now become cheers'
+                          : 'newly created cheers will now become boos'
+                      )
+                  );
+                  if (!alreadySame) {
+                    const declM = getDeclaredFactionCount(fromP);
+                    let hC = 0;
+                    let hB = 0;
+                    let hasOpening = false;
+                    for (let hi = 0; hi < fromP.hand.length; hi++) {
+                      if (hi === act.handIndex || fromP.hand[hi].isMpCard) continue;
+                      const pcM = parseCardCost(fromP.hand[hi], declM);
+                      hC += pcM.arenaCheers;
+                      hB += pcM.arenaBoos;
+                      if (
+                        (fromP.hand[hi].effects ?? '')
+                          .toLowerCase()
+                          .includes('immediately attack any legal target card')
+                      ) {
+                        hasOpening = true;
+                      }
+                    }
+                    const pureAligned = isExcite ? hB === 0 && hC > 0 : hC === 0 && hB > 0;
+                    if (pureAligned) {
+                      const oppHasTgt = [...oppFrom.frontSlots, ...oppFrom.backSlots].some(
+                        (b) => b !== null && !isBoardCardInactive(b) && getEffectiveBoardHp(b) !== null
+                      );
+                      s += !isExcite && hasOpening && oppHasTgt && !fromP.gainedCheersThisTurn ? 6.5 : 4.5;
+                    }
+                  }
+                }
+              }
+
+              if (hasFactionAccess(fromP, 'Arena', 0, undefined, fromState)) {
+                const decl = getDeclaredFactionCount(fromP);
+                const pArena = parseCardCost(playedCard, decl);
+                const reqNow =
+                  pArena.arenaCheers + pArena.arenaBoos + pArena.arenaEitherCheerOrBoo;
+                const ctrlFrom = [...fromP.frontSlots, ...fromP.backSlots].filter(
+                  (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
+                );
+                const spendFrom = hasSpendableArenaTargetThisTurn(
+                  fromState,
+                  actor,
+                  ctrlFrom,
+                  matchup?.dangerHpThreshold ?? 4
+                );
+
+                if (!isArenaSelfWipeCrowdRefillFinisher(playedCard)) {
+                  // Never deploy another board body BEFORE an already-reachable & spendable Desperation Dinosaur!
+                  const hasSpendableDinoNow = fromP.hand.some((hc, idx) => {
+                    if (idx === act.handIndex || hc.isMpCard || !isArenaSelfWipeCrowdRefillFinisher(hc)) {
+                      return false;
+                    }
+                    if (shouldBlockHandSelfFieldWipe(fromState, actor, hc, ctrlFrom)) {
+                      return false;
+                    }
+                    const dCost = parseCardCost(hc, decl);
+                    return canReachArenaCostThisTurn(
+                      fromState,
+                      fromP,
+                      ctrlFrom,
+                      spendFrom.readyCrowds,
+                      dCost.arenaCheers,
+                      dCost.arenaBoos,
+                      dCost.arenaEitherCheerOrBoo
+                    );
+                  });
+                  if (hasSpendableDinoNow) {
+                    s -= 19.0;
+                  }
+                }
+
+                const takesArenaFront =
+                  act.row === 'front' &&
+                  cardHasFaction(playedCard, 'Arena') &&
+                  !pEff.includes('ignore front slot');
+                const fInfo = getArenaActiveFrontSlotInfo(fromState, actor);
+                const fillsLastFront =
+                  takesArenaFront && fInfo.arenaCap !== null && fInfo.activeArenaFront >= fInfo.arenaCap - 1;
+
+                if (
+                  spendFrom.bestLiveBombReq >= 5 &&
+                  reqNow < spendFrom.bestLiveBombReq &&
+                  (reqNow > 0 || fillsLastFront)
+                ) {
+                  const toP = toState.players[actor];
+                  const ctrlTo = [...toP.frontSlots, ...toP.backSlots].filter(
+                    (b): b is NonNullable<typeof b> => b !== null && b.controller === actor
+                  );
+                  const spendTo = hasSpendableArenaTargetThisTurn(
+                    toState,
+                    actor,
+                    ctrlTo,
+                    matchup?.dangerHpThreshold ?? 4
+                  );
+                  if (spendTo.bestLiveBombReq < spendFrom.bestLiveBombReq) {
+                    s -= 18.5;
+                  }
+                } else if (reqNow > 0 && reqNow < 6 && spendFrom.reservedFloatCrowds > 0) {
+                  const toReadyCrowds = toState.players[actor].backSlots.filter(
+                    (b) => b !== null && isCrowdMember(b) && !b.exhausted
+                  ).length;
+                  if (toReadyCrowds < spendFrom.reservedFloatCrowds) {
+                    s -= 12.5;
+                  }
+                }
+              }
+            }
+          }
+
           // Front-cover discipline when deploying a 0-ATK Back-row engine (e.g., Gene Converter):
           // do NOT eat our sole remaining Front blocker when facing >= 3 enemy Front ATK with 0 Front refills!
           if (act.type === 'PLAY_FROM_HAND' && act.row === 'back') {
@@ -7902,6 +9656,45 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         if (isReply && act.type === 'PASS_PRIORITY') {
           s += replyPassBias;
         }
+        if (isReply && fromState.activePlayer !== actor) {
+          if (act.type === 'EXHAUST_CROWD_MEMBER') {
+            const oppPlan = scoreOpponentTurnArenaCrowdResource(fromState, actor);
+            if (
+              (oppPlan.preferred === 'BOO' && act.resource === 'CHEER') ||
+              (oppPlan.preferred === 'CHEER' && act.resource === 'BOO')
+            ) {
+              s -= 6.5;
+            } else if (
+              oppPlan.preferred === act.resource &&
+              Math.max(oppPlan.booScore, oppPlan.cheerScore) >= 50
+            ) {
+              s += 1.5;
+            }
+          } else if (act.type === 'PLAY_FROM_HAND' && fromState.phase === 'C') {
+            const c = fromState.players[actor].hand[act.handIndex];
+            if (c && isBattleBlockingCombatFogCard(c)) {
+              const oppId = otherPlayer(actor);
+              let pendingAtk = 0;
+              for (const it of fromState.replyChain.items) {
+                if (it.kind === 'DECLARE_ATTACK' && it.actor === oppId) {
+                  const attF = findBoardInstance(fromState, it.attackerInstanceId);
+                  pendingAtk += attF
+                    ? (getEffectiveBoardAtk(fromState, oppId, attF.instance) ?? 0)
+                    : 0;
+                }
+              }
+              const totalOppCombatAtk = pendingAtk + getReadyFrontAtkSum(fromState, oppId);
+              const fromP = fromState.players[actor];
+              if (
+                totalOppCombatAtk >= fromP.life ||
+                totalOppCombatAtk >= 3 ||
+                (totalOppCombatAtk >= 2 && fromP.life <= 7)
+              ) {
+                s += 5.0;
+              }
+            }
+          }
+        }
         if (isPrompt && act.type === 'CANCEL_COST_PROMPT' && hasNonCancelPromptOption) {
           s -= 4.5;
         }
@@ -7926,7 +9719,12 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             tLow.includes('cards to duel') ||
             tLow.includes('reveal & play card') ||
             tLow.includes('silence minion or building') ||
-            tLow.includes('silence & freeze')
+            tLow.includes('silence & freeze') ||
+            tLow.includes('tag in?') ||
+            tLow.includes('headline target') ||
+            tLow.includes('immediate attack') ||
+            tLow.includes('destroy up to 3 cards') ||
+            tLow.includes('destroy own minion')
           ) {
             const pre = preScorePromptAction(fromState, actor, act, cardCatalog, genome, matchup);
             if (pre < 0) {
@@ -7947,7 +9745,8 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             tLow.includes('choose chronites side to play') ||
             tLow.includes('select opponent rule to force') ||
             tLow.includes('gain opponent faction rule') ||
-            tLow.includes('name a faction')
+            tLow.includes('name a faction') ||
+            tLow.includes('sideline source')
           ) {
             const pre = preScorePromptAction(fromState, actor, act, cardCatalog, genome, matchup);
             if (pre < 0) {
@@ -8032,9 +9831,136 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         let evalScore: number;
         let rolloutState: MatchState | null = null;
 
-        // Avoid phase-boundary horizon distortion (free S->D draw or E->Opponent turn drop)
+        // Avoid phase-boundary horizon distortion (free S->D draw or E->Opponent turn drop),
+        // while deducting expiring temporary EOT / Combat-end ATK (`Eager Combatant` / `Combo Partner`)
+        // if we pass Combat (`C`) while ready temporary-buffed attackers had legal attack targets!
         if (!isPrompt && !isReply && (act.type === 'ADVANCE_PHASE' || act.type === 'PASS_GS_USE')) {
-          rawStateScore = baselineScore + 0.15;
+          let combatPassPenalty = 0;
+          if (
+            act.type === 'ADVANCE_PHASE' &&
+            state.phase === 'C' &&
+            state.activePlayer === actor
+          ) {
+            const curP = state.players[actor];
+            const oppId = otherPlayer(actor);
+            const curOpp = state.players[oppId];
+            const legalEnemyAttacks = candidatePool.filter(
+              (ca): ca is Extract<MatchAction, { type: 'DECLARE_ATTACK' }> =>
+                ca.type === 'DECLARE_ATTACK' &&
+                (ca.targetInstanceId === null ||
+                  findBoardInstance(state, ca.targetInstanceId)?.playerId !== actor)
+            );
+            if (legalEnemyAttacks.length > 0) {
+              for (const f of curP.frontSlots) {
+                if (!f || f.exhausted || isBoardCardInactive(f)) continue;
+                const expAtk =
+                  Math.max(0, f.tempAtkDeltaUntilEot ?? 0) +
+                  Math.max(0, f.tempAtkDeltaUntilCombatEnd ?? 0);
+                if (expAtk > 0) {
+                  combatPassPenalty += expAtk * 2.3;
+                }
+              }
+
+              if (!curOpp.preventBattleDamageUntilStart) {
+                const readyAtks: number[] = [];
+                for (const f of curP.frontSlots) {
+                  if (!f || f.exhausted || isBoardCardInactive(f)) continue;
+                  const fHooks = getEffectiveHooksForInstance(f);
+                  if (fHooks.some((h) => h.cannotAttackNaturally)) continue;
+                  const fAtk = getEffectiveBoardAtk(state, actor, f) ?? 0;
+                  if (fAtk > 0) readyAtks.push(fAtk);
+                }
+                const oppBlockerHps: number[] = [];
+                for (const ob of curOpp.frontSlots) {
+                  if (!ob || isBoardCardInactive(ob)) continue;
+                  const oHooks = getEffectiveHooksForInstance(ob);
+                  if (oHooks.some((h) => h.doesNotBlockFront)) continue;
+                  const oHp = getEffectiveBoardHp(ob);
+                  if (oHp !== null && oHp > 0) oppBlockerHps.push(oHp);
+                }
+                const reach = computePostBlockerCombatFaceReach(readyAtks, oppBlockerHps);
+                if (
+                  reach.canClearAllBlockers &&
+                  (reach.postBlockerFaceDmg >= 5 || reach.postBlockerFaceDmg >= curOpp.life)
+                ) {
+                  combatPassPenalty +=
+                    reach.postBlockerFaceDmg >= curOpp.life
+                      ? 65
+                      : 18 + reach.postBlockerFaceDmg * 1.8;
+                }
+
+                // Never leave an unexhausted Crowd-refill Dinosaur idle in Combat when it has a
+                // survivable, wounded (`<= 4 HP`), wall-breaking, or `>= 3` Discard-refill swing!
+                const eligDisc = curP.discard.filter(
+                  (dc) => !dc.isMpCard && dc.faceState !== 'VOID'
+                ).length;
+                const hasIdleLiveDinoSwing = legalEnemyAttacks.some((ca) => {
+                  const attF = findBoardInstance(state, ca.attackerInstanceId);
+                  if (
+                    !attF ||
+                    attF.instance.effectsDisabled ||
+                    !isArenaSelfWipeCrowdRefillFinisher(attF.instance.card)
+                  ) {
+                    return false;
+                  }
+                  if (ca.targetInstanceId === null) return true;
+                  const tgtF = findBoardInstance(state, ca.targetInstanceId);
+                  if (
+                    tgtF &&
+                    evaluateArenaL4RedirectFriendlyFireHazard(
+                      state,
+                      actor,
+                      attF.instance,
+                      tgtF.instance
+                    ).blocksDinoSwing
+                  ) {
+                    return false;
+                  }
+                  const myHp = getEffectiveBoardHp(attF.instance) ?? 0;
+                  const tgtAtk = tgtF ? (getEffectiveBoardAtk(state, oppId, tgtF.instance) ?? 0) : 0;
+                  return (
+                    myHp > tgtAtk ||
+                    myHp <= 4 ||
+                    eligDisc >= 3 ||
+                    (reach.canClearAllBlockers && reach.postBlockerFaceDmg >= 5)
+                  );
+                });
+                if (hasIdleLiveDinoSwing) {
+                  combatPassPenalty += 16;
+                }
+              }
+
+              // Penalize passing Combat at `3/3` full Front cap when a profitable expendable `<= 2/2`
+              // slot-clearing trade unlocks a waiting payable `Regroup` upgrade!
+              const hasCloggedRegroupSlotTrade = legalEnemyAttacks.some((ca) => {
+                if (ca.targetInstanceId === null) return false;
+                const attF = findBoardInstance(state, ca.attackerInstanceId);
+                const tgtF = findBoardInstance(state, ca.targetInstanceId);
+                if (!attF || !tgtF) return false;
+                const myAtk = getEffectiveBoardAtk(state, actor, attF.instance) ?? 0;
+                const myHp = getEffectiveBoardHp(attF.instance) ?? 0;
+                const tgtAtk = getEffectiveBoardAtk(state, oppId, tgtF.instance) ?? 0;
+                const tgtHp = getEffectiveBoardHp(tgtF.instance) ?? 0;
+                const kills = myAtk >= tgtHp && tgtHp > 0;
+                const dies = myHp <= tgtAtk;
+                return (
+                  dies &&
+                  evaluateArenaRegroupSlotAndResourceTrade(
+                    state,
+                    actor,
+                    attF.instance,
+                    kills,
+                    dies,
+                    genome
+                  ).rolloutBonus >= 4.5
+                );
+              });
+              if (hasCloggedRegroupSlotTrade) {
+                combatPassPenalty += 5.5;
+              }
+            }
+          }
+          rawStateScore = baselineScore + 0.15 - combatPassPenalty;
           evalScore = rawStateScore + cand.tieBreak;
         } else {
           const rollout = simulateAction(state, act, actor, cardCatalog, rolloutOpts);
@@ -8110,10 +10036,10 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
       // Dynamically tighten 2-ply width on huge expanded boards (e.g. >= 10 active board cards / >= 16 legal options
       // under Zal Home) so 6-slot Pure Zal games stay fast (~3x speedup) while retaining 2-ply setup lookahead!
       const totalBoardCards =
-        state.players.P1.frontSlots.filter(Boolean).length +
-        state.players.P1.backSlots.filter(Boolean).length +
-        state.players.P2.frontSlots.filter(Boolean).length +
-        state.players.P2.backSlots.filter(Boolean).length;
+        state.players.P1.frontSlots.filter((b) => b !== null && !isCrowdMember(b)).length +
+        state.players.P1.backSlots.filter((b) => b !== null && !isCrowdMember(b)).length +
+        state.players.P2.frontSlots.filter((b) => b !== null && !isCrowdMember(b)).length +
+        state.players.P2.backSlots.filter((b) => b !== null && !isCrowdMember(b)).length;
       const isCrowdedTurn = totalBoardCards >= 10 || candidatePool.length >= 16;
       const turnSeqBeam = isCrowdedTurn ? Math.min(baseTurnSeqBeam, 2) : baseTurnSeqBeam;
       const ply2Beam = isCrowdedTurn ? Math.min(basePly2Beam, 1) : basePly2Beam;

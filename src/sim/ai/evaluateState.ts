@@ -52,6 +52,7 @@ import {
   isZalMirrorCard,
   isZalMonolithCard,
   isZalPurityCard,
+  playerWantsArenaCrowds,
 } from './factions';
 import {
   computeOpponentProjectedNextTurnLethal,
@@ -279,10 +280,67 @@ interface BoardSummary {
   readyFrontAtkSum: number;
   readyFrontMaxAtk: number;
   readyFrontCount: number;
+  readyFrontAtks: number[];
   blockingFrontHpSum: number;
   blockingFrontCount: number;
+  blockingFrontHps: number[];
   minBlockingFrontHp: number;
   minSelfLossDur: number | null;
+}
+
+/**
+ * Exact no-trample Combat breakthrough calculator:
+ * Assigns the smallest sufficient single attacker (or minimum gang-up subset when no single
+ * attacker can 1-shot a blocker) to each Front blocker (highest HP first), then sums the
+ * remaining unexhausted Front attackers' ATK that will reach the defending player's face!
+ */
+export function computePostBlockerCombatFaceReach(
+  readyFrontAtks: readonly number[],
+  blockingFrontHps: readonly number[]
+): { canClearAllBlockers: boolean; postBlockerFaceDmg: number } {
+  if (blockingFrontHps.length === 0) {
+    let sum = 0;
+    for (let i = 0; i < readyFrontAtks.length; i++) sum += readyFrontAtks[i];
+    return { canClearAllBlockers: true, postBlockerFaceDmg: sum };
+  }
+  if (readyFrontAtks.length === 0) {
+    return { canClearAllBlockers: false, postBlockerFaceDmg: 0 };
+  }
+
+  const avail = [...readyFrontAtks].filter((a) => a > 0).sort((a, b) => a - b);
+  const blockers = [...blockingFrontHps].filter((h) => h > 0).sort((a, b) => b - a);
+
+  for (let bIdx = 0; bIdx < blockers.length; bIdx++) {
+    const needHp = blockers[bIdx];
+    if (avail.length === 0) {
+      return { canClearAllBlockers: false, postBlockerFaceDmg: 0 };
+    }
+    let singleIdx = -1;
+    for (let i = 0; i < avail.length; i++) {
+      if (avail[i] >= needHp) {
+        singleIdx = i;
+        break;
+      }
+    }
+    if (singleIdx !== -1) {
+      avail.splice(singleIdx, 1);
+      continue;
+    }
+    // Gang-up fallback: consume largest remaining attackers until cumulative ATK >= needHp
+    let acc = 0;
+    while (avail.length > 0 && acc < needHp) {
+      acc += avail.pop()!;
+    }
+    if (acc < needHp) {
+      return { canClearAllBlockers: false, postBlockerFaceDmg: 0 };
+    }
+  }
+
+  let postBlockerFaceDmg = 0;
+  for (let i = 0; i < avail.length; i++) {
+    postBlockerFaceDmg += avail[i];
+  }
+  return { canClearAllBlockers: true, postBlockerFaceDmg };
 }
 
 function evaluateBoardPresenceForPlayer(
@@ -296,8 +354,10 @@ function evaluateBoardPresenceForPlayer(
   let readyFrontAtkSum = 0;
   let readyFrontMaxAtk = 0;
   let readyFrontCount = 0;
+  const readyFrontAtks: number[] = [];
   let blockingFrontHpSum = 0;
   let blockingFrontCount = 0;
+  const blockingFrontHps: number[] = [];
   let minBlockingFrontHp = Infinity;
   let minSelfLossDur: number | null = null;
 
@@ -363,6 +423,7 @@ function evaluateBoardPresenceForPlayer(
             if (!hooks.some((h) => h.doesNotBlockFront)) {
               blockingFrontCount += 1;
               blockingFrontHpSum += effHp;
+              blockingFrontHps.push(effHp);
               if (effHp < minBlockingFrontHp) minBlockingFrontHp = effHp;
             }
           }
@@ -398,15 +459,21 @@ function evaluateBoardPresenceForPlayer(
           }
         }
 
-        // Discount temporary until-next-Start absorb stats (`ulTempAtk` / `ulTempHp`) when the unit
-        // is exhausted, in Regroup/End phase, or in Back row and CANNOT swing before reverting at Start phase!
+        // Discount temporary until-next-Start absorb stats (`ulTempAtk` / `ulTempHp`) and EOT / Combat-end
+        // temporary ATK buffs (`tempAtkDeltaUntilEot` / `tempAtkDeltaUntilCombatEnd`) when the unit
+        // is exhausted, in Regroup/End phase, or in Back row and CANNOT swing before reverting!
         const tempAbsAtk = inst.customCounters?.ulTempAtk ?? 0;
         const tempAbsHp = inst.customCounters?.ulTempHp ?? 0;
+        const tempEotAtk =
+          Math.max(0, inst.tempAtkDeltaUntilEot ?? 0) +
+          Math.max(0, inst.tempAtkDeltaUntilCombatEnd ?? 0);
         const canSwingTempNow =
-          (tempAbsAtk > 0 || tempAbsHp > 0) && canTempAbsorbUnitSwingBeforeRevert(state, inst);
+          (tempAbsAtk > 0 || tempAbsHp > 0 || tempEotAtk > 0) &&
+          canTempAbsorbUnitSwingBeforeRevert(state, inst);
+        const totalRevertableAtk = tempAbsAtk + tempEotAtk;
         const rawScoredAtk =
-          tempAbsAtk > 0 && !canSwingTempNow
-            ? Math.max(0, effAtk - tempAbsAtk) + tempAbsAtk * 0.1
+          totalRevertableAtk > 0 && !canSwingTempNow
+            ? Math.max(0, effAtk - totalRevertableAtk) + totalRevertableAtk * 0.1
             : effAtk;
         // A Front-only minion stranded in Back row (e.g. via Zal Teleporter) without Chronites L2 Past Attack,
         // Gene Hunters L3 Move, or Arena L2 Headline cannot attack!
@@ -418,17 +485,43 @@ function evaluateBoardPresenceForPlayer(
           !hasFactionAccess(p, 'Gene Hunters', 3, undefined, state) &&
           !hasFactionAccess(p, 'Arena', 2, undefined, state);
         const scoredAtk = isStrandedFrontAttackerInBack ? rawScoredAtk * 0.35 : rawScoredAtk;
-        const scoredHp =
-          tempAbsHp > 0 && !canSwingTempNow
+        const isClown = Boolean(inst.customFlags?.isClown);
+        const isTempHeadlinedZeroAtkNonMinion =
+          Boolean(inst.customFlags?.tempHeadlineHp) && rawScoredAtk === 0 && !isMinionCard(inst.card);
+        const scoredHp = isTempHeadlinedZeroAtkNonMinion
+          ? 0
+          : tempAbsHp > 0 && !canSwingTempNow
             ? Math.max(1, effHp - tempAbsHp) + tempAbsHp * (inst.row === 'front' ? 0.45 : 0.15)
             : effHp;
 
-        // Base body & stats value (Drone tokens already receive Machines swarm bonus in factions.ts,
-        // so calibrate their raw body value realistically so 1-2 Drones trade into real cards/engines!)
-        let cardScore = isDrone ? 0.4 : 4.2;
+        // Base body & stats value (Drone & Clown tokens have compact body weight so they trade/chump/pop naturally!)
+        let cardScore = isDrone ? 0.4 : isClown ? 0.55 : 4.2;
         cardScore += isDrone
           ? scoredAtk * 2.1 + scoredHp * 1.15
-          : scoredAtk * 2.55 + scoredHp * 1.65;
+          : isClown
+            ? scoredAtk * 2.0 + scoredHp * 1.05
+            : scoredAtk * 2.55 + scoredHp * 1.65;
+
+        // First-life free-replay resilience (e.g. Comeback Champ before its first leave-field trigger)
+        // and passive opponent-turn Boo engine / destroy-immunity valuation:
+        if (!inactive && !disabled) {
+          const cEffLow = (inst.card.effects ?? '').toLowerCase();
+          if (
+            cEffLow.includes('replay it for free and exhaust it') &&
+            (inst.customCounters?.comebackCount ?? 0) === 0
+          ) {
+            cardScore += 5.4;
+          }
+          if (cEffLow.includes('immune to destroy effects') && scoredAtk >= 6) {
+            cardScore += 4.2;
+          }
+          if (
+            cEffLow.includes("opponent's start phase, gain 1 boo") &&
+            playerWantsArenaCrowds(state, playerId, controlled)
+          ) {
+            cardScore += 2.2;
+          }
+        }
 
         // Remaining DUR value (Chronites / Spells / finite Buildings) + imminent DUR<=1 expiry discount on
         // high-value continuous engines (so +1/+2 DUR extensions via Tax Collector / Extend & Zal Cell blinks are valued!)
@@ -457,7 +550,7 @@ function evaluateBoardPresenceForPlayer(
 
         // Front vs Back role value
         if (inst.row === 'front') {
-          if (isDrone) {
+          if (isDrone || isClown) {
             if (effAtk > 0) cardScore += 0.5;
           } else {
             if (effAtk > 0) cardScore += 1.0;
@@ -642,7 +735,9 @@ function evaluateBoardPresenceForPlayer(
             rawHp !== null && rawHp > 0 && !hooks.some((h) => h.doesNotBlockFront);
           if (blocksFront && pid === playerId) {
             blockingFrontCount += 1;
-            blockingFrontHpSum += Math.max(0, effHp);
+            const clampHp = Math.max(0, effHp);
+            blockingFrontHpSum += clampHp;
+            if (clampHp > 0) blockingFrontHps.push(clampHp);
             if (effHp > 0 && effHp < minBlockingFrontHp) {
               minBlockingFrontHp = effHp;
             }
@@ -657,6 +752,7 @@ function evaluateBoardPresenceForPlayer(
           if (canAttack) {
             readyFrontCount += 1;
             readyFrontAtkSum += effAtk;
+            readyFrontAtks.push(effAtk);
             if (effAtk > readyFrontMaxAtk) readyFrontMaxAtk = effAtk;
           }
         }
@@ -670,8 +766,10 @@ function evaluateBoardPresenceForPlayer(
     readyFrontAtkSum,
     readyFrontMaxAtk,
     readyFrontCount,
+    readyFrontAtks,
     blockingFrontHpSum,
     blockingFrontCount,
+    blockingFrontHps,
     minBlockingFrontHp: minBlockingFrontHp === Infinity ? 0 : minBlockingFrontHp,
     minSelfLossDur,
   };
@@ -954,8 +1052,12 @@ export function evaluateState(
   }
 
   // 4. Immediate Lethal Pressure & Expected Pre-Combat Attack Potential
-  // (Include Regroup phase when an extra Combat phase is queued via Encore effects!)
+  // (Include Regroup phase when an extra Combat phase is queued via Encore effects, and honor `blocksAllBattles`!)
+  const anyActiveBlocksAllBattles = [...ownBoard.controlled, ...oppBoard.controlled].some(
+    (b) => !isBoardCardInactive(b) && getEffectiveHooksForInstance(b).some((h) => Boolean(h.blocksAllBattles))
+  );
   const actorCanFightSoon =
+    !anyActiveBlocksAllBattles &&
     state.activePlayer === actor &&
     (state.phase === 'S' ||
       state.phase === 'D' ||
@@ -964,7 +1066,7 @@ export function evaluateState(
       (state.phase === 'R' && p.extraCombatPhasesQueued > 0));
 
   let actorHasImmediateLethal = false;
-  if (!oppP.preventBattleDamageUntilStart) {
+  if (!oppP.preventBattleDamageUntilStart && !anyActiveBlocksAllBattles) {
     if (oppBoard.blockingFrontCount === 0) {
       const unblockedReadyAtk = actorCanFightSoon ? ownBoard.readyFrontAtkSum : 0;
       const projectedOppLife = Math.max(0, oppP.life - unblockedReadyAtk);
@@ -987,12 +1089,24 @@ export function evaluateState(
         score += (3 - projectedOppLife) * 5.5 * w.lethalUrgency;
       }
     } else if (ownBoard.readyFrontAtkSum > 0) {
-      if (
-        ownBoard.readyFrontCount > oppBoard.blockingFrontCount &&
-        ownBoard.readyFrontAtkSum >= oppBoard.blockingFrontHpSum + oppP.life
-      ) {
-        actorHasImmediateLethal = actorCanFightSoon;
-        score += (actorCanFightSoon ? 32 : 14) * w.lethalUrgency;
+      const reach = computePostBlockerCombatFaceReach(
+        ownBoard.readyFrontAtks,
+        oppBoard.blockingFrontHps
+      );
+      if (reach.canClearAllBlockers && reach.postBlockerFaceDmg > 0) {
+        const breakthroughAtk = actorCanFightSoon ? reach.postBlockerFaceDmg : 0;
+        const projectedOppLife = Math.max(0, oppP.life - breakthroughAtk);
+        if (breakthroughAtk > 0) {
+          score += Math.min(breakthroughAtk, oppP.life) * 1.45;
+          if (projectedOppLife === 0) {
+            actorHasImmediateLethal = true;
+            score += 48 * w.lethalUrgency;
+          } else if (projectedOppLife <= 2) {
+            score += (3 - projectedOppLife) * 5.5 * w.lethalUrgency;
+          }
+        } else if (reach.postBlockerFaceDmg >= oppP.life) {
+          score += 18 * w.lethalUrgency;
+        }
       } else if (
         actorCanFightSoon &&
         oppBoard.minBlockingFrontHp > 0 &&
@@ -1009,6 +1123,7 @@ export function evaluateState(
 
   // Opponent's immediate lethal & incoming pre-combat attack pressure against us
   const oppAttackLocked =
+    anyActiveBlocksAllBattles ||
     oppP.cannotAttackUntilStartOf !== null ||
     oppP.cannotAttackTargetPlayerUntilStartOf?.blockedTargetPlayer === actor ||
     oppP.kingdomSkippedBattleAndDraw;
@@ -1031,11 +1146,14 @@ export function evaluateState(
       } else if (oppBoard.readyFrontAtkSum >= p.life - 2) {
         score -= 10 * oppThreatMult * w.lethalUrgency;
       }
-    } else if (
-      oppBoard.readyFrontCount > ownBoard.blockingFrontCount &&
-      oppBoard.readyFrontAtkSum >= ownBoard.blockingFrontHpSum + p.life
-    ) {
-      score -= 26 * oppThreatMult * w.lethalUrgency;
+    } else {
+      const oppReach = computePostBlockerCombatFaceReach(
+        oppBoard.readyFrontAtks,
+        ownBoard.blockingFrontHps
+      );
+      if (oppReach.canClearAllBlockers && oppReach.postBlockerFaceDmg >= p.life) {
+        score -= 26 * oppThreatMult * w.lethalUrgency;
+      }
     }
   }
 
