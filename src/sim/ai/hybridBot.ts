@@ -78,6 +78,7 @@ import {
   computeFieldDistinctFactionMatchCount,
   computeGeneStarterHuskTarget,
   countOpenBoardSlotsForRow,
+  evaluateArenaConversionRule,
   hasCardGeneEffects,
   hasEndPhaseFrontSelfHuskGene,
   hasHighImpactOblivionTarget,
@@ -85,11 +86,16 @@ import {
   hostHasPoppableFaceupMinion,
   isAbsorbPopFreeMinionCard,
   isActivePurityTokenGranter,
+  isArenaExtraCombatSpell,
+  isArenaSoloStageMinion,
   isArenaSelfWipeCrowdRefillFinisher,
+  isBattleBlockingCombatFogCard,
+  isBattleKillerOnlyBuffCard,
   isBoardDrainDrawTwoSpell,
   isCantPlayFromHandCard,
   isConsumeThreeGrowSelfDestructGene,
   isDedicatedTuckGeneCard,
+  isDualModeHandDestroyAndBackDrainSpell,
   isDroneDependentPassiveCannon,
   isExpendableEmptyStarterUnit,
   isGeneHostVulnerable,
@@ -1622,6 +1628,9 @@ function preScorePromptCandidate(
     isFreezeAlso?: boolean;
     isPositiveDurModifyPrompt?: boolean;
     isZalCellBanishPrompt?: boolean;
+    isSidelineTargetPrompt?: boolean;
+    isUnexhaustTargetPrompt?: boolean;
+    isPermanentBuffPrompt?: boolean;
     dealDamageAmount?: number;
     buildingBonusDamage?: boolean;
     sourceInstanceId?: string | null;
@@ -1908,6 +1917,25 @@ function preScorePromptCandidate(
       return -75 - threat;
     }
 
+    if (options?.isSidelineTargetPrompt && !options?.isEncoreSidelineStep) {
+      const pSelf = state.players[actor];
+      const hasTiredCheerEngine = [...pSelf.frontSlots, ...pSelf.backSlots].some(
+        (b) =>
+          b !== null &&
+          b.controller === actor &&
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          (b.card.effects ?? '').toLowerCase().includes('"tired" in its name')
+      );
+      if (!isEnemy) {
+        if (hasTiredCheerEngine && (inst.card.name ?? '').toLowerCase().includes('tired')) {
+          return 42;
+        }
+        return -65 - threat;
+      }
+      return 30 + threat * 1.3;
+    }
+
     if (harmful) {
       const controlFocus = isEnemy && threat >= 10 ? w.zalControlTargetBonus * 2.0 : 0;
       let enemyTargetBonus = 0;
@@ -1943,6 +1971,23 @@ function preScorePromptCandidate(
       inst.maxHp !== null && inst.currentHp !== null
         ? Math.max(0, inst.maxHp - inst.currentHp)
         : 0;
+    if (options?.isPermanentBuffPrompt) {
+      return isEnemy ? -140 - threat : 42 + threat * 1.4;
+    }
+    if (options?.isUnexhaustTargetPrompt && !isEnemy) {
+      const pSelf = state.players[actor];
+      const hasTiredCheerEngine = [...pSelf.frontSlots, ...pSelf.backSlots].some(
+        (b) =>
+          b !== null &&
+          b.controller === actor &&
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          (b.card.effects ?? '').toLowerCase().includes('"tired" in its name')
+      );
+      const tiredBonus =
+        hasTiredCheerEngine && (inst.card.name ?? '').toLowerCase().includes('tired') ? 32 : 0;
+      return 18 + threat + tiredBonus;
+    }
     return isEnemy ? -50 - threat : 15 + threat + missingHp * 2;
   }
 
@@ -2464,6 +2509,25 @@ function preScorePromptAction(
       }
     }
 
+    // Modal Combat-fog choices (e.g. "Choose First Effect" -> Draw 2 / Gain 2 HP / Heal 5 missing HP):
+    if (titleLow.includes('choose first effect')) {
+      if (lbl.includes('draw 2')) {
+        return p.deck.length <= 3 ? -65 : 50;
+      }
+      if (lbl.includes('gain 2 hp')) {
+        return p.life <= 6 ? 56 : 38;
+      }
+      if (lbl.includes('heal a card')) {
+        let maxMiss = 0;
+        for (const b of [...p.frontSlots, ...p.backSlots]) {
+          if (!b || b.maxHp === null || b.currentHp === null) continue;
+          const miss = Math.max(0, b.maxHp - b.currentHp);
+          if (miss > maxMiss) maxMiss = miss;
+        }
+        return maxMiss >= 3 ? 44 + maxMiss * 2 : 8;
+      }
+    }
+
     if (opt.ops.length === 0 || lbl.includes('skip') || lbl.includes('decline')) return 4;
     if (lbl.includes('destroy newly played')) return -10;
 
@@ -2681,6 +2745,9 @@ function preScorePromptAction(
     const isZalCellBanishPrompt = Boolean(
       prompt.context.sourceCard && isZalCellCard(prompt.context.sourceCard)
     );
+    const isSidelineTargetPrompt = prompt.activeOp.op === 'SIDELINE_TARGET';
+    const isUnexhaustTargetPrompt = prompt.activeOp.op === 'UNEXHAUST_TARGET';
+    const isPermanentBuffPrompt = prompt.activeOp.op === 'GRANT_PERMANENT_BUFF';
     const srcEffLower = (prompt.context.sourceCard?.effects ?? '').toLowerCase();
     const srcInst = prompt.context.sourceInstanceId
       ? findBoardInstance(state, prompt.context.sourceInstanceId)?.instance
@@ -2714,6 +2781,9 @@ function preScorePromptAction(
         isFreezeAlso,
         isPositiveDurModifyPrompt,
         isZalCellBanishPrompt,
+        isSidelineTargetPrompt,
+        isUnexhaustTargetPrompt,
+        isPermanentBuffPrompt,
         dealDamageAmount,
         buildingBonusDamage,
         sourceInstanceId: prompt.context.sourceInstanceId,
@@ -3421,7 +3491,9 @@ function preScoreAction(
     }
 
     const oppOnStack = state.replyChain.items.some((it) => it.actor === opp);
-    if (!oppOnStack) return -15;
+    if (!oppOnStack) {
+      return action.type === 'EXHAUST_CROWD_MEMBER' ? -48 : -15;
+    }
 
     const underThreat =
       matchup !== undefined &&
@@ -3430,6 +3502,20 @@ function preScoreAction(
 
     if (action.type === 'PLAY_FROM_HAND') {
       const c = p.hand[action.handIndex];
+      if (c && isBattleBlockingCombatFogCard(c)) {
+        if (state.activePlayer !== opp || state.phase !== 'C') return -65;
+        let pendingAtkSum = 0;
+        for (const it of state.replyChain.items) {
+          if (it.kind === 'DECLARE_ATTACK' && it.actor === opp) {
+            const attF = findBoardInstance(state, it.attackerInstanceId);
+            pendingAtkSum += attF ? (getEffectiveBoardAtk(state, opp, attF.instance) ?? 0) : 0;
+          }
+        }
+        const totalOppCombatAtk = pendingAtkSum + getReadyFrontAtkSum(state, opp);
+        if (totalOppCombatAtk >= p.life) return 92;
+        if (totalOppCombatAtk >= 3 || (totalOppCombatAtk >= 2 && p.life <= 7)) return 68;
+        return -38;
+      }
       const eff = c?.effects.toLowerCase() ?? '';
       if (
         eff.includes('destroy a card being played') ||
@@ -3535,6 +3621,13 @@ function preScoreAction(
               (h.getAttackDamageBonus?.({
                 self: atkFound.instance,
                 target: tgtFound.instance,
+              }) ?? 0) +
+              (h.getDynamicAttackDamageBonus?.({
+                state,
+                self: atkFound.instance,
+                owner: actor,
+                target: tgtFound.instance,
+                targetOwner: opp,
               }) ?? 0),
             0
           )
@@ -3855,6 +3948,91 @@ function preScoreAction(
         );
         score += ownHasBigBoss ? -35 : state.phase === 'G' ? 38 : 26;
       }
+      // Arena lone-Front stage lock (`Solo Champion`), battle-blocking Combat fog (`Halftime Show`),
+      // extra-Combat Regroup burst (`Encore Chant`), battle-killer buff (`Give Prize`), & conditional 2/2 sequencing:
+      const hasActiveSoloStageOnBoard = [...p.frontSlots, ...p.backSlots].some(
+        (b) =>
+          b !== null &&
+          b.controller === actor &&
+          !isBoardCardInactive(b) &&
+          !b.effectsDisabled &&
+          isArenaSoloStageMinion(b.card)
+      );
+      if (hasActiveSoloStageOnBoard && isMinionCard(card)) {
+        if (costNum > 0) return -85;
+        score -= 35;
+      }
+      if (isArenaSoloStageMinion(card)) {
+        const liveFront = p.frontSlots.filter(
+          (b): b is NonNullable<typeof b> => b !== null && !isBoardCardInactive(b)
+        );
+        const maxOwnFrontAtk = liveFront.reduce(
+          (mx, b) => Math.max(mx, getEffectiveBoardAtk(state, actor, b) ?? 0),
+          0
+        );
+        const sumOwnFrontAtk = liveFront.reduce(
+          (sum, b) => sum + (getEffectiveBoardAtk(state, actor, b) ?? 0),
+          0
+        );
+        if (maxOwnFrontAtk >= 4 || (liveFront.length >= 2 && sumOwnFrontAtk >= 5)) {
+          score -= 52;
+        } else if (liveFront.length >= 1 && maxOwnFrontAtk <= 2) {
+          score += 14;
+        }
+      }
+      if (isBattleBlockingCombatFogCard(card)) {
+        if (state.activePlayer === opp && state.phase === 'C') {
+          const oppReadyAtk = getReadyFrontAtkSum(state, opp);
+          if (oppReadyAtk >= p.life) return 92;
+          if (oppReadyAtk >= 3 || (oppReadyAtk >= 2 && p.life <= 7)) return 68;
+          return -38;
+        }
+        if (getReadyFrontAtkSum(state, actor) > 0) return -85;
+        if (Math.max(p.resources.arenaCheers, p.resources.arenaBoos) < 6 || p.deck.length <= 3) {
+          return -65;
+        }
+      }
+      if (isBattleKillerOnlyBuffCard(card)) {
+        const hasFriendlyLiveKiller = p.destroyedInBattleInstanceIdsThisTurn.some((id) =>
+          [...p.frontSlots, ...p.backSlots].some(
+            (b) => b !== null && b.controller === actor && b.instanceId === id && !isBoardCardInactive(b)
+          )
+        );
+        if (!hasFriendlyLiveKiller) return -120;
+        score += 28;
+      }
+      if (isArenaExtraCombatSpell(card)) {
+        if (
+          state.activePlayer !== actor ||
+          state.phase !== 'R' ||
+          p.cannotAttackUntilStartOf !== null ||
+          p.kingdomSkippedBattleAndDraw
+        ) {
+          return -65;
+        }
+        const hasFrontFighter = p.frontSlots.some(
+          (b) => b !== null && !isBoardCardInactive(b) && (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 2
+        );
+        const hasBackFighter = p.backSlots.some(
+          (b) =>
+            b !== null &&
+            !isCrowdMember(b) &&
+            !isBoardCardInactive(b) &&
+            (getEffectiveBoardAtk(state, actor, b) ?? 0) >= 2
+        );
+        if (!hasFrontFighter && !hasBackFighter) {
+          score -= 55;
+        } else {
+          score += 28;
+        }
+      }
+      if (eff.includes('sidelined or removed a card') && eff.includes('lose 1 atk')) {
+        if (p.sidelinedOrRemovedThisTurn) {
+          score += 10;
+        } else if (state.phase === 'G' && getReadyFrontAtkSum(state, actor) > 0) {
+          score -= 18;
+        }
+      }
       // Arena 8C / 12B bomb reservation: do NOT cast a cheap 1-7 cost Cheer/Boo filler card first
       // when an 8C / 12B bomb is reachable right now and spending the filler cost would strand the bomb!
       if (hasFactionAccess(p, 'Arena', 0, undefined, state)) {
@@ -3966,7 +4144,13 @@ function preScoreAction(
           const discMpNow = p.discard.filter((c) => c.isMpCard).length;
           const remFaceup = p.hand.filter((c, idx) => idx !== action.handIndex && !c.isMpCard).length;
           const remRecoverableMp = handMpNow + discMpNow + safeBatNow - attachedLen;
-          if (remFaceup === 0 && remRecoverableMp < 3 && p.deck.length > 0 && !eff.includes('draw ')) {
+          if (
+            remFaceup === 0 &&
+            remRecoverableMp < 3 &&
+            p.deck.length > 0 &&
+            !eff.includes('draw ') &&
+            !(isOblivionToHandRetrieveSpell(card) && p.oblivion.length > 0)
+          ) {
             score -= 22;
           }
         }
@@ -4385,13 +4569,31 @@ function preScoreAction(
         const handMpNow = getHandMpCardsCount(p);
         const discMpNow = p.discard.filter((card) => card.isMpCard).length;
         const faceupNow = p.hand.filter((card) => !card.isMpCard).length;
+        const canRetrieveOblivionThisTurn =
+          !found.instance.exhausted &&
+          isOblivionToHandRetrieveSpell(c) &&
+          p.oblivion.length > 0;
         if (
           faceupNow === 0 &&
           handMpNow + discMpNow + safeBatNow - len < 3 &&
           p.deck.length > 0 &&
-          !c.effects.toLowerCase().includes('draw ')
+          !c.effects.toLowerCase().includes('draw ') &&
+          !canRetrieveOblivionThisTurn
         ) {
           return -20;
+        }
+        // Never pre-park Hand MP onto an ALREADY EXHAUSTED pure-(Exh) non-scaling card when empty-handed
+        // and doing so starves this turn's `3 MP -> Draw 1` draw engine!
+        if (
+          found.instance.exhausted &&
+          !mpNeeds.scalesWithMp &&
+          !c.effects.toLowerCase().includes('(use)') &&
+          handMpNow + safeBatNow >= 3 &&
+          handMpNow + safeBatNow - len < 3 &&
+          faceupNow === 0 &&
+          p.deck.length >= 2
+        ) {
+          return -42;
         }
       }
       // Prioritize loading exact `desired` MP onto an unexhausted 0-MP `Drain 3 -> Draw 2` spell (Conjure)
@@ -4408,9 +4610,10 @@ function preScoreAction(
         !found.instance.exhausted &&
         isOblivionToHandRetrieveSpell(c) &&
         len >= mpNeeds.desired &&
-        hasHighImpactOblivionTarget(p)
+        p.oblivion.length > 0 &&
+        (hasHighImpactOblivionTarget(p) || p.hand.filter((card) => !card.isMpCard).length <= 1)
       ) {
-        return 48 - (len - mpNeeds.desired) * 10;
+        return 50 - (len - mpNeeds.desired) * 10;
       }
       if (len <= desired) return 26 + len * 4.5;
       return 26 + desired * 4.5 - (len - desired) * 8;
@@ -4600,8 +4803,31 @@ function preScoreAction(
           const minHand = !isBlitz && (crowdCount < 4 || maxArenaCost >= 8) ? 2 : 3;
           return crowdCount < crowdCap && p.hand.length >= minHand ? 32 : -12;
         }
-        case 'ARENA_D_HEADLINE':
+        case 'ARENA_D_HEADLINE': {
+          const hasSoloStage = [...p.frontSlots, ...p.backSlots].some(
+            (b) =>
+              b !== null &&
+              b.controller === actor &&
+              !isBoardCardInactive(b) &&
+              !b.effectsDisabled &&
+              isArenaSoloStageMinion(b.card)
+          );
+          if (hasSoloStage) {
+            const hasNonMinionBack = p.backSlots.some(
+              (b) => b !== null && !isMinionCard(b.card.originalFace ?? b.card)
+            );
+            if (!hasNonMinionBack) return -75;
+          }
           return 24;
+        }
+        case 'ARENA_GR_BOOS_TO_CHEER':
+        case 'ARENA_GR_CHEERS_TO_BOO':
+          return evaluateArenaConversionRule(
+            state,
+            actor,
+            action.ruleId,
+            matchup?.dangerHpThreshold ?? 4
+          ).preScore;
         case 'SORCERERS_GR_DISCARD_3MP_DRAW_1': {
           if (p.deck.length === 0 && (hasFactionAccess(p, 'Sorcerers', 3, undefined, state) || p.discard.length === 0)) {
             return -200;
@@ -4615,6 +4841,7 @@ function preScoreAction(
             return -55;
           }
           const handMpNow = getHandMpCardsCount(p);
+          const faceupNow = p.hand.length - handMpNow;
           const hasReadyConjureSpell =
             p.deck.length >= 3 &&
             [...p.frontSlots, ...p.backSlots].some(
@@ -4630,8 +4857,25 @@ function preScoreAction(
           if (hasReadyConjureSpell) {
             return -28;
           }
+          const hasReadyOblivionRetrieve =
+            p.oblivion.length > 0 &&
+            (hasHighImpactOblivionTarget(p) || faceupNow === 0) &&
+            [...p.frontSlots, ...p.backSlots].some(
+              (b) =>
+                b !== null &&
+                b.controller === actor &&
+                !b.exhausted &&
+                !b.effectsDisabled &&
+                !isBoardCardInactive(b) &&
+                isOblivionToHandRetrieveSpell(b.card) &&
+                b.attachedMp.length === 0 &&
+                handMpNow >= 3 &&
+                handMpNow < 6
+            );
+          if (hasReadyOblivionRetrieve) {
+            return -26;
+          }
           const availMp = handMpNow + Math.max(0, getManaBatteryReserveHp(p) - 1);
-          const faceupNow = p.hand.length - handMpNow;
           const earlyBoost = state.turnNumber <= 4 ? w.sorcerersEarlyDrawGreed * 3.0 : 0;
           if (p.deck.length <= 1 && survival.mandatoryDrawCount > 0) {
             return -30;
@@ -4886,6 +5130,17 @@ function preScoreAction(
         );
         if (!hasCheapFodder) return -35;
       }
+      // Never waste `Reconstitute`'s `(Exh)` on `G/R (Exh): Discard -> Bottom of Deck` when `E (Exh)` can retrieve from Oblivion!
+      if (
+        found &&
+        state.phase !== 'E' &&
+        isOblivionToHandRetrieveSpell(found.instance.card) &&
+        p.oblivion.length > 0 &&
+        p.deck.length > 1 &&
+        (found.instance.attachedMp.length >= 3 || getHandMpCardsCount(p) >= 3)
+      ) {
+        return -58;
+      }
       // Guard against pointless Sorcerer discard-to-deck-bottom recursion loop when deck is healthy
       // (NEVER block `E (Exh): Drain 3 -> Return Oblivion card to Hand`!)
       if (
@@ -4907,6 +5162,28 @@ function preScoreAction(
       ) {
         if (p.oblivion.length === 0) return -35;
         return hasHighImpactOblivionTarget(p) ? 54 : 42;
+      }
+      // Encore Chant R (Use): Sideline 1 + Headline 1 -> Solo Front unexhaust + extra Combat phase!
+      if (found && state.phase === 'R' && isArenaExtraCombatSpell(found.instance.card)) {
+        if (p.cannotAttackUntilStartOf !== null || p.kingdomSkippedBattleAndDraw) {
+          return -55;
+        }
+        return 62;
+      }
+      // Beverage Distributor D (Exh): Move 0-ATK Cheer engine to Back row to free Arena Front cap & protect it!
+      if (found && state.phase === 'D' && eff.includes('move this card to your back')) {
+        return countOpenBoardSlotsForRow(state, actor, 'back') > 0 ? 52 : -30;
+      }
+      // Confident Combatant C (Use): Let opponent pick legal attack target (+2 ATK vs card):
+      // Under Arena [L4], own other Front cards ARE legal attack targets — NEVER activate when >=2 own Front cards exist!
+      if (found && state.phase === 'C' && eff.includes('allow your opponent to choose')) {
+        const hasOtherOwnFront = p.frontSlots.some(
+          (b) => b !== null && b.instanceId !== found.instance.instanceId
+        );
+        if (hasFactionAccess(p, 'Arena', 4, undefined, state) && hasOtherOwnFront) {
+          return -95;
+        }
+        return countActiveFrontBlockersForPlayer(state, opp) >= 1 ? 56 : -25;
       }
       // Firestorm E (Exh) multi-target barrage (3, 2, 1 DMG + enemy Spell destroy + burn)
       if (found && (eff.includes('deal 3, 2, and 1') || action.abilityId.includes('barrage'))) {
@@ -5425,9 +5702,126 @@ function preScoreAction(
         }
         return -35;
       }
+      // Conserve repeatable `E (Exh)` Oblivion-retrieve spell (`Reconstitute`) for Back row rather than self-obliterating `(Hand)`!
+      if (handCard && isOblivionToHandRetrieveSpell(handCard)) {
+        if (p.oblivion.length === 0 || countOpenBoardSlotsForRow(state, actor, 'back') > 0) {
+          return -48;
+        }
+      }
+      // Dual-mode `(Hand)` single-target<=3HP destroy vs `Back`-row repeatable `Drain` removal (`Implode`):
+      // Do NOT burn our repeatable `Back` removal engine from `(Hand)` on replaceable 0-ATK walls or friendly units!
+      if (handCard && isDualModeHandDestroyAndBackDrainSpell(handCard)) {
+        const script = getCardScript(handCard);
+        const handAbil = script?.abilities?.find((ab) => ab.activationType === 'HAND');
+        const destroyOp = handAbil?.ops.find(
+          (o) => o.op === 'DESTROY_TARGET' || o.op === 'OBLITERATE_TARGET'
+        );
+        const maxHpCap =
+          destroyOp && 'maxHp' in destroyOp && typeof destroyOp.maxHp === 'number'
+            ? destroyOp.maxHp
+            : 3;
+        const oppInRange = [...oppP.frontSlots, ...oppP.backSlots].filter((b) => {
+          if (!b) return false;
+          const bHp = getEffectiveBoardHp(b);
+          if (bHp === null || bHp <= 0 || bHp > maxHpCap) return false;
+          const hooks = getEffectiveHooksForInstance(b);
+          return !hooks.some((h) => h.immuneToAllCardEffects || h.immuneToDestroyEffects);
+        });
+        if (oppInRange.length === 0) {
+          return -95;
+        }
+        const dangerHp = matchup?.dangerHpThreshold ?? 4;
+        const playMpCost = getEffectivePlayCost(state, p, handCard).sorcererMp;
+        const canDeployBackNow =
+          countOpenBoardSlotsForRow(state, actor, 'back') > 0 &&
+          getHandMpCardsCount(p) + Math.max(0, getManaBatteryReserveHp(p) - 1) >= playMpCost;
+        const hasMeaningfulEnemyTarget = oppInRange.some((b) => {
+          if (!b) return false;
+          const bAtk = getEffectiveBoardAtk(state, opp, b) ?? 0;
+          if (isHighPriorityInitializeEngine(b) || isPrimaryOnFieldEngine(b.card, genome)) {
+            return true;
+          }
+          // Never burn a repeatable Back-row Drain removal spell's 1-shot (Hand) mode on a 0-ATK non-engine wall!
+          if (bAtk <= 0) {
+            return false;
+          }
+          if (bAtk >= 2 && (!canDeployBackNow || state.turnNumber >= 3 || p.life <= dangerHp + 2)) {
+            return true;
+          }
+          if (bAtk >= 1 && (!canDeployBackNow || p.life <= dangerHp)) {
+            return true;
+          }
+          return false;
+        });
+        const baseId = (handCard.originalFace ?? handCard).id;
+        const alreadyHasAnotherCopy =
+          p.hand.some(
+            (hc, idx) =>
+              idx !== action.handIndex && !hc.isMpCard && (hc.originalFace ?? hc).id === baseId
+          ) ||
+          [...p.frontSlots, ...p.backSlots].some(
+            (b) =>
+              b !== null &&
+              b.controller === actor &&
+              !isBoardCardInactive(b) &&
+              (b.card.originalFace ?? b.card).id === baseId
+          );
+        const totalPotentialMp =
+          getHandMpCardsCount(p) +
+          p.discard.filter((c) => c.isMpCard).length +
+          [...p.frontSlots, ...p.backSlots].reduce(
+            (sum, b) => sum + (b && b.controller === actor ? b.attachedMp.length : 0),
+            0
+          );
+        const hasBackDrainCeiling =
+          countOpenBoardSlotsForRow(state, actor, 'back') > 0 &&
+          (hasFactionAccess(p, 'Sorcerers', 3, undefined, state) || totalPotentialMp >= 3);
+        if (!hasMeaningfulEnemyTarget && hasBackDrainCeiling && !alreadyHasAnotherCopy) {
+          return -38;
+        }
+        return 44;
+      }
       return 24;
     }
-    case 'ACTIVATE_OBLIVION_ABILITY':
+    case 'ACTIVATE_OBLIVION_ABILITY': {
+      const oblCard = p.oblivion[action.oblivionIndex];
+      const oEff = (oblCard?.effects ?? '').toLowerCase();
+      if (
+        oblCard &&
+        (isOneShotSelfObliterateDrawSpell(oblCard) ||
+          oEff.includes('return this card from oblivion to your hand'))
+      ) {
+        const survival = computeDeckSurvivalStatus(state, actor);
+        if (p.deck.length < 8 || survival.turnsUntilDeckOut <= 2 || p.discard.length < 1) {
+          return -85;
+        }
+        const alreadyHasQueuedSelfObliterateDraw =
+          p.hand.some((c) => !c.isMpCard && isOneShotSelfObliterateDrawSpell(c)) ||
+          [...p.frontSlots, ...p.backSlots].some(
+            (b) =>
+              b !== null &&
+              b.controller === actor &&
+              !isBoardCardInactive(b) &&
+              !b.effectsDisabled &&
+              isOneShotSelfObliterateDrawSpell(b.card)
+          );
+        if (alreadyHasQueuedSelfObliterateDraw) {
+          return -60;
+        }
+        const handMp = getHandMpCardsCount(p);
+        const discMp = p.discard.filter((c) => c.isMpCard).length;
+        const safeBat = Math.max(0, getManaBatteryReserveHp(p) - 1);
+        const topIsMp = Boolean(p.discard[0]?.isMpCard);
+        const remRecMp = handMp + discMp - (topIsMp ? 1 : 0) + safeBat;
+        const minSafeMp = hasFactionAccess(p, 'Sorcerers', 3, undefined, state) ? 3 : 1;
+        const nonMpHandNow = p.hand.length - handMp;
+        if (remRecMp < minSafeMp || nonMpHandNow >= getEndPhaseHandLimit(p, state) - 1) {
+          return -55;
+        }
+        return 58;
+      }
+      return 24;
+    }
     case 'ACTIVATE_DISCARD_ABILITY':
       return 24;
 
@@ -6434,6 +6828,29 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               isTransformed = Boolean(fInst?.mimicOriginalCard);
               attLen = act.handIndices.length;
             }
+            if (act.type === 'ATTACH_MP_BATCH') {
+              const fInst = findBoardInstance(fromState, act.targetInstanceId)?.instance;
+              if (
+                fInst &&
+                fInst.exhausted &&
+                targetCard &&
+                !analyzeSorcererMpNeeds(targetCard).scalesWithMp &&
+                !targetCard.effects.toLowerCase().includes('(use)')
+              ) {
+                const handMpNow = getHandMpCardsCount(fromP);
+                const safeBatNow = Math.max(0, getManaBatteryReserveHp(fromP) - 1);
+                const faceupNow = fromP.hand.length - handMpNow;
+                if (
+                  hasFactionAccess(fromP, 'Sorcerers', 3, undefined, fromState) &&
+                  handMpNow + safeBatNow >= 3 &&
+                  handMpNow + safeBatNow - attLen < 3 &&
+                  faceupNow === 0 &&
+                  fromP.deck.length >= 2
+                ) {
+                  s -= 14.0;
+                }
+              }
+            }
             if (targetCard && attLen > 0) {
               const needs = analyzeSorcererMpNeeds(targetCard, {
                 isTransformedMimic: isTransformed,
@@ -6477,7 +6894,8 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                   remFaceup === 0 &&
                   recAfterFullAttach < 3 &&
                   fromP.deck.length > 0 &&
-                  !targetCard.effects.toLowerCase().includes('draw ');
+                  !targetCard.effects.toLowerCase().includes('draw ') &&
+                  !(isOblivionToHandRetrieveSpell(targetCard) && fromP.oblivion.length > 0);
                 if (
                   availAttachMp >= needs.desired &&
                   !breaksSorcL3Floor &&
@@ -6644,6 +7062,57 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
 
               if (hasReadyFreeCostDiscountBeforePlay(fromState, actor, playedFace, act.handIndex)) {
                 s -= 7.5;
+              }
+              const fromHasSoloStage = [...fromP.frontSlots, ...fromP.backSlots].some(
+                (b) =>
+                  b !== null &&
+                  b.controller === actor &&
+                  !isBoardCardInactive(b) &&
+                  !b.effectsDisabled &&
+                  isArenaSoloStageMinion(b.card)
+              );
+              if (fromHasSoloStage && isMinionCard(playedFace)) {
+                s -= estimateMultiResourceCost(playedFace, getDeclaredFactionCount(fromP)) > 0 ? 22.0 : 8.5;
+              }
+              if (isArenaSoloStageMinion(playedFace)) {
+                const liveFront = fromP.frontSlots.filter(
+                  (b): b is NonNullable<typeof b> => b !== null && !isBoardCardInactive(b)
+                );
+                const maxFrontAtk = liveFront.reduce(
+                  (mx, b) => Math.max(mx, getEffectiveBoardAtk(fromState, actor, b) ?? 0),
+                  0
+                );
+                const sumFrontAtk = liveFront.reduce(
+                  (sum, b) => sum + (getEffectiveBoardAtk(fromState, actor, b) ?? 0),
+                  0
+                );
+                if (maxFrontAtk >= 4 || (liveFront.length >= 2 && sumFrontAtk >= 5)) {
+                  s -= 16.0;
+                }
+              }
+              if (isBattleKillerOnlyBuffCard(playedFace)) {
+                const hasFriendlyKiller = fromP.destroyedInBattleInstanceIdsThisTurn.some((id) =>
+                  [...fromP.frontSlots, ...fromP.backSlots].some(
+                    (b) =>
+                      b !== null &&
+                      b.controller === actor &&
+                      b.instanceId === id &&
+                      !isBoardCardInactive(b)
+                  )
+                );
+                if (!hasFriendlyKiller) {
+                  s -= 30.0;
+                }
+              }
+              if (
+                isBattleBlockingCombatFogCard(playedFace) &&
+                fromState.activePlayer === actor &&
+                getReadyFrontAtkSum(fromState, actor) > 0
+              ) {
+                s -= 22.0;
+              }
+              if (isArenaExtraCombatSpell(playedFace) && fromState.phase !== 'R') {
+                s -= 14.0;
               }
               if (playedFace.effects.toLowerCase().includes('put a non-zal card on an opponent')) {
                 const oppNonZalCount = [...fromOpp.frontSlots, ...fromOpp.backSlots].filter(
@@ -7016,6 +7485,62 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 s -= 18.0;
               }
             }
+            if (
+              abilInst &&
+              fromState.phase !== 'E' &&
+              isOblivionToHandRetrieveSpell(abilInst.card) &&
+              fromState.players[actor].oblivion.length > 0 &&
+              fromState.players[actor].deck.length > 1 &&
+              (abilInst.attachedMp.length >= 3 || getHandMpCardsCount(fromState.players[actor]) >= 3)
+            ) {
+              s -= 15.0;
+            }
+            if (
+              abilInst &&
+              fromState.phase === 'S' &&
+              isOneShotSelfObliterateDrawSpell(abilInst.card)
+            ) {
+              const fromP = fromState.players[actor];
+              const survival = computeDeckSurvivalStatus(fromState, actor);
+              const nonMpHand = fromP.hand.filter((c) => !c.isMpCard).length;
+              const handLimit = getEndPhaseHandLimit(fromP, fromState);
+              if (
+                fromP.deck.length >= 3 &&
+                !(survival.totalMatchCards >= 6 && survival.turnsUntilDeckOut <= 1) &&
+                nonMpHand <= handLimit
+              ) {
+                s += 5.8;
+              }
+            }
+            if (
+              abilInst &&
+              isArenaExtraCombatSpell(abilInst.card) &&
+              toState.players[actor].extraCombatPhasesQueued >
+                fromState.players[actor].extraCombatPhasesQueued
+            ) {
+              s += 12.0;
+            }
+            if (
+              abilInst &&
+              act.abilityId.includes('mimic') &&
+              getReadyFrontAtkSum(fromState, actor) === 0 &&
+              toState.players[actor].frontSlots.some(
+                (b) => b !== null && !isBoardCardInactive(b) && (getEffectiveBoardAtk(toState, actor, b) ?? 0) >= 1
+              )
+            ) {
+              s += 4.5;
+            }
+            if (
+              abilInst &&
+              fromState.phase === 'C' &&
+              abilEff.includes('allow your opponent to choose') &&
+              hasFactionAccess(fromState.players[actor], 'Arena', 4, undefined, fromState) &&
+              fromState.players[actor].frontSlots.some(
+                (b) => b !== null && b.instanceId !== abilInst.instanceId
+              )
+            ) {
+              s -= 25.0;
+            }
           }
 
           // 5. Anti-Drone-Spam Combat Focus in rollout (including gang-up):
@@ -7070,6 +7595,36 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               s -= 14.0;
             }
             if (
+              act.ruleId === 'ARENA_GR_BOOS_TO_CHEER' ||
+              act.ruleId === 'ARENA_GR_CHEERS_TO_BOO'
+            ) {
+              s += evaluateArenaConversionRule(
+                fromState,
+                actor,
+                act.ruleId,
+                matchup?.dangerHpThreshold ?? 4
+              ).rolloutDelta;
+            }
+            if (act.ruleId === 'ARENA_D_HEADLINE') {
+              const fromP = fromState.players[actor];
+              const hasSolo = [...fromP.frontSlots, ...fromP.backSlots].some(
+                (b) =>
+                  b !== null &&
+                  b.controller === actor &&
+                  !isBoardCardInactive(b) &&
+                  !b.effectsDisabled &&
+                  isArenaSoloStageMinion(b.card)
+              );
+              if (
+                hasSolo &&
+                !fromP.backSlots.some(
+                  (b) => b !== null && !isMinionCard(b.card.originalFace ?? b.card)
+                )
+              ) {
+                s -= 18.0;
+              }
+            }
+            if (
               (act.ruleId === 'GENE_GR_HAND_TO_HUSK' || act.ruleId === 'GENE_GR_ABSORB_BOARD') &&
               !playerWantsGeneHusks(fromState, actor)
             ) {
@@ -7078,6 +7633,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             if (act.ruleId === 'SORCERERS_GR_DISCARD_3MP_DRAW_1') {
               const fromP = fromState.players[actor];
               const handMpNow = getHandMpCardsCount(fromP);
+              const faceupNow = fromP.hand.length - handMpNow;
               const hasReadyConjure =
                 fromP.deck.length >= 3 &&
                 [...fromP.frontSlots, ...fromP.backSlots].some(
@@ -7092,6 +7648,60 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 );
               if (hasReadyConjure) {
                 s -= 12.0;
+              }
+              const hasReadyRetrieve =
+                fromP.oblivion.length > 0 &&
+                (hasHighImpactOblivionTarget(fromP) || faceupNow === 0) &&
+                [...fromP.frontSlots, ...fromP.backSlots].some(
+                  (b) =>
+                    b !== null &&
+                    b.controller === actor &&
+                    !b.exhausted &&
+                    !b.effectsDisabled &&
+                    !isBoardCardInactive(b) &&
+                    isOblivionToHandRetrieveSpell(b.card) &&
+                    b.attachedMp.length === 0 &&
+                    handMpNow >= 3 &&
+                    handMpNow < 6
+                );
+              if (hasReadyRetrieve) {
+                s -= 10.5;
+              }
+            }
+          }
+          if (act.type === 'EXHAUST_CROWD_MEMBER') {
+            if (
+              fromState.replyChain.active &&
+              fromState.activePlayer === actor &&
+              !fromState.replyChain.items.some((it) => it.actor !== actor)
+            ) {
+              s -= 14.0;
+            } else if (fromState.activePlayer === actor) {
+              const spendFrom = hasSpendableArenaTargetThisTurn(
+                fromState,
+                actor,
+                undefined,
+                matchup?.dangerHpThreshold ?? 4
+              );
+              if (!spendFrom.canSpendAny) {
+                const fromP = fromState.players[actor];
+                const nonCrowdAbsorb = [...fromP.frontSlots, ...fromP.backSlots].reduce(
+                  (acc, b) =>
+                    acc +
+                    (b && b.controller === actor && !isBoardCardInactive(b) && !isCrowdMember(b)
+                      ? getAbsorbableUnitCountForInstance(b)
+                      : 0),
+                  0
+                );
+                const hasHungryAbsorb = fromP.hand.some(
+                  (hc) =>
+                    !hc.isMpCard &&
+                    hc.faceState !== 'VOID' &&
+                    parseCardCost(hc, getDeclaredFactionCount(fromP)).geneAbsorb > nonCrowdAbsorb
+                );
+                if (!hasHungryAbsorb) {
+                  s -= 11.5;
+                }
               }
             }
           }
@@ -7264,6 +7874,28 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 s -= 12.0;
               }
             }
+          }
+          if (hCard && isOblivionToHandRetrieveSpell(hCard)) {
+            if (
+              fromState.players[actor].oblivion.length === 0 ||
+              countOpenBoardSlotsForRow(fromState, actor, 'back') > 0
+            ) {
+              s -= 15.0;
+            }
+          }
+          if (hCard && isDualModeHandDestroyAndBackDrainSpell(hCard)) {
+            const preHand = preScoreAction(fromState, actor, act, cardCatalog, genome, matchup);
+            if (preHand < 0) {
+              s -= 13.5;
+            }
+          }
+        }
+        if (!isPrompt && act.type === 'ACTIVATE_OBLIVION_ABILITY') {
+          const preObl = preScoreAction(fromState, actor, act, cardCatalog, genome, matchup);
+          if (preObl >= 50) {
+            s += 6.5;
+          } else if (preObl < 0) {
+            s -= 15.0;
           }
         }
 

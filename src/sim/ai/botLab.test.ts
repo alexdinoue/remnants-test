@@ -7197,3 +7197,392 @@ test('Deck-Based Gameplans Round 2 Replay Autopsy Fixes: 0-LV1 Even Kingdom + LR
     `Expected Pure 0-Loyalty Zal Monument C (Exh) at oppHp=6 to burn opponent player to 5 HP instead of pinging 0/4 Quarry, got P2 life=${zalBurnState.players.P2.life}`
   );
 });
+
+test('Wave-1 Arena & Sorcerers Replay Autopsy Coaching: ARR01 2:1 threshold conversion & mood-burn guard, Solo Champion lock & Confident L4 safety, Overload E (Obl), Reconstitute 3-MP fuel, exhausted-Drain anti-park, and Implode 0-ATK wall conservation', () => {
+  const findByNameOrThrow = (name: string): CardDefinition => {
+    const found = dataset.playableCards.find((c) => c.name.toLowerCase() === name.toLowerCase());
+    assert.ok(found, `Expected card "${name}" in dataset`);
+    return found;
+  };
+  const makeMp = (): CardDefinition => ({
+    ...getCardOrThrow('SR030'),
+    isMpCard: true,
+    faceState: 'MP',
+  });
+  const makeCrowdAt = (idx: number, exhausted = false): BoardCardInstance => ({
+    ...makeBoardInstance(
+      `w1-cr-${idx}`,
+      {
+        ...getCardOrThrow('AR030'),
+        name: 'Crowd Member',
+        type: 'Crowd Member',
+        faceState: 'CROWD_MEMBER',
+        originalFace: getCardOrThrow('AR030'),
+        atk: null,
+        hp: null,
+        dur: null,
+        effects: '',
+      },
+      'P1',
+      'back',
+      idx,
+      exhausted
+    ),
+  });
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+
+  // 1a. Arena Mood-Interception Self-Burn Guard:
+  //     With Excite Crowd active on field (`Boos -> Cheers`), bot NEVER fires `ARENA_GR_CHEERS_TO_BOO` (`2C -> 1C` self-burn!).
+  const arL4Base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 4, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const exciteCrowd = findByNameOrThrow('Excite Crowd');
+  const tiredCombatant = findByNameOrThrow('Tired Combatant');
+  const moodBurnState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        resources: { ...arL4Base.players.P1.resources, arenaCheers: 2, arenaBoos: 0 },
+        hand: [tiredCombatant],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('AR030')),
+        backSlots: [makeBoardInstance('ar-exc', exciteCrowd, 'P1', 'back', 0, false), null, null, null, null],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const moodPick = bot.chooseAction(
+    moodBurnState,
+    getLegalActions(moodBurnState, catalog).actions,
+    'P1',
+    makeTestRng(12001),
+    catalog
+  );
+  assert.notEqual(
+    moodPick.type === 'ACTIVATE_FACTION_RULE' ? moodPick.ruleId : moodPick.type,
+    'ARENA_GR_CHEERS_TO_BOO',
+    'Expected bot NOT to fire ARENA_GR_CHEERS_TO_BOO (2C -> 1C self-burn) while Excite Crowd is active'
+  );
+
+  // 1b. Arena `ARR01` `2:1` Payoff Unlock:
+  //     With `3C / 3B` + `4` ready Crowd Members (`3 + 4 = 7C`, + `2B -> 1C` = `8C`!) and `Fan Favorite (8C)` + `Crowd Drawer (3C)` in hand,
+  //     bot converts `2B -> +1C` and taps `4` Crowds to slam `8C Fan Favorite`!
+  const fanFavorite = findByNameOrThrow('Fan Favorite');
+  const crowdDrawer = findByNameOrThrow('Crowd Drawer');
+  let unlock8CState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        resources: { ...arL4Base.players.P1.resources, arenaCheers: 3, arenaBoos: 3 },
+        hand: [fanFavorite, crowdDrawer],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('AR030')),
+        backSlots: [makeCrowdAt(0), makeCrowdAt(1), makeCrowdAt(2), makeCrowdAt(3), null],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  for (let step = 0; step < 18 && unlock8CState.phase === 'G'; step++) {
+    const { actor, actions } = getLegalActions(unlock8CState, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(unlock8CState, actions, 'P1', makeTestRng(12010 + step), catalog)
+        : actions.find((a) => a.type === 'PASS_PRIORITY') ?? actions[0];
+    if (actor === 'P1' && act.type === 'ADVANCE_PHASE') break;
+    unlock8CState = dispatchMatchAction(unlock8CState, act, catalog);
+  }
+  assert.ok(
+    unlock8CState.players.P1.frontSlots.some((b) => b?.card.name === 'Fan Favorite'),
+    `Expected Arena L4 at 3C/3B + 4 Crowds to convert 2B->1C and deploy 8C Fan Favorite, front=${JSON.stringify(
+      unlock8CState.players.P1.frontSlots.map((b) => b?.card.name ?? null)
+    )}`
+  );
+
+  // 2. Solo Champion Lone-Stage Preservation & Confident Combatant Arena [L4] Friendly-Fire Guard:
+  const soloChampion = findByNameOrThrow('Solo Champion');
+  const comebackChamp = findByNameOrThrow('Comeback Champ');
+  const soloLockState: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        resources: { ...arL4Base.players.P1.resources, arenaCheers: 6, arenaBoos: 0 },
+        hand: [comebackChamp],
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('AR030')),
+        frontSlots: [makeBoardInstance('ar-solo', soloChampion, 'P1', 'front', 0, false), null, null],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const soloLockPick = bot.chooseAction(
+    soloLockState,
+    getLegalActions(soloLockState, catalog).actions,
+    'P1',
+    makeTestRng(12030),
+    catalog
+  );
+  assert.notEqual(
+    soloLockPick.type,
+    'PLAY_FROM_HAND',
+    'Expected bot NOT to spend 6 Cheers playing a Minion into automatic self-Sidelining while Solo Champion is active'
+  );
+
+  const confidentCombatant = findByNameOrThrow('Confident Combatant');
+  const oppPalisade = makeBoardInstance('opp-pal', findByNameOrThrow('Palisade'), 'P2', 'front', 0, false);
+  const confidentL4State: MatchState = {
+    ...arL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arL4Base.players.P1,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('AR030')),
+        frontSlots: [
+          makeBoardInstance('ar-conf', confidentCombatant, 'P1', 'front', 0, false),
+          makeBoardInstance('ar-ally', crowdDrawer, 'P1', 'front', 1, false),
+          null,
+        ],
+      },
+      P2: {
+        ...arL4Base.players.P2,
+        deck: Array.from({ length: 15 }, () => getCardOrThrow('KG027')),
+        frontSlots: [oppPalisade, null, null],
+      },
+    },
+  };
+  const confPick = bot.chooseAction(
+    confidentL4State,
+    getLegalActions(confidentL4State, catalog).actions,
+    'P1',
+    makeTestRng(12040),
+    catalog
+  );
+  assert.notEqual(
+    confPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    'Expected Confident Combatant under Arena [L4] with another friendly Front minion NOT to hand target selection to opponent'
+  );
+
+  // 3. Sorcerers Overload E (Obl), Reconstitute 3-MP Load, Exhausted-Drain Anti-Park, & Implode 0-ATK Wall Conservation:
+  const srL4Base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const overload = findByNameOrThrow('Overload');
+  const overloadEndState: MatchState = {
+    ...srL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'E',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srL4Base.players.P1,
+        hand: [],
+        discard: [makeMp(), makeMp(), makeMp(), makeMp()],
+        oblivion: [overload],
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('SR030')),
+      },
+      P2: {
+        ...srL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const oblPick = bot.chooseAction(
+    overloadEndState,
+    getLegalActions(overloadEndState, catalog).actions,
+    'P1',
+    makeTestRng(12050),
+    catalog
+  );
+  assert.equal(
+    oblPick.type,
+    'ACTIVATE_OBLIVION_ABILITY',
+    `Expected Sorcerers L4 at End phase with 4 Discard MP and healthy deck to activate Overload E (Obl), got ${oblPick.type}`
+  );
+
+  // Also verify Overload S (Exh) STILL fires in Start phase even when Hand already holds >= 2 non-MP spells (never clogging Back slots)!
+  const enshroudForStart = findByNameOrThrow('Enshroud');
+  const overloadStartNonEmptyHand: MatchState = {
+    ...srL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'S',
+    turnNumber: 6,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srL4Base.players.P1,
+        hand: [overload, enshroudForStart],
+        discard: [makeMp(), makeMp(), makeMp()],
+        oblivion: [overload],
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('SR016')),
+        backSlots: [makeBoardInstance('sr-ov-s2', overload, 'P1', 'back', 0, false), null, null, null, null],
+      },
+      P2: {
+        ...srL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const ovStartNonEmptyPick = bot.chooseAction(
+    overloadStartNonEmptyHand,
+    getLegalActions(overloadStartNonEmptyHand, catalog).actions,
+    'P1',
+    makeTestRng(12055),
+    catalog
+  );
+  assert.equal(
+    ovStartNonEmptyPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected Overload in Start phase to activate S (Exh) Draw 2 even with 2 non-MP spells in hand instead of clogging Back row, got ${ovStartNonEmptyPick.type}`
+  );
+
+  const reconstitute = findByNameOrThrow('Reconstitute');
+  const implode = findByNameOrThrow('Implode');
+  const reconstituteFuelState: MatchState = {
+    ...srL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srL4Base.players.P1,
+        hand: [makeMp(), makeMp(), makeMp()],
+        discard: [],
+        oblivion: [implode, overload],
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('SR030')),
+        backSlots: [makeBoardInstance('sr-rec', reconstitute, 'P1', 'back', 0, false), null, null, null, null],
+      },
+      P2: {
+        ...srL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const recFuelPick = bot.chooseAction(
+    reconstituteFuelState,
+    getLegalActions(reconstituteFuelState, catalog).actions,
+    'P1',
+    makeTestRng(12060),
+    catalog
+  );
+  assert.equal(
+    recFuelPick.type,
+    'ATTACH_MP_BATCH',
+    `Expected Sorcerers L4 with unexhausted 0-MP Reconstitute and [Implode, Overload] in Oblivion to load 3 MP onto Reconstitute, got ${recFuelPick.type}`
+  );
+
+  const enshroud = findByNameOrThrow('Enshroud');
+  const exhaustedDrainDrawState: MatchState = {
+    ...srL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srL4Base.players.P1,
+        hand: [makeMp(), makeMp(), makeMp()],
+        discard: [makeMp(), makeMp()],
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('SR016')),
+        backSlots: [makeBoardInstance('sr-ens-exh', enshroud, 'P1', 'back', 0, true), null, null, null, null],
+      },
+      P2: {
+        ...srL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('KG027')),
+      },
+    },
+  };
+  const exhDrainPick = bot.chooseAction(
+    exhaustedDrainDrawState,
+    getLegalActions(exhaustedDrainDrawState, catalog).actions,
+    'P1',
+    makeTestRng(12070),
+    catalog
+  );
+  assert.equal(
+    exhDrainPick.type === 'ACTIVATE_FACTION_RULE' ? exhDrainPick.ruleId : exhDrainPick.type,
+    'SORCERERS_GR_DISCARD_3MP_DRAW_1',
+    `Expected empty-handed Sorcerers L4 NOT to pre-park MP onto already-exhausted Enshroud over 3 MP -> Draw 1, got ${JSON.stringify(exhDrainPick)}`
+  );
+
+  const implodeVsZeroAtkWallState: MatchState = {
+    ...srL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srL4Base.players.P1,
+        hand: [implode, makeMp(), makeMp()],
+        discard: [makeMp()],
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('SR030')),
+      },
+      P2: {
+        ...srL4Base.players.P2,
+        deck: Array.from({ length: 20 }, () => getCardOrThrow('KG027')),
+        frontSlots: [oppPalisade, null, null],
+      },
+    },
+  };
+  const impWallPick = bot.chooseAction(
+    implodeVsZeroAtkWallState,
+    getLegalActions(implodeVsZeroAtkWallState, catalog).actions,
+    'P1',
+    makeTestRng(12080),
+    catalog
+  );
+  assert.notEqual(
+    impWallPick.type,
+    'ACTIVATE_HAND_ABILITY',
+    'Expected Pure Sorcerers L4 NOT to burn 1-shot Implode (Hand) on a 0-ATK Palisade wall when Back-row Drain ceiling is available'
+  );
+});

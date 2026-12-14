@@ -8,6 +8,7 @@ import { getEffectiveFactionTier, hasFactionAccess } from '../../engine/factionA
 import {
   NON_ZAL_FACTIONS,
   cardHasFaction,
+  doesCardIgnoreSlotLimit,
   doesInstanceIgnoreSlotLimit,
   getEndPhaseHandLimit,
   getHandMpCardsCount,
@@ -112,6 +113,48 @@ export function isOblivionToHandRetrieveSpell(card: CardDefinition): boolean {
   if (!isSpellCard(card)) return false;
   const eff = (card.effects ?? '').toLowerCase();
   return eff.includes('drain') && eff.includes('from your oblivion to your hand');
+}
+
+export function isDualModeHandDestroyAndBackDrainSpell(card: CardDefinition): boolean {
+  if (!isSpellCard(card) || card.region !== 'Back') return false;
+  const script = getCardScript(card);
+  if (!script?.abilities || script.abilities.length < 2) return false;
+  const hasHandDestroy = script.abilities.some(
+    (ab) =>
+      ab.activationType === 'HAND' &&
+      ab.handCost === 'OBLITERATE_SELF' &&
+      ab.ops.some((o) => o.op === 'DESTROY_TARGET' || o.op === 'OBLITERATE_TARGET')
+  );
+  const hasBoardHeavyDrain = script.abilities.some(
+    (ab) =>
+      (ab.activationType === 'EXH' || ab.activationType === 'USE') &&
+      (ab.minAttachedMp ?? 0) >= 3 &&
+      ab.ops.some(
+        (o) =>
+          o.op === 'DRAIN_EXACT' &&
+          o.thenOps.some((to) => to.op === 'DESTROY_TARGET' || to.op === 'OBLITERATE_TARGET')
+      )
+  );
+  return hasHandDestroy && hasBoardHeavyDrain;
+}
+
+export function isArenaSoloStageMinion(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('new minions you play') && eff.includes('are sidelined');
+}
+
+export function isArenaExtraCombatSpell(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('take another combat phase');
+}
+
+export function isBattleBlockingCombatFogCard(card: CardDefinition): boolean {
+  return Boolean(getCardScript(card)?.hooks?.blocksAllBattles);
+}
+
+export function isBattleKillerOnlyBuffCard(card: CardDefinition): boolean {
+  const eff = (card.effects ?? '').toLowerCase();
+  return eff.includes('destroyed another card in battle this turn');
 }
 
 export function isHandBattleDamageFogCard(card: CardDefinition): boolean {
@@ -1131,6 +1174,207 @@ export interface ArenaTurnSpendStatus {
   readyCrowds: number;
 }
 
+export function isArenaHandCardSpendableThisTurn(
+  state: MatchState,
+  playerId: PlayerId,
+  card: CardDefinition,
+  controlledBoard?: BoardCardInstance[],
+  dangerHpThreshold = 4
+): boolean {
+  if (card.isMpCard || card.faceState === 'VOID') return false;
+  const p = state.players[playerId];
+  if (isUnplayableOffFactionCard(state, p, card)) return false;
+  const board = controlledBoard ?? collectControlledBoardCards(state, playerId);
+
+  const hasActiveSoloStage = board.some(
+    (b) => !isBoardCardInactive(b) && !b.effectsDisabled && isArenaSoloStageMinion(b.card)
+  );
+  if (hasActiveSoloStage && isMinionCard(card)) {
+    return false;
+  }
+
+  if (isBattleBlockingCombatFogCard(card)) {
+    if (state.activePlayer === playerId) {
+      if (state.phase !== 'C') return false;
+      const hasReadyAttacker = p.frontSlots.some(
+        (b) =>
+          b !== null &&
+          !b.exhausted &&
+          !isBoardCardInactive(b) &&
+          (getEffectiveBoardAtk(state, playerId, b) ?? 0) > 0
+      );
+      if (hasReadyAttacker || p.life > dangerHpThreshold) return false;
+    }
+  }
+
+  if (isBattleKillerOnlyBuffCard(card)) {
+    const hasFriendlyLiveKiller = p.destroyedInBattleInstanceIdsThisTurn.some((id) =>
+      board.some((b) => b.instanceId === id && !isBoardCardInactive(b))
+    );
+    if (!hasFriendlyLiveKiller) return false;
+  }
+
+  // Only gate on open row slots during Group / Regroup deployment phases (never during Combat,
+  // where 3/3 Front minions still benefit from earning Combat Cheers/Boos and trading slots open!).
+  if (state.phase === 'G' || state.phase === 'R') {
+    const canFront =
+      (card.region === 'Front' || card.region === 'Any') &&
+      (countOpenBoardSlotsForRow(state, playerId, 'front') > 0 ||
+        doesCardIgnoreSlotLimit(card, 'front'));
+    const canBack =
+      (card.region === 'Back' || card.region === 'Any') &&
+      (countOpenBoardSlotsForRow(state, playerId, 'back') > 0 ||
+        doesCardIgnoreSlotLimit(card, 'back'));
+    if (!canFront && !canBack) return false;
+  }
+
+  return true;
+}
+
+export function evaluateArenaConversionRule(
+  state: MatchState,
+  playerId: PlayerId,
+  ruleId: 'ARENA_GR_BOOS_TO_CHEER' | 'ARENA_GR_CHEERS_TO_BOO',
+  dangerHpThreshold = 4
+): { preScore: number; rolloutDelta: number } {
+  const p = state.players[playerId];
+  const board = collectControlledBoardCards(state, playerId);
+  let boosBecomeCheers = false;
+  let cheersBecomeBoos = false;
+  let destroysNewResources = false;
+  for (let i = 0; i < board.length; i++) {
+    const b = board[i];
+    if (isBoardCardInactive(b) || b.effectsDisabled) continue;
+    const eff = (b.card.effects ?? '').toLowerCase();
+    if (eff.includes('newly created boos will now become cheers')) boosBecomeCheers = true;
+    if (eff.includes('newly created cheers will now become boos')) cheersBecomeBoos = true;
+    if (eff.includes('destroy all newly made cheers and boos')) destroysNewResources = true;
+  }
+
+  // Hard guard against 2:1 self-burn into active mood-replacement / resource-destruction hooks!
+  if (ruleId === 'ARENA_GR_CHEERS_TO_BOO' && boosBecomeCheers) {
+    return { preScore: -95, rolloutDelta: -22.0 };
+  }
+  if (ruleId === 'ARENA_GR_BOOS_TO_CHEER' && cheersBecomeBoos) {
+    return { preScore: -95, rolloutDelta: -22.0 };
+  }
+  if (destroysNewResources) {
+    return { preScore: -65, rolloutDelta: -15.0 };
+  }
+
+  const destColor: 'CHEER' | 'BOO' = ruleId === 'ARENA_GR_BOOS_TO_CHEER' ? 'CHEER' : 'BOO';
+  const cheers = Math.max(0, p.resources.arenaCheers);
+  const boos = Math.max(0, p.resources.arenaBoos);
+
+  if (state.activePlayer !== playerId) {
+    const tapPlan = scoreOpponentTurnArenaCrowdResource(state, playerId);
+    if (tapPlan.preferred !== destColor) {
+      return { preScore: -55, rolloutDelta: -12.0 };
+    }
+    const declared = getDeclaredFactionCount(p);
+    let srcDemand = 0;
+    for (let i = 0; i < p.hand.length; i++) {
+      const hc = p.hand[i];
+      if (hc.isMpCard) continue;
+      const pc = parseCardCost(hc, declared);
+      srcDemand += destColor === 'CHEER' ? pc.arenaBoos : pc.arenaCheers;
+    }
+    if (srcDemand === 0 && (destColor === 'CHEER' ? boos : cheers) >= 4) {
+      return { preScore: 30, rolloutDelta: 2.5 };
+    }
+    return { preScore: -45, rolloutDelta: -10.0 };
+  }
+
+  // Own turn (Group / Regroup): convert 2:1 ONLY when converting unlocks a playable hand card
+  // that cannot be reached by existing destination pool + direct Crowd Member taps alone,
+  // AND without breaking reachability of a higher-cost playable source-color card!
+  const readyCrowds = board.filter((b) => isCrowdMember(b) && !b.exhausted).length;
+  const directMaxCheers = cheers + (cheersBecomeBoos ? 0 : readyCrowds);
+  const directMaxBoos = boos + (boosBecomeCheers ? 0 : readyCrowds);
+  const declared = getDeclaredFactionCount(p);
+
+  const simCheersAfter = destColor === 'CHEER' ? cheers + 1 : Math.max(0, cheers - 2);
+  const simBoosAfter = destColor === 'BOO' ? boos + 1 : Math.max(0, boos - 2);
+  const simPlayerAfter: PlayerState = {
+    ...p,
+    resources: {
+      ...p.resources,
+      arenaCheers: simCheersAfter,
+      arenaBoos: simBoosAfter,
+    },
+    optUsed: {
+      ...p.optUsed,
+      [ruleId]: (p.optUsed[ruleId] ?? 0) + 1,
+    },
+  };
+
+  let maxPlayableSrcBroken = 0;
+  let maxPlayableDestUnlocked = 0;
+
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    if (!isArenaHandCardSpendableThisTurn(state, playerId, c, board, dangerHpThreshold)) {
+      continue;
+    }
+    const cost = parseCardCost(c, declared);
+    const totalReq = cost.arenaCheers + cost.arenaBoos + cost.arenaEitherCheerOrBoo;
+    if (totalReq <= 0) continue;
+
+    const reachableBefore = canReachArenaCostThisTurn(
+      state,
+      p,
+      board,
+      readyCrowds,
+      cost.arenaCheers,
+      cost.arenaBoos,
+      cost.arenaEitherCheerOrBoo
+    );
+    const reachableAfter = canReachArenaCostThisTurn(
+      state,
+      simPlayerAfter,
+      board,
+      readyCrowds,
+      cost.arenaCheers,
+      cost.arenaBoos,
+      cost.arenaEitherCheerOrBoo
+    );
+
+    if (reachableBefore && !reachableAfter && totalReq > maxPlayableSrcBroken) {
+      maxPlayableSrcBroken = totalReq;
+    }
+
+    if (reachableAfter) {
+      const reachableWithoutAnyConversion =
+        cost.arenaEitherCheerOrBoo > 0 && cost.arenaCheers === 0 && cost.arenaBoos === 0
+          ? directMaxCheers >= cost.arenaEitherCheerOrBoo ||
+            directMaxBoos >= cost.arenaEitherCheerOrBoo
+          : directMaxCheers >=
+              cost.arenaCheers + (cost.arenaBoos === 0 ? cost.arenaEitherCheerOrBoo : 0) &&
+            directMaxBoos >=
+              cost.arenaBoos + (cost.arenaCheers === 0 ? cost.arenaEitherCheerOrBoo : 0) &&
+            cheers + boos + readyCrowds >= totalReq;
+
+      const needsDestConversion =
+        !reachableWithoutAnyConversion &&
+        (destColor === 'CHEER'
+          ? cost.arenaCheers > 0 ||
+            (cost.arenaEitherCheerOrBoo > 0 && directMaxBoos < cost.arenaEitherCheerOrBoo)
+          : cost.arenaBoos > 0 ||
+            (cost.arenaEitherCheerOrBoo > 0 && directMaxCheers < cost.arenaEitherCheerOrBoo));
+
+      if (needsDestConversion && totalReq > maxPlayableDestUnlocked) {
+        maxPlayableDestUnlocked = totalReq;
+      }
+    }
+  }
+
+  if (maxPlayableDestUnlocked > 0 && maxPlayableDestUnlocked >= maxPlayableSrcBroken) {
+    return { preScore: maxPlayableDestUnlocked >= 6 ? 38 : 32, rolloutDelta: 0 };
+  }
+
+  return { preScore: -75, rolloutDelta: -16.5 };
+}
+
 /**
  * Evaluates whether tapping unexhausted Crowd Members on the player's OWN turn has a worthwhile
  * immediate payoff vs. floating `reservedFloatCrowds` unexhausted into the opponent's turn to
@@ -1148,6 +1392,9 @@ export function hasSpendableArenaTargetThisTurn(
   let readyCrowds = 0;
   let hasCrowdFueledScaler = false;
   let hasFanFavoriteOnBoard = false;
+  let boosBecomeCheers = false;
+  let cheersBecomeBoos = false;
+  let hasActiveSoloStage = false;
   for (let i = 0; i < board.length; i++) {
     const inst = board[i];
     if (isCrowdMember(inst)) {
@@ -1161,6 +1408,15 @@ export function hasSpendableArenaTargetThisTurn(
       }
       if (eff.includes('pay 8 cheers to replay this card')) {
         hasFanFavoriteOnBoard = true;
+      }
+      if (eff.includes('newly created boos will now become cheers')) {
+        boosBecomeCheers = true;
+      }
+      if (eff.includes('newly created cheers will now become boos')) {
+        cheersBecomeBoos = true;
+      }
+      if (isArenaSoloStageMinion(inst.card)) {
+        hasActiveSoloStage = true;
       }
     }
   }
@@ -1180,10 +1436,21 @@ export function hasSpendableArenaTargetThisTurn(
   }
 
   const declared = getDeclaredFactionCount(p);
-  const nextTurnDrawSidelineBonus =
-    countOpenBoardSlotsForRow(state, playerId, 'back') > 0 && p.deck.length + p.hand.length > 0
-      ? 1
-      : 0;
+  let pureCheerDemand = 0;
+  let pureBooDemand = 0;
+  for (let i = 0; i < p.hand.length; i++) {
+    const hc = p.hand[i];
+    if (hc.isMpCard) continue;
+    const pc = parseCardCost(hc, declared);
+    pureCheerDemand += pc.arenaCheers;
+    pureBooDemand += pc.arenaBoos;
+  }
+  const preferBooForEither =
+    cheersBecomeBoos ||
+    (!boosBecomeCheers &&
+      (p.resources.arenaBoos > p.resources.arenaCheers ||
+        (p.resources.arenaBoos === p.resources.arenaCheers && pureBooDemand > pureCheerDemand)));
+
   let canSpendCheer = false;
   let canSpendBoo = false;
   let hasLiveHighCheerBombNow = false;
@@ -1198,25 +1465,66 @@ export function hasSpendableArenaTargetThisTurn(
     const totalReq = cost.arenaCheers + cost.arenaBoos + cost.arenaEitherCheerOrBoo;
     if (totalReq === 0) continue;
 
-    const reachableNow = canReachArenaCostThisTurn(
+    const playableThisTurn = isArenaHandCardSpendableThisTurn(
       state,
-      p,
+      playerId,
+      c,
       board,
-      readyCrowds,
-      cost.arenaCheers,
-      cost.arenaBoos,
-      cost.arenaEitherCheerOrBoo
+      dangerHpThreshold
     );
+    const reachableNow =
+      playableThisTurn &&
+      canReachArenaCostThisTurn(
+        state,
+        p,
+        board,
+        readyCrowds,
+        cost.arenaCheers,
+        cost.arenaBoos,
+        cost.arenaEitherCheerOrBoo
+      );
     if (reachableNow) {
-      if (cost.arenaCheers > 0 || cost.arenaEitherCheerOrBoo > 0) {
+      if (cost.arenaCheers > 0) {
         canSpendCheer = true;
         if (totalReq >= 8) hasLiveHighCheerBombNow = true;
       }
-      if (cost.arenaBoos > 0 || cost.arenaEitherCheerOrBoo > 0) {
+      if (cost.arenaBoos > 0) {
         canSpendBoo = true;
         if (totalReq >= 8) hasLiveHighBooBombNow = true;
       }
+      if (cost.arenaEitherCheerOrBoo > 0 && cost.arenaCheers === 0 && cost.arenaBoos === 0) {
+        const canCheerEither = canReachArenaCostThisTurn(
+          state,
+          p,
+          board,
+          readyCrowds,
+          cost.arenaEitherCheerOrBoo,
+          0,
+          0
+        );
+        const canBooEither = canReachArenaCostThisTurn(
+          state,
+          p,
+          board,
+          readyCrowds,
+          0,
+          cost.arenaEitherCheerOrBoo,
+          0
+        );
+        if (preferBooForEither && canBooEither) {
+          canSpendBoo = true;
+          if (totalReq >= 8) hasLiveHighBooBombNow = true;
+        } else if (canCheerEither) {
+          canSpendCheer = true;
+          if (totalReq >= 8) hasLiveHighCheerBombNow = true;
+        } else if (canBooEither) {
+          canSpendBoo = true;
+          if (totalReq >= 8) hasLiveHighBooBombNow = true;
+        }
+      }
     } else if (
+      !(hasActiveSoloStage && isMinionCard(c)) &&
+      !isBattleBlockingCombatFogCard(c) &&
       totalReq >= 8 &&
       state.turnNumber <= 7 &&
       p.life > dangerHpThreshold &&
@@ -1230,7 +1538,10 @@ export function hasSpendableArenaTargetThisTurn(
       const needFloated = Math.min(readyCrowds, Math.max(1, totalReq - totalCrowds));
       if (needFloated < minNextTurnBombNeed) {
         minNextTurnBombNeed = needFloated;
-        nextTurnBombResource = cost.arenaBoos >= cost.arenaCheers ? 'BOO' : 'CHEER';
+        nextTurnBombResource =
+          cost.arenaBoos > 0 || (cost.arenaEitherCheerOrBoo > 0 && preferBooForEither)
+            ? 'BOO'
+            : 'CHEER';
       }
     }
   }
@@ -1247,7 +1558,9 @@ export function hasSpendableArenaTargetThisTurn(
     let canBooSpare = false;
     for (let i = 0; i < p.hand.length; i++) {
       const c = p.hand[i];
-      if (c.isMpCard) continue;
+      if (!isArenaHandCardSpendableThisTurn(state, playerId, c, board, dangerHpThreshold)) {
+        continue;
+      }
       const cost = parseCardCost(c, declared);
       if (cost.arenaCheers === 0 && cost.arenaBoos === 0 && cost.arenaEitherCheerOrBoo === 0) {
         continue;
@@ -1264,10 +1577,16 @@ export function hasSpendableArenaTargetThisTurn(
         )
       ) {
         canSpendWithoutDipping = true;
-        if (cost.arenaCheers > 0 || cost.arenaEitherCheerOrBoo > 0) canCheerSpare = true;
-        if (cost.arenaBoos > 0 || cost.arenaEitherCheerOrBoo > 0) canBooSpare = true;
+        if (cost.arenaCheers > 0) canCheerSpare = true;
+        if (cost.arenaBoos > 0) canBooSpare = true;
+        if (cost.arenaEitherCheerOrBoo > 0 && cost.arenaCheers === 0 && cost.arenaBoos === 0) {
+          if (preferBooForEither) canBooSpare = true;
+          else canCheerSpare = true;
+        }
       }
     }
+    if (boosBecomeCheers && canCheerSpare) canBooSpare = false;
+    if (cheersBecomeBoos && canBooSpare) canCheerSpare = false;
     return {
       canSpendAny: canSpendWithoutDipping,
       canSpendCheer: canCheerSpare,
@@ -1294,6 +1613,11 @@ export function hasSpendableArenaTargetThisTurn(
     canSpendCheer = false;
   } else if (hasLiveHighCheerBombNow && !hasLiveHighBooBombNow) {
     canSpendBoo = false;
+  }
+  if (boosBecomeCheers && canSpendCheer) {
+    canSpendBoo = false;
+  } else if (cheersBecomeBoos && canSpendBoo) {
+    canSpendCheer = false;
   }
 
   return {
@@ -1689,6 +2013,14 @@ export function evaluateSorcerersEconomy(
     const hasActiveOverloadOrDraw = board.some((b) => {
       if (isBoardCardInactive(b) || b.effectsDisabled) return false;
       if (isOneShotSelfObliterateDrawSpell(b.card)) return true;
+      if (
+        !b.exhausted &&
+        isOblivionToHandRetrieveSpell(b.card) &&
+        p.oblivion.length > 0 &&
+        b.attachedMp.length + handMp + safeBatteryMp >= 3
+      ) {
+        return true;
+      }
       const bEff = (b.card.effects ?? '').toLowerCase();
       if (!bEff.includes('draw ')) return false;
       if (bEff.includes('drain ')) {
@@ -1730,14 +2062,26 @@ export function evaluateSorcerersEconomy(
         const usefulCap = mpNeeds.desired;
         score += Math.min(attCount, usefulCap) * 2.75 + Math.max(0, attCount - usefulCap) * 0.45;
       } else if (isOblivionToHandRetrieveSpell(inst.card)) {
-        // `E (Exh): Drain 3 -> Return Oblivion card to Hand` (Reconstitute): value attached MP at 2.80 (> 2.45 Discard MP)
-        // so draining 3 MP at End phase to retrieve Enshroud / Implode / Overload to Hand is strongly net positive!
+        // `E (Exh): Drain 3 -> Return Oblivion card to Hand` (Reconstitute):
+        // Before End phase (while unexhausted and Oblivion has targets), value up-to-3 attached MP above
+        // Hand MP (3.95 > 3.55) so 2-ply Group/Regroup search eagerly fuels it; during End phase (or once
+        // exhausted), value at 2.65 (> 2.45 Discard MP) so draining 3 MP to retrieve to Hand always fires!
         const usefulCap = mpNeeds.desired;
-        score += Math.min(attCount, usefulCap) * 2.8 + Math.max(0, attCount - usefulCap) * 0.45;
+        const readyPreEnd =
+          !inst.exhausted &&
+          !inst.effectsDisabled &&
+          p.oblivion.length > 0 &&
+          state.activePlayer === playerId &&
+          state.phase !== 'E';
+        const perMpVal = readyPreEnd ? 3.95 : 2.65;
+        score += Math.min(attCount, usefulCap) * perMpVal + Math.max(0, attCount - usefulCap) * 0.45;
       } else if (mpNeeds.desired > 0) {
         const eff = inst.card.effects.toLowerCase();
         const usefulCap = eff.includes('(use)') ? Math.min(mpNeeds.desired + 1, 5) : mpNeeds.desired;
         score += Math.min(attCount, usefulCap) * 3.8 + Math.max(0, attCount - usefulCap) * 0.65;
+      } else if (Boolean(inst.mimicOriginalCard)) {
+        // Transformed Mimic uses its attached MP as a passive destruction-prevention shield (reverts to Back on destroy)!
+        score += Math.min(attCount, 1) * 3.25 + Math.max(0, attCount - 1) * 0.65;
       } else {
         // Non-Drain minions & untransformed Mimic do not benefit from trapping Hand MP!
         score += Math.min(attCount, 3) * 0.45;
@@ -1753,18 +2097,24 @@ export function evaluateSorcerersEconomy(
     }
   }
 
-  // Oblivion fuel (value actual `(Obl)` ability cards strongly, tiny tie-break on raw Oblivion count
-  // so Sorcerers never self-mill their own deck just to pad non-(Obl) Oblivion count!)
+  // Oblivion fuel: keep non-draw `(Obl)` replay spells valued at 1.4, while draw-2 `E (Obl)` return-to-hand
+  // spells only score 0.15 in Oblivion so returning them to Hand at End phase is strictly net-positive!
   const oblLen = p.oblivion.length;
   if (oblLen > 0) {
     score += Math.min(oblLen, 8) * 0.1;
-    let oblAbilityCount = 0;
+    let nonReturnOblCount = 0;
+    let returnHandOblCount = 0;
     for (let i = 0; i < oblLen; i++) {
-      if (p.oblivion[i].effects.includes('(Obl)')) {
-        oblAbilityCount += 1;
+      const obc = p.oblivion[i];
+      if (obc.effects.includes('(Obl)')) {
+        if (isOneShotSelfObliterateDrawSpell(obc)) {
+          returnHandOblCount += 1;
+        } else {
+          nonReturnOblCount += 1;
+        }
       }
     }
-    score += Math.min(oblAbilityCount, 3) * 1.6;
+    score += Math.min(nonReturnOblCount, 3) * 1.4 + Math.min(returnHandOblCount, 2) * 0.15;
   }
 
   return score * w.sorcerersWeight;
