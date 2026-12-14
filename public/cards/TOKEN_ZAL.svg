@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 700">
+  <defs>
+    <linearGradient id="zalTokBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="500" height="700" fill="url(#zalTokBg)"/>
+  <rect x="30" y="30" width="440" height="640" rx="18" fill="none" stroke="#3B3939" stroke-opacity="0.28" stroke-width="3.5" stroke-dasharray="12 8"/>
+
+  <!-- Subtle architectural grid rings -->
+  <g transform="translate(250 260)" fill="none" stroke="#3B3939" stroke-opacity="0.16" stroke-width="2.5">
+    <circle r="136"/>
+    <polygon points="0,-152 132,0 0,152 -132,0"/>
+  </g>
+
+  <!-- Central Placeholder Emblem: Zal Construct Prism (centered at y=260, clear of rails & textBox) -->
+  <g transform="translate(250 260)" fill="none" stroke="#3B3939" stroke-linecap="round" stroke-linejoin="round">
+    <circle r="104" fill="#FFFFFF" stroke-width="7"/>
+    <circle r="90" stroke-width="2.5" stroke-dasharray="8 6" stroke-opacity="0.55"/>
+    <polygon points="0,-84 74,0 0,84 -74,0" fill="#F8FAFC" stroke-width="9"/>
+    <polygon points="0,-52 46,0 0,52 -46,0" fill="#3B3939" stroke-width="6"/>
+    <polygon points="0,-22 20,0 0,22 -20,0" fill="#FFFFFF" stroke-width="4"/>
+    <line x1="-104" y1="0" x2="-74" y2="0" stroke-width="7"/>
+    <line x1="74" y1="0" x2="104" y2="0" stroke-width="7"/>
+    <line x1="0" y1="-104" x2="0" y2="-84" stroke-width="7"/>
+    <line x1="0" y1="84" x2="0" y2="104" stroke-width="7"/>
+  </g>
+</svg>

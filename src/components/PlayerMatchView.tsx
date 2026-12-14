@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
+  Check,
+  Crosshair,
   Eye,
   EyeOff,
+  FastForward,
   Flag,
+  History,
   Layers,
   PanelRightClose,
   PanelRightOpen,
@@ -19,9 +23,12 @@ import {
   Trophy,
   Tv,
   Undo2,
+  Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import { RELEASE_FORMATS } from '../engine/decks';
 import { isHiddenCard } from '../engine/projection';
@@ -29,25 +36,36 @@ import {
   getEffectiveLoyaltyAllocation,
   hasFactionAccess,
 } from '../engine/factionAccess';
+import { getPlayerFactionEffects } from '../engine/factionEffects';
 import {
   FACTION_COLORS,
   cardHasFaction,
+  computeEffectiveKingdomLvCost,
   doesCardIgnoreSlotLimit,
+  doesInstanceIgnoreSlotLimit,
   getBoardTopology,
+  getEffectivePlayCost,
+  getEffectiveSpdInState,
   getEndPhaseHandLimit,
   getHandMpCardsCount,
   getLeadingLoyalty,
   getManaBatteryReserveHp,
   getReanimatorHandPlayLimit,
   getRowSlotCapacity,
+  instHasFaction,
+  isCardCombatPlayable,
   isCardRepliable,
   isCardUnique,
   isRowAllowedForCard,
+  parseKingdomLevelCost,
   validateCardPlay,
   validateLoyalty,
 } from '../engine/factions';
 import { getStoredMachinePowerForPlayer } from '../engine/machines';
 import {
+  canExhaustCrowdMemberNow,
+  canPlayCardAsPurityToken,
+  canPlayCardWithAlternateCost,
   getDiscardCardActivations,
   getOblivionCardActivations,
 } from '../engine/harnessHelpers';
@@ -55,8 +73,10 @@ import {
   PHASE_LABELS,
   PHASE_SEQUENCE,
   STARTING_PLAYER_LIFE,
+  canReplyWithSpeed,
   findBoardInstance,
   getAttackLegality,
+  isBoardCardInactive,
   isSlotLocked,
   otherPlayer,
 } from '../engine/reducer';
@@ -67,18 +87,52 @@ import type {
   EngineEvent,
   FactionRuleActionId,
   PlayerId,
+  PromptCandidate,
   TurnPhase,
 } from '../engine/types';
+import { getDeclaredFactionCount } from '../engine/zal';
 import {
   BOT_BRAIN_OPTIONS,
   formatBotBrainDisplayName,
   type MatchController,
 } from '../net/matchController';
-import { BoardCardTile } from './BoardCardTile';
+import {
+  BattlefieldTetherOverlay,
+  type BattlefieldTetherSpec,
+} from './BattlefieldTetherOverlay';
+import { BoardCardTile, type PromptTargetVisualState } from './BoardCardTile';
 import { EffectPromptPanel } from './EffectPromptPanel';
 import { FactionEffectsPanel } from './FactionEffectsPanel';
 import { HandZone } from './HandZone';
-import { InlineCardDrawer } from './InlineCardDrawer';
+import { InlineCardDrawer, TokenOtherSideDetails } from './InlineCardDrawer';
+import { MatchCardHoverPortal, useMatchCardHover } from './MatchCardHoverPreview';
+import { useMatchPriorityAlerts } from './matchAudioAndAlerts';
+import {
+  diffMatchStatesForVisualFeedback,
+  resolveLastActionSpotlight,
+  type BoardInstanceVisualPulse,
+  type DestroyedSlotGhost,
+  type PlayerVisualPulse,
+} from './matchVisualFeedback';
+import {
+  buildPromptTargetIndex,
+  findNextInstancePromptCandidateId,
+  makeBoardSlotPromptKey,
+  makeHandSlotPromptKey,
+} from './promptTargetMap';
+import {
+  computeSmartPhaseAdvanceStep,
+  createDefaultReplyPhaseLocks,
+  hasAnyMutedReplyPhase,
+  loadReplyPhaseLocks,
+  makeReplyAutoPassGuardKey,
+  saveReplyPhaseLocks,
+  shouldAutoPassMutedReplyPhase,
+  toggleReplyPhaseLock,
+  type ReplyPhaseLocks,
+  type SmartPhaseAdvanceTracker,
+} from './replyPhaseLocks';
+import { resolveTokenFace } from './tokenFace';
 
 type DrawerTab = 'inspector' | 'log' | 'zones';
 type LogFilter = 'all' | 'plays' | 'combat' | 'errors';
@@ -118,6 +172,12 @@ const AI_VS_AI_SPEED_PRESETS: ReadonlyArray<{ ms: number; label: string }> = [
   { ms: 120, label: '120ms' },
   { ms: 380, label: '380ms' },
   { ms: 750, label: '750ms' },
+];
+
+const SOLO_BOT_SPEED_PRESETS: ReadonlyArray<{ ms: number; label: string }> = [
+  { ms: 220, label: 'Fast' },
+  { ms: 520, label: 'Norm' },
+  { ms: 900, label: 'Slow' },
 ];
 
 interface PlayerMatchViewProps {
@@ -179,8 +239,10 @@ export function PlayerMatchView({
   const viewerPlayer = state.players[viewerSeat];
   const oppPlayer = state.players[oppSeat];
 
-  const getDisplayName = (pid: PlayerId): string =>
-    playerNames?.[pid] ?? state.players[pid].name;
+  const getDisplayName = useCallback(
+    (pid: PlayerId): string => playerNames?.[pid] ?? state.players[pid].name,
+    [playerNames, state.players]
+  );
 
   // Hand play & target selection state
   const [selectedHandIndex, setSelectedHandIndex] = useState<number | null>(null);
@@ -201,10 +263,17 @@ export function PlayerMatchView({
   } | null>(null);
   const [attackingInstId, setAttackingInstId] = useState<string | null>(null);
   const [confirmingConcede, setConfirmingConcede] = useState(false);
+  const [confirmingNavAction, setConfirmingNavAction] = useState<'lobby-decks' | 'exit' | null>(
+    null
+  );
+  const [hoveredShelterGroupIds, setHoveredShelterGroupIds] = useState<string[] | null>(null);
 
-  // Right drawer state (collapsible; starts open on wide desktop)
+  // Synced multi-target prompt selection (shared between direct board/hand clicks and EffectPromptPanel)
+  const [selectedPromptIds, setSelectedPromptIds] = useState<string[]>([]);
+
+  // Right drawer state (collapsible; starts open on wide desktop >= 1280px)
   const [drawerOpen, setDrawerOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1180 : true
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   );
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('inspector');
   const [zonesPlayer, setZonesPlayer] = useState<PlayerId>(viewerSeat);
@@ -212,7 +281,136 @@ export function PlayerMatchView({
   const [logNewestFirst, setLogNewestFirst] = useState(true);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
 
-  // Derived valid selections (never crash on stale indices after board/hand changes)
+  // Floating state-diff combat/effect feedback state
+  const battlefieldContainerRef = useRef<HTMLDivElement | null>(null);
+  const prevStateRef = useRef(state);
+  const [boardPulses, setBoardPulses] = useState<Record<string, BoardInstanceVisualPulse>>({});
+  const [slotGhosts, setSlotGhosts] = useState<Record<string, DestroyedSlotGhost>>({});
+  const [playerPulses, setPlayerPulses] = useState<Partial<Record<PlayerId, PlayerVisualPulse>>>(
+    {}
+  );
+  const [recentClashTether, setRecentClashTether] = useState<{
+    id: string;
+    attackerId: string;
+    targetId: string | null;
+    targetPlayer: PlayerId;
+  } | null>(null);
+
+  // Per-Phase Reply Window Locks (Special Priority B: S · D · G · C · R · E)
+  const [replyPhaseLocks, setReplyPhaseLocks] = useState<ReplyPhaseLocks>(() =>
+    loadReplyPhaseLocks()
+  );
+  const lastAutoPassedReplyKeyRef = useRef<string | null>(null);
+
+  // Smart Phase Auto-Advance ("→ Combat" / "Pass Turn") & Batch Arena Crowd Tap
+  const [smartPhaseTracker, setSmartPhaseTracker] = useState<SmartPhaseAdvanceTracker | null>(null);
+  const lastSmartPhaseStepSeqRef = useRef<number>(-1);
+  const [batchCrowdQueue, setBatchCrowdQueue] = useState<{
+    resource: 'CHEER' | 'BOO';
+    remainingIds: string[];
+  } | null>(null);
+  const lastBatchCrowdSeqRef = useRef<number>(-1);
+
+  // Drag-and-Drop & Targeting Hover Tether state
+  const [isDraggingAction, setIsDraggingAction] = useState(false);
+  const dragDropCommittedRef = useRef(false);
+  const dragStartedUnselectedHandRef = useRef(false);
+  const dragStartedUnselectedAttackRef = useRef(false);
+  const [hoveredAttackTargetId, setHoveredAttackTargetId] = useState<string | null>(null);
+  const [hoveredDirectOpponentHp, setHoveredDirectOpponentHp] = useState(false);
+  const [isDragOverDirectHp, setIsDragOverDirectHp] = useState(false);
+  const [isDragOverNonSlotRow, setIsDragOverNonSlotRow] = useState<BoardRow | null>(null);
+
+  const lastActionHover = useMatchCardHover(true);
+  const floorTopHover = useMatchCardHover(true);
+
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    prevStateRef.current = state;
+    if (prev === state) return;
+
+    // Detect resolved attack on stack to show brief 750ms impact clash arrow
+    let clashCleanupTimer: number | null = null;
+    const prevTopItem =
+      prev.replyChain.active && prev.replyChain.items.length > 0
+        ? prev.replyChain.items[prev.replyChain.items.length - 1]
+        : null;
+    if (
+      prevTopItem &&
+      (prevTopItem.kind === 'DECLARE_ATTACK' || prevTopItem.kind === 'FINALIZE_BATTLE') &&
+      !state.replyChain.items.some((it) => it.id === prevTopItem.id)
+    ) {
+      const clashId = `clash-${state.nextEventSeq}`;
+      setRecentClashTether({
+        id: clashId,
+        attackerId: prevTopItem.attackerInstanceId,
+        targetId: prevTopItem.targetInstanceId,
+        targetPlayer: prevTopItem.targetPlayer,
+      });
+      clashCleanupTimer = window.setTimeout(() => {
+        setRecentClashTether((cur) => (cur?.id === clashId ? null : cur));
+      }, 750);
+    }
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    const diffed = diffMatchStatesForVisualFeedback(prev, state, nowMs);
+    if (!diffed) {
+      return () => {
+        if (clashCleanupTimer !== null) window.clearTimeout(clashCleanupTimer);
+      };
+    }
+
+    setBoardPulses((cur) => ({ ...cur, ...diffed.boardPulses }));
+    setSlotGhosts((cur) => ({ ...cur, ...diffed.slotGhosts }));
+    setPlayerPulses((cur) => ({ ...cur, ...diffed.playerPulses }));
+
+    const cleanupTimer = window.setTimeout(() => {
+      const checkNow = typeof performance !== 'undefined' ? performance.now() : nowMs + 1200;
+      setBoardPulses((cur) => {
+        const next: Record<string, BoardInstanceVisualPulse> = {};
+        for (const [k, v] of Object.entries(cur)) {
+          if (v.expiresAt > checkNow) next[k] = v;
+        }
+        return next;
+      });
+      setSlotGhosts((cur) => {
+        const next: Record<string, DestroyedSlotGhost> = {};
+        for (const [k, v] of Object.entries(cur)) {
+          if (v.expiresAt > checkNow) next[k] = v;
+        }
+        return next;
+      });
+      setPlayerPulses((cur) => {
+        const next: Partial<Record<PlayerId, PlayerVisualPulse>> = {};
+        for (const pid of ['P1', 'P2'] as PlayerId[]) {
+          const entry = cur[pid];
+          if (entry && entry.expiresAt > checkNow) next[pid] = entry;
+        }
+        return next;
+      });
+    }, 1180);
+
+    return () => {
+      window.clearTimeout(cleanupTimer);
+      if (clashCleanupTimer !== null) window.clearTimeout(clashCleanupTimer);
+    };
+  }, [state]);
+
+  const promptResetKey =
+    state.pendingPrompt && state.pendingPrompt.kind !== 'DISCARD_TO_HAND_LIMIT'
+      ? `${state.nextEventSeq}:${state.pendingPrompt.kind}:${state.pendingPrompt.player}:${state.pendingPrompt.title}:${state.pendingPrompt.description}`
+      : null;
+
+  useEffect(() => {
+    setSelectedPromptIds([]);
+  }, [promptResetKey]);
+
+  const promptTargetIdx = useMemo(
+    () => buildPromptTargetIndex(state, viewerSeat, isObserver),
+    [state, viewerSeat, isObserver]
+  );
+
+  // Derived valid selections
   const validSelectedHandIndex =
     selectedHandIndex !== null && selectedHandIndex < viewerPlayer.hand.length
       ? selectedHandIndex
@@ -245,6 +443,7 @@ export function PlayerMatchView({
   useEffect(() => {
     if (state.stage === 'GAME_OVER') {
       setConfirmingConcede(false);
+      setConfirmingNavAction(null);
     }
   }, [state.stage]);
 
@@ -272,7 +471,125 @@ export function PlayerMatchView({
     ? null
     : resolvedSelectedHandDef;
 
-  const clearSelections = () => {
+  // Honest play timing + cost validation helper for activePlacementCard
+  const evaluateHandPlacement = useCallback(
+    (card: CardDefinition, row: BoardRow, slotIndex: number): { legal: boolean; reason: string | null } => {
+      if (state.stage !== 'ACTIVE') {
+        return { legal: false, reason: 'Match is not in an active turn.' };
+      }
+      if (state.pendingPrompt !== null) {
+        return { legal: false, reason: 'Resolve the pending prompt first.' };
+      }
+
+      const isReply = state.replyChain.active;
+      const isNormalTiming =
+        !isReply &&
+        state.activePlayer === viewerSeat &&
+        (state.phase === 'G' ||
+          state.phase === 'R' ||
+          (state.phase === 'C' && isCardCombatPlayable(card)));
+
+      if (!isNormalTiming) {
+        if (!isReply) {
+          return {
+            legal: false,
+            reason: isCardRepliable(card)
+              ? `Can only be played during your Group (G) or Regroup (R) phase, or during a Reply Window.`
+              : `Can only be played during your Group (G) or Regroup (R) phase.`,
+          };
+        }
+        if (state.priorityPlayer !== viewerSeat) {
+          return { legal: false, reason: 'Waiting on opponent priority.' };
+        }
+        if (viewerPlayer.replyLockedForChain) {
+          return { legal: false, reason: 'Locked out from further Replies in this chain.' };
+        }
+        if (!isCardRepliable(card)) {
+          return { legal: false, reason: 'Not a Repliable (Re) card.' };
+        }
+      }
+
+      const effSpd = getEffectiveSpdInState(state, card, viewerSeat);
+      const spdCheck = canReplyWithSpeed(state, effSpd);
+      if (!spdCheck.legal) {
+        return {
+          legal: false,
+          reason: spdCheck.reason ?? `Requires SPD >= ${state.replyChain.speedFloor} (card has SPD ${effSpd}).`,
+        };
+      }
+
+      const rowCap = getRowSlotCapacity(state, viewerPlayer, row);
+      const cardIgnoresLimit = !asPurityToken && doesCardIgnoreSlotLimit(card, row);
+      const rowAllowed = asPurityToken ? row === 'front' : isRowAllowedForCard(card, row);
+      if (!rowAllowed) {
+        return {
+          legal: false,
+          reason: `Must be played into a ${asPurityToken ? 'Front' : card.region} slot.`,
+        };
+      }
+      const slotPartitionValid = cardIgnoresLimit
+        ? slotIndex >= rowCap
+        : slotIndex >= 0 && slotIndex < rowCap;
+      if (!slotPartitionValid) {
+        return { legal: false, reason: 'Invalid slot partition.' };
+      }
+      if (isSlotLocked(state, viewerSeat, row, slotIndex)) {
+        return { legal: false, reason: 'Target slot is locked.' };
+      }
+
+      return validateCardPlay(card, viewerPlayer, row, slotIndex, {
+        bypassCostChecks: false,
+        fromHand: true,
+        state,
+        useAlternateCost,
+        asPurityToken,
+      });
+    },
+    [state, viewerSeat, viewerPlayer, useAlternateCost, asPurityToken]
+  );
+
+  // Summary of whether the currently selected hand card can be placed anywhere right now (and if not, why)
+  const selectedHandPlayDiagnostic = useMemo(() => {
+    if (!activePlacementCard || isObserver) return null;
+    let firstReason: string | null = null;
+    let anyLegal = false;
+    for (const row of ['front', 'back'] as BoardRow[]) {
+      const rowCap = getRowSlotCapacity(state, viewerPlayer, row);
+      const ignoresLimit = !asPurityToken && doesCardIgnoreSlotLimit(activePlacementCard, row);
+      if (ignoresLimit) {
+        const rawSlots = row === 'front' ? viewerPlayer.frontSlots : viewerPlayer.backSlots;
+        const targetIdx = Math.max(rawSlots.length, rowCap);
+        const res = evaluateHandPlacement(activePlacementCard, row, targetIdx);
+        if (res.legal) {
+          anyLegal = true;
+          break;
+        }
+        if (!firstReason && res.reason) firstReason = res.reason;
+      } else {
+        const rawSlots = row === 'front' ? viewerPlayer.frontSlots : viewerPlayer.backSlots;
+        let checkedOpen = false;
+        for (let i = 0; i < rowCap; i++) {
+          if ((rawSlots[i] ?? null) !== null) continue;
+          checkedOpen = true;
+          const res = evaluateHandPlacement(activePlacementCard, row, i);
+          if (res.legal) {
+            anyLegal = true;
+            break;
+          }
+          if (!firstReason && res.reason && res.reason !== 'Invalid slot partition.') {
+            firstReason = res.reason;
+          }
+        }
+        if (anyLegal) break;
+        if (!checkedOpen && isRowAllowedForCard(activePlacementCard, row) && !firstReason) {
+          firstReason = `No open ${row === 'front' ? 'Front' : 'Back'} slots available.`;
+        }
+      }
+    }
+    return { anyLegal, blockReason: anyLegal ? null : firstReason };
+  }, [activePlacementCard, isObserver, state, viewerPlayer, asPurityToken, evaluateHandPlacement]);
+
+  const clearSelections = useCallback(() => {
     setSelectedHandIndex(null);
     setPlayFutureSide(false);
     setUseAlternateCost(false);
@@ -282,12 +599,405 @@ export function PlayerMatchView({
     setInspectedZoneCard(null);
     setInspectedHandSlot(null);
     setAttackingInstId(null);
-  };
+    setSmartPhaseTracker(null);
+    setBatchCrowdQueue(null);
+    setHoveredAttackTargetId(null);
+    setHoveredDirectOpponentHp(false);
+  }, []);
 
   const openInspector = () => {
     setDrawerOpen(true);
     setDrawerTab('inspector');
   };
+
+  const handleTogglePromptCandidateId = useCallback(
+    (candId: string) => {
+      if (!promptTargetIdx) return;
+      if (promptTargetIdx.isSingleImmediate) {
+        dispatch({
+          type: 'RESOLVE_EFFECT_PROMPT',
+          player: promptTargetIdx.prompt.player,
+          selectedTargetIds: [candId],
+        });
+        return;
+      }
+      setSelectedPromptIds((prev) => {
+        if (prev.includes(candId)) {
+          return prev.filter((id) => id !== candId);
+        }
+        if (prev.length >= promptTargetIdx.maxTargets) {
+          return prev;
+        }
+        return [...prev, candId];
+      });
+    },
+    [promptTargetIdx, dispatch]
+  );
+
+  // Determine whether an active cost prompt is cancellable via Esc / right-click
+  const canCancelActiveCostPrompt = useMemo(() => {
+    if (isObserver || !state.pendingPrompt || state.pendingPrompt.player !== viewerSeat) {
+      return false;
+    }
+    if (state.pendingPrompt.kind !== 'CHOOSE_COST_CARDS') return false;
+    const cont = state.pendingPrompt.continuation;
+    return (
+      cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
+      cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
+      cont.kind === 'PLAY_FROM_HAND_BURY' ||
+      cont.kind === 'PLAY_FROM_HAND_ABSORB' ||
+      cont.kind === 'PLAY_FROM_HAND_MP' ||
+      cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
+      cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
+      cont.kind === 'ATTACH_MP_BATCH'
+    );
+  }, [isObserver, state.pendingPrompt, viewerSeat]);
+
+  const handleUniversalCancel = useCallback((): boolean => {
+    if (smartPhaseTracker) {
+      setSmartPhaseTracker(null);
+      return true;
+    }
+    if (batchCrowdQueue) {
+      setBatchCrowdQueue(null);
+      return true;
+    }
+    if (confirmingConcede) {
+      setConfirmingConcede(false);
+      return true;
+    }
+    if (confirmingNavAction) {
+      setConfirmingNavAction(null);
+      return true;
+    }
+    if (canCancelActiveCostPrompt) {
+      dispatch({ type: 'CANCEL_COST_PROMPT', player: viewerSeat });
+      return true;
+    }
+    if (effectiveAttackingInstId) {
+      setAttackingInstId(null);
+      return true;
+    }
+    if (validSelectedHandIndex !== null) {
+      setSelectedHandIndex(null);
+      setPlayFutureSide(false);
+      setUseAlternateCost(false);
+      setAsPurityToken(false);
+      setAttachMpOnPlayCount(0);
+      return true;
+    }
+    if (selectedPromptIds.length > 0) {
+      setSelectedPromptIds([]);
+      return true;
+    }
+    return false;
+  }, [
+    confirmingConcede,
+    confirmingNavAction,
+    canCancelActiveCostPrompt,
+    dispatch,
+    viewerSeat,
+    effectiveAttackingInstId,
+    validSelectedHandIndex,
+    selectedPromptIds.length,
+    smartPhaseTracker,
+    batchCrowdQueue,
+  ]);
+
+  const handleToggleReplyPhaseLock = useCallback((phase: TurnPhase) => {
+    setReplyPhaseLocks((prev) => {
+      const next = toggleReplyPhaseLock(prev, phase);
+      saveReplyPhaseLocks(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetReplyPhaseLocks = useCallback(() => {
+    const defaults = createDefaultReplyPhaseLocks();
+    saveReplyPhaseLocks(defaults);
+    setReplyPhaseLocks(defaults);
+  }, []);
+
+  const anyReplyPhaseMuted = useMemo(
+    () => hasAnyMutedReplyPhase(replyPhaseLocks),
+    [replyPhaseLocks]
+  );
+
+  // Special Priority B: Auto-pass Reply Window when current phase is muted in Reply Locks
+  useEffect(() => {
+    if (
+      !shouldAutoPassMutedReplyPhase({
+        state,
+        viewerSeat,
+        isObserver,
+        locks: replyPhaseLocks,
+        holdPriority: Boolean(holdPriority),
+        fullControl,
+      })
+    ) {
+      return;
+    }
+    const guardKey = makeReplyAutoPassGuardKey(state, viewerSeat);
+    if (lastAutoPassedReplyKeyRef.current === guardKey) return;
+
+    const timer = window.setTimeout(() => {
+      if (lastAutoPassedReplyKeyRef.current === guardKey) return;
+      lastAutoPassedReplyKeyRef.current = guardKey;
+      dispatch({ type: 'PASS_PRIORITY', player: viewerSeat });
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [state, viewerSeat, isObserver, replyPhaseLocks, holdPriority, fullControl, dispatch]);
+
+  // Smart Phase Auto-Advance ("→ Combat" & "Pass Turn") reactive stepper
+  useEffect(() => {
+    if (!smartPhaseTracker) return;
+    const step = computeSmartPhaseAdvanceStep(state, smartPhaseTracker, isObserver);
+    if (step === 'STOP') {
+      setSmartPhaseTracker(null);
+      return;
+    }
+    if (lastSmartPhaseStepSeqRef.current === state.nextEventSeq) return;
+
+    const timer = window.setTimeout(() => {
+      if (lastSmartPhaseStepSeqRef.current === state.nextEventSeq) return;
+      lastSmartPhaseStepSeqRef.current = state.nextEventSeq;
+      setAttackingInstId(null);
+      dispatch({ type: 'ADVANCE_PHASE' });
+    }, 130);
+
+    return () => window.clearTimeout(timer);
+  }, [state, smartPhaseTracker, isObserver, dispatch]);
+
+  // Batch Arena Crowd Tap reactive stepper
+  useEffect(() => {
+    if (!batchCrowdQueue) return;
+    if (
+      isObserver ||
+      state.stage !== 'ACTIVE' ||
+      state.pendingPrompt !== null ||
+      batchCrowdQueue.remainingIds.length === 0
+    ) {
+      setBatchCrowdQueue(null);
+      return;
+    }
+
+    const nextReadyId = batchCrowdQueue.remainingIds.find((instId) => {
+      const found = findBoardInstance(state, instId);
+      return Boolean(
+        found &&
+          found.playerId === viewerSeat &&
+          canExhaustCrowdMemberNow(state, viewerSeat, found.instance)
+      );
+    });
+    if (!nextReadyId) {
+      setBatchCrowdQueue(null);
+      return;
+    }
+    if (lastBatchCrowdSeqRef.current === state.nextEventSeq) return;
+
+    const timer = window.setTimeout(() => {
+      if (lastBatchCrowdSeqRef.current === state.nextEventSeq) return;
+      lastBatchCrowdSeqRef.current = state.nextEventSeq;
+      setBatchCrowdQueue((prev) =>
+        prev
+          ? {
+              ...prev,
+              remainingIds: prev.remainingIds.filter((id) => id !== nextReadyId),
+            }
+          : null
+      );
+      dispatch({
+        type: 'EXHAUST_CROWD_MEMBER',
+        player: viewerSeat,
+        instanceId: nextReadyId,
+        resource: batchCrowdQueue.resource,
+      });
+    }, 85);
+
+    return () => window.clearTimeout(timer);
+  }, [state, batchCrowdQueue, isObserver, viewerSeat, dispatch]);
+
+  // Drag-and-Drop handlers
+  const handleHandDragStart = useCallback(
+    (_pid: PlayerId, idx: number) => {
+      dragDropCommittedRef.current = false;
+      dragStartedUnselectedHandRef.current = validSelectedHandIndex !== idx;
+      setIsDraggingAction(true);
+      setAttackingInstId(null);
+      setSelectedBoardInstId(null);
+      setInspectedZoneCard(null);
+      setInspectedHandSlot(null);
+      if (validSelectedHandIndex !== idx) {
+        setPlayFutureSide(false);
+        setUseAlternateCost(false);
+        setAsPurityToken(false);
+        setAttachMpOnPlayCount(0);
+        setSelectedHandIndex(idx);
+      }
+    },
+    [validSelectedHandIndex]
+  );
+
+  const handleHandDragEnd = useCallback(() => {
+    setIsDraggingAction(false);
+    setIsDragOverNonSlotRow(null);
+    if (!dragDropCommittedRef.current && dragStartedUnselectedHandRef.current) {
+      setSelectedHandIndex(null);
+      setPlayFutureSide(false);
+      setUseAlternateCost(false);
+      setAsPurityToken(false);
+      setAttachMpOnPlayCount(0);
+    }
+    dragStartedUnselectedHandRef.current = false;
+  }, []);
+
+  const handleAttackerDragStart = useCallback(
+    (instId: string) => {
+      dragDropCommittedRef.current = false;
+      dragStartedUnselectedAttackRef.current = effectiveAttackingInstId !== instId;
+      setIsDraggingAction(true);
+      setSelectedHandIndex(null);
+      setPlayFutureSide(false);
+      setAttackingInstId(instId);
+    },
+    [effectiveAttackingInstId]
+  );
+
+  const handleAttackerDragEnd = useCallback(() => {
+    setIsDraggingAction(false);
+    setIsDragOverDirectHp(false);
+    setHoveredAttackTargetId(null);
+    setHoveredDirectOpponentHp(false);
+    if (!dragDropCommittedRef.current && dragStartedUnselectedAttackRef.current) {
+      setAttackingInstId(null);
+    }
+    dragStartedUnselectedAttackRef.current = false;
+  }, []);
+
+  // Turn / Priority visual state flags
+  const isViewerPrompt =
+    !isObserver &&
+    state.pendingPrompt !== null &&
+    state.pendingPrompt.player === viewerSeat;
+  const isViewerReplyWindow =
+    !isObserver &&
+    (state.stage === 'ACTIVE' || state.stage === 'GS_USE') &&
+    state.replyChain.active &&
+    state.priorityPlayer === viewerSeat &&
+    !isViewerPrompt;
+  const isViewerMulligan =
+    !isObserver &&
+    state.stage === 'MULLIGAN' &&
+    state.priorityPlayer === viewerSeat;
+  const isViewerGsUse =
+    !isObserver &&
+    state.stage === 'GS_USE' &&
+    state.priorityPlayer === viewerSeat &&
+    !state.replyChain.active;
+  const isViewerTurn =
+    !isObserver &&
+    state.stage === 'ACTIVE' &&
+    state.activePlayer === viewerSeat;
+
+  const { sfxMuted, toggleSfxMuted, priorityFlashKind } = useMatchPriorityAlerts({
+    enabled: !isObserver && state.stage !== 'GAME_OVER' && state.stage !== 'PRE_GAME',
+    isViewerTurn,
+    isViewerReplyWindow,
+    isViewerPrompt,
+    isViewerMulligan,
+    isViewerGsUse,
+    turnNumber: state.turnNumber,
+  });
+
+  // Keyboard ergonomics:
+  // - Esc cancels active selection/attack/cost prompt
+  // - P toggles Bot Pause/Resume (Bot-vs-Bot & Solo vs. Bot)
+  // - . (Period) steps 1 bot action while paused
+  // - Space toggles Pause/Resume in Bot-vs-Bot, or triggers Pass Reply / Pass GS / Advance Phase in human play
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tgt = e.target as HTMLElement | null;
+      if (
+        tgt &&
+        (tgt.tagName === 'INPUT' ||
+          tgt.tagName === 'TEXTAREA' ||
+          tgt.tagName === 'SELECT' ||
+          tgt.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (handleUniversalCancel()) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (onToggleBotPause && state.stage !== 'GAME_OVER') {
+          e.preventDefault();
+          onToggleBotPause();
+        }
+        return;
+      }
+
+      if (e.key === '.' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (botPaused && onStepBot && state.stage !== 'GAME_OVER') {
+          e.preventDefault();
+          onStepBot();
+        }
+        return;
+      }
+
+      if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Never hijack Space if a button or link currently holds keyboard focus
+        if (tgt && (tgt.tagName === 'BUTTON' || tgt.tagName === 'A')) {
+          return;
+        }
+        if (isBotVsBot && onToggleBotPause && state.stage !== 'GAME_OVER') {
+          e.preventDefault();
+          onToggleBotPause();
+          return;
+        }
+        if (isObserver || state.pendingPrompt !== null) return;
+        if (isViewerReplyWindow) {
+          e.preventDefault();
+          dispatch({ type: 'PASS_PRIORITY', player: viewerSeat });
+          return;
+        }
+        if (isViewerGsUse) {
+          e.preventDefault();
+          dispatch({ type: 'PASS_GS_USE', player: viewerSeat });
+          return;
+        }
+        if (isViewerTurn && !state.replyChain.active) {
+          e.preventDefault();
+          setAttackingInstId(null);
+          dispatch({ type: 'ADVANCE_PHASE' });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleUniversalCancel,
+    onToggleBotPause,
+    botPaused,
+    onStepBot,
+    state.stage,
+    state.pendingPrompt,
+    state.replyChain.active,
+    isBotVsBot,
+    isObserver,
+    isViewerReplyWindow,
+    isViewerGsUse,
+    isViewerTurn,
+    dispatch,
+    viewerSeat,
+  ]);
 
   const handleInspectObserverHandCard = (pid: PlayerId, idx: number | null) => {
     if (idx === null) {
@@ -382,7 +1092,8 @@ export function PlayerMatchView({
       validSelectedHandIndex !== null &&
       owner === viewerSeat &&
       existing !== null &&
-      existing.card.faction === 'Sorcerers'
+      existing.card.faction === 'Sorcerers' &&
+      existing.attachedMp.length === 0
     ) {
       dispatch({
         type: 'ATTACH_MP_TO_BOARD_CARD',
@@ -403,28 +1114,8 @@ export function PlayerMatchView({
       owner === viewerSeat &&
       existing === null
     ) {
-      const rowCap = getRowSlotCapacity(state, viewerPlayer, row);
-      const cardIgnoresLimit =
-        !asPurityToken && doesCardIgnoreSlotLimit(activePlacementCard, row);
-      const rowAllowed = asPurityToken
-        ? row === 'front'
-        : isRowAllowedForCard(activePlacementCard, row);
-      const slotPartitionValid = cardIgnoresLimit
-        ? slotIndex >= rowCap
-        : slotIndex >= 0 && slotIndex < rowCap;
-      const canPlaceHere =
-        rowAllowed &&
-        slotPartitionValid &&
-        !isSlotLocked(state, viewerSeat, row, slotIndex) &&
-        validateCardPlay(activePlacementCard, viewerPlayer, row, slotIndex, {
-          bypassCostChecks: true,
-          fromHand: true,
-          state,
-          useAlternateCost,
-          asPurityToken,
-        }).legal;
-
-      if (!canPlaceHere) return;
+      const check = evaluateHandPlacement(activePlacementCard, row, slotIndex);
+      if (!check.legal) return;
 
       const attachMpHandIndices: number[] = [];
       if (attachMpOnPlayCount > 0 && !asPurityToken) {
@@ -458,7 +1149,7 @@ export function PlayerMatchView({
       return;
     }
 
-    // 4. Inspect clicked board card (opens Right Drawer Inspector without shifting layout vertically)
+    // 4. Inspect clicked board card
     if (existing) {
       setSelectedBoardInstId(existing.instanceId);
       setSelectedHandIndex(null);
@@ -554,7 +1245,139 @@ export function PlayerMatchView({
     setPlayFutureSide(false);
   };
 
-  // Action log grouping (same crisp pattern as RulesHarnessView)
+  // Surfaced READY Faction Rules for viewerSeat (never hidden inside a collapsed accordion!)
+  const readyViewerFactionRules = useMemo(() => {
+    if (isObserver || state.stage !== 'ACTIVE' || state.pendingPrompt !== null) return [];
+    return getPlayerFactionEffects(state, viewerSeat).filter(
+      (e) => e.status === 'READY' && Boolean(e.actionRuleId)
+    );
+  }, [isObserver, state, viewerSeat]);
+
+  // "What Just Happened?" Last Action Spotlight
+  const lastActionSpotlight = useMemo(
+    () => resolveLastActionSpotlight(state, cardCatalog),
+    [state, cardCatalog]
+  );
+
+  // Active Reply Chain top item spotlight (highlighted target on board + card preview)
+  const topReplyStackItem =
+    state.replyChain.active && state.replyChain.items.length > 0
+      ? state.replyChain.items[state.replyChain.items.length - 1]
+      : null;
+
+  const topReplyPreviewCard: CardDefinition | null = useMemo(() => {
+    if (!topReplyStackItem) return null;
+    if (topReplyStackItem.kind === 'PLAY_CARD') return topReplyStackItem.card;
+    if (topReplyStackItem.kind === 'ACTIVATE_CARD_EFFECT') return topReplyStackItem.sourceCard;
+    if (topReplyStackItem.kind === 'DECLARE_ATTACK') {
+      return findBoardInstance(state, topReplyStackItem.attackerInstanceId)?.instance.card ?? null;
+    }
+    return null;
+  }, [topReplyStackItem, state]);
+
+  const stackSpotlightBoardIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!topReplyStackItem) return ids;
+    if (
+      topReplyStackItem.kind === 'DECLARE_ATTACK' ||
+      topReplyStackItem.kind === 'FINALIZE_BATTLE'
+    ) {
+      ids.add(topReplyStackItem.attackerInstanceId);
+      if (topReplyStackItem.targetInstanceId) ids.add(topReplyStackItem.targetInstanceId);
+    } else if (
+      topReplyStackItem.kind === 'ACTIVATE_CARD_EFFECT' &&
+      topReplyStackItem.sourceInstanceId
+    ) {
+      ids.add(topReplyStackItem.sourceInstanceId);
+    }
+    return ids;
+  }, [topReplyStackItem]);
+
+  // SVG Curved Battlefield Tethers (Attack Aim, Active Floor Stack Attacks, Recent Clash, Shelter Links)
+  const activeBattlefieldTethers: BattlefieldTetherSpec[] = useMemo(() => {
+    const list: BattlefieldTetherSpec[] = [];
+
+    // 1. Live Attacker -> Hovered Legal Enemy Card or Opponent HP Pill
+    if (effectiveAttackingInstId) {
+      if (hoveredAttackTargetId) {
+        list.push({
+          id: `aim-${effectiveAttackingInstId}-${hoveredAttackTargetId}`,
+          fromSelector: `[data-board-inst-id="${effectiveAttackingInstId}"]`,
+          toSelector: `[data-board-inst-id="${hoveredAttackTargetId}"]`,
+          tone: 'attack-aim',
+          label: 'Attack',
+        });
+      } else if (hoveredDirectOpponentHp || isDragOverDirectHp) {
+        list.push({
+          id: `aim-direct-${effectiveAttackingInstId}-${oppSeat}`,
+          fromSelector: `[data-board-inst-id="${effectiveAttackingInstId}"]`,
+          toSelector: `[data-player-hp="${oppSeat}"]`,
+          tone: 'attack-aim',
+          label: 'Direct Attack',
+        });
+      }
+    }
+
+    // 2. Active Reply Chain Stack Attacks & Plays
+    if (state.replyChain.active) {
+      for (let i = 0; i < state.replyChain.items.length; i++) {
+        const item = state.replyChain.items[i];
+        const isTop = i === state.replyChain.items.length - 1;
+        if (item.kind === 'DECLARE_ATTACK' || item.kind === 'FINALIZE_BATTLE') {
+          list.push({
+            id: `stack-atk-${item.id}`,
+            fromSelector: `[data-board-inst-id="${item.attackerInstanceId}"]`,
+            toSelector: item.targetInstanceId
+              ? `[data-board-inst-id="${item.targetInstanceId}"]`
+              : `[data-player-hp="${item.targetPlayer}"]`,
+            tone: 'stack-attack',
+            label: isTop ? `SPD ${item.kind === 'DECLARE_ATTACK' ? item.spd : 'Clash'}` : undefined,
+          });
+        }
+      }
+    }
+
+    // 3. Recent Resolved Attack Clash Flash (750ms)
+    if (recentClashTether && !state.replyChain.active) {
+      list.push({
+        id: recentClashTether.id,
+        fromSelector: `[data-board-inst-id="${recentClashTether.attackerId}"]`,
+        toSelector: recentClashTether.targetId
+          ? `[data-board-inst-id="${recentClashTether.targetId}"]`
+          : `[data-player-hp="${recentClashTether.targetPlayer}"]`,
+        tone: 'recent-clash',
+      });
+    }
+
+    // 4. Hovered Shelter Building -> Sheltered Minions
+    if (hoveredShelterGroupIds && hoveredShelterGroupIds.length >= 2) {
+      const providerId = hoveredShelterGroupIds[0];
+      for (let i = 1; i < hoveredShelterGroupIds.length; i++) {
+        const childId = hoveredShelterGroupIds[i];
+        list.push({
+          id: `shelter-${providerId}-${childId}`,
+          fromSelector: `[data-board-inst-id="${providerId}"]`,
+          toSelector: `[data-board-inst-id="${childId}"]`,
+          tone: 'shelter',
+          label: i === 1 ? 'Shelter' : undefined,
+        });
+      }
+    }
+
+    return list;
+  }, [
+    effectiveAttackingInstId,
+    hoveredAttackTargetId,
+    hoveredDirectOpponentHp,
+    isDragOverDirectHp,
+    oppSeat,
+    state.replyChain.active,
+    state.replyChain.items,
+    recentClashTether,
+    hoveredShelterGroupIds,
+  ]);
+
+  // Action log grouping
   const annotatedActionLog = useMemo(() => {
     let turnOwner: PlayerId = state.firstPlayer;
     const chronological: Array<{ ev: EngineEvent; turnOwner: PlayerId }> = [];
@@ -582,35 +1405,30 @@ export function PlayerMatchView({
     [annotatedActionLog, logFilter]
   );
 
-  // Direct attack check when viewer is declaring an attack
   const directAttackCheck = effectiveAttackingInstId
     ? getAttackLegality(state, viewerSeat, effectiveAttackingInstId, oppSeat, null)
     : null;
 
-  // Turn / Priority visual state flags
-  const isViewerPrompt =
-    !isObserver &&
-    state.pendingPrompt !== null &&
-    state.pendingPrompt.player === viewerSeat;
-  const isViewerReplyWindow =
-    !isObserver &&
-    (state.stage === 'ACTIVE' || state.stage === 'GS_USE') &&
-    state.replyChain.active &&
-    state.priorityPlayer === viewerSeat &&
-    !isViewerPrompt;
-  const isViewerMulligan =
-    !isObserver &&
-    state.stage === 'MULLIGAN' &&
-    state.priorityPlayer === viewerSeat;
-  const isViewerGsUse =
-    !isObserver &&
-    state.stage === 'GS_USE' &&
-    state.priorityPlayer === viewerSeat &&
-    !state.replyChain.active;
-  const isViewerTurn =
-    !isObserver &&
-    state.stage === 'ACTIVE' &&
-    state.activePlayer === viewerSeat;
+  // Hand prompt candidates per seat
+  const viewerHandPromptMap = useMemo(() => {
+    if (!promptTargetIdx) return null;
+    const map = new Map<number, PromptCandidate>();
+    viewerPlayer.hand.forEach((_, idx) => {
+      const hit = promptTargetIdx.byHandSlotKey.get(makeHandSlotPromptKey(viewerSeat, idx));
+      if (hit) map.set(idx, hit);
+    });
+    return map.size > 0 ? map : null;
+  }, [promptTargetIdx, viewerPlayer.hand, viewerSeat]);
+
+  const oppHandPromptMap = useMemo(() => {
+    if (!promptTargetIdx) return null;
+    const map = new Map<number, PromptCandidate>();
+    oppPlayer.hand.forEach((_, idx) => {
+      const hit = promptTargetIdx.byHandSlotKey.get(makeHandSlotPromptKey(oppSeat, idx));
+      if (hit) map.set(idx, hit);
+    });
+    return map.size > 0 ? map : null;
+  }, [promptTargetIdx, oppPlayer.hand, oppSeat]);
 
   const renderBotSeatBadge = (seat: PlayerId) => {
     const brain = botBrains?.[seat];
@@ -627,6 +1445,29 @@ export function PlayerMatchView({
       >
         <Bot className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span>{shortTag}</span>
+      </span>
+    );
+  };
+
+  const renderPlayerFloatingPulses = (pid: PlayerId) => {
+    const pulse = playerPulses[pid];
+    if (!pulse || pulse.badges.length === 0) return null;
+    return (
+      <span aria-hidden="true" className="inline-flex items-center gap-1">
+        {pulse.badges.map((b, i) => (
+          <span
+            key={`${b.text}-${i}`}
+            className={`animate-remnants-float-badge rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none ${
+              b.tone === 'damage'
+                ? 'border-[#FCA5A5] bg-[#DC2626] text-white'
+                : b.tone === 'heal'
+                  ? 'border-[#86EFAC] bg-[#15803D] text-white'
+                  : 'border-[#FDE68A] bg-[#B45309] text-white'
+            }`}
+          >
+            {b.text}
+          </span>
+        ))}
       </span>
     );
   };
@@ -668,11 +1509,13 @@ export function PlayerMatchView({
         )}
 
         {hasFactionAccess(p, 'Kingdom', 0, undefined, state) && (
-          <span className="rounded border border-[#334155] bg-[#0F172A] px-1.5 py-0.5 font-mono tabular-nums text-[10px] font-semibold text-[#F8FAFC]">
-            LV {p.resources.kingdomLv}
-            {p.activePayDiscount ? (
-              <span className="text-[#34D399]"> (-{p.activePayDiscount.amount})</span>
-            ) : null}
+          <span className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/55 bg-[#451A03]/50 px-2 py-0.5 font-mono tabular-nums text-[10px] font-bold text-[#FEF3C7]">
+            <span>LV {p.resources.kingdomLv}</span>
+            {p.activePayDiscount && (
+              <span className="rounded bg-[#065F46] px-1 py-px text-[9px] font-semibold text-[#6EE7B7]">
+                Pay -{p.activePayDiscount.amount}
+              </span>
+            )}
           </span>
         )}
 
@@ -694,8 +1537,8 @@ export function PlayerMatchView({
         )}
 
         {hasFactionAccess(p, 'Arena', 0, undefined, state) && (
-          <span className="rounded border border-[#EA580C]/60 bg-[#7C2D12]/30 px-1.5 py-0.5 font-mono tabular-nums text-[10px] text-[#FFEDD5]">
-            C:{p.resources.arenaCheers} B:{p.resources.arenaBoos} Cap:{topology.arenaFrontCap ?? 1}
+          <span className="rounded border border-[#EA580C]/60 bg-[#7C2D12]/35 px-1.5 py-0.5 font-mono tabular-nums text-[10px] text-[#FFEDD5]">
+            Cheers:{p.resources.arenaCheers} · Boos:{p.resources.arenaBoos} · Cap:{topology.arenaFrontCap ?? 1}
           </span>
         )}
 
@@ -726,6 +1569,12 @@ export function PlayerMatchView({
           </span>
         )}
 
+        {p.extraDiscardCostUntilStartOf && (
+          <span className="rounded border border-[#F43F5E]/50 bg-[#4C0519]/40 px-1.5 py-0.5 font-mono text-[10px] text-[#FDA4AF]">
+            Subjugated (+1 Discard)
+          </span>
+        )}
+
         {p.blockCostReductionUntilStartOf && (
           <span className="rounded border border-[#F43F5E]/50 bg-[#4C0519]/40 px-1.5 py-0.5 font-mono text-[10px] text-[#FDA4AF]">
             Subjugated
@@ -749,6 +1598,37 @@ export function PlayerMatchView({
     );
   };
 
+  const getBoardInstancePromptVisual = (inst: BoardCardInstance): PromptTargetVisualState | null => {
+    if (!promptTargetIdx) return null;
+    const matching = promptTargetIdx.prompt.candidates.filter(
+      (c) => c.ref.kind === 'BOARD_CARD' && c.ref.instanceId === inst.instanceId
+    );
+    if (matching.length === 0) return null;
+    const selectedCount = matching.filter((c) => selectedPromptIds.includes(c.id)).length;
+    return {
+      eligible: true,
+      selectedCount,
+      totalCharges: matching.length,
+      isCost: promptTargetIdx.isCostPrompt,
+    };
+  };
+
+  const getEmptySlotPromptVisual = (
+    owner: PlayerId,
+    row: BoardRow,
+    slotIndex: number
+  ): PromptTargetVisualState | null => {
+    if (!promptTargetIdx) return null;
+    const cand = promptTargetIdx.byBoardSlotKey.get(makeBoardSlotPromptKey(owner, row, slotIndex));
+    if (!cand) return null;
+    return {
+      eligible: true,
+      selectedCount: selectedPromptIds.includes(cand.id) ? 1 : 0,
+      totalCharges: 1,
+      isCost: promptTargetIdx.isCostPrompt,
+    };
+  };
+
   // Helper: render a single board half (opponent mirrored outside-in, viewer outside-in)
   const renderBoardSide = (pid: PlayerId, isOpponentSide: boolean) => {
     const allowInteract = !isOpponentSide && !isObserver;
@@ -758,7 +1638,23 @@ export function PlayerMatchView({
     const frontCap = getRowSlotCapacity(state, p, 'front');
     const backCap = getRowSlotCapacity(state, p, 'back');
 
-    const buildRowMeta = (row: BoardRow, label: string, rowCap: number, rawSlots: Array<BoardCardInstance | null>) => {
+    const activeArenaFrontCount =
+      topology.arenaFrontCap !== null
+        ? p.frontSlots.filter(
+            (s) =>
+              s !== null &&
+              !isBoardCardInactive(s) &&
+              instHasFaction(s, 'Arena') &&
+              !doesInstanceIgnoreSlotLimit(s, 'front')
+          ).length
+        : null;
+
+    const buildRowMeta = (
+      row: BoardRow,
+      label: string,
+      rowCap: number,
+      rawSlots: Array<BoardCardInstance | null>
+    ) => {
       const regularSlots: Array<BoardCardInstance | null> = Array.from(
         { length: rowCap },
         (_, i) => rawSlots[i] ?? null
@@ -781,14 +1677,7 @@ export function PlayerMatchView({
         allowInteract &&
         activePlacementCard !== null &&
         placementIgnoresLimit &&
-        isRowAllowedForCard(activePlacementCard, row) &&
-        validateCardPlay(activePlacementCard, p, row, overflowTargetIdx, {
-          bypassCostChecks: true,
-          fromHand: true,
-          state,
-          useAlternateCost,
-          asPurityToken,
-        }).legal;
+        evaluateHandPlacement(activePlacementCard, row, overflowTargetIdx).legal;
 
       return {
         row,
@@ -807,23 +1696,109 @@ export function PlayerMatchView({
 
     const renderNonSlotTray = (meta: ReturnType<typeof buildRowMeta>) => {
       if (meta.overflowEntries.length === 0 && !meta.canPlayToNonSlotZone) return null;
+      const allCrowdTokens =
+        meta.overflowEntries.length > 0 &&
+        meta.overflowEntries.every(({ inst }) => inst.card.faceState === 'CROWD_MEMBER');
+      const readyCrowdIds = allowInteract
+        ? meta.overflowEntries
+            .filter(
+              ({ inst }) =>
+                inst.card.faceState === 'CROWD_MEMBER' &&
+                canExhaustCrowdMemberNow(state, pid, inst)
+            )
+            .map(({ inst }) => inst.instanceId)
+        : [];
+
       return (
         <div
           key={`${pid}-${meta.row}-nonslot`}
           aria-label={`${getDisplayName(pid)} ${meta.label} Non-Slot Tray`}
-          className="rounded-md border border-[#334155]/80 bg-[#0F172A]/60 px-2 py-1.5 space-y-1"
+          onDragOver={
+            meta.canPlayToNonSlotZone
+              ? (e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (isDragOverNonSlotRow !== meta.row) setIsDragOverNonSlotRow(meta.row);
+                }
+              : undefined
+          }
+          onDragLeave={
+            meta.canPlayToNonSlotZone
+              ? () => {
+                  setIsDragOverNonSlotRow((cur) => (cur === meta.row ? null : cur));
+                }
+              : undefined
+          }
+          onDrop={
+            meta.canPlayToNonSlotZone
+              ? (e) => {
+                  e.preventDefault();
+                  setIsDragOverNonSlotRow(null);
+                  dragDropCommittedRef.current = true;
+                  handleSlotClick(pid, meta.row, meta.overflowTargetIdx, null);
+                }
+              : undefined
+          }
+          className={`rounded-md border px-2 py-1 space-y-1 transition-colors ${
+            meta.canPlayToNonSlotZone && isDragOverNonSlotRow === meta.row
+              ? 'border-[#4ADE80] bg-[#16A34A]/20 ring-2 ring-[#4ADE80]'
+              : 'border-[#334155]/80 bg-[#0F172A]/60'
+          }`}
         >
-          <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wide text-[#94A3B8]">
-            <span>{meta.label} Non-Slot</span>
-            <span className="tabular-nums">{meta.overflowEntries.length} active</span>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono uppercase tracking-wide text-[#94A3B8]">
+            <span>
+              {meta.label} Non-Slot{allCrowdTokens ? ' · Crowd' : ''}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {readyCrowdIds.length >= 2 && (
+                <div className="inline-flex items-center gap-1 font-sans normal-case">
+                  <button
+                    type="button"
+                    disabled={batchCrowdQueue !== null}
+                    title={`Exhaust all ${readyCrowdIds.length} ready Crowd Members for +${readyCrowdIds.length} Cheers`}
+                    onClick={() => {
+                      lastBatchCrowdSeqRef.current = -1;
+                      setBatchCrowdQueue({
+                        resource: 'CHEER',
+                        remainingIds: readyCrowdIds,
+                      });
+                    }}
+                    className="rounded bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-40 px-1.5 py-0.5 text-[10px] font-semibold text-white cursor-pointer whitespace-nowrap"
+                  >
+                    All +{readyCrowdIds.length} Cheers
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchCrowdQueue !== null}
+                    title={`Exhaust all ${readyCrowdIds.length} ready Crowd Members for +${readyCrowdIds.length} Boos`}
+                    onClick={() => {
+                      lastBatchCrowdSeqRef.current = -1;
+                      setBatchCrowdQueue({
+                        resource: 'BOO',
+                        remainingIds: readyCrowdIds,
+                      });
+                    }}
+                    className="rounded border border-[#FB923C]/80 bg-[#7C2D12]/70 hover:bg-[#9A3412] disabled:opacity-40 px-1.5 py-0.5 text-[10px] font-semibold text-[#FFEDD5] cursor-pointer whitespace-nowrap"
+                  >
+                    All +{readyCrowdIds.length} Boos
+                  </button>
+                </div>
+              )}
+              <span className="tabular-nums">{meta.overflowEntries.length} active</span>
+            </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+          <div
+            className={`grid gap-1.5 ${
+              allCrowdTokens ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-6' : 'grid-cols-2 sm:grid-cols-5'
+            }`}
+          >
             {meta.overflowEntries.map(({ inst, slotIndex }) => {
               const isAttachMpTarget =
                 allowInteract &&
                 isAttachingHandMp &&
                 inst.card.faction === 'Sorcerers' &&
                 inst.attachedMp.length === 0;
+              const promptVis = getBoardInstancePromptVisual(inst);
 
               return (
                 <BoardCardTile
@@ -840,7 +1815,33 @@ export function PlayerMatchView({
                   isPlaceableTarget={false}
                   isAttachMpTarget={isAttachMpTarget}
                   isNonSlot
+                  compactCrowd={inst.card.faceState === 'CROWD_MEMBER'}
                   interactive={allowInteract}
+                  promptTarget={promptVis}
+                  isStackSpotlightTarget={stackSpotlightBoardIds.has(inst.instanceId)}
+                  visualPulse={boardPulses[inst.instanceId] ?? null}
+                  isShelterHighlighted={Boolean(hoveredShelterGroupIds?.includes(inst.instanceId))}
+                  onHoverShelterRelation={setHoveredShelterGroupIds}
+                  isDraggingAny={isDraggingAction}
+                  onAttackerDragStart={allowInteract ? handleAttackerDragStart : undefined}
+                  onAttackerDragEnd={allowInteract ? handleAttackerDragEnd : undefined}
+                  onHoverAttackTarget={setHoveredAttackTargetId}
+                  onDropAction={() => {
+                    dragDropCommittedRef.current = true;
+                    handleSlotClick(pid, meta.row, slotIndex, inst);
+                  }}
+                  onPromptTargetClick={
+                    promptVis && promptTargetIdx
+                      ? () => {
+                          const nextId = findNextInstancePromptCandidateId(
+                            promptTargetIdx.prompt.candidates,
+                            inst.instanceId,
+                            selectedPromptIds
+                          );
+                          if (nextId) handleTogglePromptCandidateId(nextId);
+                        }
+                      : undefined
+                  }
                   onSlotClick={handleSlotClick}
                   onActivateBoardAbility={handleActivateBoardAbility}
                   onToggleAttackMode={handleToggleAttackMode}
@@ -856,10 +1857,10 @@ export function PlayerMatchView({
                 type="button"
                 onClick={() => handleSlotClick(pid, meta.row, meta.overflowTargetIdx, null)}
                 aria-label={`Play ${activePlacementCard?.name ?? 'card'} to ${meta.label} Non-Slot`}
-                className="min-h-[82px] rounded-md border border-dashed border-[#D97706] bg-[#D97706]/12 hover:bg-[#D97706]/22 p-2 text-left transition-colors flex flex-col justify-between cursor-pointer shadow-[0_0_10px_rgba(217,119,6,0.2)]"
+                className="min-h-[68px] rounded-md border border-dashed border-[#16A34A] bg-[#16A34A]/14 hover:bg-[#16A34A]/24 p-2 text-left transition-colors flex flex-col justify-between cursor-pointer shadow-[0_0_10px_rgba(22,163,74,0.25)]"
               >
-                <span className="font-mono text-[10px] text-[#FDE68A]">Non-Slot</span>
-                <span className="text-xs font-semibold text-[#FDE68A]">+ Play Here</span>
+                <span className="font-mono text-[10px] text-[#86EFAC]">Non-Slot</span>
+                <span className="text-xs font-semibold text-[#86EFAC]">+ Play Here</span>
               </button>
             )}
           </div>
@@ -867,82 +1868,182 @@ export function PlayerMatchView({
       );
     };
 
-    const renderSlottedRow = (meta: ReturnType<typeof buildRowMeta>) => (
-      <div key={`${pid}-${meta.row}-slotted`} className="space-y-1">
-        <div className="flex items-center justify-between text-[10px] text-[#94A3B8] px-0.5">
-          <span className="font-medium uppercase tracking-wider">{meta.label}</span>
-          <span className="font-mono tabular-nums">
-            {meta.regularSlots.filter(Boolean).length}/{meta.rowCap}
-            {meta.overflowEntries.length > 0 ? ` · +${meta.overflowEntries.length} non-slot` : ''}
-          </span>
+    const renderSlottedRow = (meta: ReturnType<typeof buildRowMeta>) => {
+      const occupiedCount = meta.regularSlots.filter(Boolean).length;
+      const hasAnySlotLock = meta.regularSlots.some((_, idx) =>
+        isSlotLocked(state, pid, meta.row, idx)
+      );
+      const hasAnyGhost = meta.regularSlots.some(
+        (_, idx) => Boolean(slotGhosts[`${pid}:${meta.row}:${idx}`])
+      );
+      const hasAnySlotPrompt = meta.regularSlots.some(
+        (_, idx) => getEmptySlotPromptVisual(pid, meta.row, idx) !== null
+      );
+      const hasAnyPlaceable =
+        allowInteract &&
+        !meta.placementIgnoresLimit &&
+        activePlacementCard !== null &&
+        meta.regularSlots.some(
+          (inst, idx) =>
+            inst === null && evaluateHandPlacement(activePlacementCard, meta.row, idx).legal
+        );
+
+      const renderSlimEmptyLane =
+        occupiedCount === 0 &&
+        !hasAnySlotLock &&
+        !hasAnyGhost &&
+        !hasAnySlotPrompt &&
+        !hasAnyPlaceable;
+
+      const showHeadlinerBadge =
+        meta.row === 'front' && topology.arenaFrontCap !== null && activeArenaFrontCount !== null;
+
+      if (renderSlimEmptyLane) {
+        return (
+          <div
+            key={`${pid}-${meta.row}-slotted-slim`}
+            aria-label={`${getDisplayName(pid)} ${meta.label} (0/${meta.rowCap} empty)`}
+            className="flex items-center justify-between rounded border border-dashed border-[#334155]/60 bg-[#0F172A]/35 px-2.5 py-1 text-[10px] text-[#64748B]"
+          >
+            <div className="flex items-center gap-2">
+              <span className="font-medium uppercase tracking-wider text-[#94A3B8]/80">
+                {meta.label}
+              </span>
+              {showHeadlinerBadge && (
+                <span className="rounded border border-[#EA580C]/40 bg-[#7C2D12]/25 px-1.5 py-px font-mono text-[9px] text-[#FDBA74]">
+                  Headliners 0/{topology.arenaFrontCap}
+                </span>
+              )}
+            </div>
+            <span className="font-mono tabular-nums">
+              0/{meta.rowCap} Empty
+              {meta.overflowEntries.length > 0 ? ` · +${meta.overflowEntries.length} non-slot` : ''}
+            </span>
+          </div>
+        );
+      }
+
+      return (
+        <div key={`${pid}-${meta.row}-slotted`} className="space-y-1">
+          <div className="flex items-center justify-between text-[10px] text-[#94A3B8] px-0.5">
+            <div className="flex items-center gap-2">
+              <span className="font-medium uppercase tracking-wider">{meta.label}</span>
+              {showHeadlinerBadge && (
+                <span
+                  title="Arena Front Headliner Cap — additional Front cards enter Inactive (effects off & do not block Front)"
+                  className={`rounded border px-1.5 py-px font-mono text-[9px] font-semibold ${
+                    activeArenaFrontCount! >= topology.arenaFrontCap!
+                      ? 'border-[#F59E0B]/70 bg-[#451A03]/70 text-[#FDE68A]'
+                      : 'border-[#EA580C]/45 bg-[#7C2D12]/30 text-[#FDBA74]'
+                  }`}
+                >
+                  Headliners: {activeArenaFrontCount}/{topology.arenaFrontCap} Active
+                </span>
+              )}
+            </div>
+            <span className="font-mono tabular-nums">
+              {occupiedCount}/{meta.rowCap}
+              {meta.overflowEntries.length > 0 ? ` · +${meta.overflowEntries.length} non-slot` : ''}
+            </span>
+          </div>
+          <div
+            className={`grid gap-1.5 ${
+              meta.rowCap >= 6 ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-5'
+            }`}
+          >
+            {meta.regularSlots.map((inst, idx) => {
+              const isPlaceableTarget =
+                allowInteract &&
+                !meta.placementIgnoresLimit &&
+                idx < meta.rowCap &&
+                activePlacementCard !== null &&
+                inst === null &&
+                evaluateHandPlacement(activePlacementCard, meta.row, idx).legal;
+
+              const isAttachMpTarget =
+                allowInteract &&
+                isAttachingHandMp &&
+                inst !== null &&
+                inst.card.faction === 'Sorcerers' &&
+                inst.attachedMp.length === 0;
+
+              const promptVis = inst
+                ? getBoardInstancePromptVisual(inst)
+                : getEmptySlotPromptVisual(pid, meta.row, idx);
+              const emptySlotCand = !inst
+                ? promptTargetIdx?.byBoardSlotKey.get(makeBoardSlotPromptKey(pid, meta.row, idx))
+                : null;
+
+              return (
+                <BoardCardTile
+                  key={idx}
+                  match={state}
+                  playerId={pid}
+                  row={meta.row}
+                  rowLabel={meta.label}
+                  slotIndex={idx}
+                  inst={inst}
+                  actingPlayerId={viewerSeat}
+                  attackingInstId={effectiveAttackingInstId}
+                  selectedBoardInstId={selectedBoardInstId}
+                  isPlaceableTarget={isPlaceableTarget}
+                  isAttachMpTarget={isAttachMpTarget}
+                  interactive={allowInteract}
+                  promptTarget={promptVis}
+                  isStackSpotlightTarget={Boolean(
+                    inst && stackSpotlightBoardIds.has(inst.instanceId)
+                  )}
+                  visualPulse={inst ? boardPulses[inst.instanceId] ?? null : null}
+                  destroyedGhost={!inst ? slotGhosts[`${pid}:${meta.row}:${idx}`] ?? null : null}
+                  isShelterHighlighted={Boolean(
+                    inst && hoveredShelterGroupIds?.includes(inst.instanceId)
+                  )}
+                  onHoverShelterRelation={setHoveredShelterGroupIds}
+                  isDraggingAny={isDraggingAction}
+                  onAttackerDragStart={allowInteract ? handleAttackerDragStart : undefined}
+                  onAttackerDragEnd={allowInteract ? handleAttackerDragEnd : undefined}
+                  onHoverAttackTarget={setHoveredAttackTargetId}
+                  onDropAction={() => {
+                    dragDropCommittedRef.current = true;
+                    handleSlotClick(pid, meta.row, idx, inst);
+                  }}
+                  onPromptTargetClick={
+                    promptVis && promptTargetIdx
+                      ? () => {
+                          if (inst) {
+                            const nextId = findNextInstancePromptCandidateId(
+                              promptTargetIdx.prompt.candidates,
+                              inst.instanceId,
+                              selectedPromptIds
+                            );
+                            if (nextId) handleTogglePromptCandidateId(nextId);
+                          } else if (emptySlotCand) {
+                            handleTogglePromptCandidateId(emptySlotCand.id);
+                          }
+                        }
+                      : undefined
+                  }
+                  onSlotClick={handleSlotClick}
+                  onActivateBoardAbility={handleActivateBoardAbility}
+                  onToggleAttackMode={handleToggleAttackMode}
+                  onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
+                  onExhaustCrowdMember={handleExhaustCrowdMember}
+                  onReturnSidelinedToFront={handleReturnSidelinedToFront}
+                  onTransferMachinePower={handleTransferMachinePower}
+                />
+              );
+            })}
+          </div>
         </div>
-        <div
-          className={`grid gap-1.5 ${
-            meta.rowCap >= 6 ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-5'
-          }`}
-        >
-          {meta.regularSlots.map((inst, idx) => {
-            const slotLocked = isSlotLocked(state, pid, meta.row, idx);
-            const isPlaceableTarget =
-              allowInteract &&
-              !slotLocked &&
-              !meta.placementIgnoresLimit &&
-              idx < meta.rowCap &&
-              activePlacementCard !== null &&
-              inst === null &&
-              (asPurityToken
-                ? meta.row === 'front'
-                : isRowAllowedForCard(activePlacementCard, meta.row)) &&
-              validateCardPlay(activePlacementCard, p, meta.row, idx, {
-                bypassCostChecks: true,
-                fromHand: true,
-                state,
-                useAlternateCost,
-                asPurityToken,
-              }).legal;
+      );
+    };
 
-            const isAttachMpTarget =
-              allowInteract &&
-              isAttachingHandMp &&
-              inst !== null &&
-              inst.card.faction === 'Sorcerers' &&
-              inst.attachedMp.length === 0;
-
-            return (
-              <BoardCardTile
-                key={idx}
-                match={state}
-                playerId={pid}
-                row={meta.row}
-                rowLabel={meta.label}
-                slotIndex={idx}
-                inst={inst}
-                actingPlayerId={viewerSeat}
-                attackingInstId={effectiveAttackingInstId}
-                selectedBoardInstId={selectedBoardInstId}
-                isPlaceableTarget={isPlaceableTarget}
-                isAttachMpTarget={isAttachMpTarget}
-                interactive={allowInteract}
-                onSlotClick={handleSlotClick}
-                onActivateBoardAbility={handleActivateBoardAbility}
-                onToggleAttackMode={handleToggleAttackMode}
-                onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
-                onExhaustCrowdMember={handleExhaustCrowdMember}
-                onReturnSidelinedToFront={handleReturnSidelinedToFront}
-                onTransferMachinePower={handleTransferMachinePower}
-              />
-            );
-          })}
-        </div>
-      </div>
-    );
-
-    // STRICTLY OUTSIDE-IN ORDERING:
-    // Top (Opponent):  Non-Slot Back -> Back -> Front -> Non-Slot Front (facing center!)
-    // Bottom (You):    Non-Slot Front (facing center!) -> Front -> Back -> Non-Slot Back
+    // STRICTLY OUTSIDE-IN ORDERING (Hard UI Guardrail #2):
+    // Top (Opponent):  Non-Slot Back -> Back -> Front -> Non-Slot Front
+    // Bottom (You):    Non-Slot Front -> Front -> Back -> Non-Slot Back
     if (isOpponentSide) {
       return (
-        <div className="space-y-1.5">
+        <div className="space-y-1">
           {renderNonSlotTray(backMeta)}
           {renderSlottedRow(backMeta)}
           {renderSlottedRow(frontMeta)}
@@ -952,7 +2053,7 @@ export function PlayerMatchView({
     }
 
     return (
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         {renderNonSlotTray(frontMeta)}
         {renderSlottedRow(frontMeta)}
         {renderSlottedRow(backMeta)}
@@ -1002,20 +2103,22 @@ export function PlayerMatchView({
   const renderReplyStackList = () => {
     if (state.replyChain.items.length === 0) return null;
     return (
-      <ol className="mt-2 divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A]/90 text-xs">
+      <ol className="mt-1.5 divide-y divide-[#334155]/70 rounded-md border border-[#334155] bg-[#0F172A]/90 text-xs">
         {[...state.replyChain.items].reverse().map((item, revIdx) => {
           const stackNum = state.replyChain.items.length - revIdx;
           const actorLabel =
             !isObserver && item.actor === viewerSeat ? 'You' : getDisplayName(item.actor);
-          return (
-            <li
-              key={item.id}
-              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1"
-            >
+          const stackPromptCand = promptTargetIdx?.byStackItemId.get(item.id) ?? null;
+          const isStackPicked = Boolean(
+            stackPromptCand && selectedPromptIds.includes(stackPromptCand.id)
+          );
+
+          const textContent = (
+            <>
               <span className="text-[#F8FAFC]">
                 <span className="font-mono tabular-nums text-[#94A3B8] mr-1.5">
                   #{stackNum}
-                  {revIdx === 0 ? ' (Next)' : ''}
+                  {revIdx === 0 ? ' (Floor Top)' : ''}
                 </span>
                 {item.kind === 'PLAY_CARD'
                   ? `${actorLabel} ${item.isReply ? 'Reply' : 'Play'}: ${item.card.name} → ${
@@ -1033,13 +2136,47 @@ export function PlayerMatchView({
                             ? `End Phase Continuation`
                             : `${actorLabel} Rule: ${item.label}`}
               </span>
-              <span className="font-mono tabular-nums text-[#D97706]">
-                {item.kind === 'FINALIZE_BATTLE'
-                  ? 'Step 6–7'
-                  : item.kind === 'CONTINUE_ZERO_DUR' || item.kind === 'CONTINUE_END_PHASE'
-                    ? 'Auto'
-                    : `SPD ${item.spd}`}
+              <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[#D97706]">
+                {stackPromptCand && (
+                  <span className="rounded bg-[#7C3AED] px-1.5 py-px font-sans text-[10px] font-semibold text-white">
+                    {isStackPicked ? 'Selected ✓' : 'Target Stack Item'}
+                  </span>
+                )}
+                <span>
+                  {item.kind === 'FINALIZE_BATTLE'
+                    ? 'Step 6–7'
+                    : item.kind === 'CONTINUE_ZERO_DUR' || item.kind === 'CONTINUE_END_PHASE'
+                      ? 'Auto'
+                      : `SPD ${item.spd}`}
+                </span>
               </span>
+            </>
+          );
+
+          if (stackPromptCand) {
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => handleTogglePromptCandidateId(stackPromptCand.id)}
+                  className={`w-full flex flex-wrap items-center justify-between gap-2 px-2.5 py-1 text-left transition-colors cursor-pointer ${
+                    isStackPicked
+                      ? 'bg-[#D97706]/25 ring-1 ring-[#F59E0B]'
+                      : 'bg-[#2E1065]/45 hover:bg-[#2E1065]/70'
+                  }`}
+                >
+                  {textContent}
+                </button>
+              </li>
+            );
+          }
+
+          return (
+            <li
+              key={item.id}
+              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1"
+            >
+              {textContent}
             </li>
           );
         })}
@@ -1047,11 +2184,283 @@ export function PlayerMatchView({
     );
   };
 
+  // Show pinned Bot Playback & Speed Dock in AI-vs-AI AND Solo vs. Bot (Special Priority A)
+  const showPinnedBotPlaybackDock =
+    isBotVsBot ||
+    (mode === 'solo-bot' && (Boolean(onToggleBotPause) || Boolean(onSetBotStepDelayMs)));
+  const activeSpeedPresets = isBotVsBot ? AI_VS_AI_SPEED_PRESETS : SOLO_BOT_SPEED_PRESETS;
+
+  // Compute inline Active Play Bar options when viewer selects a hand card
+  const selectedHandPlayOptions = useMemo(() => {
+    if (isObserver || validSelectedHandIndex === null || !resolvedSelectedHandDef) return null;
+    if (resolvedSelectedHandDef.isMpCard) {
+      return {
+        isMp: true as const,
+        tokenInfo: resolveTokenFace({
+          card: resolvedSelectedHandDef,
+          ownerPlayer: viewerPlayer,
+          cardCatalog,
+        }),
+      };
+    }
+
+    const baseCard = viewerPlayer.hand[validSelectedHandIndex];
+    const canSwitchFuture =
+      Boolean(baseCard) &&
+      !baseCard.isMpCard &&
+      hasFactionAccess(viewerPlayer, 'Chronites', 2, undefined, state) &&
+      cardHasFaction(baseCard, 'Chronites') &&
+      baseCard.linkedCardId !== null &&
+      cardCatalog.has(baseCard.linkedCardId);
+    const futureDef =
+      canSwitchFuture && baseCard?.linkedCardId
+        ? cardCatalog.get(baseCard.linkedCardId) ?? null
+        : null;
+
+    const canUseAltCost = canPlayCardWithAlternateCost(state, viewerSeat, resolvedSelectedHandDef);
+    const canUsePurity = canPlayCardAsPurityToken(state, viewerSeat, resolvedSelectedHandDef);
+    const effHandCost = getEffectivePlayCost(state, viewerPlayer, resolvedSelectedHandDef, {
+      useAlternateCost,
+      asPurityToken,
+    });
+    const batteryReserveMp = getManaBatteryReserveHp(viewerPlayer);
+    const mpReservedForPlayCost = Math.max(
+      0,
+      effHandCost.sorcererMp - batteryReserveMp - viewerPlayer.resources.sorcererMp
+    );
+    const availableAttachMp =
+      cardHasFaction(resolvedSelectedHandDef, 'Sorcerers') &&
+      hasFactionAccess(viewerPlayer, 'Sorcerers', 0, undefined, state)
+        ? Math.max(0, getHandMpCardsCount(viewerPlayer) - mpReservedForPlayCost)
+        : 0;
+
+    const baseLv =
+      resolvedSelectedHandDef.faction === 'Kingdom'
+        ? parseKingdomLevelCost(resolvedSelectedHandDef.cost)
+        : null;
+    const effLv =
+      baseLv !== null ? computeEffectiveKingdomLvCost(viewerPlayer, resolvedSelectedHandDef) : null;
+
+    return {
+      isMp: false as const,
+      tokenInfo: resolveTokenFace({
+        card: resolvedSelectedHandDef,
+        ownerPlayer: viewerPlayer,
+        cardCatalog,
+      }),
+      canSwitchFuture,
+      futureDef,
+      canUseAltCost,
+      canUsePurity,
+      availableAttachMp,
+      costDisplay:
+        baseLv !== null && effLv !== null && effLv < baseLv
+          ? `LV${baseLv}→LV${effLv}`
+          : resolvedSelectedHandDef.cost || '0',
+    };
+  }, [
+    isObserver,
+    validSelectedHandIndex,
+    resolvedSelectedHandDef,
+    viewerPlayer,
+    cardCatalog,
+    state,
+    viewerSeat,
+    useAlternateCost,
+    asPurityToken,
+  ]);
+
+  const oppPlayerPromptCand = promptTargetIdx?.byPlayerId.get(oppSeat) ?? null;
+  const oppPlayerPromptPicked = Boolean(
+    oppPlayerPromptCand && selectedPromptIds.includes(oppPlayerPromptCand.id)
+  );
+  const viewerPlayerPromptCand = promptTargetIdx?.byPlayerId.get(viewerSeat) ?? null;
+  const viewerPlayerPromptPicked = Boolean(
+    viewerPlayerPromptCand && selectedPromptIds.includes(viewerPlayerPromptCand.id)
+  );
+
   return (
-    <div className="mx-auto max-w-[1440px] px-3 py-2.5">
-      <div className="flex flex-col lg:flex-row items-start gap-3">
+    <div
+      onContextMenu={(e) => {
+        // Right-click anywhere on the battlefield cancels active hand play / attack / cost prompt!
+        if (handleUniversalCancel()) {
+          e.preventDefault();
+        }
+      }}
+      className="mx-auto max-w-[1440px] px-3 py-2 space-y-2"
+    >
+      {/* ====================================================================
+       * 0. ROCK-STEADY PINNED BOT PLAYBACK & SPEED DOCK (Special Priority A)
+       * Sits ABOVE the board in a fixed-height sticky bar with locked button
+       * pixel widths so Pause/Resume & Bot Speed NEVER shift by even 1px!
+       * ================================================================== */}
+      {showPinnedBotPlaybackDock && (
+        <section
+          aria-label={isBotVsBot ? 'AI vs AI Playback Controls' : 'Bot Pacing Controls'}
+          className="sticky top-[56px] z-30 flex h-10 items-center justify-between gap-2 rounded-lg border border-[#38BDF8]/45 bg-[#0F172A]/96 px-2.5 shadow-[0_6px_20px_rgba(15,23,42,0.85)] backdrop-blur-xs"
+        >
+          {/* Left Locked-Width Cluster: [Pause/Resume 98px] [Step 1 78px] [Speed Presets Fixed] */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onToggleBotPause && (
+              <button
+                type="button"
+                disabled={state.stage === 'GAME_OVER'}
+                onClick={onToggleBotPause}
+                title={
+                  isBotVsBot
+                    ? 'Toggle Pause / Resume (Shortcut: P or Space)'
+                    : 'Pause or resume bot actions (Shortcut: P)'
+                }
+                className={`inline-flex h-7 w-[98px] shrink-0 items-center justify-center gap-1.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  botPaused
+                    ? 'border-[#D97706] bg-[#D97706] text-[#0F172A] hover:bg-[#F59E0B]'
+                    : 'border-[#475569] bg-[#1E293B] text-[#F8FAFC] hover:border-[#94A3B8]'
+                }`}
+              >
+                {botPaused ? (
+                  <>
+                    <Play className="h-3 w-3 shrink-0 fill-current" aria-hidden="true" />
+                    <span>Resume</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Pause</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {onStepBot && (
+              <button
+                type="button"
+                disabled={!botPaused || state.stage === 'GAME_OVER'}
+                onClick={onStepBot}
+                title={
+                  botPaused
+                    ? 'Execute 1 bot action and remain paused (Shortcut: .)'
+                    : 'Pause first to step 1 bot action at a time'
+                }
+                className="inline-flex h-7 w-[78px] shrink-0 items-center justify-center gap-1 rounded-md border border-[#38BDF8]/60 bg-[#0284C7]/15 text-xs font-medium text-[#BAE6FD] hover:bg-[#0284C7]/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+              >
+                <StepForward className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>Step 1</span>
+              </button>
+            )}
+
+            {onSetBotStepDelayMs && (
+              <div
+                role="group"
+                aria-label="Bot step speed"
+                className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md border border-[#334155] bg-[#1E293B]/90 p-0.5"
+              >
+                {activeSpeedPresets.map((preset) => {
+                  const isActive = botStepDelayMs === preset.ms;
+                  return (
+                    <button
+                      key={preset.ms}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => onSetBotStepDelayMs(preset.ms)}
+                      className={`inline-flex h-5.5 w-[54px] shrink-0 items-center justify-center rounded font-mono text-[11px] cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-[#D97706] font-bold text-[#0F172A]'
+                          : 'text-[#94A3B8] hover:text-[#E2E8F0]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Center Elastic Truncated Status Slot (never pushes left or right controls!) */}
+          <div className="min-w-0 flex-1 hidden sm:flex items-center justify-center px-2">
+            <span className="truncate font-mono text-[11px] text-[#CBD5E1]">
+              {state.stage === 'GAME_OVER'
+                ? state.winner
+                  ? `Match Complete — ${getDisplayName(state.winner)} Wins`
+                  : 'Match Complete'
+                : opponentPromptLabel
+                  ? opponentPromptLabel
+                  : botPaused
+                    ? 'Bot Paused (press P to resume, . to step)'
+                    : isBotVsBot
+                      ? `Observing T${state.turnNumber} · ${SHORT_PHASE_NAMES[state.phase]} (press Space or P to pause)`
+                      : `Solo vs Bot · Shortcut: P to pause bot`}
+            </span>
+          </div>
+
+          {/* Right Locked Observer Utilities */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {isBotVsBot && onToggleRevealAllHands && (
+              <button
+                type="button"
+                aria-pressed={Boolean(revealAllHands)}
+                onClick={onToggleRevealAllHands}
+                className={`inline-flex h-7 w-[108px] shrink-0 items-center justify-center gap-1 rounded-md border text-xs font-medium cursor-pointer transition-colors ${
+                  revealAllHands
+                    ? 'border-[#38BDF8]/60 bg-[#0284C7]/20 text-[#BAE6FD] hover:bg-[#0284C7]/30'
+                    : 'border-[#334155] bg-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC]'
+                }`}
+              >
+                {revealAllHands ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Hide Hands</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Show Hands</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {isBotVsBot && onUndo && (
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={() => {
+                  clearSelections();
+                  onUndo();
+                }}
+                title="Pause and step back 1 action"
+                className="inline-flex h-7 w-[68px] shrink-0 items-center justify-center gap-1 rounded-md border border-[#334155] bg-[#1E293B] text-xs font-medium text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Undo2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Undo</span>
+              </button>
+            )}
+
+            {isBotVsBot && onRematch && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearSelections();
+                  onRematch();
+                }}
+                title="Start a fresh AI vs AI rematch with a new shuffle seed"
+                className="inline-flex h-7 w-[88px] shrink-0 items-center justify-center gap-1 rounded-md border border-[#D97706]/60 bg-[#D97706]/15 text-xs font-semibold text-[#FDE68A] hover:bg-[#D97706]/25 cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Rematch</span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      <div className="flex flex-col lg:flex-row items-start gap-2.5">
         {/* MAIN BATTLEFIELD COLUMN */}
-        <div className="flex-1 min-w-0 w-full space-y-2">
+        <div ref={battlefieldContainerRef} className="relative flex-1 min-w-0 w-full space-y-1.5">
+          <BattlefieldTetherOverlay
+            containerRef={battlefieldContainerRef}
+            tethers={activeBattlefieldTethers}
+          />
           {/* ==============================================================
            * 1. TOP: OPPONENT ZONE
            * ============================================================ */}
@@ -1061,7 +2470,7 @@ export function PlayerMatchView({
               borderTopWidth: '3px',
               borderTopColor: oppLeading ? FACTION_COLORS[oppLeading] : '#64748B',
             }}
-            className="rounded-lg border border-[#334155] bg-[#1E293B]/80 p-2.5 space-y-2"
+            className="rounded-lg border border-[#334155] bg-[#1E293B]/80 p-2 space-y-1.5"
           >
             {/* Compact Opponent Status Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1097,11 +2506,45 @@ export function PlayerMatchView({
                   </span>
                 )}
 
-                {/* Opponent HP Pill — Transforms into glowing Attack Directly button when legal! */}
-                {effectiveAttackingInstId && directAttackCheck?.legal ? (
+                {/* Opponent HP Pill — Transforms into clickable target during direct attacks OR player-target prompts! */}
+                {oppPlayerPromptCand ? (
                   <button
                     type="button"
-                    onClick={() => {
+                    data-player-hp={oppSeat}
+                    onClick={() => handleTogglePromptCandidateId(oppPlayerPromptCand.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-bold transition-all cursor-pointer ${
+                      oppPlayerPromptPicked
+                        ? 'border-[#F59E0B] bg-[#D97706] text-[#0F172A] ring-2 ring-[#FDE68A]'
+                        : 'border-[#C084FC] bg-[#7C3AED] text-white shadow-[0_0_14px_rgba(168,85,247,0.65)] ring-2 ring-[#A855F7]/60 hover:bg-[#8B5CF6]'
+                    }`}
+                  >
+                    {oppPlayerPromptPicked ? (
+                      <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {oppPlayerPromptPicked ? 'Selected: ' : 'Target '}
+                      {getDisplayName(oppSeat)} (HP {oppPlayer.life}/{STARTING_PLAYER_LIFE})
+                    </span>
+                  </button>
+                ) : effectiveAttackingInstId && directAttackCheck?.legal ? (
+                  <button
+                    type="button"
+                    data-player-hp={oppSeat}
+                    onMouseEnter={() => setHoveredDirectOpponentHp(true)}
+                    onMouseLeave={() => setHoveredDirectOpponentHp(false)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (!isDragOverDirectHp) setIsDragOverDirectHp(true);
+                    }}
+                    onDragLeave={() => setIsDragOverDirectHp(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragOverDirectHp(false);
+                      setHoveredDirectOpponentHp(false);
+                      dragDropCommittedRef.current = true;
                       dispatch({
                         type: 'DECLARE_ATTACK',
                         player: viewerSeat,
@@ -1111,7 +2554,22 @@ export function PlayerMatchView({
                       });
                       setAttackingInstId(null);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#F87171] bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white shadow-[0_0_16px_rgba(220,38,38,0.65)] ring-2 ring-[#EF4444]/60 hover:bg-[#EF4444] transition-all cursor-pointer animate-pulse"
+                    onClick={() => {
+                      setHoveredDirectOpponentHp(false);
+                      dispatch({
+                        type: 'DECLARE_ATTACK',
+                        player: viewerSeat,
+                        attackerInstanceId: effectiveAttackingInstId,
+                        targetPlayer: oppSeat,
+                        targetInstanceId: null,
+                      });
+                      setAttackingInstId(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-bold text-white transition-all cursor-pointer ${
+                      isDragOverDirectHp
+                        ? 'border-[#FEE2E2] bg-[#EF4444] ring-4 ring-[#FCA5A5] shadow-[0_0_20px_rgba(248,113,113,0.9)]'
+                        : 'border-[#F87171] bg-[#DC2626] shadow-[0_0_16px_rgba(220,38,38,0.65)] ring-2 ring-[#EF4444]/60 hover:bg-[#EF4444] animate-pulse'
+                    }`}
                   >
                     <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>
@@ -1119,7 +2577,7 @@ export function PlayerMatchView({
                     </span>
                   </button>
                 ) : (
-                  <div className="inline-flex items-center gap-1.5">
+                  <div className="inline-flex items-center gap-1.5" data-player-hp={oppSeat}>
                     <span
                       className={`rounded-md border px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
                         oppPlayer.life <= 5
@@ -1141,6 +2599,8 @@ export function PlayerMatchView({
                     )}
                   </div>
                 )}
+
+                {renderPlayerFloatingPulses(oppSeat)}
 
                 <span className="hidden sm:inline text-[11px] text-[#94A3B8] truncate max-w-[180px]">
                   {oppPlayer.deckName}
@@ -1194,6 +2654,11 @@ export function PlayerMatchView({
               playFutureSide={false}
               hidden={!revealAllHands}
               compactStrip
+              promptCandidatesByIndex={oppHandPromptMap}
+              selectedPromptIds={selectedPromptIds}
+              isCostPrompt={Boolean(promptTargetIdx?.isCostPrompt)}
+              onPromptCandidateClick={handleTogglePromptCandidateId}
+              isDraggingAny={isDraggingAction}
               onSelectHandCard={handleInspectObserverHandCard}
               onToggleFutureSide={NOOP}
               onSubmitMulligan={NOOP}
@@ -1207,17 +2672,19 @@ export function PlayerMatchView({
           </section>
 
           {/* ==============================================================
-           * 2. CENTER STRIP (Sticky)
+           * 2. CENTER STRIP (Sticky Priority, Last Action & Active Play Bar)
            * ============================================================ */}
           <div
             aria-label="Turn Priority and Match Controls"
-            className="lg:sticky lg:top-[58px] lg:z-20 space-y-1.5"
+            className={`lg:sticky ${
+              showPinnedBotPlaybackDock ? 'lg:top-[102px]' : 'lg:top-[58px]'
+            } lg:z-20 space-y-1.5`}
           >
             {/* Primary Status & CTA Bar */}
             {state.stage === 'GAME_OVER' ? (
               <section
                 role="status"
-                className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border-2 px-3.5 py-2.5 shadow-[0_8px_24px_rgba(15,23,42,0.85)] ${
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border-2 px-3.5 py-2 shadow-[0_8px_24px_rgba(15,23,42,0.85)] ${
                   isObserver
                     ? 'border-[#38BDF8] bg-[#0C4A6E]/90'
                     : state.winner === viewerSeat
@@ -1261,43 +2728,6 @@ export function PlayerMatchView({
                         ? ` · ${roomInviteOnly ? 'Invite-Only' : RELEASE_FORMATS[roomFormat]?.shortLabel ?? roomFormat}`
                         : ''}
                     </span>
-                  )}
-                  {isBotVsBot && onToggleRevealAllHands && (
-                    <button
-                      type="button"
-                      onClick={onToggleRevealAllHands}
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                        revealAllHands
-                          ? 'border-[#38BDF8]/70 bg-[#0284C7]/25 text-[#BAE6FD] hover:bg-[#0284C7]/35'
-                          : 'border-[#475569] bg-[#0F172A] text-[#CBD5E1] hover:border-[#94A3B8]'
-                      }`}
-                    >
-                      {revealAllHands ? (
-                        <>
-                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Hide Hands</span>
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Reveal Hands</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                  {isBotVsBot && onUndo && (
-                    <button
-                      type="button"
-                      disabled={!canUndo}
-                      onClick={() => {
-                        clearSelections();
-                        onUndo();
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#475569] bg-[#0F172A] px-2.5 py-1.5 text-xs font-medium text-[#E2E8F0] hover:border-[#94A3B8] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-                    >
-                      <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Undo</span>
-                    </button>
                   )}
                   {(!spectator || isBotVsBot) && onRematch && (() => {
                     if (mode === 'online-1v1') {
@@ -1386,14 +2816,18 @@ export function PlayerMatchView({
               </section>
             ) : (
               <section
-                className={`rounded-lg border px-3 py-2 shadow-[0_8px_24px_rgba(15,23,42,0.85)] transition-colors ${
-                  isViewerReplyWindow
-                    ? 'border-[#A78BFA] bg-[#1E1B4B]/95 ring-1 ring-[#A78BFA]/50'
-                    : isViewerTurn || isViewerMulligan || isViewerGsUse
-                      ? 'border-[#D97706] bg-[#1E293B]/95 ring-1 ring-[#D97706]/35'
-                      : isObserver
-                        ? 'border-[#38BDF8]/60 bg-[#1E293B]/95'
-                        : 'border-[#334155] bg-[#1E293B]/95'
+                className={`rounded-lg border px-3 py-1.5 shadow-[0_8px_24px_rgba(15,23,42,0.85)] transition-all ${
+                  priorityFlashKind === 'reply'
+                    ? 'border-[#C084FC] bg-[#2E1065]/95 ring-2 ring-[#C084FC]/80 shadow-[0_0_22px_rgba(192,132,252,0.55)]'
+                    : priorityFlashKind === 'turn'
+                      ? 'border-[#F59E0B] bg-[#1E293B]/96 ring-2 ring-[#F59E0B]/75 shadow-[0_0_22px_rgba(245,158,11,0.45)]'
+                      : isViewerReplyWindow
+                        ? 'border-[#A78BFA] bg-[#1E1B4B]/95 ring-1 ring-[#A78BFA]/50'
+                        : isViewerTurn || isViewerMulligan || isViewerGsUse
+                          ? 'border-[#D97706] bg-[#1E293B]/95 ring-1 ring-[#D97706]/35'
+                          : isObserver
+                            ? 'border-[#38BDF8]/60 bg-[#1E293B]/95'
+                            : 'border-[#334155] bg-[#1E293B]/95'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1499,27 +2933,94 @@ export function PlayerMatchView({
                       </span>
                     )}
 
-                    {/* Phase Pills (S D G C R E) */}
+                    {/* Phase Pills & Interactive Reply Window Locks (Special Priority B: S · D · G · C · R · E) */}
                     {state.stage === 'ACTIVE' && (
-                      <div
-                        aria-label="Turn phases"
-                        className="inline-flex items-center gap-0.5 rounded border border-[#334155] bg-[#0F172A] p-0.5 font-mono text-[11px]"
-                      >
-                        {PHASE_SEQUENCE.map((p) => (
-                          <span
-                            key={p}
-                            title={PHASE_LABELS[p]}
-                            className={`rounded px-1.5 py-0.5 ${
-                              state.phase === p
-                                ? isViewerTurn
-                                  ? 'bg-[#D97706] font-bold text-[#0F172A]'
-                                  : 'bg-[#475569] font-bold text-[#F8FAFC]'
-                                : 'text-[#64748B]'
-                            }`}
+                      <div className="inline-flex items-center gap-1">
+                        <div
+                          role="group"
+                          aria-label={
+                            isObserver
+                              ? 'Turn phases'
+                              : 'Turn phases and per-phase Reply Window locks'
+                          }
+                          className="inline-flex items-center gap-0.5 rounded border border-[#334155] bg-[#0F172A] p-0.5 font-mono text-[11px]"
+                        >
+                          {PHASE_SEQUENCE.map((p) => {
+                            const isCurrent = state.phase === p;
+                            const stopEnabled = replyPhaseLocks[p];
+                            if (isObserver) {
+                              return (
+                                <span
+                                  key={p}
+                                  title={PHASE_LABELS[p]}
+                                  className={`rounded px-1.5 py-0.5 ${
+                                    isCurrent
+                                      ? 'bg-[#475569] font-bold text-[#F8FAFC]'
+                                      : 'text-[#64748B]'
+                                  }`}
+                                >
+                                  {p}
+                                </span>
+                              );
+                            }
+
+                            return (
+                              <button
+                                key={p}
+                                type="button"
+                                aria-pressed={stopEnabled}
+                                aria-label={`${SHORT_PHASE_NAMES[p]} (${p}) Reply Stop ${
+                                  stopEnabled ? 'ON' : 'Muted (Auto-Pass)'
+                                }`}
+                                title={
+                                  stopEnabled
+                                    ? `${PHASE_LABELS[p]} — Reply Window Stop: ON (click to auto-pass Replies during ${SHORT_PHASE_NAMES[p]})`
+                                    : `${PHASE_LABELS[p]} — Reply Window Stop: MUTED / Auto-Pass (click to ask for Replies during ${SHORT_PHASE_NAMES[p]})`
+                                }
+                                onClick={() => handleToggleReplyPhaseLock(p)}
+                                className={`relative inline-flex flex-col items-center justify-center rounded px-1.5 py-0.5 leading-none transition-colors cursor-pointer ${
+                                  isCurrent
+                                    ? isViewerTurn
+                                      ? 'bg-[#D97706] font-bold text-[#0F172A]'
+                                      : 'bg-[#475569] font-bold text-[#F8FAFC]'
+                                    : stopEnabled
+                                      ? 'text-[#CBD5E1] hover:bg-[#1E293B]'
+                                      : 'text-[#64748B] line-through decoration-[#F43F5E] decoration-2 opacity-75 hover:opacity-100'
+                                } ${!stopEnabled && isCurrent ? 'ring-1 ring-[#F43F5E]' : ''}`}
+                              >
+                                <span
+                                  className={
+                                    !stopEnabled && isCurrent
+                                      ? 'line-through decoration-[#DC2626] decoration-2'
+                                      : ''
+                                  }
+                                >
+                                  {p}
+                                </span>
+                                <span
+                                  aria-hidden="true"
+                                  className={`mt-0.5 h-1 w-1 rounded-full ${
+                                    stopEnabled
+                                      ? isCurrent && isViewerTurn
+                                        ? 'bg-[#0F172A]/80'
+                                        : 'bg-[#A78BFA]'
+                                      : 'bg-[#F43F5E]/50'
+                                  }`}
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {!isObserver && anyReplyPhaseMuted && (
+                          <button
+                            type="button"
+                            onClick={handleResetReplyPhaseLocks}
+                            title="Re-enable Reply Window stops across all 6 phases (S·D·G·C·R·E)"
+                            className="rounded border border-[#F43F5E]/50 bg-[#4C0519]/40 hover:bg-[#4C0519]/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#FDA4AF] cursor-pointer whitespace-nowrap"
                           >
-                            {p}
-                          </span>
-                        ))}
+                            Reset Stops
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -1529,8 +3030,7 @@ export function PlayerMatchView({
                       </span>
                     )}
 
-                    {/* Opponent Prompt / Thinking Indicator */}
-                    {opponentPromptLabel && (
+                    {!showPinnedBotPlaybackDock && opponentPromptLabel && (
                       <span
                         role="status"
                         className="inline-flex items-center gap-1 rounded border border-[#A78BFA]/50 bg-[#7C3AED]/15 px-2 py-0.5 text-[11px] font-medium text-[#DDD6FE] animate-pulse"
@@ -1540,12 +3040,27 @@ export function PlayerMatchView({
                     )}
                   </div>
 
-                  {/* Right: Primary CTA + Quick Action Buttons */}
+                  {/* Right: Surfaced READY Faction Rules + Primary CTA + Safe Controls */}
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Surfaced READY Faction Rule Actions (never buried in collapsed accordion!) */}
+                    {readyViewerFactionRules.map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        title={`${entry.faction} · ${entry.timing} — ${entry.description}`}
+                        onClick={() => handleActivateFactionRule(viewerSeat, entry.actionRuleId!)}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B] bg-[#D97706]/20 px-2.5 py-1 text-[11px] font-semibold text-[#FDE68A] hover:bg-[#D97706]/35 shadow-[0_0_10px_rgba(217,119,6,0.28)] cursor-pointer whitespace-nowrap"
+                      >
+                        <Zap className="h-3 w-3 text-[#FBBF24] shrink-0" aria-hidden="true" />
+                        <span>{entry.actionLabel ?? entry.title}</span>
+                      </button>
+                    ))}
+
                     {/* Primary Action CTA */}
                     {isViewerReplyWindow && (
                       <button
                         type="button"
+                        title="Pass Reply priority (Shortcut: Space)"
                         onClick={() =>
                           dispatch({ type: 'PASS_PRIORITY', player: viewerSeat })
                         }
@@ -1575,6 +3090,7 @@ export function PlayerMatchView({
                       <button
                         type="button"
                         disabled={state.pendingPrompt !== null}
+                        title="Pass Pre-Game GS (Use) window (Shortcut: Space)"
                         onClick={() =>
                           dispatch({ type: 'PASS_GS_USE', player: viewerSeat })
                         }
@@ -1585,20 +3101,81 @@ export function PlayerMatchView({
                     )}
 
                     {isViewerTurn && !isViewerReplyWindow && (
-                      <button
-                        type="button"
-                        disabled={state.replyChain.active || state.pendingPrompt !== null}
-                        onClick={() => {
-                          setAttackingInstId(null);
-                          dispatch({ type: 'ADVANCE_PHASE' });
-                        }}
-                        className="rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer whitespace-nowrap"
-                      >
-                        {state.phase === 'E' ? 'End Turn' : 'Advance Phase'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={state.replyChain.active || state.pendingPrompt !== null}
+                          title="Advance to next phase (Shortcut: Space)"
+                          onClick={() => {
+                            setSmartPhaseTracker(null);
+                            setAttackingInstId(null);
+                            dispatch({ type: 'ADVANCE_PHASE' });
+                          }}
+                          className="rounded-md bg-[#D97706] px-3.5 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F59E0B] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          {state.phase === 'E' ? 'End Turn' : 'Advance Phase'}
+                        </button>
+
+                        {/* Smart Auto-Advance: "→ Combat" (from S/D/G) and "Pass Turn" (from S/D/G/C/R) */}
+                        {!state.replyChain.active &&
+                          state.pendingPrompt === null &&
+                          (smartPhaseTracker ? (
+                            <button
+                              type="button"
+                              onClick={() => setSmartPhaseTracker(null)}
+                              title="Stop auto-advancing phases (Shortcut: Esc)"
+                              className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B] bg-[#451A03] px-2.5 py-1 text-xs font-semibold text-[#FDE68A] cursor-pointer whitespace-nowrap animate-pulse"
+                            >
+                              <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>
+                                Stop ({smartPhaseTracker.target === 'COMBAT' ? '→ Combat' : 'Pass Turn'})
+                              </span>
+                            </button>
+                          ) : (
+                            <>
+                              {(state.phase === 'S' || state.phase === 'D' || state.phase === 'G') && (
+                                <button
+                                  type="button"
+                                  title="Auto-step phases to Combat (C); stops immediately if any Reply or prompt opens"
+                                  onClick={() => {
+                                    lastSmartPhaseStepSeqRef.current = -1;
+                                    setAttackingInstId(null);
+                                    setSmartPhaseTracker({
+                                      target: 'COMBAT',
+                                      originTurnNumber: state.turnNumber,
+                                      viewerSeat,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#475569] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#E2E8F0] hover:border-[#F59E0B] hover:text-[#FDE68A] cursor-pointer whitespace-nowrap"
+                                >
+                                  <Swords className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                                  <span>→ Combat</span>
+                                </button>
+                              )}
+                              {state.phase !== 'E' && (
+                                <button
+                                  type="button"
+                                  title="Auto-step through End Turn; stops immediately if any Reply, hand-limit discard, or prompt opens"
+                                  onClick={() => {
+                                    lastSmartPhaseStepSeqRef.current = -1;
+                                    setAttackingInstId(null);
+                                    setSmartPhaseTracker({
+                                      target: 'PASS_TURN',
+                                      originTurnNumber: state.turnNumber,
+                                      viewerSeat,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#475569] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] hover:border-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
+                                >
+                                  <FastForward className="h-3 w-3 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                                  <span>Pass Turn</span>
+                                </button>
+                              )}
+                            </>
+                          ))}
+                      </>
                     )}
 
-                    {/* Manual Reconnect CTA if auto-reconnect exhausted */}
                     {mode === 'online-1v1' && connectionStatus === 'disconnected' && onReconnect && (
                       <button
                         type="button"
@@ -1610,7 +3187,7 @@ export function PlayerMatchView({
                       </button>
                     )}
 
-                    {/* Reply Stop Toggle: Hold Priority (Online 1v1) or Full Control (Solo vs Bot) */}
+                    {/* Reply Stop Toggle */}
                     {!isObserver && mode === 'online-1v1' && onSetHoldPriority ? (
                       <button
                         type="button"
@@ -1646,7 +3223,33 @@ export function PlayerMatchView({
                       )
                     )}
 
-                    {/* Undo (only in human modes that support undo, e.g. solo-bot) */}
+                    {/* Sound Chime Toggle */}
+                    {!isObserver && (
+                      <button
+                        type="button"
+                        aria-pressed={!sfxMuted}
+                        onClick={toggleSfxMuted}
+                        title={
+                          sfxMuted
+                            ? 'Turn/Reply sound alerts muted — click to enable subtle chime'
+                            : 'Turn/Reply subtle chime enabled — click to mute'
+                        }
+                        aria-label={sfxMuted ? 'Unmute turn alert chime' : 'Mute turn alert chime'}
+                        className={`inline-flex items-center justify-center rounded-md border p-1.5 text-xs cursor-pointer transition-colors ${
+                          sfxMuted
+                            ? 'border-[#334155] bg-[#0F172A] text-[#64748B] hover:text-[#CBD5E1]'
+                            : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#D97706] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {sfxMuted ? (
+                          <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+
+                    {/* Undo (human Solo mode) */}
                     {!isObserver && (mode === 'solo-bot' || canUndo) && onUndo && (
                       <button
                         type="button"
@@ -1656,14 +3259,14 @@ export function PlayerMatchView({
                           onUndo();
                         }}
                         title="Undo back to your previous decision"
-                        className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2 py-1 text-xs font-medium text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
                       >
                         <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Undo</span>
                       </button>
                     )}
 
-                    {/* Concede with 1-click inline confirmation */}
+                    {/* Concede with 2-click inline confirmation */}
                     {!isObserver && onConcede && (
                       confirmingConcede ? (
                         <div className="inline-flex items-center gap-1">
@@ -1689,9 +3292,12 @@ export function PlayerMatchView({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setConfirmingConcede(true)}
+                          onClick={() => {
+                            setConfirmingNavAction(null);
+                            setConfirmingConcede(true);
+                          }}
                           title="Concede match"
-                          className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#94A3B8] hover:border-[#DC2626]/60 hover:text-[#FCA5A5] cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2 py-1 text-xs font-medium text-[#94A3B8] hover:border-[#DC2626]/60 hover:text-[#FCA5A5] cursor-pointer whitespace-nowrap"
                         >
                           <Flag className="h-3 w-3" aria-hidden="true" />
                           <span>Concede</span>
@@ -1699,30 +3305,83 @@ export function PlayerMatchView({
                       )
                     )}
 
-                    {/* Back to Lobby */}
+                    {/* Mid-Game Navigation Protected by 2-Click Inline Confirmation! */}
                     {!spectator && onReturnToLobby && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearSelections();
-                        onReturnToLobby();
-                      }}
-                      title="Return both players to the Room Lobby to switch or import new decks for the next game"
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[#38BDF8]/65 bg-[#0C4A6E]/45 px-3 py-1.5 text-xs font-semibold text-[#BAE6FD] hover:bg-[#0C4A6E]/75 cursor-pointer whitespace-nowrap"
-                    >
-                      <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Change Decks (Room Lobby)</span>
-                    </button>
-                  )}
-                  {onExitMatch && (
-                      <button
-                        type="button"
-                        onClick={onExitMatch}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#94A3B8] hover:border-[#64748B] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
-                      >
-                        <ArrowLeft className="h-3 w-3" aria-hidden="true" />
-                        <span>Lobby</span>
-                      </button>
+                      confirmingNavAction === 'lobby-decks' ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmingNavAction(null);
+                              clearSelections();
+                              onReturnToLobby();
+                            }}
+                            className="rounded-md bg-[#0284C7] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#0EA5E9] cursor-pointer whitespace-nowrap"
+                          >
+                            Confirm End &amp; Change Decks
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingNavAction(null)}
+                            className="rounded-md border border-[#334155] bg-[#0F172A] px-2 py-1 text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmingConcede(false);
+                            setConfirmingNavAction('lobby-decks');
+                          }}
+                          title="Return both players to the Room Lobby to switch decks (asks confirmation)"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2 py-1 text-xs font-medium text-[#94A3B8] hover:border-[#38BDF8]/60 hover:text-[#BAE6FD] cursor-pointer whitespace-nowrap"
+                        >
+                          <Layers className="h-3 w-3" aria-hidden="true" />
+                          <span className="hidden sm:inline">Decks</span>
+                        </button>
+                      )
+                    )}
+
+                    {onExitMatch && (
+                      !isObserver && confirmingNavAction === 'exit' ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmingNavAction(null);
+                              onExitMatch();
+                            }}
+                            className="rounded-md bg-[#DC2626] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#EF4444] cursor-pointer whitespace-nowrap"
+                          >
+                            Confirm Leave
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingNavAction(null)}
+                            className="rounded-md border border-[#334155] bg-[#0F172A] px-2 py-1 text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isObserver) {
+                              onExitMatch();
+                              return;
+                            }
+                            setConfirmingConcede(false);
+                            setConfirmingNavAction('exit');
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2 py-1 text-xs font-medium text-[#94A3B8] hover:border-[#64748B] hover:text-[#F8FAFC] cursor-pointer whitespace-nowrap"
+                        >
+                          <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                          <span>Lobby</span>
+                        </button>
+                      )
                     )}
 
                     {/* Right Drawer Toggle */}
@@ -1745,151 +3404,242 @@ export function PlayerMatchView({
                   </div>
                 </div>
 
-                {/* Compact AI vs AI Playback Strip */}
-                {isBotVsBot && (
-                  <div
-                    aria-label="AI vs AI Playback Controls"
-                    className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#334155]/80 pt-1.5 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {onToggleBotPause && (
-                        <button
-                          type="button"
-                          onClick={onToggleBotPause}
-                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                            botPaused
-                              ? 'border-[#D97706] bg-[#D97706]/20 text-[#FDE68A] hover:bg-[#D97706]/30'
-                              : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC]'
-                          }`}
-                        >
-                          {botPaused ? (
-                            <>
-                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                              <span>Resume</span>
-                            </>
-                          ) : (
-                            <>
-                              <Pause className="h-3 w-3" aria-hidden="true" />
-                              <span>Pause</span>
-                            </>
-                          )}
-                        </button>
+                {/* "What Just Happened?" Always-Visible Last Action Callout Strip */}
+                {lastActionSpotlight && !state.replyChain.active && (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-[#334155]/60 pt-1 text-[11px]">
+                    <div
+                      onMouseEnter={
+                        lastActionSpotlight.matchedCard ? lastActionHover.onMouseEnter : undefined
+                      }
+                      onMouseLeave={
+                        lastActionSpotlight.matchedCard ? lastActionHover.onMouseLeave : undefined
+                      }
+                      onPointerDown={
+                        lastActionSpotlight.matchedCard ? lastActionHover.onPointerDown : undefined
+                      }
+                      className="min-w-0 flex-1 flex items-center gap-1.5"
+                    >
+                      {lastActionSpotlight.matchedCard && (
+                        <MatchCardHoverPortal
+                          anchor={lastActionHover.anchor}
+                          card={lastActionSpotlight.matchedCard}
+                        />
                       )}
-
-                      {onStepBot && (
-                        <button
-                          type="button"
-                          disabled={!botPaused}
-                          onClick={onStepBot}
-                          title={
-                            botPaused
-                              ? 'Execute 1 bot action and remain paused'
-                              : 'Pause playback to step 1 action at a time'
-                          }
-                          className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/60 bg-[#0284C7]/15 px-2.5 py-1 text-xs font-medium text-[#BAE6FD] hover:bg-[#0284C7]/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap transition-colors"
-                        >
-                          <StepForward className="h-3 w-3" aria-hidden="true" />
-                          <span>Step 1 Action</span>
-                        </button>
-                      )}
-
-                      {onSetBotStepDelayMs && (
-                        <div
-                          role="group"
-                          aria-label="AI vs AI playback speed"
-                          className="inline-flex items-center gap-0.5 rounded-md border border-[#334155] bg-[#0F172A] p-0.5"
-                        >
-                          {AI_VS_AI_SPEED_PRESETS.map((preset) => (
-                            <button
-                              key={preset.ms}
-                              type="button"
-                              aria-pressed={botStepDelayMs === preset.ms}
-                              onClick={() => onSetBotStepDelayMs(preset.ms)}
-                              className={`rounded px-2 py-0.5 font-mono text-[11px] cursor-pointer whitespace-nowrap transition-colors ${
-                                botStepDelayMs === preset.ms
-                                  ? 'bg-[#334155] font-semibold text-[#F8FAFC]'
-                                  : 'text-[#94A3B8] hover:text-[#CBD5E1]'
-                              }`}
-                            >
-                              {preset.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <History className="h-3 w-3 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                      <span
+                        className={`shrink-0 rounded border px-1 py-px font-mono text-[9px] font-semibold ${
+                          lastActionSpotlight.event.actor === viewerSeat
+                            ? 'border-[#3B82F6]/40 bg-[#3B82F6]/15 text-[#93C5FD]'
+                            : lastActionSpotlight.event.actor === oppSeat
+                              ? 'border-[#10B981]/40 bg-[#10B981]/15 text-[#6EE7B7]'
+                              : 'border-[#475569]/50 bg-[#334155]/40 text-[#CBD5E1]'
+                        }`}
+                      >
+                        {lastActionSpotlight.event.actor === 'SYSTEM'
+                          ? 'SYS'
+                          : isObserver
+                            ? lastActionSpotlight.event.actor
+                            : lastActionSpotlight.event.actor === viewerSeat
+                              ? 'YOU'
+                              : 'OPP'}
+                      </span>
+                      <span className="truncate text-[#CBD5E1]">
+                        {lastActionSpotlight.event.message}
+                      </span>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {onToggleRevealAllHands && (
-                        <button
-                          type="button"
-                          aria-pressed={Boolean(revealAllHands)}
-                          onClick={onToggleRevealAllHands}
-                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                            revealAllHands
-                              ? 'border-[#38BDF8]/60 bg-[#0284C7]/15 text-[#BAE6FD] hover:bg-[#0284C7]/25'
-                              : 'border-[#334155] bg-[#0F172A] text-[#94A3B8] hover:border-[#64748B] hover:text-[#F8FAFC]'
-                          }`}
-                        >
-                          {revealAllHands ? (
-                            <>
-                              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Hide Hands</span>
-                            </>
-                          ) : (
-                            <>
-                              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Reveal Hands</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-
-                      {onUndo && (
-                        <button
-                          type="button"
-                          disabled={!canUndo}
-                          onClick={() => {
-                            clearSelections();
-                            onUndo();
-                          }}
-                          title="Pause and step back 1 action"
-                          className="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0F172A] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-                        >
-                          <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Undo</span>
-                        </button>
-                      )}
-
-                      {onRematch && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            clearSelections();
-                            onRematch();
-                          }}
-                          title="Start a fresh AI vs AI rematch with a new shuffle seed"
-                          className="inline-flex items-center gap-1 rounded-md border border-[#D97706]/60 bg-[#D97706]/15 px-2.5 py-1 text-xs font-semibold text-[#FDE68A] hover:bg-[#D97706]/25 cursor-pointer whitespace-nowrap"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Rematch</span>
-                        </button>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawerOpen(true);
+                        setDrawerTab('log');
+                      }}
+                      className="shrink-0 font-mono text-[10px] text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                    >
+                      Full Log ({state.actionLog.length}) →
+                    </button>
                   </div>
                 )}
 
-                {/* Compact LIFO Reply Stack whenever Reply Chain is active */}
+                {/* Active Floor Spotlight + LIFO Reply Stack whenever Reply Chain is active */}
                 {state.replyChain.active && (
-                  <div className="mt-1.5">
-                    <p className="text-[11px] text-[#CBD5E1]">
-                      {isViewerReplyWindow
-                        ? `Play a glowing (Re) card/effect with SPD >= ${state.replyChain.speedFloor} or click Pass Reply to resolve LIFO.`
-                        : `Reply Chain active (Speed Floor SPD ${state.replyChain.speedFloor}) — waiting on ${getDisplayName(state.priorityPlayer)}.`}
-                    </p>
+                  <div className="mt-1.5 border-t border-[#A78BFA]/35 pt-1.5 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <p className="text-[#E2E8F0]">
+                        {isViewerReplyWindow
+                          ? `Play a glowing (Re) card/effect with SPD >= ${state.replyChain.speedFloor} or press Space / Pass Reply to resolve.`
+                          : `Floor Active (Speed Floor SPD ${state.replyChain.speedFloor}) — waiting on ${getDisplayName(state.priorityPlayer)}.`}
+                      </p>
+                      {topReplyPreviewCard && !isHiddenCard(topReplyPreviewCard) && (
+                        <div
+                          onMouseEnter={floorTopHover.onMouseEnter}
+                          onMouseLeave={floorTopHover.onMouseLeave}
+                          onPointerDown={floorTopHover.onPointerDown}
+                          className="inline-flex items-center gap-1.5 rounded border border-[#A78BFA]/60 bg-[#0F172A]/90 px-2 py-0.5 text-[11px] text-[#DDD6FE] cursor-help"
+                        >
+                          <MatchCardHoverPortal
+                            anchor={floorTopHover.anchor}
+                            card={topReplyPreviewCard}
+                            caption="Currently on Top of the Floor (hover preview)"
+                          />
+                          <Sparkles className="h-3 w-3 text-[#C4B5FD]" aria-hidden="true" />
+                          <span>
+                            Floor Card: <strong className="text-[#F8FAFC]">{topReplyPreviewCard.name}</strong> (hover)
+                          </span>
+                        </div>
+                      )}
+                    </div>
                     {renderReplyStackList()}
                   </div>
                 )}
               </section>
+            )}
+
+            {/* Slim Non-Shifting Active Hand Play Bar (no forced Right-Drawer layout shift!) */}
+            {selectedHandPlayOptions && (
+              <div
+                role="status"
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs ${
+                  selectedHandPlayOptions.isMp
+                    ? 'border-[#A855F7]/75 bg-[#2E1065]/80 text-[#F3E8FF]'
+                    : selectedHandPlayDiagnostic?.anyLegal
+                      ? 'border-[#16A34A]/80 bg-[#052E16]/80 text-[#DCFCE7]'
+                      : 'border-[#F59E0B]/75 bg-[#451A03]/80 text-[#FEF3C7]'
+                }`}
+              >
+                {selectedHandPlayOptions.isMp ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Zap className="h-3.5 w-3.5 text-[#C084FC] shrink-0" aria-hidden="true" />
+                    <span>
+                      Attaching <strong>MP Card</strong>
+                      {selectedHandPlayOptions.tokenInfo.otherSideCard
+                        ? ` (↺ ${selectedHandPlayOptions.tokenInfo.otherSideCard.name})`
+                        : ''}
+                      {' '}— click a highlighted 0-MP Sorcerer card on your board to attach.
+                    </span>
+                  </span>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      Selected <strong>{selectedHandPlayOptions.tokenInfo.displayName}</strong> (Cost{' '}
+                      <span className="font-mono">{selectedHandPlayOptions.costDisplay}</span>) —{' '}
+                      {selectedHandPlayDiagnostic?.anyLegal ? (
+                        <span className="text-[#86EFAC] font-medium">
+                          click a highlighted {asPurityToken ? 'Front' : resolvedSelectedHandDef?.region} slot below to play
+                        </span>
+                      ) : (
+                        <span className="text-[#FCD34D]">
+                          {selectedHandPlayDiagnostic?.blockReason ?? 'Not playable right now'}
+                        </span>
+                      )}
+                    </span>
+
+                    {selectedHandPlayOptions.canSwitchFuture && selectedHandPlayOptions.futureDef && (
+                      <button
+                        type="button"
+                        onClick={() => setPlayFutureSide(!playFutureSide)}
+                        className={`rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                          playFutureSide
+                            ? 'border-[#F59E0B] bg-[#D97706]/30 text-[#FDE68A]'
+                            : 'border-[#475569] bg-[#0F172A]/80 text-[#CBD5E1] hover:border-[#94A3B8]'
+                        }`}
+                      >
+                        {playFutureSide
+                          ? `Future: ${selectedHandPlayOptions.futureDef.name}`
+                          : `Switch → Future (${selectedHandPlayOptions.futureDef.name})`}
+                      </button>
+                    )}
+
+                    {selectedHandPlayOptions.canUseAltCost && (
+                      <button
+                        type="button"
+                        onClick={() => setUseAlternateCost(!useAlternateCost)}
+                        className={`rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                          useAlternateCost
+                            ? 'border-[#4ADE80] bg-[#16A34A]/30 text-[#DCFCE7]'
+                            : 'border-[#475569] bg-[#0F172A]/80 text-[#CBD5E1]'
+                        }`}
+                      >
+                        {useAlternateCost ? 'Alt Cost: ON' : 'Use Alt Cost'}
+                      </button>
+                    )}
+
+                    {selectedHandPlayOptions.canUsePurity && (
+                      <button
+                        type="button"
+                        onClick={() => setAsPurityToken(!asPurityToken)}
+                        className={`rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                          asPurityToken
+                            ? 'border-[#F8FAFC] bg-[#F8FAFC]/20 text-white'
+                            : 'border-[#475569] bg-[#0F172A]/80 text-[#CBD5E1]'
+                        }`}
+                      >
+                        {asPurityToken
+                          ? `Purity Token (${getDeclaredFactionCount(viewerPlayer) === 0 ? '2/2' : '1/1'}): ON`
+                          : `Play as Purity Token (${getDeclaredFactionCount(viewerPlayer) === 0 ? '2/2' : '1/1'})`}
+                      </button>
+                    )}
+
+                    {selectedHandPlayOptions.availableAttachMp > 0 && !asPurityToken && (
+                      <span className="inline-flex items-center gap-1 rounded border border-[#A855F7]/70 bg-[#2E1065]/70 px-2 py-0.5 text-[11px] text-[#E9D5FF]">
+                        <span>Attach MP on play:</span>
+                        <button
+                          type="button"
+                          disabled={attachMpOnPlayCount <= 0}
+                          onClick={() =>
+                            setAttachMpOnPlayCount(Math.max(0, attachMpOnPlayCount - 1))
+                          }
+                          className="h-4 w-4 rounded border border-[#A855F7]/60 font-mono leading-none disabled:opacity-35 cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <span className="font-mono tabular-nums w-3 text-center font-bold">
+                          {attachMpOnPlayCount}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={attachMpOnPlayCount >= selectedHandPlayOptions.availableAttachMp}
+                          onClick={() =>
+                            setAttachMpOnPlayCount(
+                              Math.min(
+                                selectedHandPlayOptions.availableAttachMp,
+                                attachMpOnPlayCount + 1
+                              )
+                            )
+                          }
+                          className="h-4 w-4 rounded border border-[#A855F7]/60 font-mono leading-none disabled:opacity-35 cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!drawerOpen && (
+                    <button
+                      type="button"
+                      onClick={openInspector}
+                      className="rounded border border-[#475569] bg-[#0F172A]/85 px-2 py-0.5 text-[11px] text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer"
+                    >
+                      Inspect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedHandIndex(null);
+                      setPlayFutureSide(false);
+                      setUseAlternateCost(false);
+                      setAsPurityToken(false);
+                      setAttachMpOnPlayCount(0);
+                    }}
+                    className="rounded border border-[#475569] bg-[#0F172A]/85 px-2 py-0.5 text-[11px] font-medium text-[#E2E8F0] hover:bg-[#1E293B] cursor-pointer"
+                  >
+                    Cancel (Esc)
+                  </button>
+                </div>
+              </div>
             )}
 
             {/* Attack Mode Helper Strip */}
@@ -1901,8 +3651,18 @@ export function PlayerMatchView({
                 <span className="inline-flex items-center gap-1.5">
                   <Swords className="h-3.5 w-3.5 text-[#F87171] shrink-0" aria-hidden="true" />
                   <span>
-                    Attacking with <strong>{validAttackingEntry.instance.card.name}</strong> —
-                    select a highlighted enemy card or click{' '}
+                    Attacking with{' '}
+                    <strong>
+                      {
+                        resolveTokenFace({
+                          card: validAttackingEntry.instance.card,
+                          inst: validAttackingEntry.instance,
+                          ownerPlayer: state.players[validAttackingEntry.instance.owner],
+                          cardCatalog,
+                        }).displayName
+                      }
+                    </strong>{' '}
+                    — select a highlighted enemy card or click{' '}
                     <strong>Attack Opponent Directly</strong> above.
                   </span>
                 </span>
@@ -1911,15 +3671,17 @@ export function PlayerMatchView({
                   onClick={() => setAttackingInstId(null)}
                   className="rounded border border-[#F87171]/60 bg-[#0F172A]/80 px-2 py-0.5 text-[11px] font-semibold text-[#FECACA] hover:bg-[#7F1D1D] cursor-pointer"
                 >
-                  Cancel Attack
+                  Cancel (Esc)
                 </button>
               </div>
             )}
 
-            {/* Inline Effect Prompt Panel (ONLY when pendingPrompt belongs to viewerSeat) */}
+            {/* Inline Effect Prompt Panel (synced with direct on-board & in-hand clicking!) */}
             {isViewerPrompt && (
               <EffectPromptPanel
                 match={state}
+                selectedIds={selectedPromptIds}
+                onToggleCandidateId={handleTogglePromptCandidateId}
                 onResolveTargets={(player, selectedTargetIds) =>
                   dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedTargetIds })
                 }
@@ -1971,7 +3733,7 @@ export function PlayerMatchView({
               borderBottomWidth: '3px',
               borderBottomColor: viewerLeading ? FACTION_COLORS[viewerLeading] : '#D97706',
             }}
-            className={`rounded-lg border p-2.5 space-y-2 transition-colors ${
+            className={`rounded-lg border p-2 space-y-1.5 transition-colors ${
               isViewerTurn || isViewerReplyWindow || isViewerMulligan || isViewerGsUse
                 ? 'border-[#D97706]/80 bg-[#1E293B]'
                 : 'border-[#334155] bg-[#1E293B]/80'
@@ -1981,22 +3743,50 @@ export function PlayerMatchView({
             {renderBoardSide(viewerSeat, false)}
 
             {/* Your Compact Status Bar */}
-            <div className="border-t border-[#334155] pt-2 space-y-1.5">
+            <div className="border-t border-[#334155] pt-1.5 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <span className="text-sm font-semibold text-[#F8FAFC] truncate">
                     {getDisplayName(viewerSeat)}
                   </span>
                   {isBotVsBot && renderBotSeatBadge(viewerSeat)}
-                  <span
-                    className={`rounded-md border px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
-                      viewerPlayer.life <= 5
-                        ? 'border-[#EF4444]/70 bg-[#DC2626]/20 text-[#FECACA]'
-                        : 'border-[#D97706]/60 bg-[#0F172A] text-[#F8FAFC]'
-                    }`}
-                  >
-                    HP {viewerPlayer.life}/{STARTING_PLAYER_LIFE}
-                  </span>
+
+                  {viewerPlayerPromptCand ? (
+                    <button
+                      type="button"
+                      data-player-hp={viewerSeat}
+                      onClick={() => handleTogglePromptCandidateId(viewerPlayerPromptCand.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-bold transition-all cursor-pointer ${
+                        viewerPlayerPromptPicked
+                          ? 'border-[#F59E0B] bg-[#D97706] text-[#0F172A] ring-2 ring-[#FDE68A]'
+                          : 'border-[#C084FC] bg-[#7C3AED] text-white shadow-[0_0_14px_rgba(168,85,247,0.65)] ring-2 ring-[#A855F7]/60 hover:bg-[#8B5CF6]'
+                      }`}
+                    >
+                      {viewerPlayerPromptPicked ? (
+                        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>
+                        {viewerPlayerPromptPicked ? 'Selected: You' : 'Target Yourself'} (HP{' '}
+                        {viewerPlayer.life}/{STARTING_PLAYER_LIFE})
+                      </span>
+                    </button>
+                  ) : (
+                    <span
+                      data-player-hp={viewerSeat}
+                      className={`rounded-md border px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                        viewerPlayer.life <= 5
+                          ? 'border-[#EF4444]/70 bg-[#DC2626]/20 text-[#FECACA]'
+                          : 'border-[#D97706]/60 bg-[#0F172A] text-[#F8FAFC]'
+                      }`}
+                    >
+                      HP {viewerPlayer.life}/{STARTING_PLAYER_LIFE}
+                    </span>
+                  )}
+
+                  {renderPlayerFloatingPulses(viewerSeat)}
+
                   <span className="hidden sm:inline text-[11px] text-[#94A3B8] truncate max-w-[200px]">
                     {viewerPlayer.deckName}
                   </span>
@@ -2041,7 +3831,7 @@ export function PlayerMatchView({
               {renderStatusResourceChips(viewerSeat)}
             </div>
 
-            {/* Compact Collapsible Faction Effects Panel (defaultExpanded={false}) */}
+            {/* Compact Collapsible Faction Effects Reference Panel */}
             {!isObserver && (
               <FactionEffectsPanel
                 match={state}
@@ -2121,7 +3911,7 @@ export function PlayerMatchView({
               </div>
             )}
 
-            {/* Your Interactive Hand Zone (or compact observer strip in Spectator / AI vs AI mode) */}
+            {/* Your Interactive Hand Dock (or compact observer strip in Spectator / AI vs AI mode) */}
             {isObserver ? (
               <HandZone
                 match={state}
@@ -2145,6 +3935,13 @@ export function PlayerMatchView({
                 cardCatalog={cardCatalog}
                 selectedHandIndex={validSelectedHandIndex}
                 playFutureSide={playFutureSide}
+                promptCandidatesByIndex={viewerHandPromptMap}
+                selectedPromptIds={selectedPromptIds}
+                isCostPrompt={Boolean(promptTargetIdx?.isCostPrompt)}
+                onPromptCandidateClick={handleTogglePromptCandidateId}
+                isDraggingAny={isDraggingAction}
+                onHandDragStart={handleHandDragStart}
+                onHandDragEnd={handleHandDragEnd}
                 onSelectHandCard={(_pid, idx) => {
                   setPlayFutureSide(false);
                   setUseAlternateCost(false);
@@ -2155,8 +3952,9 @@ export function PlayerMatchView({
                   setInspectedHandSlot(null);
                   setAttackingInstId(null);
                   setSelectedHandIndex(idx);
-                  if (idx !== null) {
-                    openInspector();
+                  // Keep drawer steady (no forced pop-open layout shift on hand selection!)
+                  if (idx !== null && drawerOpen) {
+                    setDrawerTab('inspector');
                   }
                 }}
                 onToggleFutureSide={setPlayFutureSide}
@@ -2179,7 +3977,9 @@ export function PlayerMatchView({
         {drawerOpen && (
           <aside
             aria-label="Match Inspector, Log, and Zones"
-            className="w-full lg:w-[340px] xl:w-[360px] shrink-0 lg:sticky lg:top-[58px]"
+            className={`w-full lg:w-[340px] xl:w-[360px] shrink-0 lg:sticky ${
+              showPinnedBotPlaybackDock ? 'lg:top-[102px]' : 'lg:top-[58px]'
+            }`}
           >
             <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-3 space-y-2.5">
               {/* Drawer Tabs Header */}
@@ -2233,7 +4033,7 @@ export function PlayerMatchView({
                 )}
               </div>
 
-              {/* TAB 1: INSPECTOR (zero art preview!) */}
+              {/* TAB 1: INSPECTOR (strictly zero art preview per Hard UI Guardrail #1!) */}
               {drawerTab === 'inspector' && (
                 <div className="max-h-[calc(100vh-140px)] overflow-y-auto space-y-2 pr-0.5">
                   {validSelectedBoardEntry ? (
@@ -2310,89 +4110,113 @@ export function PlayerMatchView({
                       onRemoveBoardCardSandbox={NOOP}
                     />
                   ) : inspectedZoneCard ? (
-                    <div className="rounded-md border border-[#334155] bg-[#0F172A] p-3 space-y-2 text-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-0.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <h3 className="text-sm font-semibold text-[#F8FAFC]">
-                              {inspectedZoneCard.card.isMpCard
-                                ? `MP Card (${inspectedZoneCard.card.name})`
-                                : inspectedZoneCard.card.name}
-                            </h3>
-                            <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5 font-mono text-[10px] text-[#E2E8F0]">
-                              {inspectedZoneCard.card.type}
+                    (() => {
+                      const zTok = resolveTokenFace({
+                        card: inspectedZoneCard.card,
+                        cardCatalog,
+                      });
+                      const zActive = zTok.activeFaceCard;
+                      return (
+                        <div className="rounded-md border border-[#334155] bg-[#0F172A] p-3 space-y-2 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <h3 className="text-sm font-semibold text-[#F8FAFC]">
+                                  {zTok.displayName}
+                                </h3>
+                                <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5 font-mono text-[10px] text-[#E2E8F0]">
+                                  {zTok.displayType}
+                                </span>
+                                {zTok.isToken && (
+                                  <span className="rounded border border-[#D97706]/60 bg-[#D97706]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
+                                    Token
+                                  </span>
+                                )}
+                                {!zTok.isToken && isCardUnique(inspectedZoneCard.card) && (
+                                  <span className="rounded border border-[#F59E0B]/70 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
+                                    Unique
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-mono text-[10px] text-[#94A3B8]">
+                                {inspectedZoneCard.ownerName} · {inspectedZoneCard.zoneLabel} ·{' '}
+                                {zTok.isToken
+                                  ? `${zTok.tokenBadge ?? zTok.displayName}${
+                                      zTok.otherSideCard ? ` (↺ ${zTok.otherSideCard.name})` : ''
+                                    }`
+                                  : inspectedZoneCard.card.id}{' '}
+                                · {zActive.faction}
+                                {zActive.loyaltyLevel !== null ? ` L${zActive.loyaltyLevel}` : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedZoneCard(null);
+                                setInspectedHandSlot(null);
+                              }}
+                              className="rounded border border-[#334155] px-1.5 py-0.5 text-[10px] text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                            >
+                              Close
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5 font-mono text-[11px] tabular-nums text-[#CBD5E1]">
+                            <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
+                              Cost {zActive.cost || '0'}
                             </span>
-                            {isCardUnique(inspectedZoneCard.card) && (
-                              <span className="rounded border border-[#F59E0B]/70 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
-                                Unique
+                            <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
+                              {zActive.atk ?? '—'}/{zActive.hp ?? '—'}
+                            </span>
+                            <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
+                              SPD {zActive.spd ?? 0}
+                            </span>
+                            {zActive.dur !== null && (
+                              <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
+                                DUR {zActive.dur}
+                              </span>
+                            )}
+                            {!zTok.isToken && isCardRepliable(inspectedZoneCard.card) && (
+                              <span className="rounded border border-[#A78BFA]/50 bg-[#1E1B4B]/60 px-1.5 py-0.5 text-[#DDD6FE]">
+                                (Re)
                               </span>
                             )}
                           </div>
-                          <p className="font-mono text-[10px] text-[#94A3B8]">
-                            {inspectedZoneCard.ownerName} · {inspectedZoneCard.zoneLabel} ·{' '}
-                            {inspectedZoneCard.card.id} · {inspectedZoneCard.card.faction} L
-                            {inspectedZoneCard.card.loyaltyLevel ?? 0}
-                          </p>
+
+                          {zTok.displayEffects && (
+                            <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
+                              {zTok.displayEffects}
+                            </p>
+                          )}
+
+                          {zTok.isToken && zTok.otherSideCard && (
+                            <TokenOtherSideDetails
+                              heading={zTok.otherSideHeading ?? 'Other Side (Original Card)'}
+                              card={zTok.otherSideCard}
+                            />
+                          )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInspectedZoneCard(null);
-                            setInspectedHandSlot(null);
-                          }}
-                          className="rounded border border-[#334155] px-1.5 py-0.5 text-[10px] text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                        >
-                          Close
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5 font-mono text-[11px] tabular-nums text-[#CBD5E1]">
-                        <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
-                          Cost {inspectedZoneCard.card.cost || '0'}
-                        </span>
-                        <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
-                          {inspectedZoneCard.card.atk ?? '—'}/{inspectedZoneCard.card.hp ?? '—'}
-                        </span>
-                        <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
-                          SPD {inspectedZoneCard.card.spd ?? 0}
-                        </span>
-                        {inspectedZoneCard.card.dur !== null && (
-                          <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
-                            DUR {inspectedZoneCard.card.dur}
-                          </span>
-                        )}
-                        {isCardRepliable(inspectedZoneCard.card) && (
-                          <span className="rounded border border-[#A78BFA]/50 bg-[#1E1B4B]/60 px-1.5 py-0.5 text-[#DDD6FE]">
-                            (Re)
-                          </span>
-                        )}
-                      </div>
-
-                      {inspectedZoneCard.card.effects && (
-                        <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
-                          {inspectedZoneCard.card.effects}
-                        </p>
-                      )}
-                    </div>
+                      );
+                    })()
                   ) : (
                     <div className="rounded-md border border-dashed border-[#334155] bg-[#0F172A]/60 px-3 py-6 text-center text-xs text-[#94A3B8] space-y-1">
-                      <p className="font-medium text-[#CBD5E1]">Card Inspector</p>
-                      <p className="text-[11px] leading-relaxed">
-                        Click any card on either field, in your hand, or in Discard/Oblivion to view
-                        its full rules text and available actions.
+                      <p className="font-medium text-[#CBD5E1]">No Card Selected</p>
+                      <p>
+                        Hover any card for an instant preview, or click any board/zone card to
+                        inspect live stats, tokens &amp; Other Side details.
                       </p>
                     </div>
                   )}
                 </div>
               )}
 
-              {/* TAB 2: ACTION LOG */}
+              {/* TAB 2: LOG */}
               {drawerTab === 'log' && (
                 <div className="space-y-2">
                   <div
                     role="group"
-                    aria-label="Action log filter"
-                    className="flex flex-wrap items-center gap-1 text-[10px]"
+                    aria-label="Filter action log"
+                    className="flex flex-wrap items-center gap-1 text-[11px]"
                   >
                     {(
                       [
@@ -2543,7 +4367,7 @@ export function PlayerMatchView({
                 </div>
               )}
 
-              {/* TAB 3: ZONES (Discard / Oblivion / Deck info) */}
+              {/* TAB 3: ZONES */}
               {drawerTab === 'zones' && (
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-2 gap-1 rounded-md border border-[#334155] bg-[#0F172A] p-0.5 text-xs">
@@ -2590,9 +4414,19 @@ export function PlayerMatchView({
                       setDrawerTab('inspector');
                     };
 
+                    const formatZoneEntryLabel = (c: CardDefinition): string => {
+                      const tok = resolveTokenFace({ card: c, cardCatalog });
+                      if (tok.isToken) {
+                        return tok.otherSideCard
+                          ? `${tok.tokenBadge ?? tok.displayName} (↺ ${tok.otherSideCard.name})`
+                          : tok.displayName;
+                      }
+                      return c.name;
+                    };
+
                     return (
                       <div className="max-h-[calc(100vh-200px)] overflow-y-auto space-y-2.5 pr-0.5 text-xs">
-                        {/* Deck Summary (never leaks hidden cards) */}
+                        {/* Deck Summary */}
                         <div
                           className={`rounded-md border bg-[#0F172A] p-2.5 space-y-1 ${
                             zonesFocus === 'deck' ? 'border-[#D97706]' : 'border-[#334155]'
@@ -2610,13 +4444,13 @@ export function PlayerMatchView({
                               onClick={() => inspectFromZone(topCard, 'Top of Deck (Revealed)')}
                               className="w-full flex items-center justify-between rounded border border-[#0284C7]/50 bg-[#0C4A6E]/25 px-2 py-1 text-left text-[11px] text-[#BAE6FD] hover:bg-[#0C4A6E]/40 cursor-pointer"
                             >
-                              <span className="truncate">Top: {topCard.name}</span>
+                              <span className="truncate">
+                                Top: {formatZoneEntryLabel(topCard)}
+                              </span>
                               <span className="font-mono text-[10px] shrink-0">{topCard.id}</span>
                             </button>
                           ) : (
-                            <p className="text-[11px] text-[#64748B]">
-                              Deck order is hidden.
-                            </p>
+                            <p className="text-[11px] text-[#64748B]">Deck order is hidden.</p>
                           )}
                         </div>
 
@@ -2645,11 +4479,13 @@ export function PlayerMatchView({
                                     onClick={() => inspectFromZone(c, 'Discard')}
                                     className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left text-[11px] text-[#CBD5E1] hover:bg-[#1E293B] hover:text-[#F8FAFC] cursor-pointer"
                                   >
-                                    <span className="truncate">
-                                      {c.isMpCard ? `MP (${c.name})` : c.name}
-                                    </span>
+                                    <span className="truncate">{formatZoneEntryLabel(c)}</span>
                                     <span className="font-mono text-[10px] text-[#64748B] shrink-0">
-                                      {c.isMpCard ? 'MP' : c.cost || '0'}
+                                      {c.isMpCard
+                                        ? 'MP'
+                                        : c.faceState === 'VOID'
+                                          ? 'Void'
+                                          : c.cost || '0'}
                                     </span>
                                   </button>
                                 </li>
@@ -2681,9 +4517,9 @@ export function PlayerMatchView({
                                     onClick={() => inspectFromZone(c, 'Oblivion')}
                                     className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left text-[11px] text-[#DDD6FE] hover:bg-[#1E293B] hover:text-[#F8FAFC] cursor-pointer"
                                   >
-                                    <span className="truncate">{c.name}</span>
+                                    <span className="truncate">{formatZoneEntryLabel(c)}</span>
                                     <span className="font-mono text-[10px] text-[#64748B] shrink-0">
-                                      {c.cost || '0'}
+                                      {c.faceState === 'VOID' ? 'Void' : c.cost || '0'}
                                     </span>
                                   </button>
                                 </li>
@@ -2692,7 +4528,7 @@ export function PlayerMatchView({
                           )}
                         </div>
 
-                        {/* Orphans (if any) */}
+                        {/* Orphans */}
                         {zp.orphans.length > 0 && (
                           <div className="rounded-md border border-[#F59E0B]/40 bg-[#0F172A] p-2.5 space-y-1">
                             <p className="font-mono text-[10px] font-semibold text-[#FCD34D]">
@@ -2706,9 +4542,7 @@ export function PlayerMatchView({
                                     onClick={() => inspectFromZone(c, 'Orphans')}
                                     className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left text-[11px] text-[#FDE68A] hover:bg-[#1E293B] cursor-pointer"
                                   >
-                                    <span className="truncate">
-                                      {c.isMpCard ? `MP (${c.name})` : c.name}
-                                    </span>
+                                    <span className="truncate">{formatZoneEntryLabel(c)}</span>
                                     <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">
                                       {c.id}
                                     </span>

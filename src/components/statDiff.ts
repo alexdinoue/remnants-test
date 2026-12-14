@@ -9,6 +9,12 @@ import type {
   PlayerState,
 } from '../engine/types';
 import { getDeclaredFactionCount } from '../engine/zal';
+import {
+  isClownTokenInstance,
+  isPurityTokenInstance,
+  isZalBarracksTokenInstance,
+  isZalGeneratorSpellToken,
+} from './tokenFace';
 
 export type StatDeltaTone = 'buff' | 'debuff' | 'neutral';
 
@@ -140,7 +146,27 @@ export function getPrintedStatBaseline(
       tokenFaction: 'Zal',
     };
   }
-  if (inst.customFlags?.isPurityToken) {
+  if (isClownTokenInstance(card, inst)) {
+    return {
+      atk: 1,
+      hp: 1,
+      dur: card.dur,
+      spd: card.spd ?? 0,
+      isTokenFace: true,
+      tokenFaction: 'Arena',
+    };
+  }
+  if (isZalGeneratorSpellToken(card, inst)) {
+    return {
+      atk: null,
+      hp: null,
+      dur: null,
+      spd: 3,
+      isTokenFace: true,
+      tokenFaction: 'Zal',
+    };
+  }
+  if (isPurityTokenInstance(card, inst)) {
     const purityStat =
       card.effects === '' && (card.atk === 1 || card.atk === 2) && card.hp === card.atk
         ? card.atk
@@ -150,6 +176,16 @@ export function getPrintedStatBaseline(
     return {
       atk: purityStat,
       hp: purityStat,
+      dur: null,
+      spd: 0,
+      isTokenFace: true,
+      tokenFaction: 'Zal',
+    };
+  }
+  if (isZalBarracksTokenInstance(card, inst)) {
+    return {
+      atk: 1,
+      hp: 2,
       dur: null,
       spd: 0,
       isTokenFace: true,

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 700">
+  <defs>
+    <linearGradient id="clownBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9A2810"/>
+      <stop offset="52%" stop-color="#6E1809"/>
+      <stop offset="100%" stop-color="#3F0D06"/>
+    </linearGradient>
+    <radialGradient id="clownSpot" cx="0.5" cy="0.37" r="0.46">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#D3411E" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#3F0D06" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="500" height="700" fill="url(#clownBg)"/>
+  <rect width="500" height="700" fill="url(#clownSpot)"/>
+
+  <!-- Subtle Arena stage rays & harlequin diamond lattice -->
+  <g stroke="#FDE68A" stroke-opacity="0.14" stroke-width="3" fill="none">
+    <rect x="34" y="34" width="432" height="632" rx="18" stroke-dasharray="12 8"/>
+    <polygon points="250,92 410,258 250,424 90,258"/>
+    <circle cx="250" cy="258" r="134"/>
+  </g>
+
+  <!-- Central Placeholder Emblem: Stylized Harlequin / Jester Crown & Mask (centered at y=258) -->
+  <g transform="translate(250 258)" stroke="#1E0A05" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Outer medallion ring -->
+    <circle r="106" fill="#4A1007" stroke="#F59E0B" stroke-width="6"/>
+    <circle r="94" fill="none" stroke="#FDE68A" stroke-opacity="0.45" stroke-width="2.5" stroke-dasharray="8 6"/>
+
+    <!-- Harlequin collar ruff -->
+    <polygon points="-74,44 -42,84 -18,52 0,88 18,52 42,84 74,44 46,30 0,40 -46,30" fill="#FDE68A" stroke-width="5"/>
+
+    <!-- Three-point Jester cap -->
+    <path d="M-58,-10 C-88,-54 -96,-88 -70,-92 C-48,-95 -28,-62 -20,-34 Z" fill="#EA580C" stroke-width="5.5"/>
+    <path d="M58,-10 C88,-54 96,-88 70,-92 C48,-95 28,-62 20,-34 Z" fill="#F59E0B" stroke-width="5.5"/>
+    <path d="M-28,-22 C-22,-74 -12,-104 0,-104 C12,-104 22,-74 28,-22 Z" fill="#FEF3C7" stroke-width="5.5"/>
+
+    <!-- Jester bells -->
+    <circle cx="-74" cy="-90" r="11" fill="#FDE68A" stroke-width="4.5"/>
+    <circle cx="74" cy="-90" r="11" fill="#FDE68A" stroke-width="4.5"/>
+    <circle cx="0" cy="-108" r="12" fill="#F59E0B" stroke-width="4.5"/>
+
+    <!-- Split harlequin mask -->
+    <path d="M0,-32 C34,-32 54,-8 52,24 C50,52 28,70 0,74 Z" fill="#FEF3C7" stroke-width="5.5"/>
+    <path d="M0,-32 C-34,-32 -54,-8 -52,24 C-50,52 -28,70 0,74 Z" fill="#FDBA74" stroke-width="5.5"/>
+
+    <!-- Diamond eye motifs & grin -->
+    <polygon points="-23,0 -13,-12 -3,0 -13,12" fill="#1E0A05" stroke="none"/>
+    <polygon points="3,0 13,-12 23,0 13,12" fill="#1E0A05" stroke="none"/>
+    <circle cx="0" cy="20" r="9.5" fill="#DC2626" stroke-width="4"/>
+    <path d="M-24,38 Q0,56 24,38" fill="none" stroke="#1E0A05" stroke-width="5"/>
+  </g>
+</svg>
