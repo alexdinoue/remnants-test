@@ -1218,21 +1218,16 @@ export function hasSpendableArenaTargetThisTurn(
       }
     } else if (
       totalReq >= 8 &&
+      state.turnNumber <= 7 &&
       p.life > dangerHpThreshold &&
       (cost.arenaBoos >= cost.arenaCheers ? p.resources.arenaBoos : p.resources.arenaCheers) === 0 &&
-      totalCrowds >= Math.ceil(totalReq / 2) - 1 &&
-      readyCrowds +
-        totalCrowds +
-        nextTurnDrawSidelineBonus +
-        (totalReq >= 10 && totalCrowds >= 5 ? 1 : 0) >=
-        totalReq - 1
+      totalCrowds >= Math.ceil(totalReq / 2) &&
+      readyCrowds + totalCrowds >= totalReq
     ) {
-      // Holding an 8C / 8B / 12B bomb that is NOT reachable this turn, AND our Crowd base is already
-      // large enough (>= 3-4 for 8C/8B, >= 5 for 12B on a 5-slot Back row!) to reach it next turn if we float Crowds now!
-      const needFloated = Math.min(
-        readyCrowds,
-        Math.max(1, totalReq - totalCrowds - nextTurnDrawSidelineBonus)
-      );
+      // Holding an 8C / 8B / 12B bomb that is NOT reachable this turn, AND our existing Crowd base
+      // (`readyCrowds + totalCrowds >= totalReq`, e.g. 4 ready Crowds -> 4 + 4 = 8C Fan Favorite!)
+      // deterministically reaches it next turn without needing phantom combat deaths!
+      const needFloated = Math.min(readyCrowds, Math.max(1, totalReq - totalCrowds));
       if (needFloated < minNextTurnBombNeed) {
         minNextTurnBombNeed = needFloated;
         nextTurnBombResource = cost.arenaBoos >= cost.arenaCheers ? 'BOO' : 'CHEER';
@@ -1874,20 +1869,23 @@ export function evaluateArenaEconomy(
     const spendStatus = hasSpendableArenaTargetThisTurn(state, playerId, board, dangerHp);
     if (spendStatus.reservedFloatCrowds > 0 && !spendStatus.hasLiveHighBooBombNow && !spendStatus.hasLiveHighCheerBombNow) {
       const preserved = Math.min(readyCrowds, spendStatus.reservedFloatCrowds);
-      score += preserved * 4.4;
+      const extraReady = Math.max(0, readyCrowds - preserved);
+      score += preserved * 4.4 + extraReady * 2.45;
     }
-    // Keep temporary End-evaporating Cheers/Boos calibrated (1.85 in G/C, 1.45 in R; 1.55 unspendable Combat gain)
-    // so active Arena Combat Cheer gains outscore opponent passive Boo gains AND Crowd taps beat ADVANCE_PHASE,
-    // WITHOUT pricing out 8C Fan Favorite / 12B Desperation Dinosaur casts!
+    // Keep temporary End-evaporating Cheers/Boos calibrated (1.85 in G/C, 1.45 in R; 1.55 Combat-only gain)
+    // so active Arena Combat Cheer gains outscore opponent passive Boo gains AND Crowd taps beat ADVANCE_PHASE
+    // ONLY when spendable this turn, NEVER rewarding unspendable G/R Crowd taps that evaporate at End phase!
     const spendRate = state.phase === 'R' ? 1.45 : 1.85;
     if (spendStatus.canSpendAny) {
       score += alignedCheers * spendRate + Math.min(excessCheers, 3) * 0.45;
       score += alignedBoos * spendRate + Math.min(excessBoos, 3) * 0.45;
     } else {
-      score += alignedCheers * 1.55 + Math.min(excessCheers, 3) * 0.35;
-      score += alignedBoos * 1.55 + Math.min(excessBoos, 3) * 0.35;
+      if (state.phase === 'C') {
+        score += alignedCheers * 1.55 + Math.min(excessCheers, 3) * 0.35;
+        score += alignedBoos * 1.55 + Math.min(excessBoos, 3) * 0.35;
+      }
       if (wantCheer + wantBoo + wantEither > 0 && spendStatus.reservedFloatCrowds === 0) {
-        score += readyCrowds * 2.35;
+        score += readyCrowds * 2.45;
       }
     }
   } else if (state.activePlayer !== playerId && w.arenaOpponentTurnBankBonus > 0) {

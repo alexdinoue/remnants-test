@@ -47,6 +47,7 @@ import {
 import { cardHasInstantSelfLossRisk, estimateMultiResourceCost } from './evaluateState';
 import {
   analyzeSorcererMpNeeds,
+  canReachArenaCostThisTurn,
   countOpenBoardSlotsForRow,
   hasCardGeneEffects,
   hasSpendableArenaTargetThisTurn,
@@ -95,6 +96,7 @@ export interface DeckGameplanProfile {
   hasGraveyardCombo: boolean;
   hasPurityShell: boolean;
   maxKingdomLvInDeck: number;
+  turnOneDeckCopies: number;
   highCurveBombIds: ReadonlySet<string>;
   turnOneEnablerIds: ReadonlySet<string>;
   triggeredMultiplierEngineIds: ReadonlySet<string>;
@@ -168,6 +170,31 @@ export function isTiredNamedMinion(card: CardDefinition): boolean {
 
 export function isTextlessMinion(card: CardDefinition): boolean {
   return isMinionCard(card) && (card.effects ?? '').trim().length === 0;
+}
+
+/**
+ * Parses minimum hand size required to play `card` from hand (e.g. `"While in a hand with 5 or
+ * fewer cards, this card can't be played"` -> returns `6`), or `null` if unrestricted.
+ */
+export function parseMinimumHandSizeToPlay(card: CardDefinition): number | null {
+  const eff = (card.effects ?? '').toLowerCase();
+  const m = eff.match(/while in a hand with\s+(\d+)\s+or fewer cards/i);
+  if (!m) return null;
+  return parseInt(m[1], 10) + 1;
+}
+
+/**
+ * True for LR0 `A1` high-HP defensive walls (`0/6 Rotting Refuse`) which dynamically unlock
+ * `GHR01` (`Hand -> Husk`) on Turn 1 even in 0-GH decks like `Even Kingdom`!
+ */
+export function isLr0OneAbsorbDefensiveWall(
+  card: CardDefinition,
+  declaredCount: number
+): boolean {
+  if (card.isMpCard || card.faceState === 'VOID') return false;
+  if ((card.loyaltyLevel ?? 0) > 0 && !card.l0Override) return false;
+  const parsed = parseCardCost(card, declaredCount);
+  return parsed.geneAbsorb === 1 && (card.hp ?? 0) >= 5;
 }
 
 function isGhLateFinisherOrSelfWipeCard(card: CardDefinition, geneAbsorbCost: number): boolean {
@@ -300,6 +327,8 @@ export function inferDeckGameplan(
   let oddKgMidCount = 0;
   let maxKingdomLvInDeck = 1;
   let hasArenaHighBomb = false;
+  let turnOneDeckCopies = 0;
+  let zalProactiveBurnAndBeaterCount = 0;
 
   const highCurveBombIds = new Set<string>();
   const turnOneEnablerIds = new Set<string>();
@@ -332,14 +361,29 @@ export function inferDeckGameplan(
     const arenaReq = parsed.arenaCheers + parsed.arenaBoos + parsed.arenaEitherCheerOrBoo;
     if (arenaReq >= 8) hasArenaHighBomb = true;
 
+    const playGainAtkMatch = eff.match(/\(play\)[^.\n]*gain\s+(\d+)\s+atk/i);
+    const playGainAtk = playGainAtkMatch ? parseInt(playGainAtkMatch[1], 10) : 0;
+    const effectivePrintedAtk = (card.atk ?? 0) + playGainAtk;
+
     if (isMinionCard(card)) {
       minionCount += qty;
-      minionAtkSum += (card.atk ?? 0) * qty;
-      if ((card.atk ?? 0) === 0 && (card.hp ?? 0) >= 3) {
+      minionAtkSum += effectivePrintedAtk * qty;
+      if (effectivePrintedAtk === 0 && (card.hp ?? 0) >= 3) {
         zeroAtkDefenderCount += qty;
       }
     } else if (isBuildingCard(card) && (card.atk ?? 0) === 0 && (card.hp ?? 0) >= 3) {
       zeroAtkDefenderCount += qty;
+    }
+
+    if (
+      card.faction === 'Zal' &&
+      (effectivePrintedAtk >= 3 ||
+        isZalMonumentCard(card) ||
+        isZalWatchtowerCard(card) ||
+        (eff.includes('increase') && eff.includes('atk')) ||
+        (eff.includes('gain') && eff.includes('atk') && isSpellCard(card)))
+    ) {
+      zalProactiveBurnAndBeaterCount += qty;
     }
 
     const isFreeBody =
@@ -437,6 +481,7 @@ export function inferDeckGameplan(
       !isCantPlayFromHandCard(card) &&
       (isZalPurityCard(card) ||
         isFreeBody ||
+        isLr0OneAbsorbDefensiveWall(card, declaredCount) ||
         (parsed.kingdomLv !== null && parsed.kingdomLv <= (kgL >= 2 ? 2 : 1)) ||
         (mcL >= 1 && parsed.machineMaterial <= 2 && parsed.machinePower <= 4) ||
         (arL >= 1 && isArenaCrowdEnablerCard(card, declaredCount)) ||
@@ -451,6 +496,7 @@ export function inferDeckGameplan(
         (card.faction === 'Zal' && (parsed.zalTax ?? 0) <= 1));
     if (isTurn1Playable) {
       turnOneEnablerIds.add(id);
+      turnOneDeckCopies += qty;
     }
   }
 
@@ -476,6 +522,15 @@ export function inferDeckGameplan(
     (mcL >= 2 && zeroOneBodyCount >= 16 && wideMultiplierCount >= 4 && highBombCount <= 5)
   ) {
     archetype = 'SWARM_COMBO_RUSH';
+  } else if (
+    declaredCount === 0 &&
+    usesZal &&
+    !hasPurityShell &&
+    zalProactiveBurnAndBeaterCount >= 6
+  ) {
+    // 0-Loyalty Zal midrange burn/tempo (4/3 Zal Noble, Strengthen, 2-DMG Watchtower, Monument burn):
+    // adopt BURN_ARTILLERY_TEMPO clock so it pressures Ramp/Machines rather than stalling passively!
+    archetype = 'BURN_ARTILLERY_TEMPO';
   } else if (
     (prisonControlCount >= 9 && avgMinionAtk <= 1.55) ||
     (zeroAtkDefenderCount >= 7 && minionAtkSum <= 18 && droneSwarmCount < 10) ||
@@ -516,6 +571,7 @@ export function inferDeckGameplan(
     hasGraveyardCombo,
     hasPurityShell,
     maxKingdomLvInDeck,
+    turnOneDeckCopies,
     highCurveBombIds,
     turnOneEnablerIds,
     triggeredMultiplierEngineIds,
@@ -684,14 +740,16 @@ export function scoreMulliganKeepPackage(
       }
     }
 
-    // Early defensive wall / blocker tracking
+    // Early defensive wall / blocker tracking (including LR0 A1 0/6 Rotting Refuse via GHR01 Husk!)
+    const isLr0AbsorbWall = isLr0OneAbsorbDefensiveWall(c, declared);
     const isCheapPlay =
       !isCantPlayFromHandCard(c) &&
-      (parsed.kingdomLv !== null ? parsed.kingdomLv <= 2 : costEst <= 2.4);
+      (isLr0AbsorbWall || (parsed.kingdomLv !== null ? parsed.kingdomLv <= 2 : costEst <= 2.4));
     if (isCheapPlay && (isMinionCard(c) || isBuildingCard(c))) {
       if ((c.hp ?? 0) >= 3 && (c.region === 'Front' || c.region === 'Any')) {
         hasEarlyWall = true;
         earlyBlockerOrWallCount += 1;
+        if (isLr0AbsorbWall) cardVal = Math.max(cardVal, 4.4);
       } else if ((c.hp ?? 0) >= 2 && c.region !== 'Back') {
         earlyBlockerOrWallCount += 1;
       }
@@ -714,10 +772,16 @@ export function scoreMulliganKeepPackage(
           cardVal -= 2.2;
         }
       } else if (parsed.kingdomLv === 5 || parsed.kingdomLv === 6) {
-        // Keep 1st copy of LV6 `Keep` / `Noble` when supported by early ramp; ship extra medium-high bricks
-        cardVal += (prior?.boardEngineBonus ?? 0) >= 3.5 && prevCopies === 0 ? 2.4 : -2.4;
+        // Keep 1st copy of LV6 `Keep` / `Noble` or End-phase level fodder in Kingdom L3+
+        cardVal +=
+          (prior?.boardEngineBonus ?? 0) >= 3.5 && prevCopies === 0
+            ? 2.4
+            : kgL >= 3 && prevCopies === 0
+              ? 1.35
+              : -2.0;
       } else if (parsed.kingdomLv >= 7) {
-        cardVal -= 2.8;
+        // 1st LV7+ bomb in Kingdom L3+ doubles as ramp finisher, Firestorm (Hand), and End-discard LV fodder!
+        cardVal += kgL >= 3 && prevCopies === 0 ? 0.25 : -2.6;
       }
     }
 
@@ -778,12 +842,15 @@ export function scoreMulliganKeepPackage(
       }
     }
 
-    // Arena Ramp `[>= 2 Crowd/Sideline enablers + <= 1 8C/8B/12B bomb]`
+    // Arena Ramp `[Crowd/Sideline enablers + <= 1 6C-12B payoff]`:
+    // Remember Arena [L1+] (`GS Draw 1 & Sideline 1` + `D Sideline 1`) turns extra hand cards directly into permanent Crowd Members!
     if (arL >= 2) {
       const arenaTotal = parsed.arenaCheers + parsed.arenaBoos + parsed.arenaEitherCheerOrBoo;
       if (isArenaCrowdEnablerCard(c, declared)) {
         arenaCrowdEnablerCount += 1;
         cardVal += 3.4;
+      } else if (arenaTotal >= 4 && arenaTotal <= 7 && prevCopies === 0) {
+        cardVal = Math.max(cardVal, 4.1);
       } else if (arenaTotal >= 8) {
         arenaHighBombCount += 1;
       }
@@ -817,16 +884,25 @@ export function scoreMulliganKeepPackage(
   }
 
   // 2. Role Quota & High-Curve Clump Penalties across the whole kept package
-  if (turnOneSetupCount >= 1) {
-    score += 7.5 + Math.min(2, turnOneSetupCount - 1) * 1.8;
+  const hasKingdomDoubleLevelSetup =
+    kgL >= 2 && (hasKgLv2 || hasKgLv4 || hasEarlyWall);
+  if (turnOneSetupCount >= 1 || hasKingdomDoubleLevelSetup) {
+    score += 7.5 + Math.min(2, Math.max(0, turnOneSetupCount - 1)) * 1.8;
   } else if (kept.length >= 4) {
-    // Keeping 4+ cards with ZERO Turn-1 setup plays is a classic mulligan trap — ship to find Turn-1 plays!
-    score -= 10.5;
+    // Scale missing-Turn-1-setup penalty by the deck's actual Turn-1 card density so low-1-drop
+    // ramp decks never chase nonexistent 1-drops!
+    const t1DensityScale = Math.min(1.0, gameplan.turnOneDeckCopies / 14);
+    score -= 10.5 * t1DensityScale;
   }
 
   // Cap high-curve late-game payoffs at <= 1 across all archetypes!
   if (highCurvePayoffCount >= 2) {
     score -= (highCurvePayoffCount - 1) * 14.5;
+  }
+
+  // Arena [L1+] mulligan restraint: extra cards convert directly into Crowd Members via GS/D Sideline
+  if (arL >= 1 && shippedCount > 2) {
+    score -= (shippedCount - 2) * 1.15;
   }
 
   // 3. Combo-Pair Synergy Bonuses & Unsupported-Clunker Penalties
@@ -835,14 +911,16 @@ export function scoreMulliganKeepPackage(
     if (hasKgLv2 && hasKgLv4) {
       score += 7.5;
       if (hasEarlyWall || hasKgLv1) score += 4.0;
+    } else if (hasEarlyWall && hasKgLv4) {
+      score += 6.0;
     } else if (hasKgLv1 && hasKgLv2) {
       score += 6.0;
     } else if (hasKgLv2 && hasKgLv3) {
       score += 5.0;
     }
-    if (highCurvePayoffCount === 1 && (hasKgLv2 || hasKgLv1)) {
+    if (highCurvePayoffCount === 1 && (hasKgLv2 || hasKgLv1 || hasKgLv4 || hasEarlyWall)) {
       score += 2.5;
-    } else if (highCurvePayoffCount >= 1 && !hasKgLv2 && !hasKgLv1) {
+    } else if (highCurvePayoffCount >= 1 && !hasKgLv2 && !hasKgLv1 && !hasKgLv4) {
       score -= 6.5;
     }
   }
@@ -886,15 +964,18 @@ export function scoreMulliganKeepPackage(
     }
   }
 
-  // 3e. Arena Ramp: keep `<= 1` `8C+/8B+/12B` bomb (`Desperation Dinosaur`) ONLY when `>= 2` Crowd enablers are kept!
+  // 3e. Arena Ramp: keep `<= 1` `8C+/8B+/12B` bomb (`Fan Favorite` / `Desperation Dinosaur`) when Crowd enablers are kept!
   if (arL >= 2) {
     if (arenaCrowdEnablerCount >= 2) {
       score += 5.5;
       if (arenaHighBombCount === 1) {
         score += 5.5;
       }
-    } else if (arenaHighBombCount >= 1) {
-      score -= arenaHighBombCount * 9.5;
+    } else if (arenaCrowdEnablerCount === 1 && arenaHighBombCount === 1) {
+      // Arena L1+ GS Sideline draws + sidelines 1 before Turn 1, so 1 Crowd enabler + 1 bomb is playable!
+      score += 2.5;
+    } else if (arenaHighBombCount >= 1 && arenaCrowdEnablerCount === 0) {
+      score -= arenaHighBombCount * 8.0;
     }
   }
 
@@ -1622,6 +1703,16 @@ function isCardPlayableRightNow(
   if (!card || card.isMpCard || card.faceState === 'VOID' || isCantPlayFromHandCard(card)) {
     return false;
   }
+  const minHand = parseMinimumHandSizeToPlay(card);
+  if (minHand !== null && p.hand.length < minHand) {
+    return false;
+  }
+  if (
+    card.faction === 'Reanimators' &&
+    p.reanimatorHandPlaysThisTurn >= 2 + Math.floor(p.discard.length / 8)
+  ) {
+    return false;
+  }
   const reqLoyalty = card.l0Override ? 0 : (card.loyaltyLevel ?? 0);
   if (
     card.faction !== 'Zal' &&
@@ -1701,6 +1792,52 @@ export function scoreWholeTurnSequencing(
       ) {
         hasCleanDrawAvailableNow = true;
         break;
+      }
+    }
+  }
+
+  // 0. Minimum-Hand-Size Gate (`"while in a hand with X or fewer cards, this card can't be played"`,
+  //    e.g. `Master Animator` requiring `hand.length >= 6`):
+  //    MUST play it FIRST before any non-draw play / conversion shrinks `hand.length < minHand`!
+  let waitingMinHandThreshold: number | null = null;
+  let waitingMinHandIdx = -1;
+  for (let i = 0; i < p.hand.length; i++) {
+    const hc = p.hand[i];
+    if (!hc || hc.isMpCard || hc.faceState === 'VOID') continue;
+    const mh = parseMinimumHandSizeToPlay(hc);
+    if (mh !== null && p.hand.length >= mh && isCardPlayableRightNow(state, actor, i)) {
+      if (waitingMinHandThreshold === null || mh > waitingMinHandThreshold) {
+        waitingMinHandThreshold = mh;
+        waitingMinHandIdx = i;
+      }
+    }
+  }
+  if (waitingMinHandThreshold !== null) {
+    if (action.type === 'PLAY_FROM_HAND' && action.handIndex === waitingMinHandIdx) {
+      delta += p.hand.length <= waitingMinHandThreshold + 1 ? 42 : 34;
+    } else if (!isDrawLootOrTutorAction(state, actor, action, cardCatalog)) {
+      if (action.type === 'PLAY_FROM_HAND') {
+        const cOther = p.hand[action.handIndex];
+        const effOther = cOther ? getEffectivePlayCost(state, p, cOther) : null;
+        const handDrop =
+          1 +
+          (action.attachMpHandIndices?.length ?? 0) +
+          (effOther
+            ? effOther.reanimatorBury +
+              effOther.sorcererObliterate +
+              (effOther.zalTax ?? 0) +
+              effOther.extraDiscard
+            : 0);
+        if (p.hand.length - handDrop < waitingMinHandThreshold) {
+          delta -= 32;
+        }
+      } else if (
+        action.type === 'CONVERT_HAND_CARD_TO_MP' ||
+        (action.type === 'ACTIVATE_FACTION_RULE' && action.ruleId === 'GENE_GR_HAND_TO_HUSK')
+      ) {
+        if (p.hand.length - 1 < waitingMinHandThreshold) {
+          delta -= 28;
+        }
       }
     }
   }
@@ -1858,6 +1995,24 @@ export function scoreWholeTurnRolloutDelta(
   if (!card || card.isMpCard) return 0;
 
   let delta = 0;
+
+  // Penalize plays that drop `hand.length` below a previously-playable minimum-hand-size gated card (`Master Animator`)!
+  for (let i = 0; i < fromP.hand.length; i++) {
+    if (i === act.handIndex) continue;
+    const hc = fromP.hand[i];
+    if (!hc || hc.isMpCard || hc.faceState === 'VOID') continue;
+    const mh = parseMinimumHandSizeToPlay(hc);
+    if (mh !== null && fromP.hand.length >= mh && isCardPlayableRightNow(fromState, actor, i)) {
+      const hBaseId = (hc.originalFace ?? hc).id;
+      const stillInHand = toState.players[actor].hand.some(
+        (tc) => !tc.isMpCard && (tc.originalFace ?? tc).id === hBaseId
+      );
+      if (stillInHand && toState.players[actor].hand.length < mh) {
+        delta -= 10.5;
+        break;
+      }
+    }
+  }
 
   // Penalize playing a consumer BEFORE an already-affordable triggered engine in hand!
   for (let i = 0; i < fromP.hand.length; i++) {
@@ -2102,6 +2257,51 @@ export function evaluateMultiTurnRolloutDelta(
         })();
       if (!castHighBomb && readyAfter < Math.min(spendBefore.readyCrowds, spendBefore.reservedFloatCrowds)) {
         delta -= 14.0;
+      }
+    }
+  }
+
+  // 0b. Arena Live 8C / 8B / 12B Bomb Currency Reservation:
+  //     Never spend pooled Cheers/Boos on a 1..7-cost card (even a 2C tutor like Event Organizer!)
+  //     when an 8C/8B/12B bomb IS reachable this turn in `fromState` and becomes UNREACHABLE in `toState`!
+  if (
+    fromState.activePlayer === actor &&
+    (fromState.phase === 'G' || fromState.phase === 'R') &&
+    act.type === 'PLAY_FROM_HAND' &&
+    hasFactionAccess(fromP, 'Arena', 0, undefined, fromState)
+  ) {
+    const playedCard = fromP.hand[act.handIndex];
+    if (playedCard && !playedCard.isMpCard) {
+      const decl = getDeclaredFactionCount(fromP);
+      const pCost = parseCardCost(playedCard, decl);
+      const pArenaReq = pCost.arenaCheers + pCost.arenaBoos + pCost.arenaEitherCheerOrBoo;
+      if (pArenaReq > 0 && pArenaReq < 8) {
+        const spendBefore = hasSpendableArenaTargetThisTurn(fromState, actor);
+        if (spendBefore.hasLiveHighCheerBombNow || spendBefore.hasLiveHighBooBombNow) {
+          const toBoard = collectPlayerBoardCards(toState, actor);
+          const readyCrowdsAfter = toBoard.filter(
+            (b) => isCrowdMember(b) && !b.exhausted
+          ).length;
+          const stillHasReachableHighBomb = toP.hand.some((hc) => {
+            if (hc.isMpCard) return false;
+            const hcCost = parseCardCost(hc, decl);
+            if (hcCost.arenaCheers + hcCost.arenaBoos + hcCost.arenaEitherCheerOrBoo < 8) {
+              return false;
+            }
+            return canReachArenaCostThisTurn(
+              toState,
+              toP,
+              toBoard,
+              readyCrowdsAfter,
+              hcCost.arenaCheers,
+              hcCost.arenaBoos,
+              hcCost.arenaEitherCheerOrBoo
+            );
+          });
+          if (!stillHasReachableHighBomb) {
+            delta -= 16.0;
+          }
+        }
       }
     }
   }

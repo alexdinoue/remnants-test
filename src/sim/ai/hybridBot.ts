@@ -2381,13 +2381,25 @@ function preScorePromptAction(
           (b) => b !== null && !b.effectsDisabled && isZalBarracksCard(b.card)
         );
 
+      const stratMode = matchup?.strategicPosture?.mode;
+      const isAggressiveBurnClock =
+        stratMode === 'BEATDOWN' ||
+        stratMode === 'TWO_TURN_LETHAL_SETUP' ||
+        getDeclaredFactionCount(p) === 0;
+
       if (lbl.includes('deal 1 damage to a player') || lbl.includes('discard 1')) {
         if (isPlayerLethalOrSetup) return 96;
         if (!hasAnyEnemyHpTarget) {
-          return p.hand.length >= 2 || hasDiscardSynergy || oppP.life <= 4 ? 58 : 14;
+          return p.hand.length >= 2 || hasDiscardSynergy || oppP.life <= 5 ? 58 : 14;
         }
-        if (!hasEnemyOneHpKill && ((hasDiscardSynergy && p.hand.length >= 2) || (oppP.life <= 3 && p.hand.length >= 2) || p.hand.length >= 5)) {
-          return 54;
+        if (
+          !hasEnemyOneHpKill &&
+          ((hasDiscardSynergy && p.hand.length >= 2) ||
+            (isAggressiveBurnClock && oppP.life <= 7 && p.hand.length >= 2) ||
+            (oppP.life <= 4 && p.hand.length >= 2) ||
+            p.hand.length >= 5)
+        ) {
+          return 56;
         }
         return 26;
       }
@@ -5047,7 +5059,12 @@ function preScoreAction(
               !getEffectiveHooksForInstance(b).some((h) => h.immuneToAllCardEffects) &&
               !isZeroAtkBlankTokenOrVanilla(state, opp, b)
           );
-          if (oppHasOneHpMeaningfulKill || oppP.life <= 5) {
+          const isBurnCloseout =
+            oppP.life <= 7 &&
+            (matchup?.strategicPosture?.mode === 'BEATDOWN' ||
+              matchup?.strategicPosture?.mode === 'TWO_TURN_LETHAL_SETUP' ||
+              getDeclaredFactionCount(p) === 0);
+          if (oppHasOneHpMeaningfulKill || oppP.life <= 5 || isBurnCloseout) {
             return -62;
           }
           const hasZomblightOnBoard = [...p.frontSlots, ...p.backSlots].some((b) => {
@@ -5976,12 +5993,88 @@ function pruneIncidentalDeadLr0Actions(
   if (st.pendingPrompt || st.replyChain.active || st.stage !== 'ACTIVE' || pool.length <= 1) {
     return pool;
   }
+  const p = st.players[actPlayer];
   const wantsGh = playerWantsGeneHusks(st, actPlayer);
   const wantsSr = playerWantsSorcererMp(st, actPlayer);
   const wantsAr = playerWantsArenaCrowds(st, actPlayer);
-  if (wantsGh && wantsSr && wantsAr) return pool;
+
+  // Own-turn Arena `EXHAUST_CROWD_MEMBER` spend gate (Fix 2):
+  // Never tap Crowd Members on our own turn into End-evaporating pool Cheers/Boos when
+  // `currentPool + allReadyCrowds` cannot reach ANY legal card/ability cost in hand/board this turn!
+  const isOwnTurnGr =
+    st.activePlayer === actPlayer && (st.phase === 'G' || st.phase === 'R');
+  const hasOwnTurnCrowdTap =
+    isOwnTurnGr && pool.some((a) => a.type === 'EXHAUST_CROWD_MEMBER');
+  let rawHasAnyReachableArenaSpend = true;
+  let hasHungryAbsorbForCrowds = false;
+  if (hasOwnTurnCrowdTap) {
+    const controlledBoard = [...p.frontSlots, ...p.backSlots].filter(
+      (b): b is NonNullable<typeof b> => b !== null && b.controller === actPlayer
+    );
+    const readyCrowdsNow = controlledBoard.filter(
+      (b) => isCrowdMember(b) && !b.exhausted
+    ).length;
+    const hasCrowdScaler = controlledBoard.some(
+      (b) =>
+        !isBoardCardInactive(b) &&
+        !b.effectsDisabled &&
+        (b.card.effects ?? '').toLowerCase().includes('destroy all newly made cheers and boos')
+    );
+    const hasBoard8CReplay = controlledBoard.some(
+      (b) =>
+        !isBoardCardInactive(b) &&
+        !b.effectsDisabled &&
+        (b.card.effects ?? '').toLowerCase().includes('pay 8 cheers to replay this card') &&
+        canReachArenaCostThisTurn(st, p, controlledBoard, readyCrowdsNow, 8, 0, 0)
+    );
+    const decl = getDeclaredFactionCount(p);
+    const hasHandArenaReachable = p.hand.some((hc) => {
+      if (hc.isMpCard || hc.faceState === 'VOID') return false;
+      const c = parseCardCost(hc, decl);
+      if (c.arenaCheers + c.arenaBoos + c.arenaEitherCheerOrBoo === 0) return false;
+      return canReachArenaCostThisTurn(
+        st,
+        p,
+        controlledBoard,
+        readyCrowdsNow,
+        c.arenaCheers,
+        c.arenaBoos,
+        c.arenaEitherCheerOrBoo
+      );
+    });
+    rawHasAnyReachableArenaSpend = hasCrowdScaler || hasBoard8CReplay || hasHandArenaReachable;
+    if (!rawHasAnyReachableArenaSpend) {
+      const nonCrowdAbsorb = controlledBoard.reduce(
+        (acc, b) =>
+          acc + (!isBoardCardInactive(b) && !isCrowdMember(b) ? getAbsorbableUnitCountForInstance(b) : 0),
+        0
+      );
+      hasHungryAbsorbForCrowds = p.hand.some(
+        (hc) =>
+          !hc.isMpCard &&
+          hc.faceState !== 'VOID' &&
+          parseCardCost(hc, decl).geneAbsorb > nonCrowdAbsorb
+      );
+    }
+  }
 
   const filtered = pool.filter((a) => {
+    // Fix 3b: Reactive-only Repliable battle-damage fog (`Enshroud (Hand)`) — NEVER fire proactively
+    // on our own turn (`st.activePlayer === actPlayer`); hold for opponent's Combat reply window!
+    if (st.activePlayer === actPlayer && a.type === 'ACTIVATE_HAND_ABILITY') {
+      const hc = p.hand[a.handIndex];
+      if (hc && isHandBattleDamageFogCard(hc)) {
+        return false;
+      }
+    }
+
+    // Fix 2: Own-turn Arena `EXHAUST_CROWD_MEMBER` evaporation guard
+    if (isOwnTurnGr && a.type === 'EXHAUST_CROWD_MEMBER') {
+      if (!rawHasAnyReachableArenaSpend && !hasHungryAbsorbForCrowds) {
+        return false;
+      }
+    }
+
     if (!wantsGh && a.type === 'ACTIVATE_FACTION_RULE') {
       if (a.ruleId === 'GENE_GR_HAND_TO_HUSK' || a.ruleId === 'GENE_GR_ABSORB_BOARD') {
         return false;
@@ -7157,7 +7250,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
               fromState.phase !== 'C' ||
               fromP.preventBattleDamageUntilStart
             ) {
-              s -= 18.0;
+              s -= 55.0;
             } else {
               let pendingAtk = 0;
               for (const it of fromState.replyChain.items) {

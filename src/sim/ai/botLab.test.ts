@@ -66,6 +66,7 @@ import {
   computeStrategicPosture,
   detectDesperationAndScoreOuts,
   inferDeckGameplan,
+  parseMinimumHandSizeToPlay,
 } from './gameplan';
 import {
   DeadEndTracker,
@@ -6813,9 +6814,9 @@ test('Deck-Based Gameplans (Skills 1-5): dynamic 40-card archetype introspection
     `Expected Skill 4 Whole-Turn Sequencer to deploy Keep (idx 1) BEFORE textless Fodder (idx 0), got ${JSON.stringify(keepSeqPick)}`
   );
 
-  // 5. Skill 5 — Multi-Turn Resource Conservation (`ARR01` Crowd Float for `12B Desperation Dinosaur` & Self-Damage Lethal Guard):
-  //    5a. With 5 unexhausted Crowd Members + 1 open Back slot and `[Tired Combatant (2B), Desperation Dinosaur (12B)]`
-  //        at safe 10 HP, bot floats all 5 Crowd Members across Group phase instead of dumping 2 Crowds into 2B filler!
+  // 5. Skill 5 — Multi-Turn Resource Conservation (`ARR01` Crowd Float for `8C Fan Favorite` & Self-Damage Lethal Guard):
+  //    5a. With 4 unexhausted Crowd Members (`4 + 4 = 8C` deterministic 2-turn reach!) and `[Tired Combatant (1B), Fan Favorite (8C)]`
+  //        at safe 10 HP, bot floats all 4 Crowd Members across Group phase instead of dipping below 4 for a filler!
   const arDeck = getPlaytestDeckOrThrow('playtest-arena-ramp');
   const arFloatBase = createInitialMatchState(arDeck.loyalty, evenDeck.loyalty, 'MATCH');
   const makeReadyCrowd = (idx: number): BoardCardInstance => ({
@@ -6838,7 +6839,7 @@ test('Deck-Based Gameplans (Skills 1-5): dynamic 40-card archetype introspection
       false
     ),
   });
-  const dino12B = findByNameOrThrow('Desperation Dinosaur');
+  const fanFav8C = findByNameOrThrow('Fan Favorite');
   const tired2B = findByNameOrThrow('Tired Combatant');
   const arFloatState: MatchState = {
     ...arFloatBase,
@@ -6852,14 +6853,14 @@ test('Deck-Based Gameplans (Skills 1-5): dynamic 40-card archetype introspection
       P1: {
         ...arFloatBase.players.P1,
         life: 10,
-        hand: [tired2B, dino12B],
+        hand: [tired2B, fanFav8C],
         deck: arDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
         backSlots: [
           makeReadyCrowd(0),
           makeReadyCrowd(1),
           makeReadyCrowd(2),
           makeReadyCrowd(3),
-          makeReadyCrowd(4),
+          null,
         ],
       },
       P2: {
@@ -6923,5 +6924,276 @@ test('Deck-Based Gameplans (Skills 1-5): dynamic 40-card archetype introspection
     selfDmgPick.type,
     'ADVANCE_PHASE',
     `Expected Skill 5 Self-Damage Lethal Guard to refuse suicidal Firestorm (Hand) self-hit (3 HP -> 1 HP vs surviving 3/4 boss), got ${JSON.stringify(selfDmgPick)}`
+  );
+});
+
+test('Deck-Based Gameplans Round 2 Replay Autopsy Fixes: 0-LV1 Even Kingdom + LR0 Rotting Refuse mulligan, Seed 510017 Cr=4/4 [6C,8C,12B] anti-evaporation gate, Master Animator min-hand-6 first-play & reactive-only Enshroud (Hand), and 0-Loyalty Zal burn clock', () => {
+  const findByNameOrThrow = (name: string): CardDefinition => {
+    const c = dataset.playableCards.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    assert.ok(c, `Missing card named "${name}"`);
+    return c!;
+  };
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+
+  // 1. Fix 1 — `#1 Even Kingdom` (0 LV1 cards + 4x LR0 A1 Rotting Refuse):
+  //    Keeps `[Rotting Refuse (LR0 A1 0/6), Stone Wall (LV4), Sapper (LV4), Keep (LV6), Firestorm (1st LV9), Counter (LV2), Quarry (LV2)]`
+  //    without over-shipping hunting for nonexistent LV1 drops!
+  const evenDeck = getPlaytestDeckOrThrow('playtest-even-kingdom');
+  const agroDeck = getPlaytestDeckOrThrow('playtest-agro-arena-kingdom');
+  const kgBase = createInitialMatchState(evenDeck.loyalty, agroDeck.loyalty, 'MATCH');
+  const rottingRefuse = findByNameOrThrow('Rotting Refuse');
+  const stoneWall = findByNameOrThrow('Stone Wall');
+  const sapper = findByNameOrThrow('Sapper');
+  const keepCard = findByNameOrThrow('Keep');
+  const firestorm = findByNameOrThrow('Firestorm');
+  const counterCard = findByNameOrThrow('Counter');
+  const quarry = findByNameOrThrow('Quarry');
+  const evenNoLv2Hand: MatchState = {
+    ...kgBase,
+    stage: 'MULLIGAN',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    fastSim: true,
+    players: {
+      ...kgBase.players,
+      P1: {
+        ...kgBase.players.P1,
+        hand: [rottingRefuse, stoneWall, sapper, keepCard, firestorm, counterCard, quarry],
+        deck: evenDeck.cardIds.slice(0, 25).map((cid) => getCardOrThrow(cid)),
+      },
+    },
+  };
+  const evenMullPick = bot.chooseAction(
+    evenNoLv2Hand,
+    getLegalActions(evenNoLv2Hand, catalog).actions,
+    'P1',
+    makeTestRng(11201),
+    catalog
+  );
+  assert.equal(evenMullPick.type, 'SUBMIT_MULLIGAN');
+  if (evenMullPick.type === 'SUBMIT_MULLIGAN') {
+    const shipped = new Set(evenMullPick.handIndices);
+    assert.equal(shipped.has(0), false, 'Expected Even Kingdom to KEEP LR0 A1 0/6 Rotting Refuse wall');
+    assert.equal(shipped.has(1), false, 'Expected Even Kingdom to KEEP LV4 Stone Wall');
+    assert.equal(shipped.has(3), false, 'Expected Even Kingdom to KEEP 1st copy of LV6 Keep');
+    assert.ok(
+      shipped.size <= 1,
+      `Expected cohesive Even Kingdom 7-card hand to ship <= 1 card, shipped ${shipped.size}: ${JSON.stringify(evenMullPick.handIndices)}`
+    );
+  }
+
+  // 2. Fix 2 — `Seed 510017` Turn 3 `GROUP` Exact Replay:
+  //    `Arena Ramp` with 4 unexhausted Crowd Members (`Cr=4/4`, `C=0, B=0`) holding `[6C Comeback Champ, 8C Fan Favorite, 12B Desperation Dinosaur]`
+  //    (even at 5 HP <= dangerHpThreshold!) MUST NOT tap Crowd Members on own Group phase into End evaporation!
+  const arDeck = getPlaytestDeckOrThrow('playtest-arena-ramp');
+  const arBase = createInitialMatchState(arDeck.loyalty, evenDeck.loyalty, 'MATCH');
+  const makeCrowd = (idx: number): BoardCardInstance => ({
+    ...makeBoardInstance(
+      `s510017-cr-${idx}`,
+      {
+        ...getCardOrThrow('AR025'),
+        name: 'Crowd Member',
+        type: 'Crowd Member',
+        faceState: 'CROWD_MEMBER',
+        originalFace: getCardOrThrow('AR025'),
+        atk: null,
+        hp: null,
+        dur: null,
+        effects: '',
+      },
+      'P1',
+      'back',
+      idx,
+      false
+    ),
+  });
+  const comeback6C = findByNameOrThrow('Comeback Champ');
+  const fanFav8C = findByNameOrThrow('Fan Favorite');
+  const dino12B = findByNameOrThrow('Desperation Dinosaur');
+  const seed510017State: MatchState = {
+    ...arBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...arBase.players.P1,
+        life: 5,
+        hand: [comeback6C, fanFav8C, dino12B],
+        deck: arDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+        backSlots: [makeCrowd(0), makeCrowd(1), makeCrowd(2), makeCrowd(3), null],
+      },
+      P2: {
+        ...arBase.players.P2,
+        deck: evenDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+      },
+    },
+  };
+  const s510017Pick = bot.chooseAction(
+    seed510017State,
+    getLegalActions(seed510017State, catalog).actions,
+    'P1',
+    makeTestRng(11202),
+    catalog
+  );
+  assert.equal(
+    s510017Pick.type,
+    'ADVANCE_PHASE',
+    `Expected Cr=4/4 holding [6C, 8C, 12B] to NEVER tap Crowd Members into End evaporation on own Group phase, got ${JSON.stringify(s510017Pick)}`
+  );
+
+  // 3a. Fix 3a — Minimum-Hand-Size Sequencing (`Master Animator` requiring `hand.length >= 6`):
+  //     At `H = 6` holding `[0-cost Summoning Stone, Master Animator, fodder x4]` with 1-HP minions in Discard,
+  //     bot deploys `Master Animator` FIRST while `hand.length === 6` before playing Summoning Stone drops `H = 5`!
+  const masterAnimator = findByNameOrThrow('Master Animator');
+  assert.equal(parseMinimumHandSizeToPlay(masterAnimator), 6);
+  const summoningStone = findByNameOrThrow('Summoning Stone');
+  const raDeck = getPlaytestDeckOrThrow('playtest-ra-l4-summoning-stone-cadaver-foundation-blitz');
+  const raBase = createInitialMatchState(raDeck.loyalty, evenDeck.loyalty, 'MATCH');
+  const cadaver = findByNameOrThrow('Rune-Carved Cadaver');
+  const tiredMason = findByNameOrThrow('Tired Mason');
+  const raMinHandState: MatchState = {
+    ...raBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 1,
+    fastSim: true,
+    players: {
+      P1: {
+        ...raBase.players.P1,
+        hand: [summoningStone, masterAnimator, tiredMason, tiredMason, cadaver, cadaver],
+        discard: [cadaver, tiredMason],
+        deck: raDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+      },
+      P2: {
+        ...raBase.players.P2,
+        deck: evenDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+      },
+    },
+  };
+  const raMinHandPick = bot.chooseAction(
+    raMinHandState,
+    getLegalActions(raMinHandState, catalog).actions,
+    'P1',
+    makeTestRng(11203),
+    catalog
+  );
+  assert.ok(
+    raMinHandPick.type === 'PLAY_FROM_HAND' && raMinHandPick.handIndex === 1,
+    `Expected RA L4 at H=6 to play Master Animator (idx 1) FIRST before dropping to H=5, got ${JSON.stringify(raMinHandPick)}`
+  );
+
+  // 3b. Fix 3b — Reactive-Only Battle-Fog (`Enshroud (Hand)` in `Seed 620029`):
+  //     On own `T4.G[P1]` even facing a 5/5 enemy Front boss at 4 HP, `SR L4` NEVER activates `Enshroud (Hand)`
+  //     proactively on its own turn (holding it to fire reactively in opponent's Combat reply window)!
+  const srDeck = getPlaytestDeckOrThrow('playtest-sr-l4-enshroud-reconstitute-overload-construct-scale');
+  const srBase = createInitialMatchState(srDeck.loyalty, evenDeck.loyalty, 'MATCH');
+  const enshroud = findByNameOrThrow('Enshroud');
+  const mpFodder: CardDefinition = { ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' };
+  const opp5AtkBoss = makeBoardInstance('opp-55', findByNameOrThrow('Knight'), 'P2', 'front', 0, false);
+  opp5AtkBoss.currentAtk = 5;
+  opp5AtkBoss.currentHp = 5;
+  const seed620029State: MatchState = {
+    ...srBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...srBase.players.P1,
+        life: 4,
+        hand: [enshroud, mpFodder],
+        deck: srDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+      },
+      P2: {
+        ...srBase.players.P2,
+        frontSlots: [opp5AtkBoss, null, null],
+        deck: evenDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+      },
+    },
+  };
+  const s620029Pick = bot.chooseAction(
+    seed620029State,
+    getLegalActions(seed620029State, catalog).actions,
+    'P1',
+    makeTestRng(11204),
+    catalog
+  );
+  assert.notEqual(
+    s620029Pick.type,
+    'ACTIVATE_HAND_ABILITY',
+    `Expected SR L4 on own Group phase to hold Enshroud (Hand) for opponent Combat rather than burning 2 cards proactively, got ${JSON.stringify(s620029Pick)}`
+  );
+
+  // 4. Fix 4 — `#8 0-Loyalty Pure Zal` Midrange Burn Clock (`BURN_ARTILLERY_TEMPO` + `<= 7 HP` Monument player burn):
+  const zalCoreDeck = getPlaytestDeckOrThrow('playtest-zal-core-pure-0-loyalty-barracks-monument-teleporter');
+  const zalCorePlan = inferDeckGameplan(
+    zalCoreDeck.cardIds.map((cid) => getCardOrThrow(cid)),
+    zalCoreDeck.loyalty,
+    Boolean(zalCoreDeck.usesZal)
+  );
+  assert.equal(
+    zalCorePlan.archetype,
+    'BURN_ARTILLERY_TEMPO',
+    `Expected #8 Pure 0-Loyalty Zal (4x Zal Noble, 4x Strengthen, 4x Monument) to classify as BURN_ARTILLERY_TEMPO, got ${zalCorePlan.archetype}`
+  );
+  const zalBase = createInitialMatchState(zalCoreDeck.loyalty, evenDeck.loyalty, 'MATCH');
+  const monumentCard = findByNameOrThrow('Zal Monument');
+  const monumentInst = makeBoardInstance('zl-mon', monumentCard, 'P1', 'back', 0, false);
+  const oppQuarry = makeBoardInstance('opp-qry', quarry, 'P2', 'back', 0, false);
+  let zalBurnState: MatchState = {
+    ...zalBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'C',
+    turnNumber: 5,
+    fastSim: true,
+    players: {
+      P1: {
+        ...zalBase.players.P1,
+        usesZal: true,
+        hand: [getCardOrThrow('ZL004'), getCardOrThrow('ZL004')],
+        deck: zalCoreDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+        backSlots: [monumentInst, null, null, null, null],
+      },
+      P2: {
+        ...zalBase.players.P2,
+        life: 6,
+        backSlots: [oppQuarry, null, null, null, null],
+        deck: evenDeck.cardIds.slice(0, 20).map((cid) => getCardOrThrow(cid)),
+      },
+    },
+  };
+  const monAct = bot.chooseAction(
+    zalBurnState,
+    getLegalActions(zalBurnState, catalog).actions,
+    'P1',
+    makeTestRng(11205),
+    catalog
+  );
+  assert.equal(monAct.type, 'ACTIVATE_BOARD_ABILITY');
+  zalBurnState = dispatchMatchAction(zalBurnState, monAct, catalog);
+  for (let step = 0; step < 12 && (zalBurnState.replyChain.active || zalBurnState.pendingPrompt !== null); step++) {
+    const { actor, actions } = getLegalActions(zalBurnState, catalog);
+    if (!actor || actions.length === 0) break;
+    const act =
+      actor === 'P1'
+        ? bot.chooseAction(zalBurnState, actions, 'P1', makeTestRng(11210 + step), catalog)
+        : actions.find((a) => a.type === 'PASS_PRIORITY') ?? actions[0];
+    zalBurnState = dispatchMatchAction(zalBurnState, act, catalog);
+  }
+  assert.equal(
+    zalBurnState.players.P2.life,
+    5,
+    `Expected Pure 0-Loyalty Zal Monument C (Exh) at oppHp=6 to burn opponent player to 5 HP instead of pinging 0/4 Quarry, got P2 life=${zalBurnState.players.P2.life}`
   );
 });
