@@ -1,17 +1,18 @@
 # Remnants TCG — Track Ownership Map & Branching Protocol
 
-This repository (`c:\Users\udons\Documents\GitHub\remnants-test`) is organized into **4 dedicated Manager Tracks** so each conversation stays focused, clean, and non-conflicting while sharing one canonical codebase.
+This repository (`c:\Users\udons\Documents\GitHub\remnants-test`) is organized into **5 dedicated Manager Tracks** so each conversation stays focused, clean, and non-conflicting while sharing one canonical codebase.
 
 ---
 
-## 1. The Four Tracks & Strict Disjoint File Ownership
+## 1. The Five Tracks & Strict Disjoint File Ownership
 
 | Track | Conversation Title | Owned Paths (Write Scope) | Read-Only Inputs / Handoffs |
 |---|---|---|---|
 | **Track 1** | `Remnants [1] - Bot Lab & AI Evolution` | `src/sim/**`, `scripts/sim.ts`, `scripts/train-bots.ts`, `data/ai/**`, `docs/AI_GUIDELINES.md`, `docs/tracks/bot-lab/HANDOFF.md` | Reads `src/engine/`, `src/data/` (never edits card stats/rules) |
-| **Track 2** | `Remnants [2] - Rules, Core Engine & Online 1v1` | `src/engine/**`, `worker/**`, `src/net/**`, `wrangler.jsonc`, `tsconfig.worker.json`, `worker-configuration.d.ts`, `docs/CANON_RULINGS.md`, `docs/tracks/rules-and-online/HANDOFF.md` | Receives engine-hook specs from Track 3 and bug reports from live playtests |
-| **Track 3** | `Remnants [3] - Card Balance & Meta Lab` | `src/data/**`, `data/playtest-decks.csv`, `docs/balance/**`, `docs/tracks/balance/HANDOFF.md` | Runs `npm.cmd run sim` read-only; hands off new mechanic specs to Track 2 |
+| **Track 2** | `Remnants [2] - Rules, Core Engine & Online 1v1` | `src/engine/**`, `worker/**`, `src/net/**`, `wrangler.jsonc`, `tsconfig.worker.json`, `worker-configuration.d.ts`, `docs/CANON_RULINGS.md`, `docs/tracks/rules-and-online/HANDOFF.md` | Receives engine-hook & `ReleaseFormatSpec` gating specs from Track 3 |
+| **Track 3** | `Remnants [3] - Card Balance & Meta Lab` | `src/data/**`, `data/playtest-decks.csv`, `docs/balance/**`, `docs/tracks/balance/HANDOFF.md` | Runs `npm.cmd run sim` read-only; hands off mechanic/gating specs to Track 2 |
 | **Track 4** | `Remnants [4] - Player UI, Readability & Polish` | `src/components/**`, `public/**`, `src/App.tsx`, `src/index.css`, `index.html`, `docs/tracks/ui-ux/HANDOFF.md` | Reads `src/engine/projection.ts`, `src/net/matchController.ts`, `src/sim/bots.ts` |
+| **Track 5** | `Remnants [5] - Lore, Story Beats & Release Roadmap` | `docs/lore/**`, `docs/release/**`, `docs/tracks/lore-and-release/HANDOFF.md` | Reads `src/data/raw/seedTabs.json`, `public/`, `docs/balance/RELEASE_PLAN_DRAFT.md` |
 
 ### Shared Config Files (`AGENTS.md`, `package.json`, `vite.config.ts`, `tsconfig.json`)
 - Treat shared root config files as **coordinator/explicit-approval only**. Check `git status --short` before touching them, and never bundle unrelated edits.
