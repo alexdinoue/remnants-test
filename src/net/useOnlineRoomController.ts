@@ -259,6 +259,16 @@ export async function createOnlineRoom(
       'CREATE_ROOM_FAILED',
       `Failed to create room (HTTP ${res.status}).`
     );
+    const isPlaytestAuthError =
+      res.status === 401 ||
+      res.status === 403 ||
+      errInfo.code === 'PLAYTEST_KEY_REQUIRED' ||
+      errInfo.code === 'INVALID_PLAYTEST_KEY' ||
+      errInfo.code === 'PLAYTEST_AUTH_REQUIRED';
+    if (isPlaytestAuthError) {
+      saveHostPlaytestKey(null);
+      throw Object.assign(new Error(errInfo.message), { code: 'PLAYTEST_AUTH_REQUIRED' });
+    }
     throw Object.assign(new Error(errInfo.message), { code: errInfo.code });
   }
 
