@@ -26,12 +26,12 @@
 
 | Track | Title | Active `conversationId` | Owned Write Scope | Handoff Doc | Last Rotated |
 |---|---|---|---|---|---|
-| **Track 0** | `Remnants [0] - Project Manager & Dispatcher` | *(populated on bootstrap)* | `docs/tracks/README.md`, `docs/tracks/manager/HANDOFF.md` | `docs/tracks/manager/HANDOFF.md` | `2026-12-14` |
-| **Track 1** | `Remnants [1] - Bot Lab & AI Evolution` | *(populated on bootstrap)* | `src/sim/**`, `scripts/sim.ts`, `scripts/train-bots.ts`, `data/ai/**`, `docs/AI_GUIDELINES.md`, `docs/tracks/bot-lab/HANDOFF.md` | `docs/tracks/bot-lab/HANDOFF.md` | `2026-12-14` |
-| **Track 2** | `Remnants [2] - Rules, Core Engine & Online 1v1` | *(populated on bootstrap)* | `src/engine/**`, `worker/**`, `src/net/**`, `wrangler.jsonc`, `tsconfig.worker.json`, `worker-configuration.d.ts`, `docs/CANON_RULINGS.md`, `docs/tracks/rules-and-online/HANDOFF.md` | `docs/tracks/rules-and-online/HANDOFF.md` | `2026-12-14` |
-| **Track 3** | `Remnants [3] - Card Balance & Meta Lab` | *(populated on bootstrap)* | `src/data/**`, `data/playtest-decks.csv`, `docs/balance/**`, `docs/tracks/balance/HANDOFF.md` | `docs/tracks/balance/HANDOFF.md` | `2026-12-14` |
-| **Track 4** | `Remnants [4] - Player UI, Readability & Polish` | *(populated on bootstrap)* | `src/components/**`, `public/**`, `src/App.tsx`, `src/index.css`, `index.html`, `docs/tracks/ui-ux/HANDOFF.md` | `docs/tracks/ui-ux/HANDOFF.md` | `2026-12-14` |
-| **Track 5** | `Remnants [5] - Lore, Story Beats & Release Roadmap` | *(populated on bootstrap)* | `docs/lore/**`, `docs/release/**`, `docs/tracks/lore-and-release/HANDOFF.md` | `docs/tracks/lore-and-release/HANDOFF.md` | `2026-12-14` |
+| **Track 0** | `Remnants [0] - Project Manager & Dispatcher` | `fa2d721c-47bc-489b-9e49-c6b7b413de66` | `docs/tracks/README.md`, `docs/tracks/manager/HANDOFF.md` | `docs/tracks/manager/HANDOFF.md` | `2026-12-14` |
+| **Track 1** | `Remnants [1] - Bot Lab & AI Evolution` | `361a096d-8a4e-40b5-a8fd-2624b9f71287` | `src/sim/**`, `scripts/sim.ts`, `scripts/train-bots.ts`, `data/ai/**`, `docs/AI_GUIDELINES.md`, `docs/tracks/bot-lab/HANDOFF.md` | `docs/tracks/bot-lab/HANDOFF.md` | `2026-12-14` |
+| **Track 2** | `Remnants [2] - Rules, Core Engine & Online 1v1` | `579a9174-3118-432b-9961-29ab33cc84ab` | `src/engine/**`, `worker/**`, `src/net/**`, `wrangler.jsonc`, `tsconfig.worker.json`, `worker-configuration.d.ts`, `docs/CANON_RULINGS.md`, `docs/tracks/rules-and-online/HANDOFF.md` | `docs/tracks/rules-and-online/HANDOFF.md` | `2026-12-14` |
+| **Track 3** | `Remnants [3] - Card Balance & Meta Lab` | `80989f4e-1161-48bb-a8f2-b1c55b02ac55` | `src/data/**`, `data/playtest-decks.csv`, `docs/balance/**`, `docs/tracks/balance/HANDOFF.md` | `docs/tracks/balance/HANDOFF.md` | `2026-12-14` |
+| **Track 4** | `Remnants [4] - Player UI, Readability & Polish` | `686addab-71b9-4e6f-bd05-21b8ca67be65` | `src/components/**`, `public/**`, `src/App.tsx`, `src/index.css`, `index.html`, `docs/tracks/ui-ux/HANDOFF.md` | `docs/tracks/ui-ux/HANDOFF.md` | `2026-12-14` |
+| **Track 5** | `Remnants [5] - Lore, Story Beats & Release Roadmap` | `fda340f8-8125-41b7-9a50-6158674d2ae9` | `docs/lore/**`, `docs/release/**`, `docs/tracks/lore-and-release/HANDOFF.md` | `docs/tracks/lore-and-release/HANDOFF.md` | `2026-12-14` |
 
 ### Archived Pre-Soft-Launch Conversations (`Dec 14, 2026` Cleanse)
 - `7de2e3b1-3916-4c35-91fe-5ebcf475c4c2` — Pre-soft-launch `Remnants [1]` (archived)
