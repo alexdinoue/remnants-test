@@ -201,18 +201,18 @@
   },
   {
     "index": 26,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR002:3,AR003:3,AR009:1,AR010:4,AR011:2,AR016:1,AR018:4,AR019:1,AR020:3,AR021:3,AR024:4,AR025:3,AR026:4,AR028:4&l=AR:4&n=AR+L4%3A+Rile+Crowd%2C+Confident+Combatant+%26+Dino",
-    "name": "AR L4: Rile Crowd, Confident Combatant & Dino",
-    "notes": "No Zal",
-    "howToPlay": "v2 trims excess 12B/8B top-end down to 1x Dinosaur + 1x Crowd-Fueled Fighter and adds 4x 1B Confident Combatant + Combo Partner for explosive early tempo.",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR002:4,AR003:2,AR010:4,AR012:3,AR014:2,AR018:4,AR019:3,AR021:4,AR025:4,AR026:4,AR028:3,AR029:3&l=AR:4&n=AR+L4%3A+Mono-Arena+Double-Dino%2C+Showoff+%26+Halftime",
+    "name": "AR L4: Mono-Arena Double-Dino, Showoff & Halftime",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "100% Mono-Arena L4 Boo-polarized Double-Dino Ramp (57.1% vs Wave-1 Top-7 Gauntlet): Rile Crowd, Spoilsport, and Showoff (+2 Boos) bank 12B behind Halftime Show fogs to chain back-to-back Desperation Dinosaurs.",
     "category": "Pure L4"
   },
   {
     "index": 27,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR005:2,AR007:3,AR012:3,AR014:3,AR015:4,AR016:3,AR017:3,AR018:4,AR020:3,AR021:4,AR022:4,AR025:4&l=AR:4&n=AR+L4%3A+Beverage+Distributor%2C+Comeback+Champ+%26+Fighter",
-    "name": "AR L4: Beverage Distributor, Comeback Champ & Fighter",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR005:2,AR007:4,AR008:3,AR015:3,AR016:2,AR017:4,AR018:4,AR020:3,AR021:4,AR022:4,AR025:4,AR030:3&l=AR:4&n=AR+L4%3A+Beverage+Distributor%2C+Comeback+Champ+%26+Fan+Favorite",
+    "name": "AR L4: Beverage Distributor, Comeback Champ & Fan Favorite",
     "notes": "No Zal (Wave 1 Legal)",
-    "howToPlay": "100% Wave-1 Pure Arena L4 midrange: Tired Combatant + Beverage Distributor generate +2 Cheers per unexhaust/Sideline to deploy Comeback Champ, Fan Favorite, and giant Crowd-Fueled Fighters.",
+    "howToPlay": "100% Mono-Arena L4 Cheer Midrange (75.0% vs 15-Spell SR4, 35.7% vs Wave-1 Top-7): Excite Crowd + Tired Combatant + Beverage Distributor (+2 Cheers) + Crowd Drawer curve cleanly into Comeback Champ, Fan Favorite, and Crowd-Fueled Fighter.",
     "category": "Pure L4"
   },
   {
@@ -329,10 +329,10 @@
   },
   {
     "index": 42,
-    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:3,AR015:4,AR021:3,AR025:3,AR030:4,KG008:4,KG011:4,KG018:3,KG021:4,KG027:4,KG030:4&l=KG:2,AR:2&n=Hybrid+KG2%2FAR2%3A+Wave+1+Keep%2C+Comeback+Champ+%26+Vanilla+Pit",
-    "name": "Hybrid KG2/AR2: Wave 1 Keep, Comeback Champ & Vanilla Pit",
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:4,AR012:4,AR015:3,AR018:3,AR021:4,AR025:4,KG006:3,KG018:3,KG020:4,KG026:4,KG028:4&l=AR:2,KG:2&n=Hybrid+AR2%2FKG2%3A+Wave+1+Crossbowman%2C+Wizard%2C+Maneater+%26+Champ",
+    "name": "Hybrid AR2/KG2: Wave 1 Crossbowman, Wizard, Maneater & Champ",
     "notes": "No Zal (Wave 1 Legal)",
-    "howToPlay": "100% Wave-1 KG2/AR2 synergy: Quarry tutors Keep (+2 ATK & Draw 1 on textless Lost Crowd Member, Peasant, Militia, and Knight!) while Event Organizer and Excite Crowd power Comeback Champ.",
+    "howToPlay": "100% Wave-1 AR2/KG2 interactive ping-and-sweep tempo (35.7% vs Wave-1 Top-7, 2-0 vs SR2/KG2): Archer, Crossbowman, Fireball, and Wizard soften boards so Maneater sweeps 3 targets and Comeback Champ closes.",
     "category": "Hybrid L2+"
   },
   {
@@ -654,5 +654,61 @@
     "notes": "Zal cards",
     "howToPlay": "Emergent 0-Loyalty name-matcher combo (40.0% Core-15 WR): 0-cost Chimera permanently unlocks GHR01 Absorb so Bio Gel absorbs L0 Zomblight, whose Gene Consume 1 recurs Experiment: Mirror (matches \"Zomblight\"!) from discard for free!",
     "category": "Wacky / Rogue"
+  },
+  {
+    "index": 83,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR001:3,AR004:3,AR005:2,AR006:4,AR007:4,AR009:3,AR013:4,AR015:2,AR021:4,AR025:4,AR027:4,AR030:3&l=AR:4&n=AR+L4%3A+Mono-Arena+Taunting%2C+Tag+Partner%2C+Solo+Champ+%26+Encore",
+    "name": "AR L4: Mono-Arena Taunting, Tag Partner, Solo Champ & Encore",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "100% Mono-Arena L4 Solo Spotlight (35.7% vs Wave-1 Top-7, 1-1 vs Noble Cavalry): Taunting Combatant (33.3% CastWR) and Tag Partner ambush-Headline Solo Champion for +3/+3 Give Prize and Encore Chant double-Combat finishes.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 84,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR010:4,AR011:3,AR014:2,AR018:4,AR019:3,AR021:3,AR025:4,AR028:2,AR029:2,KG014:2,KG027:4,KG030:4,SR030:3&l=AR:4&n=AR+L4%3A+Wave+1+LR0+Proactive+Dino%2C+Barricade+%26+Grappler",
+    "name": "AR L4: Wave 1 LR0 Proactive Dino, Barricade & Grappler",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "Wave-1 Arena L4 + off-faction LR0 Dino Ramp (50.0% [8-8] vs Wave 1 Even Kingdom, 56.3% vs 15-Spell SR4): Dynamic KGR01 [L0] deploys free LV1-3 Peasant -> Militia -> 0/5 Barricade (ignoring Arena 3-Front cap) to fuel back-to-back Desperation Dinosaurs!",
+    "category": "Pure L4"
+  },
+  {
+    "index": 85,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR007:4,AR011:4,AR015:3,AR018:3,AR023:3,AR025:4,AR028:4,AR030:3,KG027:4,KG030:4,SR030:4&l=AR:4&n=AR+L4%3A+Wave+1+LR0+Anti-Kingdom+Vanguard%2C+Eager+%26+Shotter",
+    "name": "AR L4: Wave 1 LR0 Anti-Kingdom Vanguard, Eager & Shotter",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "Wave-1 Arena L4 + 12 off-faction LR0 Front fighters (50.0% [8-8] vs Wave 1 Even Kingdom, 68.8% [11-5] vs 15-Spell SR4): Peasant, Militia, and Inept Follower flood slots 4-5 while Eager Combatant (4 DMG vs >=3 ATK) and Cheap Shotter crack Kingdom walls.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 86,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR011:3,AR012:3,AR014:2,AR015:3,AR018:4,AR020:3,AR021:3,AR025:4,AR029:2,KG014:2,KG027:4,KG030:4,SR030:3&l=AR:4&n=AR+L4%3A+Wave+1+LR0+Control+Brawl+(Barricade%2C+Shotter+%26+Grappler)",
+    "name": "AR L4: Wave 1 LR0 Control Brawl (Barricade, Shotter & Grappler)",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "Wave-1 Arena L4 + LR0 Midrange Control (50.0% [7-7] vs Wave-1 Top-7 Gauntlet, 2-0 vs Agro AR3/KG1 & SR2/KG2, 1-1 vs Even Kingdom): LV1-3 Barricade progression walls aggro while Cheap Shotter, Maneater, and Noxious Grappler dismantle Back engines.",
+    "category": "Pure L4"
+  },
+  {
+    "index": 87,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR005:2,AR007:4,AR012:3,AR015:2,AR018:3,AR020:3,AR021:4,AR022:3,AR025:4,KG015:4,KG020:4,KG028:4&l=AR:3,KG:1&n=Hybrid+AR3%2FKG1%3A+Wave+1+Palisade+Shelter%2C+Beverage+%26+Legends",
+    "name": "Hybrid AR3/KG1: Wave 1 Palisade Shelter, Beverage & Legends",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "Wave-1 AR3/KG1 Midrange Control (57.1% [8-6] vs Wave-1 Top-7 Gauntlet, 2-0 vs Agro AR3/KG1 & SR2/KG2, 1-1 vs Noble Cavalry): LV1 Palisade Shelters Beverage Distributor while Scholar & Tired Combatant draw into Comeback Champ and Fan Favorite.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 88,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR009:3,AR011:3,AR018:4,AR020:4,AR025:4,AR028:4,AR030:4,SR002:3,SR016:4,SR018:4,SR030:3&l=AR:3,SR:1&n=Hybrid+AR3%2FSR1%3A+Wave+1+Deconstructor%2C+Siphon%2C+Shotter+%26+Clowns",
+    "name": "Hybrid AR3/SR1: Wave 1 Deconstructor, Siphon, Shotter & Clowns",
+    "notes": "No Zal (Wave 1 Legal)",
+    "howToPlay": "Proactive Wave-1 AR3/SR1 Burn-Tempo (2-0 vs SR2/KG2, 1-1 vs Even Kingdom, Agro AR3/KG1 & 15-Spell SR4): Deconstructor pings buildings and blockers while Cheap Shotter, Combo Partner, and Send in the Clowns push relentless wide pressure.",
+    "category": "Hybrid L2+"
+  },
+  {
+    "index": 89,
+    "url": "https://alexinoue.com/remnants/deck-builder/?d=AR011:3,AR012:3,AR020:4,AR025:4,AR028:4,KG027:3,KG030:3,ZL002:3,ZL004:3,ZL020:3,ZL021:3,ZL025:4&l=AR:4&z=1&n=Arena+L4+(%2BZal)%3A+Watchtower%2C+Teleporter+%26+0-Cost+Chimera",
+    "name": "Arena L4 (+Zal): Watchtower, Teleporter & 0-Cost Chimera",
+    "notes": "Zal cards",
+    "howToPlay": "Full-Set Arena L4 + Zal Disruptor (50.0% [7-7] vs Core-16 Gauntlet, tying Agro AR3/KG1; 2-0 vs RA2/MC2 & Zal Void, 1-1 vs Even Kingdom & GH2/MC2+Z): T=1 makes Chimera, Watchtower, Guard & Strengthen cost 0 while Zal Teleporter drags enemy Back engines into Front combat!",
+    "category": "Zal & +Zal"
   }
 ]

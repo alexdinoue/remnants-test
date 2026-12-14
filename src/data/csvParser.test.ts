@@ -83,12 +83,12 @@ test('Multi-tab import and Repo JSON serialization round-trip cleanly', () => {
   assert.equal(restored.playableCards.length, updated.playableCards.length);
 });
 
-test('Playtest decks bake all 82 canonical & theorycrafted 40-card CSV decks (Core-16, 21/21 pairs, Wave-1, and ZL003 Void/Purity lists) at 100% script coverage', () => {
+test('Playtest decks bake all 89 canonical & theorycrafted 40-card CSV decks (Core-16, 21/21 pairs, Wave-1, Arena 30-card Mastery, and ZL003 Void/Purity lists) at 100% script coverage', () => {
   const dataset = createSeedDataset();
   const catalog = new Map(dataset.playableCards.map((c) => [c.id, c]));
   const playtests = createPlaytestDecks(dataset.playableCards);
 
-  assert.equal(playtests.length, 82);
+  assert.equal(playtests.length, 89);
 
   // Verify Chronites Future-face deck-builder URL normalization (CN024 -> CN023, CN030 -> CN029)
   assert.deepEqual(normalizePhysicalDeckCardIds(['CN024', 'CN030', 'CN001'], catalog), [
@@ -110,7 +110,7 @@ test('Playtest decks bake all 82 canonical & theorycrafted 40-card CSV decks (Co
   assert.ok(tieDecl.explicitLoyalty);
   assert.deepEqual(tieDecl.explicitLoyalty.leadingOrder, ['Machines', 'Kingdom']);
 
-  // Verify all 6 categories are populated with exact counts (16 + 22 + 23 + 11 + 4 + 6 = 82)
+  // Verify all 6 categories are populated with exact counts (16 + 26 + 25 + 12 + 4 + 6 = 89)
   for (const cat of PLAYTEST_DECK_CATEGORIES) {
     assert.ok(
       playtests.some((d) => d.category === cat),
@@ -118,9 +118,9 @@ test('Playtest decks bake all 82 canonical & theorycrafted 40-card CSV decks (Co
     );
   }
   assert.equal(playtests.filter((d) => d.category === 'Core Playtest').length, 16);
-  assert.equal(playtests.filter((d) => d.category === 'Pure L4').length, 22);
-  assert.equal(playtests.filter((d) => d.category === 'Hybrid L2+').length, 23);
-  assert.equal(playtests.filter((d) => d.category === 'Zal & +Zal').length, 11);
+  assert.equal(playtests.filter((d) => d.category === 'Pure L4').length, 26);
+  assert.equal(playtests.filter((d) => d.category === 'Hybrid L2+').length, 25);
+  assert.equal(playtests.filter((d) => d.category === 'Zal & +Zal').length, 12);
   assert.equal(playtests.filter((d) => d.category === 'Void / Purity').length, 4);
   assert.equal(playtests.filter((d) => d.category === 'Wacky / Rogue').length, 6);
 
