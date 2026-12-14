@@ -1118,6 +1118,8 @@ export interface CardHooks {
     owner: PlayerId;
     api: EngineOpsApi;
   }) => MatchState;
+  /** Optional stat normalizer invoked when `attachedMp` count changes while > 0 */
+  syncInstanceForAttachedMp?: (inst: BoardCardInstance) => BoardCardInstance;
   /** Fires when this board card is targeted by an effect (e.g. Noble -1 LV redirect) */
   onTargetedByEffect?: (args: {
     state: MatchState;

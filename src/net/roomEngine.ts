@@ -299,10 +299,13 @@ function trimStateForStorage(state: MatchState): MatchState {
 }
 
 /**
- * Smart Auto-Pass on Reply Chains:
- * Loops up to 8 times while an active Reply Chain has no pending prompt.
- * If the current priority actor has holdPriority === false AND their ONLY legal action
- * is PASS_PRIORITY, automatically dispatches PASS_PRIORITY for them.
+ * Smart Auto-Pass on Reply Chains & Game Start (GS_USE) Windows:
+ * Loops up to 8 times while no pending prompt is open.
+ * - During an active Reply Chain (`stage === 'ACTIVE'`), if the priority actor has
+ *   `holdPriority === false` and their sole legal action is `PASS_PRIORITY`, auto-passes.
+ * - During `stage === 'GS_USE'`, if the priority actor has `holdPriority === false` and
+ *   their sole legal action is `PASS_GS_USE` (no Arena [L1] or Chronites [L4] GS choice),
+ *   auto-passes without stalling Turn 0.
  */
 export function runSmartAutoPass(
   state: MatchState,
@@ -313,11 +316,13 @@ export function runSmartAutoPass(
   let autoPassedCount = 0;
 
   for (let step = 0; step < MAX_AUTO_PASS_STEPS; step++) {
-    if (
-      current.stage !== 'ACTIVE' ||
-      !current.replyChain.active ||
-      current.pendingPrompt !== null
-    ) {
+    if (current.pendingPrompt !== null) {
+      break;
+    }
+
+    const isReplyWindow = current.stage === 'ACTIVE' && current.replyChain.active;
+    const isGsUseWindow = current.stage === 'GS_USE' && !current.replyChain.active;
+    if (!isReplyWindow && !isGsUseWindow) {
       break;
     }
 
@@ -329,10 +334,25 @@ export function runSmartAutoPass(
       break;
     }
 
-    if (legal.actions.length === 1 && legal.actions[0].type === 'PASS_PRIORITY') {
+    if (isReplyWindow && legal.actions.length === 1 && legal.actions[0].type === 'PASS_PRIORITY') {
       const next = dispatchMatchAction(
         { ...current, lastError: null, history: [] },
         { type: 'PASS_PRIORITY', player: actor },
+        catalog
+      );
+      if (next.lastError !== null) {
+        break;
+      }
+      current = trimStateForStorage(next);
+      autoPassedCount += 1;
+    } else if (
+      isGsUseWindow &&
+      legal.actions.length === 1 &&
+      legal.actions[0].type === 'PASS_GS_USE'
+    ) {
+      const next = dispatchMatchAction(
+        { ...current, lastError: null, history: [] },
+        { type: 'PASS_GS_USE', player: actor },
         catalog
       );
       if (next.lastError !== null) {

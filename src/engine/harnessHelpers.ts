@@ -1,5 +1,5 @@
 import { isCrowdMember } from './arena';
-import { findOrExpandOverflowSlot, isSlotLocked } from './board';
+import { findOrExpandOverflowSlot, isSlotLocked, revertCardToOriginalFace } from './board';
 import {
   getDiscardAbilitiesForCard,
   getEffectiveAbilitiesForInstance,
@@ -40,6 +40,7 @@ import type {
   MatchState,
   PlayerId,
 } from './types';
+import { ZAL_GENERATOR_SPELL_CARD_ID } from './zal';
 
 export interface EvaluatedAbility {
   ability: CardAbilityDefinition;
@@ -764,70 +765,140 @@ export interface CardDisplayFaceInfo {
   displayName: string;
   tokenBadge: string | null;
   underlyingName: string | null;
+  underlyingCard?: CardDefinition | null;
   displayEffects: string;
   isTokenFace: boolean;
 }
 
+function resolvePristineUnderlyingFace(card: CardDefinition): CardDefinition {
+  return revertCardToOriginalFace(card, { restoreVoid: true });
+}
+
 /**
  * Returns the true face-up identity and text for a board/hand card, ensuring
- * flipped card-back tokens (Crowd Member, Drone, Husk, Void, Purity Token, MP)
- * never masquerade as the underlying printed card in the client UI.
+ * flipped card-back tokens and placeholder-face tokens (Crowd Member, Drone, Husk,
+ * Void, Clown, Purity Token, Barracks Recruit, Generator Spell, MP) never masquerade
+ * as the underlying printed card in the client UI while exposing `underlyingCard` for inspection.
  */
 export function getDisplayFaceInfo(
   card: CardDefinition,
   inst?: BoardCardInstance | null
 ): CardDisplayFaceInfo {
   if (card.isMpCard) {
+    const underlying = resolvePristineUnderlyingFace(card);
     return {
       displayName: 'MP Card',
       tokenBadge: 'MP',
-      underlyingName: card.name,
+      underlyingName: underlying.name,
+      underlyingCard: underlying,
       displayEffects: 'Sorcerers Magic Point (inactive while in play; spend or attach to fuel Sorcerers cards).',
       isTokenFace: true,
     };
   }
   if (card.faceState === 'CROWD_MEMBER') {
+    const underlying = resolvePristineUnderlyingFace(card);
     return {
       displayName: 'Crowd Member',
       tokenBadge: 'Crowd',
-      underlyingName: card.name,
+      underlyingName: underlying.name,
+      underlyingCard: underlying,
       displayEffects: '(Exh): Gain 1 Cheer or 1 Boo. (Ignores Speed Floor; usable on your turn or during a Reply Opportunity.)',
       isTokenFace: true,
     };
   }
   if (card.faceState === 'DRONE') {
+    const underlying = resolvePristineUnderlyingFace(card);
     return {
       displayName: 'Drone',
       tokenBadge: 'Drone',
-      underlyingName: card.name,
+      underlyingName: underlying.name,
+      underlyingCard: underlying,
       displayEffects: 'Machines 1/1 Front Minion (Card Back; bypasses 5-slot Front cap; reverts when discarded).',
       isTokenFace: true,
     };
   }
   if (card.faceState === 'HUSK') {
+    const underlying = resolvePristineUnderlyingFace(card);
     return {
       displayName: 'Husk',
       tokenBadge: 'Husk',
-      underlyingName: card.name,
+      underlyingName: underlying.name,
+      underlyingCard: underlying,
       displayEffects: 'Gene Hunters 0/1 Minion (Card Back; can be Absorbed to pay A# costs).',
       isTokenFace: true,
     };
   }
   if (card.faceState === 'VOID') {
+    const underlying = resolvePristineUnderlyingFace(card);
     return {
       displayName: 'Void Card',
       tokenBadge: 'Void',
-      underlyingName: card.name,
+      underlyingName: underlying.name,
+      underlyingCard: underlying,
       displayEffects: 'Face-down Zal Void Card (no text or stats; cannot be played normally).',
       isTokenFace: true,
     };
   }
+  if (inst?.customFlags?.isClownToken || inst?.customFlags?.isClown) {
+    const underlying = card.originalFace
+      ? resolvePristineUnderlyingFace(card.originalFace)
+      : inst.mimicOriginalCard
+        ? resolvePristineUnderlyingFace(inst.mimicOriginalCard)
+        : null;
+    return {
+      displayName: 'Clown',
+      tokenBadge: 'Clown',
+      underlyingName: underlying?.name ?? (card.name !== 'Clown' ? card.name : null),
+      underlyingCard: underlying,
+      displayEffects:
+        'Arena 1/1 Front Minion (bypasses Front slot limit; creates a Cheer instead of a Boo when leaving the field; reverts when leaving play).',
+      isTokenFace: true,
+    };
+  }
   if (inst?.customFlags?.isPurityToken) {
+    const underlying = card.originalFace
+      ? resolvePristineUnderlyingFace(card.originalFace)
+      : card.name !== 'Purity Token'
+        ? resolvePristineUnderlyingFace(card)
+        : null;
+    const baseAtk = card.atk ?? inst.currentAtk ?? 1;
+    const baseHp = card.hp ?? inst.currentHp ?? baseAtk;
     return {
       displayName: 'Purity Token',
       tokenBadge: 'Purity',
-      underlyingName: card.name,
-      displayEffects: '1/1 textless Front Minion created by Purity.',
+      underlyingName: underlying?.name ?? null,
+      underlyingCard: underlying,
+      displayEffects: `${baseAtk}/${baseHp} textless Front Minion created by Experiment: Purity (reverts when leaving play).`,
+      isTokenFace: true,
+    };
+  }
+  if (
+    inst?.customFlags?.isBarracksToken ||
+    (card.name === 'Barracks Recruit' && Boolean(card.originalFace))
+  ) {
+    const underlying = card.originalFace
+      ? resolvePristineUnderlyingFace(card.originalFace)
+      : null;
+    return {
+      displayName: 'Barracks Recruit',
+      tokenBadge: 'Recruit',
+      underlyingName: underlying?.name ?? null,
+      underlyingCard: underlying,
+      displayEffects:
+        '1/2 textless Front Minion created by Zal Barracks (reverts when leaving play).',
+      isTokenFace: true,
+    };
+  }
+  if (card.id === ZAL_GENERATOR_SPELL_CARD_ID) {
+    const underlying = card.originalFace
+      ? resolvePristineUnderlyingFace(card.originalFace)
+      : null;
+    return {
+      displayName: 'Generator Spell',
+      tokenBadge: 'Generator',
+      underlyingName: underlying?.name ?? null,
+      underlyingCard: underlying,
+      displayEffects: card.effects,
       isTokenFace: true,
     };
   }
@@ -835,6 +906,7 @@ export function getDisplayFaceInfo(
     displayName: card.name,
     tokenBadge: null,
     underlyingName: null,
+    underlyingCard: null,
     displayEffects: card.effects,
     isTokenFace: false,
   };

@@ -57,12 +57,76 @@ export interface UseLocalBotControllerOptions {
 interface LocalBotMatchBundle {
   rawState: MatchState;
   viewerSnapshots: MatchState[];
+  lastBotCadence: BotCadenceContext | null;
 }
 
 const DEFAULT_STEP_DELAY_MS = 520;
 const DEFAULT_BOT_VS_BOT_STEP_DELAY_MS = 380;
 const AUTO_PASS_DELAY_MS = 280;
 const MAX_VIEWER_UNDO_SNAPSHOTS = 40;
+
+export interface BotCadenceContext {
+  lastAction: MatchAction | null;
+  resolvedReplyChain: boolean;
+}
+
+/**
+ * Computes human-cadence adaptive step delay scaled around `baseDelayMs`:
+ * - Fast speed (`<= 150ms`) stays snappy (`<= baseDelayMs`) for rapid observation.
+ * - Resource/Crowd taps, setup conversions, and empty phase/pass steps run at a crisp `~0.45x` beat.
+ * - Card plays, declared attacks, activated card abilities, and stack resolutions hold a fuller `~1.35x` beat.
+ */
+export function computeAdaptiveBotStepDelayMs(
+  baseDelayMs: number,
+  cadence?: BotCadenceContext | null
+): number {
+  const clampedBase = Math.max(20, Math.round(baseDelayMs));
+  const lastAction = cadence?.lastAction ?? null;
+  const resolvedReplyChain = Boolean(cadence?.resolvedReplyChain);
+
+  if (!lastAction) {
+    return clampedBase;
+  }
+
+  const isMajorBoardBeat =
+    resolvedReplyChain ||
+    lastAction.type === 'PLAY_FROM_HAND' ||
+    lastAction.type === 'PLAY_CARD' ||
+    lastAction.type === 'DECLARE_ATTACK' ||
+    lastAction.type === 'ACTIVATE_BOARD_ABILITY' ||
+    lastAction.type === 'ACTIVATE_HAND_ABILITY' ||
+    lastAction.type === 'ACTIVATE_OBLIVION_ABILITY' ||
+    lastAction.type === 'ACTIVATE_DISCARD_ABILITY';
+
+  const isQuickSetupOrAdvanceBeat =
+    !resolvedReplyChain &&
+    (lastAction.type === 'CONVERT_HAND_CARD_TO_MP' ||
+      lastAction.type === 'ATTACH_MP_TO_BOARD_CARD' ||
+      lastAction.type === 'ATTACH_MP_BATCH' ||
+      lastAction.type === 'OPEN_ATTACH_MP_PROMPT' ||
+      lastAction.type === 'EXHAUST_CROWD_MEMBER' ||
+      lastAction.type === 'TRANSFER_MACHINE_POWER' ||
+      lastAction.type === 'ACTIVATE_FACTION_RULE' ||
+      lastAction.type === 'ADVANCE_PHASE' ||
+      lastAction.type === 'PASS_PRIORITY' ||
+      lastAction.type === 'PASS_GS_USE' ||
+      lastAction.type === 'SUBMIT_MULLIGAN');
+
+  if (clampedBase <= 150) {
+    if (isQuickSetupOrAdvanceBeat) {
+      return Math.max(20, Math.round(clampedBase * 0.6));
+    }
+    return clampedBase;
+  }
+
+  if (isMajorBoardBeat) {
+    return Math.round(clampedBase * 1.35);
+  }
+  if (isQuickSetupOrAdvanceBeat) {
+    return Math.max(90, Math.round(clampedBase * 0.45));
+  }
+  return clampedBase;
+}
 
 /**
  * Resolves a requested Bot Lab brain identifier to a `SimBot` instance while guaranteeing
@@ -159,7 +223,7 @@ export function useLocalBotController({
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }, []);
 
-  const [{ rawState, viewerSnapshots }, setBundle] = useState<LocalBotMatchBundle>(() => ({
+  const [{ rawState, viewerSnapshots, lastBotCadence }, setBundle] = useState<LocalBotMatchBundle>(() => ({
     rawState: startFreshMatch(
       playerDeck,
       botDeck,
@@ -169,6 +233,7 @@ export function useLocalBotController({
       cardCatalog
     ),
     viewerSnapshots: [],
+    lastBotCadence: null,
   }));
 
   const seatBots = useMemo<Partial<Record<PlayerId, { brain: BotLabBrain; bot: SimBot }>>>(() => {
@@ -234,16 +299,23 @@ export function useLocalBotController({
         nextBotFloat,
         cardCatalog
       );
+      const wasReplyChainActive = cur.replyChain.active;
+      let usedAction: MatchAction = chosen;
       let next = dispatchMatchAction(cur, chosen, cardCatalog);
       if (next.lastError) {
         for (const fallback of legal.actions) {
           const attempt = dispatchMatchAction(cur, fallback, cardCatalog);
           if (!attempt.lastError) {
             next = attempt;
+            usedAction = fallback;
             break;
           }
         }
       }
+      const nextCadence: BotCadenceContext = {
+        lastAction: usedAction,
+        resolvedReplyChain: wasReplyChainActive && !next.replyChain.active,
+      };
       if (!next.lastError && next !== cur && botVsBot) {
         const snaps =
           prev.viewerSnapshots.length >= MAX_VIEWER_UNDO_SNAPSHOTS
@@ -254,75 +326,110 @@ export function useLocalBotController({
         return {
           rawState: next,
           viewerSnapshots: [...snaps, cur],
+          lastBotCadence: nextCadence,
         };
       }
-      return { rawState: next, viewerSnapshots: prev.viewerSnapshots };
+      return {
+        rawState: next,
+        viewerSnapshots: prev.viewerSnapshots,
+        lastBotCadence: nextCadence,
+      };
     });
   }, [cardCatalog, seatBots, nextBotFloat, botVsBot]);
 
-  // In Solo vs Bot default mode, automatically pass Reply Chain priority when the human viewer
-  // has zero legal responses (only PASS_PRIORITY is available).
-  const viewerOnlyHasForcedPass =
+  // In Solo vs Bot default mode, automatically pass Reply Chain priority or empty GS_USE when the
+  // human viewer has zero legal choices (only PASS_PRIORITY or PASS_GS_USE is available).
+  const viewerForcedPassType: 'PASS_PRIORITY' | 'PASS_GS_USE' | null =
     !botVsBot &&
     !fullControl &&
-    (rawState.stage === 'ACTIVE' || rawState.stage === 'GS_USE') &&
-    rawState.replyChain.active &&
     rawState.pendingPrompt === null &&
     legalInfo.actor === viewerSeat &&
-    legalInfo.actions.length === 1 &&
-    legalInfo.actions[0].type === 'PASS_PRIORITY';
+    legalInfo.actions.length === 1
+      ? (rawState.stage === 'ACTIVE' || rawState.stage === 'GS_USE') &&
+          rawState.replyChain.active &&
+          legalInfo.actions[0].type === 'PASS_PRIORITY'
+        ? 'PASS_PRIORITY'
+        : rawState.stage === 'GS_USE' &&
+            !rawState.replyChain.active &&
+            legalInfo.actions[0].type === 'PASS_GS_USE'
+          ? 'PASS_GS_USE'
+          : null
+      : null;
 
-  // Bot automatic step timer (honors pause state in both Solo and AI vs AI)
+  const effectiveBotDelayMs = useMemo(
+    () => computeAdaptiveBotStepDelayMs(activeStepDelayMs, lastBotCadence),
+    [activeStepDelayMs, lastBotCadence]
+  );
+
+  // Bot automatic step timer (honors pause state & adaptive human cadence in both Solo and AI vs AI)
   useEffect(() => {
     if (!isBotTurnToAct || botPaused) return;
 
     const timer = window.setTimeout(() => {
       executeSingleBotAction();
-    }, activeStepDelayMs);
+    }, effectiveBotDelayMs);
 
     return () => window.clearTimeout(timer);
-  }, [isBotTurnToAct, botPaused, rawState, executeSingleBotAction, activeStepDelayMs]);
+  }, [isBotTurnToAct, botPaused, rawState, executeSingleBotAction, effectiveBotDelayMs]);
 
-  // Smooth auto-pass for empty human viewer Reply Windows (unless Full Control is enabled)
+  // Smooth auto-pass for empty human viewer Reply / GS_USE Windows (unless Full Control is enabled)
   useEffect(() => {
-    if (!viewerOnlyHasForcedPass) return;
+    if (!viewerForcedPassType) return;
 
     const lastStackItem =
       rawState.replyChain.items.length > 0
         ? rawState.replyChain.items[rawState.replyChain.items.length - 1]
         : null;
-    const delay = lastStackItem?.actor === viewerSeat ? 60 : AUTO_PASS_DELAY_MS;
+    const delay =
+      viewerForcedPassType === 'PASS_GS_USE' || lastStackItem?.actor === viewerSeat
+        ? 60
+        : AUTO_PASS_DELAY_MS;
 
     const timer = window.setTimeout(() => {
       setBundle((prev) => {
         const cur = prev.rawState;
-        if (
-          (cur.stage !== 'ACTIVE' && cur.stage !== 'GS_USE') ||
-          !cur.replyChain.active ||
-          cur.pendingPrompt !== null ||
-          cur.priorityPlayer !== viewerSeat
-        ) {
+        if (cur.pendingPrompt !== null || cur.priorityPlayer !== viewerSeat) {
           return prev;
         }
         const legal = getLegalActions(cur, cardCatalog);
-        if (
-          legal.actor !== viewerSeat ||
-          legal.actions.length !== 1 ||
-          legal.actions[0].type !== 'PASS_PRIORITY'
-        ) {
+        if (legal.actor !== viewerSeat || legal.actions.length !== 1) {
           return prev;
         }
-        const next = dispatchMatchAction(
-          cur,
-          { type: 'PASS_PRIORITY', player: viewerSeat },
-          cardCatalog
-        );
-        return { rawState: next, viewerSnapshots: prev.viewerSnapshots };
+        const onlyType = legal.actions[0].type;
+        if (
+          onlyType === 'PASS_PRIORITY' &&
+          (cur.stage === 'ACTIVE' || cur.stage === 'GS_USE') &&
+          cur.replyChain.active
+        ) {
+          const next = dispatchMatchAction(
+            cur,
+            { type: 'PASS_PRIORITY', player: viewerSeat },
+            cardCatalog
+          );
+          return {
+            rawState: next,
+            viewerSnapshots: prev.viewerSnapshots,
+            lastBotCadence: prev.lastBotCadence,
+          };
+        }
+        if (onlyType === 'PASS_GS_USE' && cur.stage === 'GS_USE' && !cur.replyChain.active) {
+          const next = dispatchMatchAction(
+            cur,
+            { type: 'PASS_GS_USE', player: viewerSeat },
+            cardCatalog
+          );
+          return {
+            rawState: next,
+            viewerSnapshots: prev.viewerSnapshots,
+            lastBotCadence: null,
+          };
+        }
+        return prev;
       });
     }, delay);
 
     return () => window.clearTimeout(timer);
-  }, [viewerOnlyHasForcedPass, rawState, viewerSeat, cardCatalog]);
+  }, [viewerForcedPassType, rawState, viewerSeat, cardCatalog]);
 
   const dispatch = useCallback(
     (action: MatchAction) => {
@@ -341,9 +448,14 @@ export function useLocalBotController({
           return {
             rawState: next,
             viewerSnapshots: [...snaps, cur],
+            lastBotCadence: null,
           };
         }
-        return { rawState: next, viewerSnapshots: prev.viewerSnapshots };
+        return {
+          rawState: next,
+          viewerSnapshots: prev.viewerSnapshots,
+          lastBotCadence: prev.lastBotCadence,
+        };
       });
     },
     [cardCatalog, botVsBot]
@@ -359,6 +471,7 @@ export function useLocalBotController({
       return {
         rawState: target,
         viewerSnapshots: prev.viewerSnapshots.slice(0, -1),
+        lastBotCadence: null,
       };
     });
   }, [botVsBot]);
@@ -395,6 +508,7 @@ export function useLocalBotController({
           actionLog: [concedeEvent, ...cur.actionLog],
         },
         viewerSnapshots: prev.viewerSnapshots,
+        lastBotCadence: null,
       };
     });
   }, [botVsBot, soloOpponentSeat, playerNames, viewerSeat]);
@@ -413,6 +527,7 @@ export function useLocalBotController({
         cardCatalog
       ),
       viewerSnapshots: [],
+      lastBotCadence: null,
     });
   }, [playerDeck, botDeck, viewerSeat, firstPlayer, cardCatalog]);
 
@@ -468,10 +583,13 @@ export function useLocalBotController({
     isBotVsBot: botVsBot,
     botBrains,
     botPaused,
+    isBotPaused: botPaused,
     onToggleBotPause,
     onStepBot: executeSingleBotAction,
     botStepDelayMs: activeStepDelayMs,
+    botSpeedMs: activeStepDelayMs,
     onSetBotStepDelayMs: setActiveStepDelayMs,
+    onChangeBotSpeed: setActiveStepDelayMs,
     revealAllHands: botVsBot ? revealAllHands : false,
     onToggleRevealAllHands: botVsBot ? onToggleRevealAllHands : undefined,
     dispatch,

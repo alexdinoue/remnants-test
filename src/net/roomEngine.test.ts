@@ -18,6 +18,7 @@ import {
   normalizeStoredRoom,
   requestRematch,
   returnToLobby,
+  runSmartAutoPass,
   setFirstPlayerPref,
   setHoldPriority,
   setReady,
@@ -25,6 +26,7 @@ import {
   toRoomPublicState,
   type AuthoritativeRoomData,
 } from './roomEngine';
+import { computeAdaptiveBotStepDelayMs } from './useLocalBotController';
 
 const dataset = createSeedDataset();
 const catalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
@@ -747,5 +749,112 @@ describe('roomEngine match flow, projection, anti-cheat & smart auto-pass', () =
     assert.equal(legacy.format, 'wave1');
     assert.equal(legacy.inviteOnly, false);
     assert.equal(legacy.inviteToken, null);
+  });
+
+  it('auto-passes GS_USE only when PASS_GS_USE is the sole legal action and holdPriority is false', () => {
+    // 1. Arena L1+ player with cards in deck & hand has a real GS (Use) choice -> must NOT auto-pass!
+    let arenaRoom = setupStartedRoom({
+      p1Deck: arenaDeck,
+      p2Deck: kingdomDeck,
+      firstPlayerPref: 'P1',
+      seed: 4242,
+    });
+    const am1 = dispatchRoomAction(
+      arenaRoom,
+      'P1',
+      { type: 'SUBMIT_MULLIGAN', player: 'P1', handIndices: [] },
+      catalog
+    );
+    assert.equal(am1.ok, true);
+    if (!am1.ok) return;
+    const am2 = dispatchRoomAction(
+      am1.room,
+      'P2',
+      { type: 'SUBMIT_MULLIGAN', player: 'P2', handIndices: [] },
+      catalog
+    );
+    assert.equal(am2.ok, true);
+    if (!am2.ok) return;
+    arenaRoom = am2.room;
+    assert.equal(
+      arenaRoom.matchState?.stage,
+      'GS_USE',
+      'Arena [L1]+ player with legal GS (Use) choice pauses in GS_USE'
+    );
+
+    // 2. If a GS_USE state has PASS_GS_USE as the sole legal action (e.g. P1 already finished GS_USE and P2 has no GS (Use) rule):
+    //    - With holdPriority=true, runSmartAutoPass respects holdPriority and pauses.
+    //    - With holdPriority=false, runSmartAutoPass auto-passes PASS_GS_USE straight into ACTIVE Turn 1!
+    const emptyGsState = {
+      ...arenaRoom.matchState!,
+      stage: 'GS_USE' as const,
+      priorityPlayer: 'P2' as const,
+      players: {
+        ...arenaRoom.matchState!.players,
+        P1: {
+          ...arenaRoom.matchState!.players.P1,
+          optUsed: {
+            ...arenaRoom.matchState!.players.P1.optUsed,
+            ARENA_L1_GS_SIDELINE: 1,
+          },
+        },
+      },
+    };
+    const heldSeats = {
+      ...arenaRoom.seats,
+      P2: arenaRoom.seats.P2 ? { ...arenaRoom.seats.P2, holdPriority: true } : null,
+    };
+    const heldResult = runSmartAutoPass(emptyGsState, heldSeats, catalog);
+    assert.equal(heldResult.autoPassedCount, 0);
+    assert.equal(heldResult.state.stage, 'GS_USE');
+
+    const autoResult = runSmartAutoPass(emptyGsState, arenaRoom.seats, catalog);
+    assert.equal(autoResult.autoPassedCount, 1);
+    assert.equal(autoResult.state.stage, 'ACTIVE');
+    assert.equal(autoResult.state.turnNumber, 1);
+  });
+
+  it('scales human-cadence bot step delays adaptively around base botSpeedMs while keeping fast speed snappy', () => {
+    assert.equal(computeAdaptiveBotStepDelayMs(500, null), 500);
+    assert.equal(
+      computeAdaptiveBotStepDelayMs(500, {
+        lastAction: { type: 'EXHAUST_CROWD_MEMBER', player: 'P2', instanceId: 'c1', resource: 'CHEER' },
+        resolvedReplyChain: false,
+      }),
+      225,
+      'Quick resource/Crowd taps run at ~0.45x beat'
+    );
+    assert.equal(
+      computeAdaptiveBotStepDelayMs(500, {
+        lastAction: { type: 'ADVANCE_PHASE' },
+        resolvedReplyChain: false,
+      }),
+      225,
+      'Empty phase advances run at ~0.45x beat'
+    );
+    assert.equal(
+      computeAdaptiveBotStepDelayMs(500, {
+        lastAction: { type: 'PLAY_FROM_HAND', player: 'P2', handIndex: 0, row: 'front', slotIndex: 0 },
+        resolvedReplyChain: false,
+      }),
+      675,
+      'Card plays hold a fuller ~1.35x beat'
+    );
+    assert.equal(
+      computeAdaptiveBotStepDelayMs(500, {
+        lastAction: { type: 'PASS_PRIORITY', player: 'P2' },
+        resolvedReplyChain: true,
+      }),
+      675,
+      'Stack resolutions hold a fuller ~1.35x beat'
+    );
+    assert.equal(
+      computeAdaptiveBotStepDelayMs(120, {
+        lastAction: { type: 'DECLARE_ATTACK', player: 'P2', attackerInstanceId: 'a1', targetPlayer: 'P1', targetInstanceId: null },
+        resolvedReplyChain: false,
+      }) <= 120,
+      true,
+      'Fast observation speed (<= 150ms) never inflates above base speed'
+    );
   });
 });

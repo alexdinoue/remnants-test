@@ -940,15 +940,33 @@ export function playCardAsClownFromDiscard(
   const taxedP = taxedState.players[playerId];
   const { nextSlots: nextFront, slotIndex } = findOrExpandOverflowSlot(taxedState, playerId, 'front');
 
+  const underlyingFace: CardDefinition = rawCard.originalFace
+    ? {
+        ...rawCard.originalFace,
+        originalOwner:
+          rawCard.originalOwner ?? rawCard.originalFace.originalOwner ?? playerId,
+      }
+    : {
+        ...rawCard,
+        originalOwner: rawCard.originalOwner ?? playerId,
+      };
+
   const clownCard: CardDefinition = {
-    ...rawCard,
+    ...underlyingFace,
+    name: 'Clown',
+    originalFace: underlyingFace,
+    originalOwner: underlyingFace.originalOwner ?? playerId,
     isMpCard: false,
     faceState: 'NORMAL',
+    faction: 'Arena',
+    loyaltyLevel: 0,
     type: 'Minion',
     region: 'Front',
     cost: '0',
     atk: 1,
     hp: 1,
+    spd: null,
+    dur: null,
     effects: '(Auto): Create a Cheer instead of a Boo when this card leaves the field',
   };
 
@@ -960,7 +978,7 @@ export function playCardAsClownFromDiscard(
     slotIndex,
     true,
     {
-      mimicOriginalCard: rawCard,
+      owner: clownCard.originalOwner ?? playerId,
       customFlags: {
         isClownToken: true,
         isClown: true,

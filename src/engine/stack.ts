@@ -548,7 +548,10 @@ export function resolveSingleStackItem(
         absorbedCards: item.absorbedOnPlay ? [...item.absorbedOnPlay] : [],
         effectsDisabled: asPurity || Boolean(item.effectsDisabledUntilStartOf),
         firestormSelfFinalHit: Boolean(item.firestormSelfFinalHit),
-        customFlags: item.playModeFlags?.free ? { playedForFree: true } : {},
+        customFlags: {
+          ...(item.playModeFlags?.free ? { playedForFree: true } : {}),
+          ...(asPurity ? { isPurityToken: true } : {}),
+        },
         customStringFlags: item.effectsDisabledUntilStartOf
           ? { effectsDisabledUntilStartOf: item.effectsDisabledUntilStartOf }
           : {},

@@ -96,8 +96,13 @@ function isFaceDownOrTokenInstance(inst: BoardCardInstance): boolean {
     fs === 'HUSK' ||
     fs === 'VOID' ||
     Boolean(inst.customFlags?.isClownToken) ||
-    Boolean(inst.customFlags?.isPurityToken)
+    Boolean(inst.customFlags?.isPurityToken) ||
+    Boolean(inst.customFlags?.isBarracksToken)
   );
+}
+
+function isNonGeneOverlayEntry(entry: BoardCardInstance['absorbedCards'][number]): boolean {
+  return Boolean(entry.card.originalFace && !/\bGene\b/.test(entry.card.effects));
 }
 
 export function areInstanceGeneEffectsSuppressed(inst: BoardCardInstance): boolean {
@@ -113,7 +118,7 @@ export function areInstanceGeneEffectsSuppressed(inst: BoardCardInstance): boole
   if (baseScript?.hooks?.suppressesGeneEffects?.(inst)) return true;
   if (baseScript?.gene?.hooks?.suppressesGeneEffects?.(inst)) return true;
   for (const entry of inst.absorbedCards ?? []) {
-    if (entry.faceDownHusk) continue;
+    if (entry.faceDownHusk || isNonGeneOverlayEntry(entry)) continue;
     const sc = getCardScript(entry.card);
     if (sc?.gene?.hooks?.suppressesGeneEffects?.(inst)) return true;
     if (entry.allEffectsAsGene && sc?.hooks?.suppressesGeneEffects?.(inst)) return true;
@@ -131,7 +136,7 @@ export function getEffectiveHooksForInstance(inst: BoardCardInstance): CardHooks
   if (!geneSuppressed) {
     if (baseScript?.gene?.hooks) hooks.push(baseScript.gene.hooks);
     for (const entry of inst.absorbedCards ?? []) {
-      if (entry.faceDownHusk) continue;
+      if (entry.faceDownHusk || isNonGeneOverlayEntry(entry)) continue;
       const sc = getCardScript(entry.card);
       if (!sc) continue;
       if (sc.gene?.hooks) hooks.push(sc.gene.hooks);
@@ -158,6 +163,7 @@ export function getEffectiveHooksForInstance(inst: BoardCardInstance): CardHooks
         isInactive: inactiveHook.isInactive,
         getBaseStats: inactiveHook.getBaseStats,
         onAttachedMpDepleted: inactiveHook.onAttachedMpDepleted,
+        syncInstanceForAttachedMp: inactiveHook.syncInstanceForAttachedMp,
       },
     ];
   }
@@ -196,7 +202,7 @@ export function getEffectiveAbilitiesForInstance(
       pushAbility(a);
     }
     for (const entry of inst.absorbedCards ?? []) {
-      if (entry.faceDownHusk) continue;
+      if (entry.faceDownHusk || isNonGeneOverlayEntry(entry)) continue;
       const sc = getCardScript(entry.card);
       if (!sc) continue;
       for (const a of sc.gene?.abilities ?? []) {
@@ -259,7 +265,7 @@ export function getEffectivePhaseAutoForInstance(
       list.push({ ops: baseGeneAuto, sourceCard: inst.card });
     }
     for (const entry of inst.absorbedCards ?? []) {
-      if (entry.faceDownHusk) continue;
+      if (entry.faceDownHusk || isNonGeneOverlayEntry(entry)) continue;
       const sc = getCardScript(entry.card);
       if (!sc) continue;
       const gAuto = sc.gene?.phaseAuto?.[phase];

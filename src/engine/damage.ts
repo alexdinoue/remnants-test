@@ -674,7 +674,31 @@ export function returnBanishedEntryToBoard(
   const ownerState = state.players[entry.originalOwner];
   const rowCap = getRowSlotCapacity(state, ownerState, entry.originalRow);
   const isDrone = entry.card.faceState === 'DRONE';
-  const customFlags: Record<string, boolean> = isDrone ? { ignoreFrontCap: true } : {};
+  const isClownOverlay = entry.card.name === 'Clown' && Boolean(entry.card.originalFace);
+  const isBarracksOverlay =
+    entry.card.name === 'Barracks Recruit' && Boolean(entry.card.originalFace);
+  const isPurityOverlay =
+    Boolean(entry.card.originalFace) &&
+    !isDrone &&
+    !isClownOverlay &&
+    !isBarracksOverlay &&
+    entry.card.faceState === 'NORMAL' &&
+    entry.card.effects === '' &&
+    (entry.card.atk === 1 || entry.card.atk === 2) &&
+    entry.card.hp === entry.card.atk;
+  const customFlags: Record<string, boolean> = {
+    ...(isDrone ? { ignoreFrontCap: true } : {}),
+    ...(isClownOverlay
+      ? {
+          isClownToken: true,
+          isClown: true,
+          ignoreFrontCap: true,
+          cheerInsteadOfBooOnLeave: true,
+        }
+      : {}),
+    ...(isBarracksOverlay ? { isBarracksToken: true } : {}),
+    ...(isPurityOverlay ? { isPurityToken: true } : {}),
+  };
   const ignoresLimit = doesCardIgnoreSlotLimit(entry.card, entry.originalRow, customFlags);
 
   let slots =
@@ -721,6 +745,7 @@ export function returnBanishedEntryToBoard(
       {
         owner: entry.card.originalOwner ?? entry.originalOwner,
         controller: entry.originalOwner,
+        effectsDisabled: isBarracksOverlay || isPurityOverlay,
         customFlags,
       }
     );

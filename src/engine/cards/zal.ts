@@ -1625,6 +1625,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const taxedP = taxPaid.state.players[context.actor];
       const tokenCard: CardDefinition = {
         ...top,
+        name: 'Barracks Recruit',
         originalFace: top.originalFace ?? { ...top },
         originalOwner: top.originalOwner ?? context.actor,
         isMpCard: false,
@@ -1645,7 +1646,12 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         'front',
         openFront,
         true,
-        { owner: tokenCard.originalOwner ?? context.actor, controller: context.actor, effectsDisabled: true }
+        {
+          owner: tokenCard.originalOwner ?? context.actor,
+          controller: context.actor,
+          effectsDisabled: true,
+          customFlags: { isBarracksToken: true },
+        }
       );
       const nextFront = [...taxedP.frontSlots];
       nextFront[openFront] = inst;
@@ -1853,7 +1859,7 @@ export const ZAL_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const tokenCard: CardDefinition = {
         ...top,
         id: ZAL_GENERATOR_SPELL_CARD_ID,
-        name: `Generator Spell (${top.name})`,
+        name: 'Generator Spell',
         originalFace: top.originalFace ?? { ...top },
         originalOwner: top.originalOwner ?? context.actor,
         isMpCard: false,

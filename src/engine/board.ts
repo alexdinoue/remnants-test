@@ -227,7 +227,7 @@ export function makeBoardInstance(
   extras?: Partial<BoardCardInstance>
 ): BoardCardInstance {
   const trueOwner = extras?.owner ?? card.originalOwner ?? controller;
-  return {
+  const created: BoardCardInstance = {
     instanceId,
     card: { ...card, isMpCard: false, originalOwner: trueOwner, revealedInHand: false },
     owner: trueOwner,
@@ -273,6 +273,18 @@ export function makeBoardInstance(
     customStringFlags: {},
     ...extras,
   };
+  if (
+    created.attachedMp.length > 0 &&
+    extras?.currentHp === undefined &&
+    extras?.maxHp === undefined
+  ) {
+    for (const h of getEffectiveHooksForInstance(created)) {
+      if (h.syncInstanceForAttachedMp) {
+        return h.syncInstanceForAttachedMp(created);
+      }
+    }
+  }
+  return created;
 }
 
 export function isSlotLocked(
@@ -743,6 +755,23 @@ export function findBoardInstance(
   return null;
 }
 
+function applyAttachedMpSyncIfNeeded(
+  prevInst: BoardCardInstance,
+  nextInst: BoardCardInstance
+): BoardCardInstance {
+  if (
+    nextInst.attachedMp.length > 0 &&
+    nextInst.attachedMp.length !== prevInst.attachedMp.length
+  ) {
+    for (const h of getEffectiveHooksForInstance(nextInst)) {
+      if (h.syncInstanceForAttachedMp) {
+        return h.syncInstanceForAttachedMp(nextInst);
+      }
+    }
+  }
+  return nextInst;
+}
+
 export function updateBoardInstance(
   state: MatchState,
   instanceId: string,
@@ -755,12 +784,12 @@ export function updateBoardInstance(
   const slotInst = slots[found.slotIndex];
   if (!slotInst) return state;
   if (slotInst.instanceId === instanceId) {
-    slots[found.slotIndex] = updater(slotInst);
+    slots[found.slotIndex] = applyAttachedMpSyncIfNeeded(slotInst, updater(slotInst));
   } else {
     slots[found.slotIndex] = {
       ...slotInst,
       attachedActiveCards: (slotInst.attachedActiveCards ?? []).map((att) =>
-        att.instanceId === instanceId ? updater(att) : att
+        att.instanceId === instanceId ? applyAttachedMpSyncIfNeeded(att, updater(att)) : att
       ),
     };
   }

@@ -110,12 +110,15 @@ export interface MatchController {
   isBotVsBot?: boolean;
   /** Resolved Bot Lab generation identifiers per seat (for Solo opponent or AI vs AI). */
   botBrains?: Partial<Record<PlayerId, BotLabBrain>>;
-  /** Playback controls for AI vs AI / local bot observation. */
+  /** Playback controls for Solo vs. Bot and AI vs. AI local bot turns. */
   botPaused?: boolean;
+  isBotPaused?: boolean;
   onToggleBotPause?: () => void;
   onStepBot?: () => void;
   botStepDelayMs?: number;
+  botSpeedMs?: number;
   onSetBotStepDelayMs?: (ms: number) => void;
+  onChangeBotSpeed?: (ms: number) => void;
   revealAllHands?: boolean;
   onToggleRevealAllHands?: () => void;
   dispatch: (action: MatchAction) => void;

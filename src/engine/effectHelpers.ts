@@ -553,10 +553,20 @@ export function replayBoardCardInstance(
   const p = next.players[boardOwner];
   const baseCard = latestFound.instance.mimicOriginalCard ?? latestFound.instance.card;
   const trueOwner = baseCard.originalOwner ?? latestFound.instance.owner ?? controller;
-  const customFlags: Record<string, boolean> =
-    baseCard.faceState === 'DRONE' || latestFound.instance.customFlags?.ignoreFrontCap
-      ? { ignoreFrontCap: true }
-      : {};
+  const prevFlags = latestFound.instance.customFlags;
+  const customFlags: Record<string, boolean> = {
+    ...(baseCard.faceState === 'DRONE' || prevFlags?.ignoreFrontCap ? { ignoreFrontCap: true } : {}),
+    ...(prevFlags?.isClownToken
+      ? {
+          isClownToken: true,
+          isClown: true,
+          ignoreFrontCap: true,
+          cheerInsteadOfBooOnLeave: true,
+        }
+      : {}),
+    ...(prevFlags?.isPurityToken ? { isPurityToken: true } : {}),
+    ...(prevFlags?.isBarracksToken ? { isBarracksToken: true } : {}),
+  };
   const ignoresLimit = doesCardIgnoreSlotLimit(baseCard, latestFound.row, customFlags);
   const rowCap = getRowSlotCapacity(next, p, latestFound.row);
   const droneL3Unexhausted =
@@ -583,6 +593,7 @@ export function replayBoardCardInstance(
     isMinionCard(baseCard) && !droneL3Unexhausted,
     {
       owner: trueOwner,
+      effectsDisabled: Boolean(prevFlags?.isPurityToken || prevFlags?.isBarracksToken),
       customFlags,
       absorbedCards: [...(latestFound.instance.absorbedCards ?? [])],
       attachedActiveCards: [...(latestFound.instance.attachedActiveCards ?? [])],

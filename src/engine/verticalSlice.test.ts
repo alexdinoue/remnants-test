@@ -530,12 +530,12 @@ test('Sorcerers SR007 Immortal Construct (dynamic stats + Drain on DMG) & SR012 
     'SANDBOX'
   );
 
-  // Place SR007 Immortal Construct in P1 Front 0 -> starts at 0 MP (Inactive, printed 0/2)
+  // Place SR007 Immortal Construct in P1 Front 0 -> starts at 0 MP (Inactive, printed 0/3)
   state = placeSandboxCard(state, 'P1', 'SR007', 'front', 0);
   const constructId = state.players.P1.frontSlots[0]!.instanceId;
   assert.equal(isBoardCardInactive(state.players.P1.frontSlots[0]!), true);
   assert.equal(getEffectiveBoardAtk(state, 'P1', state.players.P1.frontSlots[0]!), 0);
-  assert.equal(getEffectiveBoardHp(state.players.P1.frontSlots[0]!), 2);
+  assert.equal(getEffectiveBoardHp(state.players.P1.frontSlots[0]!), 3);
 
   // Give P1 2 facedown MP in hand and attach both to Immortal Construct -> becomes 3/3!
   state = {
@@ -677,9 +677,9 @@ test('Sorcerers L1 D (Auto) MP recovery, L3 discard-to-MP & -1 draw, L4 Back spe
   // Let's have P2 play SR009? P2 is Kingdom L4, so let's have P2 play CN028? No, Siphon has null HP; let's use P2 with Sorcerers L1 SR009 or test destroy via SR009!
   state = dispatchMatchAction(state, { type: 'SET_LOYALTY', player: 'P2', faction: 'Kingdom', level: 0 }, catalog);
   state = dispatchMatchAction(state, { type: 'SET_LOYALTY', player: 'P2', faction: 'Sorcerers', level: 4 }, catalog);
-  // Put SR009 Dispel on P2 Back 0 with 5 attached MP (Drain 5 -> Destroy a card) and target P1's Back Spell!
+  // Put SR009 Dispel on P2 Back 0 with 4 attached MP (Drain 4 -> Destroy a card) and target P1's Back Spell!
   const p2Dispel = makeBoardInstance('p2-dispel-1', cardById('SR009'), 'P2', 'back', 0, false, {
-    attachedMp: Array.from({ length: 5 }, () => ({ ...cardById('SR001'), isMpCard: true })),
+    attachedMp: Array.from({ length: 4 }, () => ({ ...cardById('SR001'), isMpCard: true })),
   });
   state = {
     ...state,

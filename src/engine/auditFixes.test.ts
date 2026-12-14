@@ -551,7 +551,7 @@ test('Audit Fix "set" rule & SR011 Whirling Golem: GH003 sets only existing non-
   assert.equal(srState.players.P1.frontSlots[1], null, 'Scooped field card removed from field slot');
 });
 
-test('Audit Fix 10: [convert in place] -> [put into hand] MP conversion order & SR007 dormant 0/2 slot-occupying inactive lifecycle + Striker overkill', () => {
+test('Audit Fix 10: [convert in place] -> [put into hand] MP conversion order & SR007 dormant 0/3 slot-occupying inactive lifecycle + Striker overkill', () => {
   // 1. Field-to-MP converts in place first, so CN023 "would leave the field" replacement does NOT fire,
   //    while SR001 Assistant's explicit "turned into MP while on the field" draw DOES fire!
   let mpState = createInitialMatchState(
@@ -674,21 +674,21 @@ test('Audit Fix 10: [convert in place] -> [put into hand] MP conversion order & 
   assert.equal(findBoardInstance(icState, 'mc-bys')?.instance.currentHp, 1, 'Bystander took 5 retaliation DMG (6 -> 1)');
   assert.equal(isBoardCardInactive(postHitConstruct), true, 'SR007 is now inactive at 0 MP');
   assert.equal(getEffectiveBoardAtk(icState, 'P1', postHitConstruct), 0, 'Pre-dormant temp ATK wiped -> printed 0 ATK');
-  assert.equal(getEffectiveBoardHp(postHitConstruct), 2, 'Reverted cleanly to printed 2 HP');
+  assert.equal(getEffectiveBoardHp(postHitConstruct), 3, 'Reverted cleanly to printed 3 HP');
 
-  // Dormant 0/2 SR007 does NOT block direct attacks on P1, YET CAN itself be attacked directly!
+  // Dormant 0/3 SR007 does NOT block direct attacks on P1, YET CAN itself be attacked directly!
   assert.equal(
     getAttackLegality(icState, 'P2', 'mc-bys', 'P1', null).legal,
     true,
-    'Dormant 0/2 SR007 cannot block attacks on P1'
+    'Dormant 0/3 SR007 cannot block attacks on P1'
   );
   assert.equal(
     getAttackLegality(icState, 'P2', 'mc-bys', 'P1', 'sr-ic').legal,
     true,
-    'Dormant 0/2 SR007 occupies its slot and CAN be attacked directly'
+    'Dormant 0/3 SR007 occupies its slot and CAN be attacked directly'
   );
 
-  // Buff dormant SR007 (+2 HP -> 0/4) and verify it persists across Start phase, then dies when damaged for 4!
+  // Buff dormant SR007 (+2 HP -> 0/5) and verify it persists across Start phase, then dies when damaged for 5!
   icState = {
     ...icState,
     players: {
@@ -696,7 +696,7 @@ test('Audit Fix 10: [convert in place] -> [put into hand] MP conversion order & 
       P1: {
         ...icState.players.P1,
         frontSlots: icState.players.P1.frontSlots.map((s) =>
-          s?.instanceId === 'sr-ic' ? { ...s, currentHp: 4, maxHp: 4 } : s
+          s?.instanceId === 'sr-ic' ? { ...s, currentHp: 5, maxHp: 5 } : s
         ),
       },
     },
@@ -704,12 +704,227 @@ test('Audit Fix 10: [convert in place] -> [put into hand] MP conversion order & 
   icState = enterStartPhase(icState, 'P1', 3, catalog);
   assert.equal(
     getEffectiveBoardHp(findBoardInstance(icState, 'sr-ic')!.instance),
-    4,
+    5,
     'Post-dormant +2 HP buff on inactive SR007 persists across turns'
   );
   const api = getEngineOpsApi();
-  icState = api.dealDamageToBoardCard(icState, 'sr-ic', 4, 'Test Finish Off', 'P2').state;
+  icState = api.dealDamageToBoardCard(icState, 'sr-ic', 5, 'Test Finish Off', 'P2').state;
   assert.equal(findBoardInstance(icState, 'sr-ic'), null, 'Dormant SR007 is destroyed when reduced to 0 HP');
+});
+
+test('Sorcerers Dec 14 Balance Patch: SR007 1MP 0/3 husk -> 2/2 piloted -> 1 DMG drains back to 0/3 husk, plus SR009/SR014/SR021/SR022/SR023/SR028', () => {
+  // 1. Verify updated printed card stats/costs in catalog
+  assert.equal(cardById('SR007').cost, '1MP');
+  assert.equal(cardById('SR007').atk, 0);
+  assert.equal(cardById('SR007').hp, 3);
+  assert.equal(cardById('SR009').cost, '2MP');
+  assert.equal(cardById('SR014').cost, '1MP');
+  assert.equal(cardById('SR021').cost, '2MP');
+  assert.equal(cardById('SR021').hp, 3);
+  assert.equal(cardById('SR022').atk, 1);
+  assert.equal(cardById('SR022').hp, 3);
+  assert.equal(cardById('SR023').cost, '2MP');
+  assert.equal(cardById('SR023').atk, 1);
+  assert.equal(cardById('SR023').hp, 4);
+
+  // 2. SR007 Immortal Construct played from hand for 1 MP with 0 attached MP -> inactive 0/3 husk
+  let state = createInitialMatchState(
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  state = {
+    ...state,
+    stage: 'ACTIVE',
+    phase: 'G',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    turnNumber: 2,
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        hand: [
+          cardById('SR007', 'P1'),
+          { ...cardById('SR030', 'P1'), isMpCard: true },
+          { ...cardById('SR030', 'P1'), isMpCard: true },
+        ],
+      },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    {
+      type: 'PLAY_FROM_HAND',
+      player: 'P1',
+      handIndex: 0,
+      row: 'front',
+      slotIndex: 0,
+      mpCostSources: ['mp-hand:1'],
+      attachMpHandIndices: [],
+    },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+
+  let ic = state.players.P1.frontSlots[0]!;
+  assert.ok(ic);
+  assert.equal(isBoardCardInactive(ic), true, '0-MP Immortal Construct enters as inactive husk');
+  assert.equal(getEffectiveBoardAtk(state, 'P1', ic), 0);
+  assert.equal(getEffectiveBoardHp(ic), 3);
+  assert.equal(ic.currentHp, 3);
+  assert.equal(ic.maxHp, 3);
+
+  // Attach 1 MP -> becomes active 2/2 (maxHp synced to 2, not 2/3 damaged)
+  state = dispatchMatchAction(
+    state,
+    { type: 'ATTACH_MP_TO_BOARD_CARD', player: 'P1', handIndex: 0, targetInstanceId: ic.instanceId },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  ic = state.players.P1.frontSlots[0]!;
+  assert.equal(isBoardCardInactive(ic), false);
+  assert.equal(getEffectiveBoardAtk(state, 'P1', ic), 2);
+  assert.equal(getEffectiveBoardHp(ic), 2);
+  assert.equal(ic.currentHp, 2);
+  assert.equal(ic.maxHp, 2);
+
+  // Take 1 damage at 1 MP -> Drains its only MP and becomes the inactive 0/3 husk (not a dead or damaged 1/1)
+  const api = getEngineOpsApi();
+  state = api.dealDamageToBoardCard(state, ic.instanceId, 1, 'Ping 1 DMG', 'P2').state;
+  ic = state.players.P1.frontSlots[0]!;
+  assert.ok(ic, 'Immortal Construct remains on board');
+  assert.equal(ic.attachedMp.length, 0);
+  assert.equal(isBoardCardInactive(ic), true, 'Reverted to inactive husk');
+  assert.equal(getEffectiveBoardAtk(state, 'P1', ic), 0);
+  assert.equal(getEffectiveBoardHp(ic), 3);
+  assert.equal(ic.currentHp, 3, 'Full 3 HP restored on dormant husk');
+  assert.equal(ic.maxHp, 3);
+
+  // 3. SR014 Implode (Hand) destroys a 4-HP card (and rejects 5-HP), while board G/R (Exh) still requires Drain 5
+  const fourHpTarget = makeBoardInstance('p2-4hp', cardById('KG013', 'P2'), 'P2', 'front', 0, false); // Stone Wall 4 HP
+  const fiveHpTarget = makeBoardInstance('p2-5hp', cardById('KG009', 'P2'), 'P2', 'front', 1, false, {
+    currentHp: 5,
+    maxHp: 5,
+  });
+  const implodeOnBoard = makeBoardInstance('p1-imp', cardById('SR014', 'P1'), 'P1', 'back', 0, false, {
+    attachedMp: Array.from({ length: 4 }, () => ({ ...cardById('SR030', 'P1'), isMpCard: true })),
+  });
+  const dispelOnBoard = makeBoardInstance('p1-disp', cardById('SR009', 'P1'), 'P1', 'back', 1, false, {
+    attachedMp: Array.from({ length: 4 }, () => ({ ...cardById('SR030', 'P1'), isMpCard: true })),
+  });
+  const reforgerOnBoard = makeBoardInstance('p1-ref', cardById('SR023', 'P1'), 'P1', 'front', 1, false, {
+    attachedMp: [{ ...cardById('SR030', 'P1'), isMpCard: true }],
+  });
+  state = {
+    ...state,
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        hand: [cardById('SR014', 'P1'), { ...cardById('SR001', 'P1'), isMpCard: true }],
+        frontSlots: [ic, reforgerOnBoard, null, null, null],
+        backSlots: [implodeOnBoard, dispelOnBoard, null, null, null],
+      },
+      P2: {
+        ...state.players.P2,
+        frontSlots: [fourHpTarget, fiveHpTarget, null, null, null],
+      },
+    },
+  };
+
+  // Implode board G/R (Exh) still requires Drain 5 -> rejected with 4 attached MP
+  const impFail = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-imp', abilityId: 'sr014-exh-obliterate' },
+    catalog
+  );
+  assert.ok(impFail.lastError, 'SR014 G/R (Exh) still requires Drain 5');
+
+  // Implode (Hand) targets <= 4 HP (offers 4-HP Stone Wall, excludes 5-HP target)
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_HAND_ABILITY', player: 'P1', handIndex: 0, abilityId: 'sr014-hand-implode' },
+    catalog
+  );
+  state = passBoth(state);
+  assert.equal(state.pendingPrompt?.kind, 'CHOOSE_TARGETS');
+  assert.equal(state.pendingPrompt!.candidates.some((c) => c.id === 'board:p2-4hp'), true);
+  assert.equal(state.pendingPrompt!.candidates.some((c) => c.id === 'board:p2-5hp'), false);
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:p2-4hp'] },
+    catalog
+  );
+  assert.equal(findBoardInstance(state, 'p2-4hp'), null, '4-HP target destroyed by SR014 (Hand)');
+
+  // SR009 Dispel G/R (Exh) succeeds with Drain 4
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-disp', abilityId: 'sr009-exh-destroy' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  state = dispatchMatchAction(
+    state,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:p2-5hp'] },
+    catalog
+  );
+  assert.equal(findBoardInstance(state, 'p2-5hp'), null, 'SR009 G/R (Exh) destroyed target at Drain 4');
+
+  // SR023 Reforger G/R (Use) reverts hand MP at Drain 1
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-ref', abilityId: 'sr023-use-revert' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  if (state.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    state = dispatchMatchAction(
+      state,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['hand:P1:0'] },
+      catalog
+    );
+  }
+  assert.equal(state.players.P1.hand.some((c) => c.id === 'SR001' && !c.isMpCard), true, 'SR023 reverted hand MP at Drain 1');
+
+  // SR028 Reconstitute E (Exh) returns Oblivion card to hand at Drain 2
+  const reconstOnBoard = makeBoardInstance('p1-rec', cardById('SR028', 'P1'), 'P1', 'back', 2, false, {
+    attachedMp: [
+      { ...cardById('SR030', 'P1'), isMpCard: true },
+      { ...cardById('SR030', 'P1'), isMpCard: true },
+    ],
+  });
+  state = {
+    ...state,
+    phase: 'E',
+    players: {
+      ...state.players,
+      P1: {
+        ...state.players.P1,
+        oblivion: [cardById('SR006', 'P1')],
+        backSlots: [implodeOnBoard, dispelOnBoard, reconstOnBoard, null, null],
+      },
+    },
+  };
+  state = dispatchMatchAction(
+    state,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-rec', abilityId: 'sr028-e-retrieve' },
+    catalog
+  );
+  assert.equal(state.lastError, null);
+  state = passBoth(state);
+  if (state.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+    state = dispatchMatchAction(
+      state,
+      { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['ob:P1:0'] },
+      catalog
+    );
+  }
+  assert.equal(state.players.P1.hand.some((c) => c.id === 'SR006'), true, 'SR028 retrieved Oblivion card at Drain 2');
 });
 
 

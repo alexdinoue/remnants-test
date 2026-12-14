@@ -480,23 +480,38 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
         inst.attachedMp.length === 0
           ? { atk: inst.currentAtk, hp: inst.currentHp }
           : { atk: inst.attachedMp.length + 1, hp: inst.attachedMp.length + 1 },
+      syncInstanceForAttachedMp: (inst) =>
+        inst.attachedMp.length === 0
+          ? inst
+          : {
+              ...inst,
+              currentAtk: inst.attachedMp.length + 1,
+              currentHp: inst.attachedMp.length + 1,
+              maxHp: inst.attachedMp.length + 1,
+            },
       onAttachedMpDepleted: ({ state, self, api }) =>
-        api.updateBoardInstance(state, self.instanceId, (inst) => ({
-          ...inst,
-          currentAtk: inst.card.atk,
-          currentHp: inst.card.hp,
-          maxHp: inst.card.hp,
-          tempAtkRestore: null,
-          tempAtkDeltaUntilEot: 0,
-          tempAtkDeltaUntilCombatEnd: 0,
-          customCounters: {
-            ...inst.customCounters,
-            tempHpGainUntilStartOfOwnerTurn: 0,
-            tempHpGainUntilStartOfP1: 0,
-            tempHpGainUntilStartOfP2: 0,
-            tempAtkDeltaUntilBattleEnd: 0,
-          },
-        })),
+        api.updateBoardInstance(state, self.instanceId, (inst) => {
+          const baseAtk =
+            inst.card.atk !== null ? inst.card.atk + (inst.card.permAtkBonus ?? 0) : null;
+          const baseHp =
+            inst.card.hp !== null ? inst.card.hp + (inst.card.permHpBonus ?? 0) : null;
+          return {
+            ...inst,
+            currentAtk: baseAtk,
+            currentHp: baseHp,
+            maxHp: baseHp,
+            tempAtkRestore: null,
+            tempAtkDeltaUntilEot: 0,
+            tempAtkDeltaUntilCombatEnd: 0,
+            customCounters: {
+              ...inst.customCounters,
+              tempHpGainUntilStartOfOwnerTurn: 0,
+              tempHpGainUntilStartOfP1: 0,
+              tempHpGainUntilStartOfP2: 0,
+              tempAtkDeltaUntilBattleEnd: 0,
+            },
+          };
+        }),
       onIncomingDamage: ({ state, self, owner, amount, sourceLabel, actor, options, api }) => {
         if (self.attachedMp.length === 0) {
           return { state, handled: false, destroyed: false, dealt: 0 };
@@ -616,7 +631,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
   SR009: {
     cardId: 'SR009',
     // (Hand): Obliterate + mill 1 -> destroy spell being played (Re)
-    // G/R (Exh): Drain 5 -> destroy a card (Re)
+    // G/R (Exh): Drain 4 -> destroy a card (Re)
     abilities: [
       {
         abilityId: 'sr009-hand-dispel',
@@ -629,15 +644,15 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
       },
       {
         abilityId: 'sr009-exh-destroy',
-        label: 'G/R (Exh): Drain 5 MP → Destroy a card (Re)',
+        label: 'G/R (Exh): Drain 4 MP → Destroy a card (Re)',
         activationType: 'EXH',
         allowedPhases: ['G', 'R'],
         repliable: true,
-        minAttachedMp: 5,
+        minAttachedMp: 4,
         ops: [
           {
             op: 'DRAIN_EXACT',
-            amount: 5,
+            amount: 4,
             thenOps: [{ op: 'DESTROY_TARGET', filter: 'ANY_BOARD_CARD', maxTargets: 1 }],
           },
         ],
@@ -970,16 +985,16 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
 
   SR014: {
     cardId: 'SR014',
-    // (Hand): Obliterate -> destroy card with <= 3 HP (must have HP)
+    // (Hand): Obliterate -> destroy card with <= 4 HP (must have HP)
     // G/R (Exh): Drain 5 -> obliterate enemy minion/building & deal its HP to controller
     abilities: [
       {
         abilityId: 'sr014-hand-implode',
-        label: '(Hand): Obliterate → Destroy card with <= 3 HP',
+        label: '(Hand): Obliterate → Destroy card with <= 4 HP',
         activationType: 'HAND',
         allowedPhases: ['G', 'R'],
         handCost: 'OBLITERATE_SELF',
-        ops: [{ op: 'DESTROY_TARGET', filter: 'ANY_BOARD_CARD', maxHp: 3, maxTargets: 1 }],
+        ops: [{ op: 'DESTROY_TARGET', filter: 'ANY_BOARD_CARD', maxHp: 4, maxTargets: 1 }],
       },
       {
         abilityId: 'sr014-exh-obliterate',
@@ -1447,7 +1462,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
 
   SR023: {
     cardId: 'SR023',
-    // Reforger: (Hand): Obliterate -> discard to hand reverted; G/R (Use): Drain 2 -> revert MP in hand
+    // Reforger: (Hand): Obliterate -> discard to hand reverted; G/R (Use): Drain 1 -> revert MP in hand
     abilities: [
       {
         abilityId: 'sr023-hand-reforge',
@@ -1459,12 +1474,12 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
       },
       {
         abilityId: 'sr023-use-revert',
-        label: 'G/R (Use): Drain 2 MP → Revert an MP in Hand',
+        label: 'G/R (Use): Drain 1 MP → Revert an MP in Hand',
         activationType: 'USE',
         allowedPhases: ['G', 'R'],
         opt: true,
-        minAttachedMp: 2,
-        ops: [{ op: 'DRAIN_EXACT', amount: 2, thenOps: [{ op: 'REVERT_HAND_MP' }] }],
+        minAttachedMp: 1,
+        ops: [{ op: 'DRAIN_EXACT', amount: 1, thenOps: [{ op: 'REVERT_HAND_MP' }] }],
       },
     ],
   },
@@ -1614,7 +1629,7 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
     // Reconstitute:
     // (Hand): Obliterate -> return oblivion to deck top
     // G/R (Exh): Return discard card to bottom of deck
-    // E (Exh): Drain 3 -> oblivion to hand
+    // E (Exh): Drain 2 -> oblivion to hand
     abilities: [
       {
         abilityId: 'sr028-hand-reconstitute',
@@ -1633,14 +1648,14 @@ export const SORCERERS_CARDS: Record<string, CardScriptDefinition> = {
       },
       {
         abilityId: 'sr028-e-retrieve',
-        label: 'E (Exh): Drain 3 MP → Return Oblivion card to Hand',
+        label: 'E (Exh): Drain 2 MP → Return Oblivion card to Hand',
         activationType: 'EXH',
         allowedPhases: ['E'],
-        minAttachedMp: 3,
+        minAttachedMp: 2,
         ops: [
           {
             op: 'DRAIN_EXACT',
-            amount: 3,
+            amount: 2,
             thenOps: [{ op: 'RETURN_OBLIVION_TO_HAND' }],
           },
         ],
