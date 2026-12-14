@@ -1,66 +1,77 @@
-# Remnants TCG — Product Model, Beta Rollout, Budget Allocation & Devlog Strategy (v2)
+# Remnants TCG — Product Model, Extended Beta, Budget & Go-To-Market Strategy (v3)
 
 > **Track:** `Track 5 — Lore, Story Beats & Release Roadmap` (`docs/release/**`)  
-> **Status:** Strategy Brief v2 (`Dec 14, 2026` — Updated with Alex's *ROZO* Lessons, Free-Community Philosophy, Beta/Gating Plan, Art/Audio Budget & YouTube Channel Funnel)
+> **Status:** Locked Strategy Reference v3 (`Dec 14, 2026`)  
+> **Companion Playbooks:**
+> - [STORY_BEAT_WAVE_OUTLINE.md](file:///c:/Users/udons/Documents/GitHub/remnants-test/docs/release/STORY_BEAT_WAVE_OUTLINE.md)
+> - [AUDIO_AND_ART_PRODUCTION_PLAYBOOK.md](file:///c:/Users/udons/Documents/GitHub/remnants-test/docs/release/AUDIO_AND_ART_PRODUCTION_PLAYBOOK.md)
+> - [EXTENDED_BETA_AND_DEVLOG_PLAYBOOK.md](file:///c:/Users/udons/Documents/GitHub/remnants-test/docs/release/EXTENDED_BETA_AND_DEVLOG_PLAYBOOK.md)
 
 ---
 
-## 1. Core Product Philosophy & Hard Lessons From *ROZO*
+## 1. Executive Summary: The Three-Phase Rollout Plan
 
-1. **Community Size & Goodwill Over Extraction:**
-   - Alex is **not** trying to extract a living or pay off debt from *Remnants*, avoiding the traps that hurt *Runes of Zun / ROZO* (over-extended physical crowdfunding fulfillment debt, or paywalling custom lobbies and ranked play behind subscriptions).
-   - In a 1v1 (and future **2v2**) dueling game, **players *are* the matchmaking ecosystem**. Never gate custom lobbies, ranked queues, or playable cards behind a paywall.
-2. **Sustainable Free-First Model:**
-   - **100% Free Core Digital Game:** All released cards, deckbuilder, vs. Bot, `Invasion Mode` base play, custom friend lobbies, and matchmaking remain free in the browser.
-   - **Light Goodwill Monetization:** Optional **Ko-fi / Patreon** or a **small one-time Supporter Pack (`$5–$10`)** for pure cosmetics (sleeves, playmats, lobby flair, Founders Codex credit).
-   - **Crowdfunding Reserved for Proven Demand Only:** Only crowdfund *after* a thriving community exists, scoped strictly to high-certainty deliverables (upgraded art/music, rich solo/co-op campaigns, cosmetics DLC, or battle-tested physical LCG sets with zero fulfillment overreach).
-3. **Future Social Mode Note (`2v2`):**
-   - `2v2` already plays well on tabletop and is a prime post-1v1 digital milestone—team dueling lets veterans bring hesitant friends *on their team* rather than crushing them 1v1.
+Because *Remnants*' core rules engine (`270` playable cards + `16` faction rules cards) and holistic balance are nearly complete, product execution follows a **deliberate, low-burn, high-craft three-phase arc**:
 
----
+```mermaid
+flowchart LR
+  P1["Phase 1: Extended DIY Beta<br/>Slow, Meaningful Community Buildup<br/>UX Polish + DIY Art/Audio Prep + Devlogs"] --> P2["Phase 2: Art, Audio & UX Lock-In<br/>100% Human Vector Art, SFX & Music<br/>Wave-1 Front Door Finalized"]
+  P2 --> P3["Phase 3: Accelerated Wave Cadence<br/>Wave 1 -> Machines -> Reanimators -> GH<br/>-> Chronites -> Zal -> Set 2 Alliance"]
+```
 
-## 2. The Beta vs. Wave-Gating Dilemma: Why You Should *Not* Run an Open All-Cards Beta and Then Take Cards Away
-
-### The Trap to Avoid ("Rollback Loss Aversion")
-- If public beta players spend weeks brewing with all `8` factions (`270` cards) and then "Official Launch" **locks away `5` factions (`180` cards)** to start Wave 1 (`Kingdom · Sorcerers · Arena`), your earliest fans experience Launch Day as **losing their favorite decks** rather than gaining something new—and newcomers during beta hit the full `270`-card complexity wall before UI/audio onboarding is ready.
-
-### The Recommended Solution: **"Two-Ring Beta" (Wave-1 Default Front Door + Opt-In Playtest Vault)**
-- **Don't worry that TTS or determined snoopers can see future cards:** Hardcore fans knowing Waves 2–6 exist on Tabletop Simulator never hurts a digital wave rollout (99% of future browser players have never opened the TTS mod, and official digital wave unlocks still create huge meta/event hype).
-- **Ring 1 — Default Browser Experience (`Wave 1: Kingdom · Sorcerers · Arena`):**
-  - Even during early public beta (while polishing UI, SFX, and music), make **Wave 1 (`90` cards)** the default public format for matchmaking and new-player onboarding.
-  - That way you test real Wave-1 onboarding *and* **never have to take cards away from public players**—from Public Beta → 1.0 → Waves 2–6, the public card pool only ever grows!
-- **Ring 2 — Trusted Balance Lab (`All 270 Cards` Custom Room / Toggle):**
-  - Keep an explicit **"Playtest Lab (Unreleased Full Set 1)"** option in Custom Lobbies / vs. Bot (clearly badged *"Experimental / Pre-Release Testing"*) for your `10–30` Discord/TTS/ROZO inner-circle balance testers so holistic 8-faction testing continues uninterrupted.
+1. **Phase 1 — Extended DIY Beta (Current Focus):**
+   - Do as much UX, visual cleanup, and audio groundwork solo as possible while running an **extended, low-pressure beta** with a small, high-signal community recruited organically (Discord, TTS veterans, and Alex's YouTube channel).
+   - Focus engineering on **UX readability, game-feel, and smoothing out final minor balance kinks**.
+2. **Phase 2 — Art & Audio Lock-In (100% Human-Made, Zero AI Assets):**
+   - Combine solo DIY work (e.g., real card-foley SFX, vector sigil cleanup) with surgical freelance spend (`~$2,000–$4,500` budget ceiling) for original human-composed music loops, mastered faction SFX, key art, and unified human vector card icons (prioritizing Wave 1's `90` cards first).
+3. **Phase 3 — Accelerated Story-Wave Release Cadence:**
+   - Once visuals, audio, and UX feel rock-solid, shift to a brisk **`~4–5 week` per-wave public cadence**:
+     - **Wave 1:** `Kingdom · Sorcerers · Arena` (`90` cards)
+     - **Wave 2:** `+ Machines` (`120` cards)
+     - **Wave 3:** `+ Reanimators` (`150` cards)
+     - **Wave 4:** `+ Gene Hunters` (`180` cards)
+     - **Wave 5:** `+ Chronites` (`210` physical / `240` rows)
+     - **Wave 6 (Set 1 Finale):** `+ Zal` (`270` cards)
+     - **Wave 7+ (Set 2 Era):** `"Alliance"` Dual-Faction Frontier Pacts (plus future `30+` card expansions & unopened realms if demand thrives).
 
 ---
 
-## 3. Smart Allocation of a **`$2,000–$4,500`** Polish Budget (100% Human-Made, Zero AI Backlash)
+## 2. Core Product Principles & Lessons From *Runes of Zun / ROZO*
 
-### Why Avoiding AI Art & AI Music Is the Right Call
-- Strategy TCG, tabletop, Reddit (`r/boardgames`, `r/custommagic`, `r/Netrunner`), and indie YouTube audiences scrutinize AI-generated art/music heavily—often derailing discussion of great game design into hostility.
-- **Your Built-In Aesthetic Advantage:** Just like *9 Kings*, *Balatro*, *Stacklands*, *Shotgun King*, and *Cultist Simulator*, *Remnants* uses **bold, high-contrast two-tone vector heraldry/sigils on colored cardstock**. On a dense 10-slot board, crisp minimalist vector sigils + tactile UI motion + great audio actually read **better** than tiny painted fantasy illustrations—and let you proudly badge the game **"100% Human-Crafted Art, Design & Audio"** on an indie budget!
-
-### Highest-Impact Spend Breakdown (`~$2,000–$4,200` Total, Staged)
-
-| Priority | Target | Estimated Cost | Why It Punches `10x` Above Its Cost |
-| :---: | :--- | :---: | :--- |
-| **1** | **Tactile Sound Effects (`SFX`)** (~40–50 cues: card snap/draw/flip, attack thud, DUR tick, Speed-Floor chime, + 1 signature cue per faction) | **`$150–$400`** | Licensed human-recorded commercial SFX packs (`$40–$100`) + freelance sound designer polish pass (`$150–$300`). Turns a "quiet web app" into a physical-feeling card table overnight. |
-| **2** | **Original Human-Composed Music (`3–4` Loops)** (1 Menu/Hub theme, 2 Duel themes, 1 High-Tension / Boss / Zal theme) | **`$400–$900`** | Commissioning an indie VGM composer for 3–4 seamless 2.5-min loops sets the *"serious mythic"* mood immediately and gives you a real human composer credit to spotlight in devlogs. |
-| **3** | **1 Key-Art Splash / Central Zal Hub Illustration + Logo Polish** | **`$300–$600`** | Used on the browser title screen, Discord banner, OpenGraph link previews, and YouTube thumbnails—dramatically upgrades first impressions before a player even clicks a card. |
-| **4** | **Staged Human Vector / Linocut Card Icons (Wave 1 First!)** | **`$900–$1,800` for Wave 1** *(~$10–$20/icon × `90` cards)* | Because Wave 1 only launches `90` cards (`KG · SR · AR`), you only need to commission/unify `90` custom two-tone vector icons upfront (eliminating stock-icon mismatches), then commission `30` icons per wave (`~$350–$600/wave`) as Waves 2–6 roll out! |
-| **5** | **Cloudflare Hosting & Domain (`1+ Year`)** | **`~$75–$150/yr`** | `$5/mo` Workers Paid + custom domain easily covers thousands of hosted Durable Object 1v1 matches per month. |
+1. **Community Size Over Extraction:**
+   - *Remnants* does not carry personal livelihood pressure or crowdfunding debt.
+   - **Never paywall playable cards, custom friend lobbies, or ranked matchmaking.** In a dueling game (`1v1`, plus future **`2v2`** team dueling), every free player enriches queue health and word-of-mouth invites.
+2. **Zero Booster Gacha — Set/Faction Completeness by Design:**
+   - Every faction's base set is a tight, self-contained **`30`-card toolkit** designed around the **4-Point Loyalty System**. Players should always experience deckbuilding as pure creative theorycrafting, never pack-grinding.
+3. **Goodwill-Only Digital Monetization:**
+   - **Core Browser Game = `100% Free`**.
+   - **Optional Supporter Support:** Ko-fi / Patreon or a small flat **`$5–$10` Supporter Pack** granting pure cosmetics (sleeves, playmats, lobby badge, Founders Codex credit, cloud deck sync).
+   - **Future Optional DLC / Crowdfunding (Only After Proven Demand):** If the community grows large, crowdfund or offer modest DLC strictly for high-value extras (**rich solo/co-op campaigns, deluxe cosmetics/music, or physical LCG boxes**)—never locking competitive multiplayer behind a tollbooth, and never taking on unfulfilled physical manufacturing risk upfront.
 
 ---
 
-## 4. Turning Alex's YouTube Channel (`~130` Subs, *9 Kings* Audience) Into the Launch Engine
+## 3. Hosting Economics on Cloudflare (`wrangler.jsonc`)
 
-### Why Your Existing Channel Is Already Aligned
-- Viewers watching ***9 Kings*** content (`100–500` views/video on a `130`-sub channel is strong engagement!) already love **minimalist visuals + deep mechanical synergies + combo breaking**.
-- Positioning the channel around **"Designing & Balancing Strategy/Card Games (Remnants + Behind-the-Scenes Balance Craft on ROZO)"** gives you genuine authority: you actively design cards, balance live metas, and build evolutionary AI bots across two real games.
+Our live stack (`Cloudflare Workers Static Assets` + SQLite-backed `MatchRoomDO` Durable Objects) keeps ongoing server overhead tiny:
+- **Solo vs. Bot / Deckbuilder / Rules / Tutorial (`$0.00` Marginal Cost):** Runs 100% client-side in the player's browser off free Cloudflare Static Assets.
+- **Hosted 1v1 Multiplayer (`MatchRoomDO`):** A 15-minute turn-based match exchanges only `~150–400` small JSON WebSocket messages. Under Cloudflare's **`$5/month` Workers Paid** tier (with WebSocket Hibernation + room TTL cleanup), **thousands to tens of thousands of hosted 1v1 games per month fit inside `~$5–$20/month`**.
 
-### 4 High-Click Video Concepts to Wake Up the Channel & Seed the Beta (`30–100` Core Testers)
-1. **The Bridge Video:** *"What 9 Kings Gets Right About Synergy—And How It Inspired My Own Card Game"* (reconnects your existing subscribers directly to *Remnants*).
-2. **The Viral Tech/Design Hook:** *"I Built an AI Bot Lab That Played 6,000 Games Overnight to Break My Card Game"* (walks through real Bot Lab discoveries like `Drone Spam`, `Purity`, or `Immortal Construct`—YouTube's algorithm strongly rewards "AI broke my game design" stories).
-3. **The Systems Hook:** *"How Do You Make a Card Game With Zero Mana Screw? (7 Factions Playing 7 Different Games)"* (showcases `Kingdom LV` vs. `Sorcerers MP` vs. `Arena Cheers/Boos` + the `4-Point Loyalty` mixer).
-4. **The Craft / Live-Balance Hook:** *"What It's Actually Like Balancing a Live Card Game"* (constructive, drama-free lessons from balancing cards & bots on *ROZO* and *Remnants*).
-- **Call to Action on Every Video:** *"Play the browser prototype free right now (no install, no account) and join our Discord to help test Wave 1 before we lock the release meta."* Even `300–500` views converting at `5–10%` brings in `20–50` high-engagement testers—the ideal tight-knit beta cohort!
+---
+
+## 4. Handling Beta Gating ("Two-Ring Beta")
+
+To avoid **"Rollback Loss Aversion"** (where public beta testers play all `8` factions for months and feel penalized if `5` factions are locked away when Wave 1 officially launches):
+- **Ring 1 — Public Front Door (`Wave 1: Kingdom · Sorcerers · Arena`):** Default new browser visitors and standard matchmaking to the `90`-card Wave 1 pool so newcomers get clean onboarding and the public card pool *only ever grows* from Beta → Launch → Waves 2–6.
+- **Ring 2 — Opt-In `"Playtest Lab (Full Set 1 — All 8 Factions)"`:** Keep an explicit, clearly labeled *"Experimental / Pre-Release Balance Lab"* mode in Custom Rooms and vs. Bot so trusted Discord/TTS testers can playtest all `270` cards throughout the extended beta. *(No need to hide upcoming cards from determined TTS/deckbuilder snoopers—clear labeling solves expectations cleanly.)*
+
+---
+
+## 5. Physical Card Strategy (Living Card Game Model)
+
+Because each faction has `30` unique playable cards (`4x` full playset = `120` cards + `2` Rules/Keywords cards + `~15` token inserts = `~137` cards per faction):
+1. **Format:** Complete **LCG Faction Packs** or a **2-Player Starter Duel Box**—zero randomized booster packs.
+2. **Tabletop Ergonomics (`Over the Table`):** Pair opaque sleeves (`SLEEVE.svg`) with **thin half-height/transparent token sleeve inserts** (`MP`, `Drone`, `Crowd Member`/`Clown`, `Husk`, `Purity`/`Void`) that slide in front of a sleeved card so its converted state and public original face stay physically paired (`GA #10`).
+3. **Zero-Debt Rollout Ladder:**
+   - **Step 1:** Free / Pay-What-You-Want **Print-and-Play PDF** exported from `cardPngExporter.ts`.
+   - **Step 2:** Zero-inventory **Print-on-Demand (PoD)** via *The Game Crafter* / *DriveThruCards* / *MakePlayingCards*.
+   - **Step 3:** **Crowdfunded Set 1 Collector's Box *after* Digital Wave 6 (`Zal`)**, guaranteeing battle-tested, zero-errata card text and an established backer community.
