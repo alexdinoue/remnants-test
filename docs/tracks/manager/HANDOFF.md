@@ -27,7 +27,7 @@
 | Track | Title | Active `conversationId` | Owned Write Scope | Handoff Doc | Last Rotated |
 |---|---|---|---|---|---|
 | **Track 0** | `Remnants [0] - Project Manager & Dispatcher` | `fa2d721c-47bc-489b-9e49-c6b7b413de66` | `docs/tracks/README.md`, `docs/tracks/manager/HANDOFF.md` | `docs/tracks/manager/HANDOFF.md` | `2026-12-14` |
-| **Track 1** | `Remnants [1] - Bot Lab & AI Evolution` | `47cea533-19e2-4035-8f23-ad9b0797da54` | `src/sim/**`, `scripts/sim.ts`, `scripts/train-bots.ts`, `data/ai/**`, `docs/AI_GUIDELINES.md`, `docs/tracks/bot-lab/HANDOFF.md` | `docs/tracks/bot-lab/HANDOFF.md` | `2026-12-15` |
+| **Track 1** | `Remnants [1] - Bot Lab & AI Evolution` | `1a8ae1b9-ebff-46c4-b2c9-8c43c2fd95e2` | `src/sim/**`, `scripts/sim.ts`, `scripts/train-bots.ts`, `data/ai/**`, `docs/AI_GUIDELINES.md`, `docs/tracks/bot-lab/HANDOFF.md` | `docs/tracks/bot-lab/HANDOFF.md` | `2026-12-15` |
 | **Track 2** | `Remnants [2] - Rules, Core Engine & Online 1v1` | `579a9174-3118-432b-9961-29ab33cc84ab` | `src/engine/**`, `worker/**`, `src/net/**`, `wrangler.jsonc`, `tsconfig.worker.json`, `worker-configuration.d.ts`, `docs/CANON_RULINGS.md`, `docs/tracks/rules-and-online/HANDOFF.md` | `docs/tracks/rules-and-online/HANDOFF.md` | `2026-12-14` |
 | **Track 3** | `Remnants [3] - Card Balance & Meta Lab` | `80989f4e-1161-48bb-a8f2-b1c55b02ac55` | `src/data/**`, `data/playtest-decks.csv`, `docs/balance/**`, `docs/tracks/balance/HANDOFF.md` | `docs/tracks/balance/HANDOFF.md` | `2026-12-14` |
 | **Track 4** | `Remnants [4] - Player UI, Readability & Polish` | `686addab-71b9-4e6f-bd05-21b8ca67be65` | `src/components/**`, `public/**`, `src/App.tsx`, `src/index.css`, `index.html`, `docs/tracks/ui-ux/HANDOFF.md` | `docs/tracks/ui-ux/HANDOFF.md` | `2026-12-14` |
@@ -36,6 +36,7 @@
 ### Archived Pre-Soft-Launch Conversations (`Dec 14, 2026` Cleanse)
 - `7de2e3b1-3916-4c35-91fe-5ebcf475c4c2` — Pre-soft-launch `Remnants [1]` (archived)
 - `361a096d-8a4e-40b5-a8fd-2624b9f71287` — Wave-1 Arena/Sorcerers Pass-1 `Remnants [1]` (archived after `f4aa082` merge)
+- `47cea533-19e2-4035-8f23-ad9b0797da54` — 30-Card Arena Mastery Iterations 1 & 2 `Remnants [1]` (archived after `77889aa`)
 - `89350dd1-e3a7-417a-ba02-ca0335713146` — Pre-soft-launch `Remnants [2]` (archived)
 - `874f2540-0ea7-47b2-a826-8adb2671602d` — Pre-soft-launch `Remnants [3]` (archived)
 - `bbef16da-3603-411c-a0b5-3be47e2fcf08` — Pre-soft-launch `Remnants [4]` (archived)
