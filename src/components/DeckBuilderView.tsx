@@ -64,6 +64,7 @@ import {
 import { getCardLoyaltyCrestUrl } from './cardVisualConfig';
 import { CatalogCardTile } from './CatalogCardTile';
 import { DeckSelectorPicker } from './DeckSelectorPicker';
+import { formatPlayerDeckDescription } from './deckCatalogFilter';
 import {
   buildShareableDeckUrl,
   formatDeckAsReadableText,
@@ -288,12 +289,20 @@ export function DeckBuilderView({
     return { unlocked, topology, handLimit, openingHandSize };
   }, [draft.loyalty, orderedFactions, draft.usesZal]);
 
+  const cloneOfficialAsCustom = (source: DeckList): DeckList => {
+    const cloned = duplicateDeckAsCustom(source);
+    return {
+      ...cloned,
+      description: formatPlayerDeckDescription(source, cardCatalog),
+    };
+  };
+
   // Mutates draft (auto-cloning Official Playtest Decks on first edit so canon decks stay pristine)
   const mutateEditableDraft = (updater: (base: DeckList) => DeckList, forkNotice?: string) => {
     setConfirmingClear(false);
     setDraft((prev) => {
       const wasOfficial = playtestDecks.some((d) => d.id === prev.id);
-      const editableBase = wasOfficial ? duplicateDeckAsCustom(prev) : prev;
+      const editableBase = wasOfficial ? cloneOfficialAsCustom(prev) : prev;
       if (wasOfficial) {
         setStatusMessage(
           forkNotice ?? `Cloned "${prev.name}" into an editable custom deck.`
@@ -451,7 +460,7 @@ export function DeckBuilderView({
   };
 
   const handleCloneOfficial = () => {
-    const cloned = duplicateDeckAsCustom(draft);
+    const cloned = cloneOfficialAsCustom(draft);
     setDraft(cloned);
     setDirty(true);
     setStatusMessage(`Cloned "${draft.name}" as a custom draft. Edit freely and click Save Deck!`);
@@ -469,7 +478,7 @@ export function DeckBuilderView({
 
   const handleSave = (): DeckList => {
     const toSave = isOfficialPreview
-      ? normalizeDeckList(duplicateDeckAsCustom(draft))
+      ? normalizeDeckList(cloneOfficialAsCustom(draft))
       : normalizeDeckList(draft);
     onSaveCustomDeck(toSave);
     setDraft(toSave);
@@ -1539,12 +1548,14 @@ export function DeckBuilderView({
             />
 
             {/* Official Archetype Guide OR Editable Custom Deck Notes */}
-            {isOfficialPreview && officialSource?.description ? (
+            {isOfficialPreview && officialSource ? (
               <div className="rounded-md border border-[#38BDF8]/40 bg-[#0F172A] p-2.5 space-y-1 text-xs">
                 <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
-                  Archetype Guide
+                  How to Play &amp; Key Cards
                 </p>
-                <p className="text-[#CBD5E1] leading-relaxed">{officialSource.description}</p>
+                <p className="text-[#CBD5E1] leading-relaxed">
+                  {formatPlayerDeckDescription(officialSource, cardCatalog)}
+                </p>
               </div>
             ) : (
               <div>

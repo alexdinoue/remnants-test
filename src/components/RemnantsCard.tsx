@@ -345,10 +345,7 @@ export function RemnantsCard({
               geom.rightRailX,
               geom.topStatLabelY,
               geom.topStatValueY,
-              liveStats?.spdColor && liveStats.spdColor !== '#FFFFFF'
-                ? liveStats.spdColor
-                : '#FBBF24',
-              '#FDE68A'
+              liveStats?.spdColor ?? '#FFFFFF'
             )}
             {renderStatSlot(
               'DUR',
@@ -356,10 +353,7 @@ export function RemnantsCard({
               geom.rightRailX,
               geom.bottomStatLabelY,
               geom.bottomStatValueY,
-              liveStats?.durColor && liveStats.durColor !== '#FFFFFF'
-                ? liveStats.durColor
-                : '#38BDF8',
-              '#7DD3FC'
+              liveStats?.durColor ?? '#FFFFFF'
             )}
           </g>
         )}

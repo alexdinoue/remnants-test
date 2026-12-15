@@ -69,6 +69,7 @@ import {
   type OnlineRoomController,
 } from '../net/useOnlineRoomController';
 import { DeckSelectorPicker } from './DeckSelectorPicker';
+import { formatPlayerDeckDescription } from './deckCatalogFilter';
 import { PlayerMatchView } from './PlayerMatchView';
 import { parseSharedDeckInput } from './deckShare';
 import { EXTERNAL_WEB_DECKBUILDER_URL } from './releaseConfig';
@@ -779,6 +780,7 @@ export function PlayLobby({
         ? deck.leadingOrder.map((f) => `${f} L${deck.loyalty[f]}`).join(' · ')
         : 'Mono-Zal (0 declared)';
     const seatKey: 'P1' | 'P2' = role === 'player' ? 'P1' : 'P2';
+    const playerDescription = formatPlayerDeckDescription(deck, cardCatalog);
 
     return (
       <div
@@ -807,8 +809,8 @@ export function PlayLobby({
               )}
             </p>
             <h3 className="text-base font-semibold text-[#F8FAFC] truncate">{deck.name}</h3>
-            {deck.description && (
-              <p className="text-xs text-[#94A3B8] line-clamp-2">{deck.description}</p>
+            {playerDescription && (
+              <p className="text-xs text-[#94A3B8] line-clamp-2">{playerDescription}</p>
             )}
           </div>
 

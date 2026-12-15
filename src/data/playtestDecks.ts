@@ -307,14 +307,10 @@ export function buildPlaytestDecksFromRows(
       (inferred.usesZal ||
         (row.notes.toLowerCase().includes('zal') && !row.notes.toLowerCase().includes('no zal')));
 
-    const descParts: string[] = [];
-    if (row.notes) descParts.push(row.notes);
-    if (row.howToPlay) descParts.push(row.howToPlay);
-
     decks.push({
       id: slugifyDeckId(row.name),
       name: row.name,
-      description: descParts.join(' — ') || 'Playtested Remnants decklist',
+      description: row.howToPlay || row.notes || 'Playtested Remnants decklist',
       loyalty,
       leadingOrder,
       usesZal,

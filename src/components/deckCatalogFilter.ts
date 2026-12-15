@@ -5,7 +5,7 @@ import {
   normalizeLeadingOrder,
   validateLoyalty,
 } from '../engine/factions';
-import type { DeckList, FactionId, NonZalFactionId } from '../engine/types';
+import type { CardDefinition, DeckList, FactionId, NonZalFactionId } from '../engine/types';
 
 export type DeckGroupFilter =
   | 'ALL'
@@ -92,7 +92,88 @@ type DeckWithOptionalMeta = DeckList & {
   howToPlay?: string;
 };
 
-export function enrichDeckForSelector(deck: DeckList, isCustom: boolean): EnrichedDeckMeta {
+/**
+ * Formats a clean, player-facing strategy / key-cards summary for any official or custom deck,
+ * stripping internal balance telemetry (WR %, AvgT, CastWR, tier tags, Zal header boilerplate)
+ * and generating a "Key cards: ..." fallback when description is empty.
+ */
+export function formatPlayerDeckDescription(
+  deck: DeckList,
+  cardCatalog?: ReadonlyMap<string, CardDefinition>
+): string {
+  const ext = deck as DeckList & { howToPlay?: string };
+  const rawDesc = (ext.howToPlay || deck.description || '').trim();
+  let cleaned = rawDesc
+    .replace(/^Playtested Remnants decklist\.?$/i, '')
+    .replace(
+      /^(?:No Zal(?:\s*\([^)]*\))?|Zal\s*\+\s*Void Cards(?:\s*\([^)]*\))?|Zal cards)\s*(?:—|–|-|·|:)?\s*/i,
+      ''
+    )
+    .replace(
+      /\s*\([^)]*(?:\bWR\b|AvgT\s*=|CastWR|playWR|\bvs\b[^)]*\d+[–-]\d+|\d+(?:\.\d+)?%)[^)]*\)/gi,
+      ''
+    )
+    .replace(
+      /^(?:(?:S\+?|A\+?|B|C)-Tier\s*(?:—|–|-|·|:)?\s*|v\d+(?:\.\d+)?\s*(?:—|–|-|·|:)?\s*)+/i,
+      ''
+    )
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;:])/g, '$1')
+    .replace(/^(?:—|–|-|·|:)\s*/, '')
+    .trim();
+
+  if (cleaned.length > 0) {
+    return cleaned;
+  }
+
+  if (cardCatalog && deck.cardIds.length > 0) {
+    const counts = new Map<
+      string,
+      { card: CardDefinition; count: number; firstIndex: number }
+    >();
+    deck.cardIds.forEach((cardId, idx) => {
+      const card = cardCatalog.get(cardId);
+      if (!card) return;
+      const existing = counts.get(cardId);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(cardId, { card, count: 1, firstIndex: idx });
+      }
+    });
+    const allKnown = Array.from(counts.values());
+    const nonTextless = allKnown.filter(
+      (entry) => entry.card.layout !== 'Textless' && Boolean(entry.card.effects?.trim())
+    );
+    const pool = nonTextless.length > 0 ? nonTextless : allKnown;
+    pool.sort(
+      (a, b) =>
+        b.count - a.count ||
+        (b.card.loyaltyLevel ?? 0) - (a.card.loyaltyLevel ?? 0) ||
+        a.firstIndex - b.firstIndex
+    );
+    const seenNames = new Set<string>();
+    const topNames: string[] = [];
+    for (const entry of pool) {
+      if (!seenNames.has(entry.card.name)) {
+        seenNames.add(entry.card.name);
+        topNames.push(entry.card.name);
+        if (topNames.length >= 4) break;
+      }
+    }
+    if (topNames.length > 0) {
+      return `Key cards: ${topNames.join(', ')}`;
+    }
+  }
+
+  return '';
+}
+
+export function enrichDeckForSelector(
+  deck: DeckList,
+  isCustom: boolean,
+  cardCatalog?: ReadonlyMap<string, CardDefinition>
+): EnrichedDeckMeta {
   const ext = deck as DeckWithOptionalMeta;
   const rawCategory = (ext.category ?? '').trim().toUpperCase();
   const nameLower = deck.name.toLowerCase();
@@ -187,11 +268,7 @@ export function enrichDeckForSelector(deck: DeckList, isCustom: boolean): Enrich
   }
 
   // Build clean 1-line strategy preview
-  const rawDesc = (ext.howToPlay || deck.description || '').trim();
-  const cleanedPreview = rawDesc
-    .replace(/^(?:No Zal|Zal cards)\s*(?:—|-|·)?\s*/i, '')
-    .replace(/^Playtested Remnants decklist$/i, '')
-    .trim();
+  const cleanedPreview = formatPlayerDeckDescription(deck, cardCatalog);
 
   const accentColor = leadingFaction
     ? (FACTION_COLORS[leadingFaction] ?? '#94A3B8')

@@ -313,6 +313,7 @@ export function PlayerMatchView({
     attackerId: string;
     targetId: string | null;
     targetPlayer: PlayerId;
+    expiresAt: number;
   } | null>(null);
 
   // Per-Phase Reply Window Locks (Special Priority B: S · D · G · C · R · E)
@@ -348,8 +349,23 @@ export function PlayerMatchView({
     prevStateRef.current = state;
     if (prev === state) return;
 
+    // Fresh match / rematch reset: clear all transient combat & trigger feedback immediately
+    if (
+      (state.turnNumber === 1 && state.nextEventSeq <= 2) ||
+      state.nextEventSeq < prev.nextEventSeq ||
+      state.stage === 'PRE_GAME'
+    ) {
+      setBoardPulses((cur) => (Object.keys(cur).length === 0 ? cur : {}));
+      setSlotGhosts((cur) => (Object.keys(cur).length === 0 ? cur : {}));
+      setPlayerPulses((cur) => (Object.keys(cur).length === 0 ? cur : {}));
+      setTriggeredInstances((cur) => (Object.keys(cur).length === 0 ? cur : {}));
+      setRecentClashTether(null);
+      return;
+    }
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+
     // Detect resolved attack on stack to show brief 750ms impact clash arrow
-    let clashCleanupTimer: number | null = null;
     const prevTopItem =
       prev.replyChain.active && prev.replyChain.items.length > 0
         ? prev.replyChain.items[prev.replyChain.items.length - 1]
@@ -359,76 +375,131 @@ export function PlayerMatchView({
       (prevTopItem.kind === 'DECLARE_ATTACK' || prevTopItem.kind === 'FINALIZE_BATTLE') &&
       !state.replyChain.items.some((it) => it.id === prevTopItem.id)
     ) {
-      const clashId = `clash-${state.nextEventSeq}`;
       setRecentClashTether({
-        id: clashId,
+        id: `clash-${state.nextEventSeq}`,
         attackerId: prevTopItem.attackerInstanceId,
         targetId: prevTopItem.targetInstanceId,
         targetPlayer: prevTopItem.targetPlayer,
+        expiresAt: nowMs + 750,
       });
-      clashCleanupTimer = window.setTimeout(() => {
-        setRecentClashTether((cur) => (cur?.id === clashId ? null : cur));
-      }, 750);
     }
 
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
     const diffed = diffMatchStatesForVisualFeedback(prev, state, nowMs);
-    if (!diffed) {
-      return () => {
-        if (clashCleanupTimer !== null) window.clearTimeout(clashCleanupTimer);
-      };
-    }
 
-    setBoardPulses((cur) => ({ ...cur, ...diffed.boardPulses }));
-    setSlotGhosts((cur) => ({ ...cur, ...diffed.slotGhosts }));
-    setPlayerPulses((cur) => ({ ...cur, ...diffed.playerPulses }));
+    const isSlotOccupied = (slotKey: string): boolean => {
+      const [pid, row, idxStr] = slotKey.split(':');
+      const player = pid === 'P1' || pid === 'P2' ? state.players[pid] : undefined;
+      const idx = Number(idxStr);
+      if (!player || Number.isNaN(idx)) return false;
+      if (row === 'front') return Boolean(player.frontSlots[idx]);
+      if (row === 'back') return Boolean(player.backSlots[idx]);
+      return false;
+    };
+
+    setSlotGhosts((cur) => {
+      const incoming = diffed ? diffed.slotGhosts : null;
+      const hasIncoming = Boolean(incoming && Object.keys(incoming).length > 0);
+      if (!hasIncoming && Object.keys(cur).length === 0) return cur;
+      const merged = hasIncoming && incoming ? { ...cur, ...incoming } : cur;
+      let changed = hasIncoming;
+      const next: Record<string, DestroyedSlotGhost> = {};
+      for (const [k, v] of Object.entries(merged)) {
+        if (isSlotOccupied(k)) {
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      return changed ? next : cur;
+    });
+
+    if (!diffed) return;
+
+    if (Object.keys(diffed.boardPulses).length > 0) {
+      setBoardPulses((cur) => ({ ...cur, ...diffed.boardPulses }));
+    }
+    if (Object.keys(diffed.playerPulses).length > 0) {
+      setPlayerPulses((cur) => ({ ...cur, ...diffed.playerPulses }));
+    }
     if (Object.keys(diffed.triggeredInstances).length > 0) {
       setTriggeredInstances((cur) => ({ ...cur, ...diffed.triggeredInstances }));
     }
+  }, [state]);
 
-    const cleanupTimer = window.setTimeout(() => {
-      const checkNow = typeof performance !== 'undefined' ? performance.now() : nowMs + 1200;
+  // Dedicated expiry sweep across all 5 transient feedback maps (immune to rapid follow-up state updates)
+  useEffect(() => {
+    let earliestExpiresAt = Infinity;
+    for (const v of Object.values(boardPulses)) {
+      if (v.expiresAt < earliestExpiresAt) earliestExpiresAt = v.expiresAt;
+    }
+    for (const v of Object.values(slotGhosts)) {
+      if (v.expiresAt < earliestExpiresAt) earliestExpiresAt = v.expiresAt;
+    }
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const v = playerPulses[pid];
+      if (v && v.expiresAt < earliestExpiresAt) earliestExpiresAt = v.expiresAt;
+    }
+    for (const v of Object.values(triggeredInstances)) {
+      if (v.expiresAt < earliestExpiresAt) earliestExpiresAt = v.expiresAt;
+    }
+    if (recentClashTether && recentClashTether.expiresAt < earliestExpiresAt) {
+      earliestExpiresAt = recentClashTether.expiresAt;
+    }
+
+    if (!Number.isFinite(earliestExpiresAt)) return;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    const delayMs = Math.max(16, Math.ceil(earliestExpiresAt - nowMs) + 20);
+    const timerId = window.setTimeout(() => {
+      const cutoffMs = Math.max(
+        typeof performance !== 'undefined' ? performance.now() : 0,
+        earliestExpiresAt
+      );
       setBoardPulses((cur) => {
+        let changed = false;
         const next: Record<string, BoardInstanceVisualPulse> = {};
         for (const [k, v] of Object.entries(cur)) {
-          if (v.expiresAt > checkNow) next[k] = v;
+          if (v.expiresAt > cutoffMs) next[k] = v;
+          else changed = true;
         }
-        return next;
+        return changed ? next : cur;
       });
       setSlotGhosts((cur) => {
+        let changed = false;
         const next: Record<string, DestroyedSlotGhost> = {};
         for (const [k, v] of Object.entries(cur)) {
-          if (v.expiresAt > checkNow) next[k] = v;
+          if (v.expiresAt > cutoffMs) next[k] = v;
+          else changed = true;
         }
-        return next;
+        return changed ? next : cur;
       });
       setPlayerPulses((cur) => {
+        let changed = false;
         const next: Partial<Record<PlayerId, PlayerVisualPulse>> = {};
         for (const pid of ['P1', 'P2'] as PlayerId[]) {
           const entry = cur[pid];
-          if (entry && entry.expiresAt > checkNow) next[pid] = entry;
+          if (!entry) continue;
+          if (entry.expiresAt > cutoffMs) next[pid] = entry;
+          else changed = true;
         }
-        return next;
+        return changed ? next : cur;
       });
-    }, 1180);
-
-    const triggerCleanupTimer = window.setTimeout(() => {
-      const checkNow = typeof performance !== 'undefined' ? performance.now() : nowMs + 1650;
       setTriggeredInstances((cur) => {
+        let changed = false;
         const next: Record<string, TriggeredBoardInstancePulse> = {};
         for (const [k, v] of Object.entries(cur)) {
-          if (v.expiresAt > checkNow) next[k] = v;
+          if (v.expiresAt > cutoffMs) next[k] = v;
+          else changed = true;
         }
-        return next;
+        return changed ? next : cur;
       });
-    }, 1640);
+      setRecentClashTether((cur) => (cur && cur.expiresAt <= cutoffMs ? null : cur));
+    }, delayMs);
 
     return () => {
-      window.clearTimeout(cleanupTimer);
-      window.clearTimeout(triggerCleanupTimer);
-      if (clashCleanupTimer !== null) window.clearTimeout(clashCleanupTimer);
+      window.clearTimeout(timerId);
     };
-  }, [state]);
+  }, [boardPulses, slotGhosts, playerPulses, triggeredInstances, recentClashTether]);
 
   const promptResetKey =
     state.pendingPrompt && state.pendingPrompt.kind !== 'DISCARD_TO_HAND_LIMIT'
@@ -472,7 +543,26 @@ export function PlayerMatchView({
     if (attackingInstId && !effectiveAttackingInstId) {
       setAttackingInstId(null);
     }
-  }, [attackingInstId, effectiveAttackingInstId]);
+    if (!effectiveAttackingInstId) {
+      if (hoveredAttackTargetId !== null) setHoveredAttackTargetId(null);
+      if (hoveredDirectOpponentHp) setHoveredDirectOpponentHp(false);
+    } else if (hoveredAttackTargetId && !findBoardInstance(state, hoveredAttackTargetId)) {
+      setHoveredAttackTargetId(null);
+    }
+    if (
+      hoveredShelterGroupIds &&
+      (!hoveredShelterGroupIds[0] || !findBoardInstance(state, hoveredShelterGroupIds[0]))
+    ) {
+      setHoveredShelterGroupIds(null);
+    }
+  }, [
+    state,
+    attackingInstId,
+    effectiveAttackingInstId,
+    hoveredAttackTargetId,
+    hoveredDirectOpponentHp,
+    hoveredShelterGroupIds,
+  ]);
 
   useEffect(() => {
     if (state.stage === 'GAME_OVER') {

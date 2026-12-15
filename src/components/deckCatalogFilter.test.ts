@@ -3,10 +3,11 @@ import { describe, it } from 'node:test';
 import { createPlaytestDecks } from '../data/playtestDecks';
 import { createSeedDataset } from '../data/tabs';
 import { createEmptyLoyalty } from '../engine/factions';
-import type { DeckList } from '../engine/types';
+import type { CardDefinition, DeckList } from '../engine/types';
 import {
   enrichDeckForSelector,
   filterEnrichedDecks,
+  formatPlayerDeckDescription,
   type DeckFactionFilter,
   type DeckGroupFilter,
 } from './deckCatalogFilter';
@@ -132,12 +133,30 @@ describe('deckCatalogFilter scalable 50+ deck classifier & search', () => {
     );
   });
 
-  it('enriches and indexes all 82 bundled playtest decks (including Core-16 Meta Benchmark) across every group and faction filter', () => {
+  it('enriches and indexes all 89 bundled playtest decks with clean player-facing strategy guides and zero telemetry leaks', () => {
     const dataset = createSeedDataset();
     const bundled = createPlaytestDecks(dataset.playableCards);
-    assert.ok(bundled.length >= 82, `Expected at least 82 bundled decks, got ${bundled.length}`);
+    assert.equal(bundled.length, 89, `Expected 89 bundled decks, got ${bundled.length}`);
 
     const enriched = bundled.map((d) => enrichDeckForSelector(d, false));
+    const forbiddenRe = /%|\bWR\b|CastWR|playWR|AvgT|S-Tier|A-Tier|Andrea/i;
+    for (const meta of enriched) {
+      assert.ok(
+        meta.strategyPreview.length > 0,
+        `Expected non-empty strategyPreview on ${meta.deck.id}`
+      );
+      assert.equal(
+        forbiddenRe.test(meta.deck.description ?? ''),
+        false,
+        `Unexpected telemetry leak in deck.description for ${meta.deck.id}: "${meta.deck.description}"`
+      );
+      assert.equal(
+        forbiddenRe.test(meta.strategyPreview),
+        false,
+        `Unexpected telemetry leak in strategyPreview for ${meta.deck.id}: "${meta.strategyPreview}"`
+      );
+    }
+
     assert.equal(
       filterEnrichedDecks(enriched, { group: 'ORIGINAL_15', faction: 'ALL', query: '' }).length,
       16
@@ -170,5 +189,42 @@ describe('deckCatalogFilter scalable 50+ deck classifier & search', () => {
       const count = filterEnrichedDecks(enriched, { group: 'ALL', faction, query: '' }).length;
       assert.ok(count > 0, `Expected faction ${faction} to match bundled decks`);
     }
+  });
+
+  it('sanitizes legacy win-rate telemetry from saved custom decks and generates Key cards fallback when blank', () => {
+    const dataset = createSeedDataset();
+    const cardCatalog = new Map<string, CardDefinition>(dataset.cards.map((c) => [c.id, c]));
+
+    const legacySavedCustom = makeMockDeck({
+      id: 'custom-legacy',
+      name: 'Old Saved Clone',
+      description:
+        'No Zal (Wave 1 Legal) — S-Tier v2 Rush the Front early and finish with burn (71.7% Core-15 WR, 7-1 vs Even Kingdom).',
+    });
+    assert.equal(
+      formatPlayerDeckDescription(legacySavedCustom, cardCatalog),
+      'Rush the Front early and finish with burn.'
+    );
+
+    const nonTextlessSample = dataset.playableCards.filter(
+      (c) => c.layout !== 'Textless' && Boolean(c.effects?.trim())
+    );
+    const textlessSample = dataset.playableCards.find((c) => c.layout === 'Textless')!;
+    const c1 = nonTextlessSample[0]!;
+    const c2 = nonTextlessSample[1]!;
+    const c3 = nonTextlessSample[2]!;
+    const blankCustom = makeMockDeck({
+      id: 'custom-blank',
+      name: 'Imported URL Brew',
+      description: '',
+      cardIds: [
+        ...Array(4).fill(textlessSample.id),
+        ...Array(4).fill(c1.id),
+        ...Array(3).fill(c2.id),
+        ...Array(2).fill(c3.id),
+      ],
+    });
+    const keyCardsSummary = formatPlayerDeckDescription(blankCustom, cardCatalog);
+    assert.equal(keyCardsSummary, `Key cards: ${c1.name}, ${c2.name}, ${c3.name}`);
   });
 });

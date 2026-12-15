@@ -15,6 +15,7 @@ import {
   type BotLabBrain,
 } from '../net/matchController';
 import { DeckSelectorPicker } from './DeckSelectorPicker';
+import { formatPlayerDeckDescription } from './deckCatalogFilter';
 import { MatchCardHoverPortal, useMatchCardHover } from './MatchCardHoverPreview';
 import { resolveTokenFace } from './tokenFace';
 
@@ -161,6 +162,7 @@ export function DeckSetupPanel({
     const onChangeSeatBrain = playerId === 'P1' ? onChangeP1BotBrain : onChangeP2BotBrain;
     const selectedBrainOpt =
       BOT_BRAIN_OPTIONS.find((opt) => opt.id === seatBotBrain) ?? BOT_BRAIN_OPTIONS[0];
+    const playerDescription = formatPlayerDeckDescription(deck, cardCatalog);
 
     return (
       <div className="rounded-lg border border-[#334155] bg-[#1E293B] p-5 space-y-4">
@@ -178,8 +180,8 @@ export function DeckSetupPanel({
               )}
             </p>
             <h3 className="text-lg font-semibold text-[#F8FAFC] truncate">{deck.name}</h3>
-            {deck.description && (
-              <p className="text-xs text-[#94A3B8]">{deck.description}</p>
+            {playerDescription && (
+              <p className="text-xs text-[#94A3B8]">{playerDescription}</p>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5 text-xs font-mono tabular-nums pt-0.5">

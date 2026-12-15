@@ -214,22 +214,38 @@ describe('cardVisualConfig & Classic Layout Engine', () => {
     assert.equal(parsed.theme.factionColors.Kingdom, STYLE_STANDARDS_FACTION_HEX.Kingdom);
     assert.equal(parsed.theme.cornerRadius, 36);
     assert.equal(parsed.artOverrides.SR002?.zoom, 1.25);
-    assert.equal(parsed.theme.boardCardMode, 'compact');
+    assert.equal(parsed.theme.boardCardMode, 'full');
+
+    const legacyUnexplicitCompact = parseCardVisualConfigJson(
+      JSON.stringify({ version: 1, theme: { boardCardMode: 'compact' } })
+    );
+    assert.equal(legacyUnexplicitCompact?.theme.boardCardMode, 'full');
+
+    const explicitCompact = parseCardVisualConfigJson(
+      JSON.stringify({
+        version: 1,
+        boardCardModeExplicit: true,
+        theme: { boardCardMode: 'compact' },
+      })
+    );
+    assert.equal(explicitCompact?.theme.boardCardMode, 'compact');
+    assert.equal(explicitCompact?.boardCardModeExplicit, true);
 
     const withCookieFallback = parseCardVisualConfigJson(
       JSON.stringify({ version: 1, theme: {} }),
-      'full'
-    );
-    assert.equal(withCookieFallback?.theme.boardCardMode, 'full');
-    assert.equal(
-      readBoardCardModeCookie('foo=1; remnants_board_card_mode=full; bar=2'),
-      'full'
-    );
-    assert.equal(
-      readBoardCardModeCookie('remnants_board_card_mode=compact'),
       'compact'
     );
-    assert.equal(readBoardCardModeCookie('remnants_board_card_mode=invalid'), null);
+    assert.equal(withCookieFallback?.theme.boardCardMode, 'compact');
+    assert.equal(
+      readBoardCardModeCookie('foo=1; remnants_board_card_mode_v2=full; bar=2'),
+      'full'
+    );
+    assert.equal(
+      readBoardCardModeCookie('remnants_board_card_mode_v2=compact'),
+      'compact'
+    );
+    assert.equal(readBoardCardModeCookie('remnants_board_card_mode=compact'), null);
+    assert.equal(readBoardCardModeCookie('remnants_board_card_mode_v2=invalid'), null);
   });
 
   it('bolds 100% of Phase, Gene, (--), bracketed/quoted prefixes, Repliable, Repeatable, Initialize, and OPT across seedTabs without bolding prose parentheses', () => {

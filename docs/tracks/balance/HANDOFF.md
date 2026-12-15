@@ -4,9 +4,9 @@
 
 ## Scope & File Ownership
 - **Write scope (exclusive):**
-  - `src/data/**` (`src/data/raw/seedTabs.json`, `src/data/raw/playtestDecks.json`, `src/data/csvParser.test.ts`, data parsers/importers)
-  - `data/playtest-decks.csv` (always re-import via `npm.cmd run import-decks` after editing!)
-  - `docs/balance/**` (balance reports, patch proposals, meta matrix logs)
+  - `src/data/**` (`src/data/raw/seedTabs.json`, `src/data/raw/playtestDecks.json`, `src/data/playtestDecks.ts`, `src/data/csvParser.test.ts`, data parsers/importers)
+  - `data/playtest-decks.csv` (always re-import via `npm.cmd run import-decks` after editing! **`How to Play` is strictly player-facing strategy prose — NEVER put win rates, tier labels, turn averages, or dev/patch notes in `playtest-decks.csv`!**)
+  - `docs/balance/**` (living win-rate & matchup source of truth: **`docs/balance/VERIFIED_META_STATE.md`**, plus historical patch/benchmark reports)
   - `docs/tracks/balance/HANDOFF.md`
 - **Read-only tools:** `npm.cmd run sim -- --matrix ...`, `npm.cmd run sim -- --ab ...` (never edit `src/sim/**`, `src/engine/**`, or `src/components/**`).
 - **Handoff rule:** If a proposed card rework requires new or changed engine hooks, write a crisp spec in `docs/balance/` and route implementation to **Track 2** via **Track 0 (`Remnants [0]`)**.
@@ -24,6 +24,7 @@
   - **6,472-Game `Core-16`, `Wave-1` & `Deck-Based Gameplans` Benchmark (`CORE16_WAVE1_AND_GAMEPLAN_REPORT_DEC14.md`):** Symmetric turn clock (`median=7, mean=9.1`) and `92.2%` `champion` win rate over legacy heuristic.
   - **Wave-1 Sorcerers 7-Card Patch (`ec7a1e3`) & 30-Card Arena Mastery Report (`WAVE1_AND_ARENA_30CARD_MASTERY_DEC15.md`):** Shipped Alex's 7 Sorcerers buffs (`SR007`, `SR009`, `SR014`, `SR021`, `SR022`, `SR023`, `SR028`) + `#3 Arena Ramp` `AR030:2` legality fix; validated Track 1's `23c7c59` Arena Bot Mastery + `Scopes A–E` Arena deck optimization (`0` Arena card buffs needed; `#3 Arena Ramp` `17.1% → 45.0%`, `#26 Mono-AR4` `21.1% → 53.0%`, `#86/#85 AR4+LR0` `63.0%/61.0%`, `#87/#88 AR3 Hybrids` `81.0%/71.0%`).
   - **Live 1v1 Playtest Non-Nesting Wording Errata (`Dec 15, 2026`):** Updated `CN025 Dimension Weaver` (`; it then leaves the game after resolving any (Play) effects`) and sibling `CN024 Planar Wraith` (`; it then leaves the game after its (Play) effect and ensuing battle end, and its controller takes 1 damage`) in `src/data/raw/seedTabs.json` to align card text with the confirmed non-nesting effect resolution rule (`GA #16`); kept `KG005 Mudslide` and `CNR01` `[L2]` Herald Past/Future gating canonical and untouched.
+  - **Living Meta State & Player-Facing Deck Guides (`Dec 15, 2026` — `VERIFIED_META_STATE.md`):** Consolidated all verified Wave-1 (`26`-deck) and Full-Set (`89`-deck / `Core-16` / `Core-15` / `Top-8`) win rates, turn clocks, and matchup splits into **`docs/balance/VERIFIED_META_STATE.md`**, rewrote all `89` `How to Play` guides in `data/playtest-decks.csv` → `src/data/raw/playtestDecks.json` as purely player-facing 1–2 sentence strategy tips, and updated `src/data/playtestDecks.ts` so `deck.description` omits the `"No Zal — "` prefix.
 - **Locked Designer Balance Pillars (Never Violate):**
   - **Target Game Clock:** `4–5` turns baseline for proactive tabletop aggro/tempo; `7–10` turns for digital midrange/ramp/control; prevent Turn-20+ non-interactive prison stalls from dominating.
   - **`GHR01` Lore/Rules Pillar:** Gene Hunters **intentionally have NO `[L2]` and NO `[L4]` Faction Rules** (cross-faction assimilators; `LR4` cards exist for dedicated GH builds). Never propose adding `[L2]` or `[L4]` rules to `GHR01`.

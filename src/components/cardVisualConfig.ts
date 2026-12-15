@@ -4,7 +4,7 @@ import type { CardDefinition, CardLayout, FactionId } from '../engine/types';
 
 export const CARD_VISUAL_STORAGE_KEY = 'remnants_card_visual_config_v1';
 export const CARD_PROTOTYPES_STORAGE_KEY = 'remnants_card_studio_prototypes_v1';
-export const BOARD_CARD_MODE_COOKIE_KEY = 'remnants_board_card_mode';
+export const BOARD_CARD_MODE_COOKIE_KEY = 'remnants_board_card_mode_v2';
 const CARD_VISUAL_EVENT = 'remnants:card-visual-config-updated';
 
 export type BoardCardDisplayMode = 'compact' | 'full';
@@ -68,6 +68,7 @@ export interface CardVisualConfigBundle {
   version: 1;
   theme: CardDesignTheme;
   artOverrides: Record<string, Partial<CardArtTransform>>;
+  boardCardModeExplicit?: boolean;
 }
 
 export const DEFAULT_CLASSIC_THEME: CardDesignTheme = {
@@ -87,7 +88,7 @@ export const DEFAULT_CLASSIC_THEME: CardDesignTheme = {
   boxBorderWidth: 3.5,
   inlineLoyaltyIconsOnRules: true,
   showMatchHoverCard: true,
-  boardCardMode: 'compact',
+  boardCardMode: 'full',
 };
 
 /** Built-in canonical per-card art defaults */
@@ -807,15 +808,18 @@ export function parseCardVisualConfigJson(
   cookieFallbackMode?: BoardCardDisplayMode | null
 ): CardVisualConfigBundle | null {
   try {
-    const parsed = JSON.parse(rawJson) as Partial<CardVisualConfigBundle>;
+    const parsed = JSON.parse(rawJson) as Partial<CardVisualConfigBundle> & {
+      boardCardModeExplicit?: boolean;
+    };
     if (!parsed || typeof parsed !== 'object') return null;
     const rawTheme = (parsed.theme ?? {}) as Partial<CardDesignTheme>;
+    const isExplicit = (parsed as { boardCardModeExplicit?: boolean }).boardCardModeExplicit === true;
     const theme = normalizeCardDesignTheme({
       ...rawTheme,
       boardCardMode:
-        rawTheme.boardCardMode === 'full' || rawTheme.boardCardMode === 'compact'
+        isExplicit && (rawTheme.boardCardMode === 'full' || rawTheme.boardCardMode === 'compact')
           ? rawTheme.boardCardMode
-          : (cookieFallbackMode ?? DEFAULT_CLASSIC_THEME.boardCardMode),
+          : (cookieFallbackMode ?? 'full'),
     });
     const artOverrides: Record<string, Partial<CardArtTransform>> = {};
     if (parsed.artOverrides && typeof parsed.artOverrides === 'object') {
@@ -829,6 +833,7 @@ export function parseCardVisualConfigJson(
       version: 1,
       theme,
       artOverrides,
+      ...(isExplicit ? { boardCardModeExplicit: true } : {}),
     };
   } catch {
     return null;
@@ -872,10 +877,14 @@ export function loadCardVisualConfig(): CardVisualConfigBundle {
 }
 
 export function saveCardVisualConfig(next: CardVisualConfigBundle): void {
+  const isExplicitMode =
+    next.boardCardModeExplicit === true ||
+    (cachedBundle !== null && next.theme.boardCardMode !== cachedBundle.theme.boardCardMode);
   const normalized: CardVisualConfigBundle = {
     version: 1,
     theme: normalizeCardDesignTheme(next.theme),
     artOverrides: { ...next.artOverrides },
+    ...(isExplicitMode ? { boardCardModeExplicit: true } : {}),
   };
   cachedBundle = normalized;
   if (typeof window === 'undefined') return;
@@ -884,7 +893,9 @@ export function saveCardVisualConfig(next: CardVisualConfigBundle): void {
   } catch {
     // Ignore quota or private browsing errors
   }
-  writeBoardCardModeCookie(normalized.theme.boardCardMode);
+  if (isExplicitMode) {
+    writeBoardCardModeCookie(normalized.theme.boardCardMode);
+  }
   window.dispatchEvent(new CustomEvent(CARD_VISUAL_EVENT));
 }
 
@@ -905,9 +916,12 @@ export function useCardVisualConfig() {
 
   const updateTheme = useCallback((patch: Partial<CardDesignTheme>) => {
     const cur = loadCardVisualConfig();
+    const isExplicitMode =
+      patch.boardCardMode !== undefined || cur.boardCardModeExplicit === true;
     saveCardVisualConfig({
       ...cur,
       theme: normalizeCardDesignTheme({ ...cur.theme, ...patch }),
+      ...(isExplicitMode ? { boardCardModeExplicit: true } : {}),
     });
   }, []);
 
