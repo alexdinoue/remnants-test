@@ -58,6 +58,16 @@ test('Seed dataset bakes all 17 canonical Remnants tabs and 270 playable cards w
   const overview = extractWelcomeOverview(dataset);
   assert.equal(overview.pillars.length, 3);
   assert.equal(overview.factionBriefs.length, 8);
+
+  // Verify non-nesting card wording errata on CN025 Dimension Weaver & CN024 Planar Wraith
+  const cn025 = dataset.playableCards.find((c) => c.id === 'CN025');
+  const cn024 = dataset.playableCards.find((c) => c.id === 'CN024');
+  assert.ok(cn025?.effects.includes('; it then leaves the game after resolving any (Play) effects'));
+  assert.ok(
+    cn024?.effects.includes(
+      '; it then leaves the game after its (Play) effect and ensuing battle end, and its controller takes 1 damage'
+    )
+  );
 });
 
 test('Multi-tab import and Repo JSON serialization round-trip cleanly', () => {
