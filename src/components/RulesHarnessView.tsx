@@ -1929,7 +1929,7 @@ export function RulesHarnessView({
                   dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedOptionIndex })
                 }
                 onCancelCostPrompt={(player) =>
-                  dispatch({ type: 'CANCEL_COST_PROMPT', player })
+                  dispatch({ type: 'CANCEL_PROMPT', player })
                 }
               />
 

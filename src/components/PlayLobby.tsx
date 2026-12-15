@@ -700,8 +700,7 @@ export function PlayLobby({
     );
   };
 
-  const onlineHostSeat: PlayerId =
-    ((online.room as { hostSeat?: PlayerId } | null)?.hostSeat ?? 'P1');
+  const onlineHostSeat: PlayerId = online.room?.hostSeat ?? 'P1';
   const isOnlineHost = online.seat !== null && online.seat === onlineHostSeat;
 
   // =========================================================================
@@ -1384,16 +1383,7 @@ export function PlayLobby({
                         <button
                           type="button"
                           disabled={!hostCanStartMatch}
-                          onClick={() => {
-                            const extOnline = online as OnlineRoomController & {
-                              startMatch?: () => void;
-                            };
-                            if (typeof extOnline.startMatch === 'function') {
-                              extOnline.startMatch();
-                            } else {
-                              online.setReady(true);
-                            }
-                          }}
+                          onClick={() => online.startMatch()}
                           className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#16A34A] px-5 py-3 text-sm font-bold text-white hover:bg-[#22C55E] shadow-[0_6px_20px_rgba(22,163,74,0.3)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Play className="h-4 w-4 fill-current" aria-hidden="true" />

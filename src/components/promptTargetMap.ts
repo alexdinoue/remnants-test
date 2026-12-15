@@ -105,29 +105,14 @@ export function buildPromptTargetIndex(
           byHandSlotKey.set(makeHandSlotPromptKey(ref.owner, ref.index), cand);
         }
         break;
+      case 'SET_ASIDE_INDEX':
+        bySetAsideSlotKey.set(makeSetAsideSlotPromptKey(ref.owner, ref.index), cand);
+        break;
       case 'STACK_ITEM':
         byStackItemId.set(ref.stackItemId, cand);
         break;
-      default: {
-        const genericRef = ref as unknown as {
-          kind?: string;
-          zone?: string;
-          owner?: PlayerId;
-          index?: number;
-        };
-        if (
-          (genericRef.kind === 'SET_ASIDE_INDEX' ||
-            genericRef.kind === 'CHRONITE_SET_ASIDE' ||
-            genericRef.zone === 'SET_ASIDE') &&
-          typeof genericRef.index === 'number'
-        ) {
-          bySetAsideSlotKey.set(
-            makeSetAsideSlotPromptKey(genericRef.owner ?? prompt.player, genericRef.index),
-            cand
-          );
-        }
+      default:
         break;
-      }
     }
   }
 

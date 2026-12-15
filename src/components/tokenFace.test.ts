@@ -7,6 +7,7 @@ import { HIDDEN_CARD_ID, projectStateForSeat } from '../engine/projection';
 import { createInitialMatchState } from '../engine/reducer';
 import type { CardDefinition, MatchState } from '../engine/types';
 import { ZAL_GENERATOR_SPELL_CARD_ID } from '../engine/zal';
+import { resolveChroniteDualFaceOptionCards } from './EffectPromptPanel';
 import { diffMatchStatesForVisualFeedback } from './matchVisualFeedback';
 import {
   buildPromptTargetIndex,
@@ -484,10 +485,8 @@ test('matchVisualFeedback: highlights triggering board cards via sourceInstanceI
         actor: 'P1',
         kind: 'EFFECT',
         message: `${srcCard.name} (Auto): Dealt 1 damage.`,
-        ...( {
-          sourceInstanceId: 'inst-src-kg',
-          targetInstanceIds: ['inst-tgt-sr'],
-        } as Record<string, unknown> ),
+        sourceInstanceId: 'inst-src-kg',
+        targetInstanceIds: ['inst-tgt-sr'],
       },
       ...prev.actionLog,
     ],
@@ -523,4 +522,99 @@ test('matchVisualFeedback: highlights triggering board cards via sourceInstanceI
   assert.ok(diff2);
   assert.equal(diff2.triggeredInstances['inst-src-kg']?.label, '⚡ (Play)');
   assert.deepEqual(diff2.triggeredInstances['inst-src-kg']?.targetInstanceIds, ['inst-tgt-sr']);
+});
+
+test('EffectPromptPanel: resolveChroniteDualFaceOptionCards prioritizes Heralded faceCard & label over Chronites sourceCard', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Chronites: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  // Dimension Weaver (CN025) Heralding Etinoyhcat / Tachyonite (CN001 / CN002)
+  const dimensionWeaver = requireSeedCard('CN025');
+  const heraldedPast = requireSeedCard('CN001');
+  const heraldedFuture = requireSeedCard('CN002');
+
+  // 1. Canonical CN_COMMIT_HERALD_FACE_CHOICE payload from chronites.ts
+  const heraldPrompt = {
+    kind: 'CHOOSE_OPTION' as const,
+    player: 'P1' as const,
+    title: `${dimensionWeaver.name} — Herald Past or Future Face`,
+    description: `Choose Past or Future face of ${heraldedPast.name} / ${heraldedFuture.name}.`,
+    options: [
+      {
+        label: `Past: ${heraldedPast.name} (Cost ${heraldedPast.cost || '0'})`,
+        ops: [
+          {
+            op: 'FACTION_CUSTOM' as const,
+            handlerId: 'CN_COMMIT_HERALD_FACE_CHOICE',
+            payload: { fieldOwner: 'P1', faceCard: heraldedPast },
+          },
+        ],
+      },
+      {
+        label: `Future: ${heraldedFuture.name} (Cost ${heraldedFuture.cost || '0'})`,
+        ops: [
+          {
+            op: 'FACTION_CUSTOM' as const,
+            handlerId: 'CN_COMMIT_HERALD_FACE_CHOICE',
+            payload: { fieldOwner: 'P1', faceCard: heraldedFuture },
+          },
+        ],
+      },
+    ],
+    remainingOps: [],
+    context: {
+      actor: 'P1' as const,
+      sourceCard: dimensionWeaver,
+      sourceInstanceId: 'inst-weaver',
+    },
+    canCancel: false,
+  };
+
+  const resolved1 = resolveChroniteDualFaceOptionCards(heraldPrompt, base, seedCatalog);
+  assert.ok(resolved1);
+  assert.equal(resolved1[0].faceCard.id, 'CN001');
+  assert.equal(resolved1[0].isFuture, false);
+  assert.equal(resolved1[1].faceCard.id, 'CN002');
+  assert.equal(resolved1[1].isFuture, true);
+
+  // 2. ZL005 Zal Merchant hand-reference / label prompt where sourceCard is ZL005 (or even a Chronite copier)
+  const merchantState: MatchState = {
+    ...base,
+    players: {
+      ...base.players,
+      P2: { ...base.players.P2, hand: [heraldedPast] },
+    },
+  };
+  const merchantPrompt = {
+    ...heraldPrompt,
+    options: [
+      {
+        label: `Play Past side: ${heraldedPast.name} (Back · Cost ${heraldedPast.cost || '0'})`,
+        ops: [
+          {
+            op: 'FACTION_CUSTOM' as const,
+            handlerId: 'ZL005_MERCHANT_CHOOSE_FACE',
+            payload: { handOwner: 'P2', handIndex: 0, chosenSide: 'PAST' },
+          },
+        ],
+      },
+      {
+        label: `Play Future side: ${heraldedFuture.name} (Front · Cost ${heraldedFuture.cost || '0'})`,
+        ops: [
+          {
+            op: 'FACTION_CUSTOM' as const,
+            handlerId: 'ZL005_MERCHANT_CHOOSE_FACE',
+            payload: { handOwner: 'P2', handIndex: 0, chosenSide: 'FUTURE' },
+          },
+        ],
+      },
+    ],
+  };
+
+  const resolved2 = resolveChroniteDualFaceOptionCards(merchantPrompt, merchantState, seedCatalog);
+  assert.ok(resolved2);
+  assert.equal(resolved2[0].faceCard.id, 'CN001');
+  assert.equal(resolved2[1].faceCard.id, 'CN002');
 });

@@ -88,7 +88,6 @@ import type {
   CardDefinition,
   EngineEvent,
   FactionRuleActionId,
-  MatchAction,
   NonZalFactionId,
   PlayerId,
   PromptCandidate,
@@ -671,14 +670,13 @@ export function PlayerMatchView({
 
   // Determine whether an active prompt or locked-in Pay mode is cancellable via Esc / right-click
   const isViewerPayLockedIn =
-    !isObserver &&
-    Boolean((viewerPlayer.activePayDiscount as { lockedIn?: boolean } | null)?.lockedIn);
+    !isObserver && Boolean(viewerPlayer.activePayDiscount?.lockedIn);
 
   const canCancelActiveCostPrompt = useMemo(() => {
     if (isObserver || !state.pendingPrompt || state.pendingPrompt.player !== viewerSeat) {
       return false;
     }
-    if (Boolean((state.pendingPrompt as { canCancel?: boolean }).canCancel)) {
+    if (state.pendingPrompt.canCancel) {
       return true;
     }
     if (state.pendingPrompt.kind !== 'CHOOSE_COST_CARDS') return false;
@@ -686,7 +684,6 @@ export function PlayerMatchView({
       (c) => c.id.startsWith('cn-hand:') || c.id.startsWith('cn-setaside:')
     );
     const cont = state.pendingPrompt.continuation;
-    const contKind = (cont as { kind: string }).kind;
     return (
       hasCnCandidates ||
       cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
@@ -694,11 +691,12 @@ export function PlayerMatchView({
       cont.kind === 'PLAY_FROM_HAND_BURY' ||
       cont.kind === 'PLAY_FROM_HAND_ABSORB' ||
       cont.kind === 'PLAY_FROM_HAND_MP' ||
+      cont.kind === 'PLAY_FROM_HAND_CN' ||
+      cont.kind === 'PLAY_FROM_HAND_POWER' ||
+      cont.kind === 'COMMIT_STACK_PLAY_COST' ||
       cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
       cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
-      cont.kind === 'ATTACH_MP_BATCH' ||
-      contKind.startsWith('PLAY_FROM_HAND_') ||
-      contKind.includes('CN')
+      cont.kind === 'ATTACH_MP_BATCH'
     );
   }, [isObserver, state.pendingPrompt, viewerSeat]);
 
@@ -720,7 +718,7 @@ export function PlayerMatchView({
       return true;
     }
     if (canCancelActiveCostPrompt) {
-      dispatch({ type: 'CANCEL_COST_PROMPT', player: viewerSeat });
+      dispatch({ type: 'CANCEL_PROMPT', player: viewerSeat });
       return true;
     }
     if (effectiveAttackingInstId) {
@@ -740,7 +738,7 @@ export function PlayerMatchView({
       return true;
     }
     if (isViewerPayLockedIn && !state.pendingPrompt) {
-      dispatch({ type: 'CANCEL_PAY', player: viewerSeat } as unknown as MatchAction);
+      dispatch({ type: 'CANCEL_PAY', player: viewerSeat });
       return true;
     }
     return false;
@@ -4037,7 +4035,7 @@ export function PlayerMatchView({
                   dispatch({ type: 'RESOLVE_EFFECT_PROMPT', player, selectedOptionIndex })
                 }
                 onCancelCostPrompt={(player) =>
-                  dispatch({ type: 'CANCEL_COST_PROMPT', player })
+                  dispatch({ type: 'CANCEL_PROMPT', player })
                 }
               />
             )}
@@ -4228,9 +4226,7 @@ export function PlayerMatchView({
                 </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    dispatch({ type: 'CANCEL_PAY', player: viewerSeat } as unknown as MatchAction)
-                  }
+                  onClick={() => dispatch({ type: 'CANCEL_PAY', player: viewerSeat })}
                   className="inline-flex items-center gap-1 rounded border border-[#6EE7B7]/60 bg-[#0F172A]/85 px-2.5 py-0.5 text-[11px] font-semibold text-[#A7F3D0] hover:border-[#A7F3D0] hover:text-white cursor-pointer whitespace-nowrap"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />

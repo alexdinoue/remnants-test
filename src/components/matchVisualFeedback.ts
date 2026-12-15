@@ -268,13 +268,9 @@ export function diffMatchStatesForVisualFeedback(
   );
 
   for (const ev of newTriggerEvents) {
-    const extEv = ev as EngineEvent & {
-      sourceInstanceId?: string;
-      targetInstanceIds?: string[];
-    };
     let sourceId: string | null =
-      extEv.sourceInstanceId && nextMap.has(extEv.sourceInstanceId)
-        ? extEv.sourceInstanceId
+      ev.sourceInstanceId && nextMap.has(ev.sourceInstanceId)
+        ? ev.sourceInstanceId
         : null;
 
     if (!sourceId) {
@@ -321,8 +317,8 @@ export function diffMatchStatesForVisualFeedback(
           ? '⚡ Gene'
           : '⚡ Triggered';
 
-    const explicitTargets = Array.isArray(extEv.targetInstanceIds)
-      ? extEv.targetInstanceIds.filter((tid) => tid !== sourceId && nextMap.has(tid))
+    const explicitTargets = Array.isArray(ev.targetInstanceIds)
+      ? ev.targetInstanceIds.filter((tid) => tid !== sourceId && nextMap.has(tid))
       : [];
     const fallbackTargets =
       explicitTargets.length > 0

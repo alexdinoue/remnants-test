@@ -3,7 +3,14 @@ import { MousePointerClick, Sparkles, X } from 'lucide-react';
 import { createSeedDataset } from '../data/tabs';
 import { describeEffectOp } from '../engine/effects';
 import { isHiddenCard } from '../engine/projection';
-import type { CardDefinition, MatchState, PlayerId, PromptCandidate } from '../engine/types';
+import type {
+  CardDefinition,
+  EffectOp,
+  MatchState,
+  PendingPrompt,
+  PlayerId,
+  PromptCandidate,
+} from '../engine/types';
 import { MatchCardHoverPortal, useMatchCardHover } from './MatchCardHoverPreview';
 import { RemnantsCard } from './RemnantsCard';
 import { resolveTokenFace } from './tokenFace';
@@ -18,6 +25,178 @@ function getPromptCardCatalog(
     fallbackPromptCatalog = new Map(ds.cards.map((c) => [c.id, c]));
   }
   return fallbackPromptCatalog;
+}
+
+function isChroniteDualCard(val: unknown): val is CardDefinition {
+  if (!val || typeof val !== 'object') return false;
+  const c = val as Partial<CardDefinition>;
+  return (
+    typeof c.id === 'string' &&
+    typeof c.name === 'string' &&
+    c.faction === 'Chronites' &&
+    typeof c.linkedCardId === 'string' &&
+    c.linkedCardId.length > 0
+  );
+}
+
+function resolveChronitePairFromCard(
+  base: CardDefinition,
+  catalog: ReadonlyMap<string, CardDefinition>
+): { pastCard: CardDefinition; futureCard: CardDefinition } | null {
+  const canonicalBase = catalog.get(base.id) ?? base;
+  const linked = canonicalBase.linkedCardId
+    ? (catalog.get(canonicalBase.linkedCardId) ?? null)
+    : null;
+  const pastCard =
+    canonicalBase.region === 'Past'
+      ? canonicalBase
+      : linked?.region === 'Past'
+        ? linked
+        : null;
+  const futureCard =
+    canonicalBase.region === 'Future'
+      ? canonicalBase
+      : linked?.region === 'Future'
+        ? linked
+        : null;
+  return pastCard && futureCard ? { pastCard, futureCard } : null;
+}
+
+function extractOptionPayloadFaceCard(
+  ops: ReadonlyArray<EffectOp>,
+  match: MatchState,
+  catalog: ReadonlyMap<string, CardDefinition>
+): CardDefinition | null {
+  const firstOp = ops[0];
+  if (!firstOp || firstOp.op !== 'FACTION_CUSTOM' || !firstOp.payload) return null;
+  const payload = firstOp.payload;
+
+  // 1a. Direct `payload.faceCard` (e.g. CN_COMMIT_HERALD_FACE_CHOICE in chronites.ts)
+  if (isChroniteDualCard(payload.faceCard)) {
+    return catalog.get(payload.faceCard.id) ?? payload.faceCard;
+  }
+
+  // 1b. Hand reference payload (e.g. ZL005_MERCHANT_CHOOSE_FACE in zal.ts)
+  if (
+    (payload.handOwner === 'P1' || payload.handOwner === 'P2') &&
+    typeof payload.handIndex === 'number'
+  ) {
+    const handCard = match.players[payload.handOwner]?.hand[payload.handIndex];
+    if (handCard && !isHiddenCard(handCard) && isChroniteDualCard(handCard)) {
+      const pair = resolveChronitePairFromCard(handCard, catalog);
+      if (pair) {
+        return payload.chosenSide === 'FUTURE' ? pair.futureCard : pair.pastCard;
+      }
+      return catalog.get(handCard.id) ?? handCard;
+    }
+  }
+
+  return null;
+}
+
+function matchChroniteCardFromOptionLabel(
+  label: string,
+  catalog: ReadonlyMap<string, CardDefinition>
+): CardDefinition | null {
+  // 2a. Exact card name parsed from `"Past: <Card Name> (Cost ...)"` or `"Play Future side: <Card Name> (...)"`
+  const prefixMatch = label.match(
+    /^(?:Play\s+)?(?:Past|Future)(?:\s+(?:side|face))?:\s*(.+?)(?:\s*\(|$)/i
+  );
+  if (prefixMatch) {
+    const targetNameLower = prefixMatch[1].trim().toLowerCase();
+    for (const c of catalog.values()) {
+      if (c.faction !== 'Chronites' || !c.linkedCardId) continue;
+      if (c.name.trim().toLowerCase() === targetNameLower) {
+        return c;
+      }
+    }
+  }
+
+  // 2b. Longest Chronites card-name match anywhere in the option label
+  const labelLower = label.toLowerCase();
+  let bestCard: CardDefinition | null = null;
+  let bestLen = 0;
+  for (const c of catalog.values()) {
+    if (c.faction !== 'Chronites' || !c.linkedCardId) continue;
+    const name = c.name.trim();
+    if (name.length <= bestLen) continue;
+    if (labelLower.includes(name.toLowerCase())) {
+      bestCard = c;
+      bestLen = name.length;
+    }
+  }
+  return bestCard;
+}
+
+/**
+ * Resolves the Past & Future CardDefinitions for a 2-option Chronites face-choice prompt.
+ * Order of precedence (critical when a Chronites card like Dimension Weaver Heralds a DIFFERENT Chronites card):
+ *   1. Option `ops[0]` payload (`payload.faceCard` or `{ handOwner, handIndex }`) / explicit option `card` or `cardId`
+ *   2. Exact / longest Chronites card-name match in `opt.label`
+ *   3. Last-resort fallback to `prompt.context.sourceCard`
+ */
+export function resolveChroniteDualFaceOptionCards(
+  prompt: Extract<PendingPrompt, { kind: 'CHOOSE_OPTION' }>,
+  match: MatchState,
+  catalog: ReadonlyMap<string, CardDefinition>
+): Array<{
+  opt: { label: string; ops: EffectOp[] };
+  faceCard: CardDefinition;
+  isFuture: boolean;
+}> | null {
+  if (prompt.options.length !== 2) return null;
+  const hasPastOpt = prompt.options.some((o) => /\bPast\b/i.test(o.label));
+  const hasFutureOpt = prompt.options.some((o) => /\bFuture\b/i.test(o.label));
+  if (!hasPastOpt || !hasFutureOpt) return null;
+
+  const perOptionDirect = prompt.options.map((opt) => {
+    const optMeta = opt as { label: string; ops: EffectOp[]; card?: CardDefinition; cardId?: string };
+    if (optMeta.card && isChroniteDualCard(optMeta.card)) {
+      return catalog.get(optMeta.card.id) ?? optMeta.card;
+    }
+    if (optMeta.cardId && catalog.has(optMeta.cardId)) {
+      const fromId = catalog.get(optMeta.cardId)!;
+      if (isChroniteDualCard(fromId)) return fromId;
+    }
+    return extractOptionPayloadFaceCard(opt.ops, match, catalog);
+  });
+
+  let baseCnCard: CardDefinition | null = perOptionDirect.find((c) => c !== null) ?? null;
+
+  if (!baseCnCard) {
+    for (const opt of prompt.options) {
+      const fromLabel = matchChroniteCardFromOptionLabel(opt.label, catalog);
+      if (fromLabel) {
+        baseCnCard = fromLabel;
+        break;
+      }
+    }
+  }
+
+  if (!baseCnCard) {
+    const srcCard = prompt.context?.sourceCard;
+    if (srcCard && isChroniteDualCard(srcCard)) {
+      baseCnCard = catalog.get(srcCard.id) ?? srcCard;
+    }
+  }
+
+  if (!baseCnCard) return null;
+  const pair = resolveChronitePairFromCard(baseCnCard, catalog);
+  if (!pair) return null;
+
+  return prompt.options.map((opt, idx) => {
+    const direct = perOptionDirect[idx] ?? matchChroniteCardFromOptionLabel(opt.label, catalog);
+    const isFutureOpt = /\bFuture\b/i.test(opt.label);
+    const faceCard =
+      direct &&
+      ((isFutureOpt && direct.region === 'Future') || (!isFutureOpt && direct.region === 'Past'))
+        ? direct
+        : isFutureOpt
+          ? pair.futureCard
+          : pair.pastCard;
+    const isFuture = faceCard.region === 'Future' || isFutureOpt;
+    return { opt, faceCard, isFuture };
+  });
 }
 
 interface EffectPromptPanelProps {
@@ -61,69 +240,11 @@ export function EffectPromptPanel({
 
   const selectedIds = controlledSelectedIds ?? internalSelectedIds;
   const actingName = match.players[prompt.player].name;
-  const explicitCanCancel = Boolean((prompt as { canCancel?: boolean }).canCancel);
+  const explicitCanCancel = Boolean(prompt.canCancel);
 
   if (prompt.kind === 'CHOOSE_OPTION') {
     // Detect Chronites Past vs. Future dual-card face picker (e.g. Herald L2+ Past/Future choice)
-    const heraldDualFaceOptions = (() => {
-      if (prompt.options.length !== 2) return null;
-      const hasPastOpt = prompt.options.some((o) => /\bPast\b/i.test(o.label));
-      const hasFutureOpt = prompt.options.some((o) => /\bFuture\b/i.test(o.label));
-      if (!hasPastOpt || !hasFutureOpt) return null;
-
-      // Resolve candidate Chronites pair from explicit option fields, prompt.context.sourceCard, or card name in label
-      let baseCnCard: CardDefinition | null = null;
-      const srcCard = prompt.context?.sourceCard;
-      if (srcCard && srcCard.faction === 'Chronites' && srcCard.linkedCardId) {
-        baseCnCard = catalog.get(srcCard.id) ?? srcCard;
-      }
-      if (!baseCnCard) {
-        for (const opt of prompt.options) {
-          const optExt = opt as unknown as { card?: CardDefinition; cardId?: string };
-          if (optExt.card) {
-            baseCnCard = optExt.card;
-            break;
-          }
-          if (optExt.cardId && catalog.has(optExt.cardId)) {
-            baseCnCard = catalog.get(optExt.cardId)!;
-            break;
-          }
-          for (const c of catalog.values()) {
-            if (c.faction !== 'Chronites' || !c.linkedCardId) continue;
-            if (opt.label.toLowerCase().includes(c.name.toLowerCase())) {
-              baseCnCard = c;
-              break;
-            }
-          }
-          if (baseCnCard) break;
-        }
-      }
-      if (!baseCnCard) return null;
-      const linked = baseCnCard.linkedCardId ? (catalog.get(baseCnCard.linkedCardId) ?? null) : null;
-      const pastCard =
-        baseCnCard.region === 'Past'
-          ? baseCnCard
-          : linked?.region === 'Past'
-            ? linked
-            : null;
-      const futureCard =
-        baseCnCard.region === 'Future'
-          ? baseCnCard
-          : linked?.region === 'Future'
-            ? linked
-            : null;
-      if (!pastCard || !futureCard) return null;
-
-      return prompt.options.map((opt) => {
-        const optExt = opt as unknown as { card?: CardDefinition; cardId?: string };
-        const explicit =
-          optExt.card ?? (optExt.cardId ? (catalog.get(optExt.cardId) ?? null) : null);
-        const faceCard =
-          explicit ?? (/\bFuture\b/i.test(opt.label) ? futureCard : pastCard);
-        const isFuture = faceCard.region === 'Future' || /\bFuture\b/i.test(opt.label);
-        return { opt, faceCard, isFuture };
-      });
-    })();
+    const heraldDualFaceOptions = resolveChroniteDualFaceOptionCards(prompt, match, catalog);
 
     return (
       <section
@@ -292,18 +413,18 @@ export function EffectPromptPanel({
     if (explicitCanCancel) return 'Cancel (Esc)';
     if (!isCostPrompt) return null;
     const cont = prompt.continuation;
-    const contKind = (cont as { kind: string }).kind;
     if (
       cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
       cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
       cont.kind === 'PLAY_FROM_HAND_BURY' ||
       cont.kind === 'PLAY_FROM_HAND_ABSORB' ||
       cont.kind === 'PLAY_FROM_HAND_MP' ||
+      cont.kind === 'PLAY_FROM_HAND_CN' ||
+      cont.kind === 'PLAY_FROM_HAND_POWER' ||
+      cont.kind === 'COMMIT_STACK_PLAY_COST' ||
       cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
       cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
       cont.kind === 'ATTACH_MP_BATCH' ||
-      contKind.startsWith('PLAY_FROM_HAND_') ||
-      contKind.includes('CN') ||
       hasCnCostCandidates
     ) {
       return 'Cancel (Esc)';
