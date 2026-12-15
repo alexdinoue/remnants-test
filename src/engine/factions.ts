@@ -1032,6 +1032,22 @@ export function isRowAllowedForCard(card: CardDefinition, row: BoardRow): boolea
   }
 }
 
+export function canCardConsumeLockedPay(
+  state: MatchState | undefined,
+  player: PlayerState,
+  card: CardDefinition,
+  options?: { asPurityToken?: boolean }
+): boolean {
+  const pay = player.activePayDiscount;
+  if (!pay?.lockedIn) return true;
+  if (options?.asPurityToken) return false;
+  if (!doesCardMatchPayFilter(card, pay.filter)) return false;
+  const kingdomL2Active =
+    getEffectiveLoyalty(player, 'Kingdom') >= 2 &&
+    !isFactionTierSuppressed(player, 'Kingdom', 2, state);
+  return cardHasFaction(card, 'Kingdom') || kingdomL2Active;
+}
+
 export function validateCardPlay(
   card: CardDefinition,
   player: PlayerState,
@@ -1064,6 +1080,19 @@ export function validateCardPlay(
   }
   if (card.layout === 'Rules') {
     return { legal: false, reason: 'Rules reference cards cannot be played onto the board.' };
+  }
+
+  if (
+    options?.fromHand &&
+    player.activePayDiscount?.lockedIn &&
+    !canCardConsumeLockedPay(options?.state, player, card, {
+      asPurityToken: options?.asPurityToken,
+    })
+  ) {
+    return {
+      legal: false,
+      reason: `Active Pay (${player.activePayDiscount.sourceName}) locks you into playing a matching card (or Cancel Pay first).`,
+    };
   }
 
   if (options?.fromHand && options?.state && !options?.asPurityToken) {

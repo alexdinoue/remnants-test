@@ -327,7 +327,12 @@ test('Return + RA027 Necronomicon (Exh) intercept, Reanimate, and RA021 (Dis) ac
   );
   assert.equal(state.lastError, null);
   state = passBoth(state);
-  for (let i = 0; i < 10 && state.pendingPrompt?.kind === 'CHOOSE_COST_CARDS'; i++) {
+  for (let i = 0; i < 10 && (state.pendingPrompt?.kind === 'CHOOSE_COST_CARDS' || state.replyChain.active); i++) {
+    if (state.replyChain.active) {
+      state = passBoth(state);
+      continue;
+    }
+    if (state.pendingPrompt?.kind !== 'CHOOSE_COST_CARDS') break;
     const ids = state.pendingPrompt.candidates
       .slice(0, state.pendingPrompt.minTargets)
       .map((c) => c.id);
@@ -723,6 +728,9 @@ test('RA025 Embalmed King: alternate Bury cost & opponent discard Reanimate with
       catalog
     );
   }
+  while (state.replyChain.active) {
+    state = passBoth(state);
+  }
   // KG001 onPlay Firestorm prompt? KG001 has no onPlay, only abilities
   assert.equal(state.players.P1.backSlots[0]?.card.id, 'KG001', 'Reanimated opponent KG001 onto P1 Back');
   assert.equal(state.players.P1.backSlots[0]?.owner, 'P2', 'True owner preserved (GA #7)');
@@ -1018,6 +1026,9 @@ test('RA_REANIMATE_FILTER executes trailing remainingOps exactly once when candi
     { actor: 'P1', sourceCard: necronomicon, sourceInstanceId: null },
     catalog
   );
+  while (sFree.replyChain.active) {
+    sFree = passBoth(sFree);
+  }
   assert.equal(sFree.pendingPrompt, null);
   assert.equal(sFree.players.P1.frontSlots[0]?.card.id, 'RA010');
   assert.equal(sFree.players.P1.hand.length, 1, 'Trailing DRAW_CARDS(1) must execute exactly once (free)');
@@ -1054,11 +1065,14 @@ test('RA_REANIMATE_FILTER executes trailing remainingOps exactly once when candi
     { actor: 'P1', sourceCard: necronomicon, sourceInstanceId: null },
     catalog
   );
+  while (sAutoPaid.replyChain.active) {
+    sAutoPaid = passBoth(sAutoPaid);
+  }
   assert.equal(sAutoPaid.pendingPrompt, null);
   assert.equal(sAutoPaid.players.P1.frontSlots[0]?.card.id, 'RA010');
   assert.equal(sAutoPaid.players.P1.hand.length, 1, 'Trailing DRAW_CARDS(1) must execute exactly once (auto-paid cost)');
 
-  // Case 3: non-free single candidate with 2 cards in hand -> opens CHOOSE_COST_CARDS prompt, then runs DRAW_CARDS(1) once
+  // Case 3: non-free single candidate with 2 cards in hand -> opens Reply Window, then CHOOSE_COST_CARDS prompt, then runs DRAW_CARDS(1) once
   let sPrompted = createInitialMatchState(raL3, kgL4, 'MATCH');
   sPrompted = {
     ...sPrompted,
@@ -1090,6 +1104,9 @@ test('RA_REANIMATE_FILTER executes trailing remainingOps exactly once when candi
     { actor: 'P1', sourceCard: necronomicon, sourceInstanceId: null },
     catalog
   );
+  while (sPrompted.replyChain.active) {
+    sPrompted = passBoth(sPrompted);
+  }
   assert.equal(sPrompted.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
   const firstChoice = sPrompted.pendingPrompt!.candidates[0].id;
   sPrompted = dispatchMatchAction(
@@ -1375,7 +1392,7 @@ test('Regression: RA002 Master Animator free-Reanimating ZL001 Experiment: Mirro
   const secondCand = state.pendingPrompt!.candidates.find((c) => c.label.includes(cardById('RA008').name));
   assert.ok(mirrorCand && secondCand, 'Both Experiment: Mirror and RA008 are eligible 1-HP Reanimate candidates');
 
-  const uniquePromptState = dispatchMatchAction(
+  let uniquePromptState = dispatchMatchAction(
     state,
     {
       type: 'RESOLVE_EFFECT_PROMPT',
@@ -1384,6 +1401,9 @@ test('Regression: RA002 Master Animator free-Reanimating ZL001 Experiment: Mirro
     },
     catalog
   );
+  while (uniquePromptState.replyChain.active) {
+    uniquePromptState = passBoth(uniquePromptState);
+  }
 
   // CRITICAL: Master Animator MUST still be alive on the field, and standard Unique prompt must be open!
   assert.ok(
@@ -1397,11 +1417,14 @@ test('Regression: RA002 Master Animator free-Reanimating ZL001 Experiment: Mirro
   assert.match(uniquePromptState.pendingPrompt!.options[1].label, /keep Master Animator/);
 
   // Branch A: Choose Option 1 (keep Master Animator, destroy incoming Experiment: Mirror)
-  const keptMa = dispatchMatchAction(
+  let keptMa = dispatchMatchAction(
     uniquePromptState,
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 1 },
     catalog
   );
+  while (keptMa.replyChain.active) {
+    keptMa = passBoth(keptMa);
+  }
   assert.ok(
     keptMa.players.P1.frontSlots.some((s) => s?.card.id === 'RA002'),
     'Master Animator remained on the field'
@@ -1420,11 +1443,14 @@ test('Regression: RA002 Master Animator free-Reanimating ZL001 Experiment: Mirro
   );
 
   // Branch B: Choose Option 0 (destroy Master Animator, Reanimate Experiment: Mirror)
-  const keptMirror = dispatchMatchAction(
+  let keptMirror = dispatchMatchAction(
     uniquePromptState,
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
     catalog
   );
+  while (keptMirror.replyChain.active) {
+    keptMirror = passBoth(keptMirror);
+  }
   assert.ok(
     !keptMirror.players.P1.frontSlots.some((s) => s?.card.id === 'RA002'),
     'Master Animator was destroyed per player choice'

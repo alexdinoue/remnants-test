@@ -22,6 +22,7 @@ import {
   setFirstPlayerPref,
   setHoldPriority,
   setReady,
+  startRoomMatch,
   submitDeck,
   toRoomPublicState,
   type AuthoritativeRoomData,
@@ -67,15 +68,15 @@ function setupStartedRoom(opts?: {
   assert.equal(d2.ok, true);
   room = d2.room;
 
-  const r1 = setReady(room, 'P1', true, catalog, opts?.seed ?? 101);
-  assert.equal(r1.ok, true);
-  assert.equal(r1.matchStarted, false);
-  room = r1.room;
-
   const r2 = setReady(room, 'P2', true, catalog, opts?.seed ?? 101);
   assert.equal(r2.ok, true);
-  assert.equal(r2.matchStarted, true);
-  return r2.room;
+  assert.equal(r2.matchStarted, false);
+  room = r2.room;
+
+  const started = startRoomMatch(room, 'P1', catalog, opts?.seed ?? 101);
+  assert.equal(started.ok, true);
+  assert.equal(started.matchStarted, true);
+  return started.room;
 }
 
 describe('protocol parseClientMessage', () => {
@@ -87,6 +88,9 @@ describe('protocol parseClientMessage', () => {
     assert.deepEqual(parseClientMessage(JSON.stringify({ type: 'SET_READY', ready: true })), {
       type: 'SET_READY',
       ready: true,
+    });
+    assert.deepEqual(parseClientMessage(JSON.stringify({ type: 'START_MATCH' })), {
+      type: 'START_MATCH',
     });
     assert.deepEqual(parseClientMessage(JSON.stringify({ type: 'PING', ts: 12345 })), {
       type: 'PING',
@@ -704,13 +708,14 @@ describe('roomEngine match flow, projection, anti-cheat & smart auto-pass', () =
     const s2 = submitDeck(s1.room, 'P2', machinesDeck, catalog);
     assert.equal(s2.ok, true);
     if (!s2.ok) return;
-    const r1 = setReady(s2.room, 'P1', true, catalog, 555);
-    assert.equal(r1.ok, true);
-    if (!r1.ok) return;
-    const r2 = setReady(r1.room, 'P2', true, catalog, 555);
+    const r2 = setReady(s2.room, 'P2', true, catalog, 555);
     assert.equal(r2.ok, true);
     if (!r2.ok) return;
-    room = r2.room;
+    assert.equal(r2.matchStarted, false);
+    const hostStart = startRoomMatch(r2.room, 'P1', catalog, 555);
+    assert.equal(hostStart.ok, true);
+    if (!hostStart.ok) return;
+    room = hostStart.room;
     assert.equal(room.phase, 'IN_GAME');
 
     // Cannot return to lobby mid-match
@@ -742,13 +747,99 @@ describe('roomEngine match flow, projection, anti-cheat & smart auto-pass', () =
     // Legacy stored room normalization defaults safely
     const legacy = normalizeStoredRoom({
       ...room,
+      hostSeat: undefined as unknown as AuthoritativeRoomData['hostSeat'],
       format: undefined as unknown as AuthoritativeRoomData['format'],
       inviteOnly: undefined as unknown as boolean,
       inviteToken: undefined as unknown as null,
     });
+    assert.equal(legacy.hostSeat, 'P1');
     assert.equal(legacy.format, 'wave1');
     assert.equal(legacy.inviteOnly, false);
     assert.equal(legacy.inviteToken, null);
+  });
+
+  it('enforces host-only SET_FIRST_PLAYER, START_MATCH, and RETURN_TO_LOBBY permissions (FORBIDDEN_NOT_HOST on P2)', () => {
+    let room = createRoom('HOST01', 3000);
+    assert.equal(toRoomPublicState(room).hostSeat, 'P1');
+
+    const j1 = joinRoom(room, { displayName: 'HostAlice', newReconnectToken: 'h-tok' });
+    assert.equal(j1.ok, true);
+    if (!j1.ok) return;
+    const j2 = joinRoom(j1.room, { displayName: 'GuestBob', newReconnectToken: 'g-tok' });
+    assert.equal(j2.ok, true);
+    if (!j2.ok) return;
+    room = j2.room;
+
+    // Guest P2 cannot change firstPlayerPref
+    const guestFp = setFirstPlayerPref(room, 'P2', 'P2');
+    assert.equal(guestFp.ok, false);
+    if (!guestFp.ok) assert.equal(guestFp.code, 'FORBIDDEN_NOT_HOST');
+
+    // Host P1 can change firstPlayerPref
+    const hostFp = setFirstPlayerPref(room, 'P1', 'P2');
+    assert.equal(hostFp.ok, true);
+    if (!hostFp.ok) return;
+    room = hostFp.room;
+    assert.equal(room.firstPlayerPref, 'P2');
+
+    // Submit decks for both players
+    const d1 = submitDeck(room, 'P1', kingdomDeck, catalog);
+    assert.equal(d1.ok, true);
+    if (!d1.ok) return;
+    const d2 = submitDeck(d1.room, 'P2', arenaDeck, catalog);
+    assert.equal(d2.ok, true);
+    if (!d2.ok) return;
+    room = d2.room;
+
+    // Host cannot START_MATCH before Guest marks Ready
+    const earlyStart = startRoomMatch(room, 'P1', catalog, 808);
+    assert.equal(earlyStart.ok, false);
+    if (!earlyStart.ok) assert.equal(earlyStart.code, 'GUEST_NOT_READY');
+
+    // Both players marking Ready via SET_READY does NOT auto-start the match
+    const r1 = setReady(room, 'P1', true, catalog, 808);
+    assert.equal(r1.ok, true);
+    if (!r1.ok) return;
+    assert.equal(r1.matchStarted, false);
+    const r2 = setReady(r1.room, 'P2', true, catalog, 808);
+    assert.equal(r2.ok, true);
+    if (!r2.ok) return;
+    assert.equal(r2.matchStarted, false);
+    assert.equal(r2.room.phase, 'LOBBY');
+    room = r2.room;
+
+    // Guest P2 cannot START_MATCH
+    const guestStart = startRoomMatch(room, 'P2', catalog, 808);
+    assert.equal(guestStart.ok, false);
+    if (!guestStart.ok) assert.equal(guestStart.code, 'FORBIDDEN_NOT_HOST');
+
+    // Host P1 can START_MATCH even if P1 hadn't manually toggled ready (auto-marks host ready and starts)
+    const unreadyHost = setReady(room, 'P1', false);
+    assert.equal(unreadyHost.ok, true);
+    if (!unreadyHost.ok) return;
+    const hostStart = startRoomMatch(unreadyHost.room, 'P1', catalog, 808);
+    assert.equal(hostStart.ok, true);
+    if (!hostStart.ok) return;
+    assert.equal(hostStart.matchStarted, true);
+    assert.equal(hostStart.room.phase, 'IN_GAME');
+    assert.equal(hostStart.room.seats.P1?.ready, true);
+    assert.equal(hostStart.room.matchState?.firstPlayer, 'P2');
+    room = hostStart.room;
+
+    // Finish match and verify Guest P2 cannot RETURN_TO_LOBBY
+    const fin = concedeMatch(room, 'P2');
+    assert.equal(fin.ok, true);
+    if (!fin.ok) return;
+    room = fin.room;
+
+    const guestReturn = returnToLobby(room, 'P2');
+    assert.equal(guestReturn.ok, false);
+    if (!guestReturn.ok) assert.equal(guestReturn.code, 'FORBIDDEN_NOT_HOST');
+
+    const hostReturn = returnToLobby(room, 'P1');
+    assert.equal(hostReturn.ok, true);
+    if (!hostReturn.ok) return;
+    assert.equal(hostReturn.room.phase, 'LOBBY');
   });
 
   it('auto-passes GS_USE only when PASS_GS_USE is the sole legal action and holdPriority is false', () => {

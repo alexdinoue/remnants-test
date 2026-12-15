@@ -9,6 +9,7 @@ import {
 } from './cards';
 import { hasFactionAccess } from './factionAccess';
 import {
+  canCardConsumeLockedPay,
   cardHasFaction,
   computePayDiscountForCard,
   doesCardIgnoreSlotLimit,
@@ -138,6 +139,9 @@ export function getBoardCardActivations(
     if (state.pendingPrompt !== null) {
       return { ability, activatableNow: false, disabledReason: 'Resolve prompt' };
     }
+    if (ownerPlayer.activePayDiscount?.lockedIn) {
+      return { ability, activatableNow: false, disabledReason: 'Finish/Cancel Pay' };
+    }
     if (inactive) {
       return { ability, activatableNow: false, disabledReason: 'Inactive' };
     }
@@ -241,6 +245,9 @@ export function getBoardCardAttackReadiness(
   if (inst.controller !== ownerId) return { canAttackNow: false, blockReason: 'Not controller' };
   if (state.stage !== 'ACTIVE') return { canAttackNow: false, blockReason: 'Not active' };
   if (state.pendingPrompt !== null) return { canAttackNow: false, blockReason: 'Resolve prompt' };
+  if (ownerPlayer.activePayDiscount?.lockedIn) {
+    return { canAttackNow: false, blockReason: 'Finish/Cancel Pay' };
+  }
   if (state.replyChain.active) return { canAttackNow: false, blockReason: 'Reply open' };
   if (state.mode === 'MATCH' && ownerId !== state.activePlayer) {
     return { canAttackNow: false, blockReason: 'Opp turn' };
@@ -332,6 +339,15 @@ export function getHandCardActivations(
     }
     if (state.pendingPrompt !== null) {
       return { ability, activatableNow: false, disabledReason: 'Resolve prompt' };
+    }
+    if (player.activePayDiscount?.lockedIn) {
+      const isHandSelfPlay =
+        ability.ops.length === 1 &&
+        ability.ops[0].op === 'PLAY_FIRESTORM_DISCOUNTED' &&
+        canCardConsumeLockedPay(state, player, effectiveCard);
+      if (!isHandSelfPlay) {
+        return { ability, activatableNow: false, disabledReason: 'Finish/Cancel Pay' };
+      }
     }
 
     if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
@@ -556,6 +572,9 @@ export function getOblivionCardActivations(
     if (state.pendingPrompt !== null) {
       return { ability, activatableNow: false, disabledReason: 'Resolve prompt' };
     }
+    if (player.activePayDiscount?.lockedIn) {
+      return { ability, activatableNow: false, disabledReason: 'Finish/Cancel Pay' };
+    }
     if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
       const req = effectiveCard.loyaltyLevel ?? 0;
       if (req > 0 && !hasFactionAccess(player, effectiveCard.faction, req, undefined, state)) {
@@ -668,6 +687,9 @@ export function getDiscardCardActivations(
     }
     if (state.pendingPrompt !== null) {
       return { ability, activatableNow: false, disabledReason: 'Resolve prompt' };
+    }
+    if (player.activePayDiscount?.lockedIn) {
+      return { ability, activatableNow: false, disabledReason: 'Finish/Cancel Pay' };
     }
     if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
       const req = effectiveCard.loyaltyLevel ?? 0;
@@ -921,6 +943,7 @@ export function canExhaustCrowdMemberNow(
   inst: BoardCardInstance
 ): boolean {
   if (state.stage !== 'ACTIVE' || state.pendingPrompt !== null) return false;
+  if (state.players[playerId].activePayDiscount?.lockedIn) return false;
   if (inst.controller !== playerId || !isCrowdMember(inst) || inst.exhausted) return false;
   if (state.mode === 'SANDBOX') return true;
   if (state.replyChain.active) return state.priorityPlayer === playerId;
@@ -938,6 +961,7 @@ export function canReturnSidelinedNow(
   if (state.stage !== 'ACTIVE' || state.pendingPrompt !== null || state.replyChain.active) {
     return false;
   }
+  if (state.players[playerId].activePayDiscount?.lockedIn) return false;
   if (inst.controller !== playerId || inst.row !== 'back' || inst.exhausted) return false;
   if (!inst.customFlags?.sidelinedOpponentCard) return false;
   if (state.mode === 'MATCH' && (state.phase !== 'G' || state.activePlayer !== playerId)) {
@@ -969,6 +993,7 @@ export function canTransferMachinePowerNow(
     state.stage !== 'ACTIVE' ||
     state.pendingPrompt !== null ||
     state.replyChain.active ||
+    state.players[playerId].activePayDiscount?.lockedIn ||
     inst.controller !== playerId ||
     isBoardCardInactive(inst) ||
     inst.effectsDisabled

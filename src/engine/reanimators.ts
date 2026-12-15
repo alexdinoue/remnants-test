@@ -1,6 +1,7 @@
 import {
   applyLivingOnNonDrawHandEntry,
   checkDeckEmptiedHooks,
+  collectSortedActiveBoardInstances,
   describeUniqueConflict,
   drawCardsForPlayer,
   findAllControlledUniqueConflicts,
@@ -47,6 +48,7 @@ import {
   getRowSlotCapacity,
   isCardUnique,
   isMinionCard,
+  validateCardPlay,
 } from './factions';
 import {
   buildAbsorbedEntry,
@@ -58,6 +60,8 @@ import {
   openMachineStoreWindow,
   spendAvailableMachinePower,
 } from './machines';
+import { pushStackItem } from './stack';
+import { enqueueOrDrainTriggeredEffects } from './triggerQueue';
 import type {
   AbsorbedCardEntry,
   BoardCardInstance,
@@ -69,10 +73,12 @@ import type {
   EngineOpsApi,
   LoyaltyAllocation,
   MatchState,
+  PlayCardStackItem,
   PlayerId,
   PlayerResources,
   PlayerState,
   PromptCandidate,
+  QueuedTriggeredEffect,
   StackItem,
 } from './types';
 
@@ -112,31 +118,22 @@ export function buryCard(
   );
 
   if (api) {
-    const watcherIds: string[] = [];
-    for (const pid of ['P1', 'P2'] as PlayerId[]) {
-      const p = next.players[pid];
-      for (const inst of [...p.frontSlots, ...p.backSlots]) {
-        if (!inst || inst.effectsDisabled || isBoardCardInactive(inst)) continue;
-        watcherIds.push(inst.instanceId);
-      }
-    }
-    for (const wid of watcherIds) {
-      if (next.stage === 'GAME_OVER') break;
-      const fresh = findBoardInstance(next, wid);
-      if (!fresh || fresh.instance.effectsDisabled || isBoardCardInactive(fresh.instance)) continue;
-      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-        if (h.onCardBuried) {
-          next = h.onCardBuried({
-            state: next,
-            self: fresh.instance,
-            owner: fresh.instance.controller,
+    const buryQueue: QueuedTriggeredEffect[] = [];
+    for (const w of collectSortedActiveBoardInstances(next)) {
+      if (w.effectsDisabled) continue;
+      if (getEffectiveHooksForInstance(w).some((h) => Boolean(h.onCardBuried))) {
+        buryQueue.push({
+          kind: 'WATCHER_HOOK',
+          hook: 'onCardBuried',
+          watcherInstanceId: w.instanceId,
+          owner: w.controller,
+          payload: {
             buriedCard: card,
             fromZone,
             byPlayer: actingPlayer,
-            sourceInstanceId,
-            api,
-          });
-        }
+            sourceInstanceId: sourceInstanceId ?? null,
+          },
+        });
       }
     }
 
@@ -152,16 +149,23 @@ export function buryCard(
         false
       );
       syntheticSelf.controller = actingPlayer;
-      next = selfHooks.onCardBuried({
-        state: next,
-        self: syntheticSelf,
+      buryQueue.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onCardBuried',
+        watcherInstanceId: syntheticSelf.instanceId,
+        watcherSnapshot: syntheticSelf,
         owner: origOwner,
-        buriedCard: card,
-        fromZone,
-        byPlayer: actingPlayer,
-        sourceInstanceId,
-        api,
+        payload: {
+          buriedCard: card,
+          fromZone,
+          byPlayer: actingPlayer,
+          sourceInstanceId: sourceInstanceId ?? null,
+        },
       });
+    }
+
+    if (buryQueue.length > 0) {
+      next = enqueueOrDrainTriggeredEffects(next, buryQueue);
     }
   }
 
@@ -1230,468 +1234,124 @@ export function reanimateCardFromDiscard(
     context?: EffectContext;
     callerHandlesSyncRemainingOps?: boolean;
   },
-  cardCatalog: Map<string, CardDefinition> | undefined,
-  api: EngineOpsApi
+  _cardCatalog: Map<string, CardDefinition> | undefined,
+  _api: EngineOpsApi
 ): MatchState {
   const dp = state.players[discardOwner];
   if (discardIndex < 0 || discardIndex >= dp.discard.length) return state;
-  const card = dp.discard[discardIndex];
+  const rawCard = dp.discard[discardIndex];
 
-  const check = canReanimateCard(state, actingPlayer, card, {
+  const check = canReanimateCard(state, actingPlayer, rawCard, {
     free: options.free,
     fromOpponentDiscard: options.fromOpponentDiscard,
   });
-  if (!check.legal) {
-    return pushEvent(state, actingPlayer, 'ERROR', check.reason ?? `Cannot Reanimate ${card.name}.`);
+  if (!check.legal || !check.slot) {
+    return pushEvent(state, actingPlayer, 'ERROR', check.reason ?? `Cannot Reanimate ${rawCard.name}.`);
   }
 
   const actorState = state.players[actingPlayer];
+  const trueOwner = rawCard.originalOwner ?? discardOwner;
+  const resolvedCard = revertCardToOriginalFace({ ...rawCard, originalOwner: trueOwner });
   const effectContext: EffectContext = options.context ?? {
     actor: actingPlayer,
-    sourceCard: card,
+    sourceCard: resolvedCard,
     sourceInstanceId: null,
   };
-  if (options.free) {
-    const reqFreeDiscards = actorState.extraDiscardCostUntilStartOf !== null ? 1 : 0;
-    if (reqFreeDiscards === 0) {
-      return finalizeReanimatePlacement(
-        state,
-        actingPlayer,
-        discardOwner,
-        discardIndex,
-        {
-          free: true,
-          remainingOps: options.remainingOps,
-          context: options.context,
-          callerHandlesSyncRemainingOps: options.callerHandlesSyncRemainingOps,
-        },
-        cardCatalog,
-        api
-      );
-    }
-    const freePayload: ReanimateCostPayload = {
-      discardOwner,
-      discardIndex,
-      cardId: card.id,
-      fromOpponentDiscard: options.fromOpponentDiscard,
-      free: true,
-      remainingOps: options.remainingOps,
-      ...options.payload,
-    };
-    let freeDiscardIndices = freePayload.discardCostIndices ?? [];
-    if (!freePayload.discardCostIndices) {
-      const pool = actorState.hand.map((_, i) => i);
-      if (pool.length === reqFreeDiscards) {
-        freeDiscardIndices = pool;
-      } else {
-        return {
-          ...state,
-          pendingPrompt: {
-            kind: 'CHOOSE_COST_CARDS',
-            player: actingPlayer,
-            title: `Reanimate ${card.name} — Choose Discard Cost`,
-            description: `Select ${reqFreeDiscards} card(s) from hand to discard as extra play cost for ${card.name}.`,
-            minTargets: reqFreeDiscards,
-            maxTargets: reqFreeDiscards,
-            candidates: buildHandCostCandidates(actorState, pool, 'cost-hand'),
-            continuation: {
-              kind: 'FACTION_CUSTOM',
-              handlerId: 'RA_COMPLETE_REANIMATE_COST',
-              sourceInstanceId: effectContext.sourceInstanceId,
-              payload: { ...freePayload, step: 'DISCARD' },
-              context: effectContext,
-            },
-          },
-        };
-      }
-    }
-    const freeRemoveSet = new Set(freeDiscardIndices);
-    const freeDiscardedCards = freeDiscardIndices.map((i) => actorState.hand[i]);
-    let nextFree: MatchState = {
-      ...state,
-      players: {
-        ...state.players,
-        [actingPlayer]: {
-          ...actorState,
-          hand: actorState.hand.filter((_, i) => !freeRemoveSet.has(i)),
-        },
-      },
-    };
-    for (const dc of freeDiscardedCards) {
-      nextFree = sendCardToDiscard(nextFree, actingPlayer, dc, { fromHand: true });
-    }
-    const freeDiscardDelta = Math.max(
-      0,
-      nextFree.players[discardOwner].discard.length - dp.discard.length
-    );
-    const freeAdjustedIndex =
-      nextFree.players[discardOwner].discard[discardIndex + freeDiscardDelta]?.id === card.id
-        ? discardIndex + freeDiscardDelta
-        : nextFree.players[discardOwner].discard[discardIndex]?.id === card.id
-          ? discardIndex
-          : nextFree.players[discardOwner].discard.findIndex(
-              (c) => !c.isMpCard && c.id === card.id
-            );
-    return finalizeReanimatePlacement(
-      nextFree,
-      actingPlayer,
-      discardOwner,
-      freeAdjustedIndex,
+
+  let shouldUseAltBury = false;
+  if (!options.free) {
+    const normalCheck = validateCardPlay(
+      resolvedCard,
+      actorState,
+      check.slot.row,
+      check.slot.slotIndex,
       {
-        free: true,
-        costNote: freeDiscardedCards.length > 0 ? ` (discarded ${freeDiscardedCards.length})` : '',
-        remainingOps: options.remainingOps,
-        context: options.context,
-        callerHandlesSyncRemainingOps: options.callerHandlesSyncRemainingOps,
-      },
-      cardCatalog,
-      api
-    );
-  }
-
-  const effCost = getEffectivePlayCost(state, actorState, card);
-  const payload: ReanimateCostPayload = {
-    discardOwner,
-    discardIndex,
-    cardId: card.id,
-    fromOpponentDiscard: options.fromOpponentDiscard,
-    free: false,
-    remainingOps: options.remainingOps,
-    ...options.payload,
-  };
-
-  const reservedSet = new Set<number>();
-
-  let setAsideUsed = 0;
-  let cnFromPool = 0;
-  let cnUnpaid = 0;
-  if (effCost.chroniteCn > 0) {
-    setAsideUsed = Math.min(actorState.chroniteSetAsideCards.length, effCost.chroniteCn);
-    const remCn = effCost.chroniteCn - setAsideUsed;
-    cnFromPool = Math.min(actorState.resources.chroniteCn, remCn);
-    cnUnpaid = remCn - cnFromPool;
-  }
-
-  const reqDiscards = cnUnpaid + (effCost.zalTax ?? 0) + effCost.extraDiscard;
-  let discardIndices = payload.discardCostIndices ?? [];
-  if (reqDiscards > 0 && !payload.discardCostIndices) {
-    const pool = actorState.hand.map((_, i) => i).filter((i) => !reservedSet.has(i));
-    if (pool.length === reqDiscards) {
-      discardIndices = pool;
-    } else {
-      return {
-        ...state,
-        pendingPrompt: {
-          kind: 'CHOOSE_COST_CARDS',
-          player: actingPlayer,
-          title: `Reanimate ${card.name} — Choose Discard Cost`,
-          description: `Select ${reqDiscards} card(s) from hand to discard as cost for ${card.name}.`,
-          minTargets: reqDiscards,
-          maxTargets: reqDiscards,
-          candidates: buildHandCostCandidates(actorState, pool, 'cost-hand'),
-          continuation: {
-            kind: 'FACTION_CUSTOM',
-            handlerId: 'RA_COMPLETE_REANIMATE_COST',
-            sourceInstanceId: effectContext.sourceInstanceId,
-            payload: { ...payload, step: 'DISCARD' },
-            context: effectContext,
-          },
-        },
-      };
-    }
-  }
-  discardIndices.forEach((i) => reservedSet.add(i));
-
-  const reqObliterates = effCost.sorcererObliterate;
-  let obliterateIndices = payload.obliterateCostIndices ?? [];
-  if (reqObliterates > 0 && !payload.obliterateCostIndices) {
-    const pool = actorState.hand.map((_, i) => i).filter((i) => !reservedSet.has(i));
-    if (pool.length === reqObliterates) {
-      obliterateIndices = pool;
-    } else {
-      return {
-        ...state,
-        pendingPrompt: {
-          kind: 'CHOOSE_COST_CARDS',
-          player: actingPlayer,
-          title: `Reanimate ${card.name} — Choose Obliterate Cost (OB${reqObliterates})`,
-          description: `Select ${reqObliterates} card(s) from hand to obliterate as cost for ${card.name}.`,
-          minTargets: reqObliterates,
-          maxTargets: reqObliterates,
-          candidates: buildHandCostCandidates(actorState, pool, 'cost-hand'),
-          continuation: {
-            kind: 'FACTION_CUSTOM',
-            handlerId: 'RA_COMPLETE_REANIMATE_COST',
-            sourceInstanceId: effectContext.sourceInstanceId,
-            payload: { ...payload, discardCostIndices: discardIndices, step: 'OBLITERATE' },
-            context: effectContext,
-          },
-        },
-      };
-    }
-  }
-  obliterateIndices.forEach((i) => reservedSet.add(i));
-
-  const reqBuries = effCost.reanimatorBury;
-  let buryIndices = payload.buryCostIndices ?? [];
-  if (reqBuries > 0 && !payload.buryCostIndices) {
-    const pool = actorState.hand.map((_, i) => i).filter((i) => !reservedSet.has(i));
-    if (pool.length === reqBuries) {
-      buryIndices = pool;
-    } else {
-      return {
-        ...state,
-        pendingPrompt: {
-          kind: 'CHOOSE_COST_CARDS',
-          player: actingPlayer,
-          title: `Reanimate ${card.name} — Choose Bury Cost (B${reqBuries})`,
-          description: `Select ${reqBuries} card(s) from hand to Bury as cost for ${card.name}.`,
-          minTargets: reqBuries,
-          maxTargets: reqBuries,
-          candidates: buildHandCostCandidates(actorState, pool, 'cost-hand'),
-          continuation: {
-            kind: 'FACTION_CUSTOM',
-            handlerId: 'RA_COMPLETE_REANIMATE_COST',
-            sourceInstanceId: effectContext.sourceInstanceId,
-            payload: {
-              ...payload,
-              discardCostIndices: discardIndices,
-              obliterateCostIndices: obliterateIndices,
-              step: 'BURY',
-            },
-            context: effectContext,
-          },
-        },
-      };
-    }
-  }
-  buryIndices.forEach((i) => reservedSet.add(i));
-
-  const reqAbsorbs = effCost.geneAbsorb;
-  let absorbIds = payload.absorbTargetInstanceIds ?? [];
-  if (reqAbsorbs > 0 && !payload.absorbTargetInstanceIds) {
-    const controlled: Array<{ pid: PlayerId; inst: BoardCardInstance; units: number }> = [];
-    for (const pid of ['P1', 'P2'] as PlayerId[]) {
-      for (const inst of [...state.players[pid].frontSlots, ...state.players[pid].backSlots]) {
-        if (inst && inst.controller === actingPlayer) {
-          controlled.push({ pid, inst, units: getAbsorbableUnitCountForInstance(inst) });
-        }
+        state,
+        forHerald: true,
+        ignoreLoyaltyCheck: Boolean(options.fromOpponentDiscard),
       }
-    }
-    const candidates: PromptCandidate[] = controlled.map(({ inst, units }) => ({
-      id: `cost-absorb:${inst.instanceId}`,
-      label: `${inst.card.name} (${inst.row} #${inst.slotIndex + 1})`,
-      sublabel: units > 1 ? `${units} units` : '1 unit',
-      ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
-    }));
-    if (candidates.length === 1 && controlled[0].units >= reqAbsorbs) {
-      absorbIds = [candidates[0].ref.kind === 'BOARD_CARD' ? candidates[0].ref.instanceId : ''];
-    } else {
-      return {
-        ...state,
-        pendingPrompt: {
-          kind: 'CHOOSE_COST_CARDS',
-          player: actingPlayer,
-          title: `Reanimate ${card.name} — Choose Absorb Targets (A${reqAbsorbs})`,
-          description: `Select controlled card(s) providing at least ${reqAbsorbs} Absorb unit(s).`,
-          minTargets: 1,
-          maxTargets: Math.min(candidates.length, reqAbsorbs),
-          candidates,
-          continuation: {
-            kind: 'FACTION_CUSTOM',
-            handlerId: 'RA_COMPLETE_REANIMATE_COST',
-            sourceInstanceId: effectContext.sourceInstanceId,
-            payload: {
-              ...payload,
-              discardCostIndices: discardIndices,
-              obliterateCostIndices: obliterateIndices,
-              buryCostIndices: buryIndices,
-              step: 'ABSORB',
-            },
-            context: effectContext,
-          },
-        },
-      };
+    );
+    if (!normalCheck.legal) {
+      shouldUseAltBury = true;
     }
   }
-
-  let mpHandIndices: number[] = [];
-  let mpPoolCount = 0;
-  let mpReserveSpend = new Map<string, number>();
-  if (effCost.sorcererMp > 0) {
-    const mpCands = collectMpCostCandidates(actorState, reservedSet);
-    if (payload.mpCostSources) {
-      const parsed = parseMpCostSourceIds(payload.mpCostSources, mpCands);
-      mpHandIndices = parsed.handIndices;
-      mpPoolCount = parsed.poolCount;
-      mpReserveSpend = parsed.reserveSpend;
-    } else if (shouldPromptMpPayment(mpCands, effCost.sorcererMp)) {
-      return {
-        ...state,
-        pendingPrompt: {
-          kind: 'CHOOSE_COST_CARDS',
-          player: actingPlayer,
-          title: `Reanimate ${card.name} — Choose ${effCost.sorcererMp} MP`,
-          description: `Select ${effCost.sorcererMp} MP source(s) to pay for ${card.name}.`,
-          minTargets: effCost.sorcererMp,
-          maxTargets: effCost.sorcererMp,
-          candidates: mpCands,
-          continuation: {
-            kind: 'FACTION_CUSTOM',
-            handlerId: 'RA_COMPLETE_REANIMATE_COST',
-            sourceInstanceId: effectContext.sourceInstanceId,
-            payload: {
-              ...payload,
-              discardCostIndices: discardIndices,
-              obliterateCostIndices: obliterateIndices,
-              buryCostIndices: buryIndices,
-              absorbTargetInstanceIds: absorbIds,
-              step: 'MP',
-            },
-            context: effectContext,
-          },
-        },
-      };
-    } else {
-      const parsed = parseMpCostSourceIds(
-        mpCands.slice(0, effCost.sorcererMp).map((c) => c.id),
-        mpCands
-      );
-      mpHandIndices = parsed.handIndices;
-      mpPoolCount = parsed.poolCount;
-      mpReserveSpend = parsed.reserveSpend;
-    }
-    mpHandIndices.forEach((i) => reservedSet.add(i));
-  }
-
-  // Pay all costs
-  let reqArenaC = effCost.arenaCheers;
-  let reqArenaB = effCost.arenaBoos;
-  if (effCost.arenaEitherCheerOrBoo > 0) {
-    if (actorState.resources.arenaCheers >= effCost.arenaEitherCheerOrBoo) {
-      reqArenaC = effCost.arenaEitherCheerOrBoo;
-    } else {
-      reqArenaB = effCost.arenaEitherCheerOrBoo;
-    }
-  }
-
-  const costDiscardedCards = discardIndices.map((i) => actorState.hand[i]);
-  const costBuriedCards = buryIndices.map((i) => actorState.hand[i]);
-  const costObliteratedCards = obliterateIndices.map((i) => ({ ...actorState.hand[i], isMpCard: false }));
-  const costMpHandCards = mpHandIndices.map((i) => actorState.hand[i]);
-  const usedSetAside = setAsideUsed > 0 ? actorState.chroniteSetAsideCards.slice(0, setAsideUsed) : [];
-  const remSetAside = setAsideUsed > 0 ? actorState.chroniteSetAsideCards.slice(setAsideUsed) : actorState.chroniteSetAsideCards;
-
-  const nextResources: PlayerResources = {
-    ...actorState.resources,
-    arenaCheers: Math.max(0, actorState.resources.arenaCheers - reqArenaC),
-    arenaBoos: Math.max(0, actorState.resources.arenaBoos - reqArenaB),
-    chroniteCn: Math.max(0, actorState.resources.chroniteCn - cnFromPool),
-  };
 
   let next: MatchState = {
     ...state,
     players: {
       ...state.players,
-      [actingPlayer]: {
-        ...actorState,
-        hand: actorState.hand.filter((_, i) => !reservedSet.has(i)),
-        oblivion: [...costObliteratedCards.reverse(), ...actorState.oblivion],
-        chroniteSetAsideCards: remSetAside,
-        removedFromGame: [...actorState.removedFromGame, ...usedSetAside],
-        resources: nextResources,
+      [discardOwner]: {
+        ...dp,
+        discard: dp.discard.filter((_, idx) => idx !== discardIndex),
       },
     },
   };
 
-  if (effCost.machinePower > 0) {
-    next = spendAvailableMachinePower(next, actingPlayer, effCost.machinePower).state;
-  }
-  for (const dc of costDiscardedCards) {
-    next = sendCardToDiscard(next, actingPlayer, dc, { fromHand: true });
-  }
-  for (const bc of costBuriedCards) {
-    next = buryCard(next, actingPlayer, bc, 'HAND', api);
-  }
-  for (const mpCard of costMpHandCards) {
-    next = sendCardToDiscard(next, actingPlayer, mpCard, { forceMp: true, fromHand: true });
-  }
-
-  const absorbedOnPlay: AbsorbedCardEntry[] = [];
-  for (const absId of absorbIds) {
-    const foundAbs = findBoardInstance(next, absId);
-    if (!foundAbs) continue;
-    const absInst = foundAbs.instance;
-    const absOwner = foundAbs.playerId;
-    const ownerP = next.players[absOwner];
+  if (
+    !options.callerHandlesSyncRemainingOps &&
+    options.remainingOps &&
+    options.remainingOps.length > 0
+  ) {
+    const contItem: StackItem = {
+      kind: 'ACTIVATE_CARD_EFFECT',
+      id: `reanimate-cont-${next.nextEventSeq}`,
+      actor: effectContext.actor,
+      sourceCard: effectContext.sourceCard,
+      sourceInstanceId: effectContext.sourceInstanceId,
+      abilityId: `reanimate-cont-${next.nextEventSeq}`,
+      label: `${effectContext.sourceCard.name} (continued)`,
+      spd: 0,
+      ops: options.remainingOps,
+      isOuterContinuation: true,
+    };
     next = {
       ...next,
-      players: {
-        ...next.players,
-        [absOwner]: {
-          ...ownerP,
-          frontSlots:
-            foundAbs.row === 'front'
-              ? ownerP.frontSlots.map((s, idx) => (idx === foundAbs.slotIndex ? null : s))
-              : ownerP.frontSlots,
-          backSlots:
-            foundAbs.row === 'back'
-              ? ownerP.backSlots.map((s, idx) => (idx === foundAbs.slotIndex ? null : s))
-              : ownerP.backSlots,
-        },
-      },
+      nextEventSeq: next.nextEventSeq + 1,
+      resolutionQueue: [contItem, ...next.resolutionQueue],
     };
-    if (absInst.attachedMp.length > 0) {
-      next = orphanCardsForPlayer(next, absInst.owner, absInst.attachedMp, {
-        forceMp: true,
-        reason: `${absInst.card.name} Absorbed`,
-      });
-    }
-    next = releaseBanishedUnder(next, absInst, `${absInst.card.name} Absorbed`);
-    absorbedOnPlay.push(buildAbsorbedEntry(absInst.card, absInst.owner, next.nextEventSeq));
-    for (const sub of absInst.absorbedCards ?? []) {
-      absorbedOnPlay.push(sub);
-    }
   }
 
-  let mpNote = '';
-  if (effCost.sorcererMp > 0) {
-    const nonHand = applyNonHandMpSpend(next, actingPlayer, mpPoolCount, mpReserveSpend, api);
-    next = nonHand.state;
-    mpNote = formatMpSpendNote(costMpHandCards.length, nonHand.paidPool, nonHand.paidReserve);
-  }
+  const spd = getEffectiveSpdInState(next, resolvedCard, actingPlayer);
+  const stackItem: PlayCardStackItem = {
+    kind: 'PLAY_CARD',
+    id: `stack-reanimate-${next.nextEventSeq}`,
+    actor: actingPlayer,
+    card: resolvedCard,
+    targetRow: check.slot.row,
+    targetSlotIndex: check.slot.slotIndex,
+    spd,
+    isReply: false,
+    fromHand: false,
+    costsAlreadyPaid: false,
+    origin: {
+      zone: 'DISCARD',
+      discardOwner,
+      rawCard,
+    },
+    costOptions: {
+      free: Boolean(options.free),
+      fromOutsideField: true,
+      costPayer: actingPlayer,
+      useAlternateCost: shouldUseAltBury ? true : undefined,
+    },
+    placementExtras: {
+      trueOwner,
+      controller: actingPlayer,
+      autoFindOpenSlotInRow: true,
+      wasReanimated: true,
+    },
+  };
 
-  const notes: string[] = [];
-  if (costDiscardedCards.length > 0) notes.push(`discarded ${costDiscardedCards.length}`);
-  if (costBuriedCards.length > 0) notes.push(`buried ${costBuriedCards.length}`);
-  if (costObliteratedCards.length > 0) notes.push(`obliterated ${costObliteratedCards.length}`);
-  if (absorbedOnPlay.length > 0) notes.push(`absorbed ${absorbedOnPlay.length}`);
-  if (mpNote) notes.push(`paid ${mpNote}`);
-  const costNote = notes.length > 0 ? ` (${notes.join('; ')})` : '';
-
-  const discardDelta = Math.max(0, next.players[discardOwner].discard.length - dp.discard.length);
-  const adjustedDiscardIndex =
-    next.players[discardOwner].discard[discardIndex + discardDelta]?.id === card.id
-      ? discardIndex + discardDelta
-      : next.players[discardOwner].discard[discardIndex]?.id === card.id
-        ? discardIndex
-        : next.players[discardOwner].discard.findIndex((c) => !c.isMpCard && c.id === card.id);
-
-  return finalizeReanimatePlacement(
+  next = pushStackItem(next, actingPlayer, stackItem, spd);
+  return pushEvent(
     next,
     actingPlayer,
-    discardOwner,
-    adjustedDiscardIndex,
-    {
-      free: false,
-      absorbedOnPlay,
-      costNote,
-      remainingOps: options.remainingOps,
-      context: effectContext,
-      callerHandlesSyncRemainingOps: options.callerHandlesSyncRemainingOps,
-    },
-    cardCatalog,
-    api
+    'PLAY',
+    `${actorState.name} revealed ${resolvedCard.name} from ${
+      discardOwner === actingPlayer ? 'Discard' : `${state.players[discardOwner].name}'s Discard`
+    } to Reanimate${options.free ? ' for free' : ''} (SPD ${spd}, Speed Floor ${
+      next.replyChain.speedFloor
+    }). ${next.players[next.priorityPlayer ?? otherPlayer(actingPlayer)].name} has Reply priority.`
   );
 }
 

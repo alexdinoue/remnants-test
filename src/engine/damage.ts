@@ -48,6 +48,7 @@ import {
 } from './factions';
 import { detachOrphanedAbsorbedCardsFromHost } from './geneHunters';
 import { getStoreCapacityForInstance, openMachineStoreWindow } from './machines';
+import { enqueueOrDrainTriggeredEffects } from './triggerQueue';
 import type {
   AbsorbedCardEntry,
   BoardCardInstance,
@@ -57,6 +58,7 @@ import type {
   EngineOpsApi,
   MatchState,
   PlayerId,
+  QueuedTriggeredEffect,
 } from './types';
 
 let cachedOpsApi: EngineOpsApi | null = null;
@@ -312,28 +314,18 @@ export function applyDamageToPlayer(
   }
 
   // Trigger onPlayerTookDamage hooks across both boards (e.g. Desecrated Grounds)
-  const api = getEngineOpsApi();
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-      (b): b is BoardCardInstance => b !== null && !isBoardCardInactive(b)
-    );
-    for (const w of watchers) {
-      if (next.stage === 'GAME_OVER') break;
-      const fresh = findBoardInstance(next, w.instanceId);
-      if (!fresh) continue;
-      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-        if (h.onPlayerTookDamage) {
-          next = h.onPlayerTookDamage({
-            state: next,
-            self: fresh.instance,
-            owner: fresh.instance.controller,
-            damagedPlayer: targetPlayerId,
-            amount,
-            api,
-          });
-        }
-      }
-    }
+  const damageWatchers = collectSortedActiveBoardInstances(next).filter((b) =>
+    getEffectiveHooksForInstance(b).some((h) => Boolean(h.onPlayerTookDamage))
+  );
+  if (damageWatchers.length > 0) {
+    const items: QueuedTriggeredEffect[] = damageWatchers.map((w) => ({
+      kind: 'WATCHER_HOOK',
+      hook: 'onPlayerTookDamage',
+      watcherInstanceId: w.instanceId,
+      owner: w.controller,
+      payload: { damagedPlayer: targetPlayerId, amount },
+    }));
+    next = enqueueOrDrainTriggeredEffects(next, items);
   }
   return { state: next, dealt: amount };
 }
@@ -806,21 +798,17 @@ export function releaseBanishedUnder(
 export function notifyAttachedMpDepleted(state: MatchState, instanceId: string): MatchState {
   const found = findBoardInstance(state, instanceId);
   if (!found || found.instance.attachedMp.length > 0) return state;
-  let next = state;
-  const api = getEngineOpsApi();
-  for (const h of getEffectiveHooksForInstance(found.instance)) {
-    if (h.onAttachedMpDepleted) {
-      const latest = findBoardInstance(next, instanceId);
-      if (!latest || latest.instance.attachedMp.length > 0) break;
-      next = h.onAttachedMpDepleted({
-        state: next,
-        self: latest.instance,
-        owner: latest.instance.controller,
-        api,
-      });
-    }
+  if (!getEffectiveHooksForInstance(found.instance).some((h) => Boolean(h.onAttachedMpDepleted))) {
+    return state;
   }
-  return next;
+  return enqueueOrDrainTriggeredEffects(state, [
+    {
+      kind: 'WATCHER_HOOK',
+      hook: 'onAttachedMpDepleted',
+      watcherInstanceId: found.instance.instanceId,
+      owner: found.instance.controller,
+    },
+  ]);
 }
 
 /**
@@ -829,21 +817,17 @@ export function notifyAttachedMpDepleted(state: MatchState, instanceId: string):
 export function checkAttachedMpEmptyHook(state: MatchState, instanceId: string): MatchState {
   const found = findBoardInstance(state, instanceId);
   if (!found || found.instance.attachedMp.length > 0) return state;
-  let next = state;
-  const api = getEngineOpsApi();
-  for (const h of getEffectiveHooksForInstance(found.instance)) {
-    if (h.onAttachedMpEmpty) {
-      const latest = findBoardInstance(next, instanceId);
-      if (!latest || latest.instance.attachedMp.length > 0) break;
-      next = h.onAttachedMpEmpty({
-        state: next,
-        self: latest.instance,
-        owner: latest.instance.controller,
-        api,
-      });
-    }
+  if (!getEffectiveHooksForInstance(found.instance).some((h) => Boolean(h.onAttachedMpEmpty))) {
+    return state;
   }
-  return next;
+  return enqueueOrDrainTriggeredEffects(state, [
+    {
+      kind: 'WATCHER_HOOK',
+      hook: 'onAttachedMpEmpty',
+      watcherInstanceId: found.instance.instanceId,
+      owner: found.instance.controller,
+    },
+  ]);
 }
 
 export function destroyBoardCard(
@@ -1017,6 +1001,7 @@ export function destroyBoardCard(
       api
     );
   }
+  const postDestroyQueue: QueuedTriggeredEffect[] = [];
   if ((latestInst.attachedActiveCards ?? []).length > 0) {
     for (const att of latestInst.attachedActiveCards) {
       const attOwner = att.owner ?? att.controller;
@@ -1025,18 +1010,19 @@ export function destroyBoardCard(
         originalOwner: attOwner,
         destroyedBeforeDiscard: true,
       });
-      for (const h of getEffectiveHooksForInstance(att)) {
-        if (h.onDestroyed) {
-          next = h.onDestroyed({
-            state: next,
-            self: att,
-            owner: att.controller,
+      if (getEffectiveHooksForInstance(att).some((h) => Boolean(h.onDestroyed))) {
+        postDestroyQueue.push({
+          kind: 'WATCHER_HOOK',
+          hook: 'onDestroyed',
+          watcherInstanceId: att.instanceId,
+          watcherSnapshot: att,
+          owner: att.controller,
+          payload: {
             destroyer,
             destroyerInstanceId: options?.destroyerInstanceId,
             reason: `host ${latestInst.card.name} destroyed`,
-            api,
-          });
-        }
+          },
+        });
       }
     }
   }
@@ -1059,70 +1045,68 @@ export function destroyBoardCard(
   for (const watcher of linkedWatchers) {
     const currentWatcher = findBoardInstance(next, watcher.instanceId);
     if (!currentWatcher) continue;
-    for (const h of getEffectiveHooksForInstance(currentWatcher.instance)) {
-      if (h.onLinkedTargetDestroyed) {
-        next = h.onLinkedTargetDestroyed({
-          state: next,
-          self: currentWatcher.instance,
-          owner: currentWatcher.instance.controller,
+    if (getEffectiveHooksForInstance(currentWatcher.instance).some((h) => Boolean(h.onLinkedTargetDestroyed))) {
+      postDestroyQueue.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onLinkedTargetDestroyed',
+        watcherInstanceId: currentWatcher.instance.instanceId,
+        owner: currentWatcher.instance.controller,
+        payload: {
           destroyedInst: inst,
           row,
           slotIndex,
-          api,
-        });
-      }
-    }
-  }
-
-  // On-destroyed hook on the destroyed card itself (e.g. Assistant draws 1)
-  for (const h of instEffectiveHooks) {
-    if (h.onDestroyed) {
-      next = h.onDestroyed({
-        state: next,
-        self: latestInst,
-        owner: latestInst.controller,
-        destroyer,
-        destroyerInstanceId: options?.destroyerInstanceId,
-        reason,
-        api,
+        },
       });
     }
   }
 
+  // On-destroyed hook on the destroyed card itself (e.g. Assistant draws 1)
+  if (instEffectiveHooks.some((h) => Boolean(h.onDestroyed))) {
+    postDestroyQueue.push({
+      kind: 'WATCHER_HOOK',
+      hook: 'onDestroyed',
+      watcherInstanceId: latestInst.instanceId,
+      watcherSnapshot: latestInst,
+      owner: latestInst.controller,
+      payload: {
+        destroyer,
+        destroyerInstanceId: options?.destroyerInstanceId,
+        reason,
+      },
+    });
+  }
+
   // Controlled/any card destroyed watchers across both boards (sorted in GA #15 priority order)
-  const destroyWatcherIds = collectSortedActiveBoardInstances(next).map((b) => b.instanceId);
-  for (const wId of destroyWatcherIds) {
-    if (next.stage === 'GAME_OVER') break;
-    const freshW = findBoardInstance(next, wId);
-    if (!freshW) continue;
-    for (const h of getEffectiveHooksForInstance(freshW.instance)) {
-      if (freshW.instance.controller === latestInst.controller && h.onControlledCardDestroyed) {
-        next = h.onControlledCardDestroyed({
-          state: next,
-          self: freshW.instance,
-          owner: freshW.instance.controller,
+  for (const w of collectSortedActiveBoardInstances(next)) {
+    const wh = getEffectiveHooksForInstance(w);
+    if (w.controller === latestInst.controller && wh.some((h) => Boolean(h.onControlledCardDestroyed))) {
+      postDestroyQueue.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onControlledCardDestroyed',
+        watcherInstanceId: w.instanceId,
+        owner: w.controller,
+        payload: {
           destroyedInst: latestInst,
           destroyer,
           destroyerInstanceId: options?.destroyerInstanceId,
           reason,
-          api,
-        });
-      }
-      if (h.onAnyCardDestroyed) {
-        const latestW = findBoardInstance(next, wId);
-        if (!latestW) break;
-        next = h.onAnyCardDestroyed({
-          state: next,
-          self: latestW.instance,
-          owner: latestW.instance.controller,
+        },
+      });
+    }
+    if (wh.some((h) => Boolean(h.onAnyCardDestroyed))) {
+      postDestroyQueue.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onAnyCardDestroyed',
+        watcherInstanceId: w.instanceId,
+        owner: w.controller,
+        payload: {
           destroyedInst: latestInst,
           fieldOwner: owner,
           destroyer,
           destroyerInstanceId: options?.destroyerInstanceId,
           reason,
-          api,
-        });
-      }
+        },
+      });
     }
   }
 
@@ -1140,27 +1124,23 @@ export function destroyBoardCard(
 
   // Destroyer's active board hooks for destroying a card (e.g. Efficient Scholar recovers 1 MP)
   if (destroyer !== 'SYSTEM') {
-    const killerWatcherIds = collectSortedActiveBoardInstances(next)
-      .filter((b) => b.controller === destroyer)
-      .map((b) => b.instanceId);
-    for (const wId of killerWatcherIds) {
-      const stillActive = findBoardInstance(next, wId);
-      if (!stillActive) continue;
-      for (const h of getEffectiveHooksForInstance(stillActive.instance)) {
-        if (h.onOwnerDestroyedCard) {
-          next = h.onOwnerDestroyedCard({
-            state: next,
-            self: stillActive.instance,
-            owner: destroyer,
+    for (const w of collectSortedActiveBoardInstances(next).filter((b) => b.controller === destroyer)) {
+      if (getEffectiveHooksForInstance(w).some((h) => Boolean(h.onOwnerDestroyedCard))) {
+        postDestroyQueue.push({
+          kind: 'WATCHER_HOOK',
+          hook: 'onOwnerDestroyedCard',
+          watcherInstanceId: w.instanceId,
+          owner: destroyer,
+          payload: {
             destroyerInstanceId: options?.destroyerInstanceId,
-            api,
-          });
-        }
+          },
+        });
       }
     }
   }
 
   next = awardArenaCrowdOnDestruction(next, owner, destroyer, inst);
+  next = enqueueOrDrainTriggeredEffects(next, postDestroyQueue);
   return next;
 }
 
@@ -1483,54 +1463,53 @@ export function destroyBoardCardByInstanceId(
     destroyedBeforeDiscard: true,
   });
   next = pushEvent(next, att.controller, 'DUR', `${att.card.name} (attached) destroyed (${reason}).`);
-  for (const h of attHooks) {
-    if (h.onDestroyed) {
-      next = h.onDestroyed({
-        state: next,
-        self: att,
-        owner: att.controller,
+  const attDestroyQueue: QueuedTriggeredEffect[] = [];
+  if (attHooks.some((h) => Boolean(h.onDestroyed))) {
+    attDestroyQueue.push({
+      kind: 'WATCHER_HOOK',
+      hook: 'onDestroyed',
+      watcherInstanceId: att.instanceId,
+      watcherSnapshot: att,
+      owner: att.controller,
+      payload: {
         destroyer,
         destroyerInstanceId: options?.destroyerInstanceId,
         reason,
-        api,
+      },
+    });
+  }
+  for (const w of collectSortedActiveBoardInstances(next)) {
+    const wh = getEffectiveHooksForInstance(w);
+    if (w.controller === att.controller && wh.some((h) => Boolean(h.onControlledCardDestroyed))) {
+      attDestroyQueue.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onControlledCardDestroyed',
+        watcherInstanceId: w.instanceId,
+        owner: w.controller,
+        payload: {
+          destroyedInst: att,
+          destroyer,
+          destroyerInstanceId: options?.destroyerInstanceId,
+          reason,
+        },
+      });
+    }
+    if (wh.some((h) => Boolean(h.onAnyCardDestroyed))) {
+      attDestroyQueue.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onAnyCardDestroyed',
+        watcherInstanceId: w.instanceId,
+        owner: w.controller,
+        payload: {
+          destroyedInst: att,
+          destroyer,
+          destroyerInstanceId: options?.destroyerInstanceId,
+          reason,
+        },
       });
     }
   }
-  const attWatcherIds = collectSortedActiveBoardInstances(next).map((b) => b.instanceId);
-  for (const wId of attWatcherIds) {
-    if (next.stage === 'GAME_OVER') break;
-    const freshW = findBoardInstance(next, wId);
-    if (!freshW) continue;
-    for (const h of getEffectiveHooksForInstance(freshW.instance)) {
-      if (freshW.instance.controller === att.controller && h.onControlledCardDestroyed) {
-        next = h.onControlledCardDestroyed({
-          state: next,
-          self: freshW.instance,
-          owner: freshW.instance.controller,
-          destroyedInst: att,
-          destroyer,
-          destroyerInstanceId: options?.destroyerInstanceId,
-          reason,
-          api,
-        });
-      }
-      if (h.onAnyCardDestroyed) {
-        const latestW = findBoardInstance(next, wId);
-        if (!latestW) break;
-        next = h.onAnyCardDestroyed({
-          state: next,
-          self: latestW.instance,
-          owner: latestW.instance.controller,
-          destroyedInst: att,
-          destroyer,
-          destroyerInstanceId: options?.destroyerInstanceId,
-          reason,
-          api,
-        });
-      }
-    }
-  }
-  return next;
+  return enqueueOrDrainTriggeredEffects(next, attDestroyQueue);
 }
 
 export function obliterateBoardCardByInstanceId(
@@ -1737,15 +1716,17 @@ export function convertBoardCardToMp(
       : `Sorcerers G/R (Use): ${actor.name} converted field card ${latestFound.instance.card.name} into Hand MP (returned to hand).`
   );
 
-  for (const h of getEffectiveHooksForInstance(latestFound.instance)) {
-    if (h.onConvertedToMp) {
-      next = h.onConvertedToMp({
-        state: next,
-        self: latestFound.instance,
+  if (getEffectiveHooksForInstance(latestFound.instance).some((h) => Boolean(h.onConvertedToMp))) {
+    next = enqueueOrDrainTriggeredEffects(next, [
+      {
+        kind: 'WATCHER_HOOK',
+        hook: 'onConvertedToMp',
+        watcherInstanceId: latestFound.instance.instanceId,
+        watcherSnapshot: latestFound.instance,
         owner,
-        api,
-      });
-    }
+        payload: { originalCard: latestFound.instance.card },
+      },
+    ]);
   }
 
   return next;

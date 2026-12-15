@@ -48,6 +48,7 @@ import {
   applyDamageToBoardCard,
   applyDamageToPlayer,
   checkAttachedMpEmptyHook,
+  checkBeforeNonDestroyLeaveField,
   convertBoardCardToMp,
   destroyBoardCard,
   destroyUnplacedBoardCandidate,
@@ -86,6 +87,14 @@ import {
 } from './machines';
 import { getDeclaredFactionCount } from './zal';
 import { completeReanimateUniquePlacement } from './reanimators';
+import {
+  completeResolvedPlayCardPlacement,
+  continueStackPlayCostResolution,
+} from './stack';
+import {
+  registerTriggerQueueBindings,
+  withEffectScope,
+} from './triggerQueue';
 import type {
   BoardCardInstance,
   BoardRow,
@@ -144,6 +153,17 @@ export function runEffectOps(
   context: EffectContext,
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
+  return withEffectScope(state, context.sourceInstanceId, undefined, (scopedState) =>
+    runEffectOpsScoped(scopedState, ops, context, cardCatalog)
+  );
+}
+
+function runEffectOpsScoped(
+  state: MatchState,
+  ops: EffectOp[],
+  context: EffectContext,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
   let next = state;
   const api = getEngineOpsApi();
 
@@ -151,8 +171,19 @@ export function runEffectOps(
     if (next.stage === 'GAME_OVER') return next;
     const op = ops[i];
     const remainingOps = ops.slice(i + 1);
+    const prevChainLen = next.replyChain.items.length;
+    const wasReplyActive = next.replyChain.active;
+    const outerQueueIds = new Set(next.resolutionQueue.map((q) => q.id));
 
     switch (op.op) {
+      case 'COMMIT_STACK_PLAY_ARENA_CHOICE': {
+        return continueStackPlayCostResolution(
+          next,
+          op.stackItem,
+          { ...op.accumulated, arenaSpendChoice: op.choice },
+          cardCatalog
+        );
+      }
       case 'UNEXHAUST_SELF': {
         if (context.sourceInstanceId) {
           const curFound = findBoardInstance(next, context.sourceInstanceId);
@@ -2087,226 +2118,9 @@ export function runEffectOps(
           break;
         }
 
-        const actorState = next.players[item.actor];
-        const rowCap = getRowSlotCapacity(next, actorState, item.targetRow);
-        const cardIgnoresLimit = Boolean(
-          !asPurity && doesCardIgnoreSlotLimit(item.card, item.targetRow)
-        );
-        let targetSlots =
-          item.targetRow === 'front' ? [...actorState.frontSlots] : [...actorState.backSlots];
-        let resolvedSlotIndex = item.targetSlotIndex;
-        let slotFizzleReason: string | null = null;
-
-        if (cardIgnoresLimit) {
-          if (
-            resolvedSlotIndex >= rowCap &&
-            !isSlotLocked(next, item.actor, item.targetRow, resolvedSlotIndex) &&
-            (targetSlots[resolvedSlotIndex] ?? null) === null
-          ) {
-            while (targetSlots.length <= resolvedSlotIndex) {
-              targetSlots.push(null);
-            }
-          } else {
-            const ov = findOrExpandOverflowSlot(next, item.actor, item.targetRow);
-            targetSlots = ov.nextSlots;
-            resolvedSlotIndex = ov.slotIndex;
-          }
-        } else {
-          while (targetSlots.length < rowCap) {
-            targetSlots.push(null);
-          }
-          const nonIgnoredOccupied = targetSlots.filter(
-            (s) => s !== null && !doesInstanceIgnoreSlotLimit(s, item.targetRow)
-          ).length;
-          if (resolvedSlotIndex < 0 || resolvedSlotIndex >= rowCap) {
-            slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is out of bounds (cap ${rowCap})`;
-          } else if (isSlotLocked(next, item.actor, item.targetRow, resolvedSlotIndex)) {
-            slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is locked`;
-          } else if (targetSlots[resolvedSlotIndex] !== null) {
-            slotFizzleReason = `${item.targetRow} slot ${resolvedSlotIndex + 1} is no longer open`;
-          } else if (nonIgnoredOccupied >= rowCap) {
-            slotFizzleReason = `${item.targetRow} row slot cap (${rowCap}) reached`;
-          }
-        }
-
-        if (slotFizzleReason) {
-          if (item.fromHand) {
-            next = sendCardToDiscard(next, item.actor, item.card);
-          }
-          for (const mp of item.attachedMpOnPlay ?? []) {
-            next = sendCardToDiscard(next, item.actor, mp, { forceMp: true });
-          }
-          for (const abs of item.absorbedOnPlay ?? []) {
-            const orphanCard = abs.faceDownHusk
-              ? {
-                  ...abs.card,
-                  originalOwner: abs.originalOwner,
-                  originalFace: abs.card.originalFace ?? abs.card,
-                  faceState: 'HUSK' as const,
-                }
-              : { ...abs.card, originalOwner: abs.originalOwner };
-            next = rescueOrphanedHusksL3(next, item.actor, [orphanCard], {
-              reason: `${item.card.name} fizzled`,
-              api,
-            });
-          }
-          next = pushEvent(
-            next,
-            item.actor,
-            'ERROR',
-            `${item.card.name} fizzled on resolution: ${slotFizzleReason}${item.fromHand ? ' → sent to Discard' : ''}.`
-          );
-          break;
-        }
-
-        const resolvedCard: CardDefinition = asPurity
-          ? {
-              ...item.card,
-              originalFace: item.card.originalFace ?? item.card,
-              faceState: 'NORMAL',
-              type: 'Minion',
-              region: 'Front',
-              cost: '0',
-              atk: purityStat,
-              hp: purityStat,
-              dur: null,
-              effects: '',
-            }
-          : item.card;
-
-        const arenaL2Unexhausted =
-          cardHasFaction(resolvedCard, 'Arena') && hasFactionAccess(actorState, 'Arena', 2, undefined, next);
-        const droneL3Unexhausted =
-          resolvedCard.faceState === 'DRONE' && hasFactionAccess(actorState, 'Machines', 3, undefined, next);
-
-        const isMinion = isMinionCard(resolvedCard);
-        const inst = makeBoardInstance(
-          `inst-${next.nextInstanceSeq}`,
-          resolvedCard,
-          item.actor,
-          item.targetRow,
-          resolvedSlotIndex,
-          isMinion ? !(arenaL2Unexhausted || droneL3Unexhausted) : false,
-          {
-            attachedMp: item.attachedMpOnPlay ? [...item.attachedMpOnPlay] : [],
-            absorbedCards: item.absorbedOnPlay ? [...item.absorbedOnPlay] : [],
-            effectsDisabled: asPurity || Boolean(item.effectsDisabledUntilStartOf),
-            firestormSelfFinalHit: Boolean(item.firestormSelfFinalHit),
-            customFlags: {
-              ...(item.playModeFlags?.free ? { playedForFree: true } : {}),
-              ...(asPurity ? { isPurityToken: true } : {}),
-            },
-            customStringFlags: item.effectsDisabledUntilStartOf
-              ? { effectsDisabledUntilStartOf: item.effectsDisabledUntilStartOf }
-              : {},
-          }
-        );
-        targetSlots[resolvedSlotIndex] = inst;
-        const playedLv =
-          resolvedCard.faction === 'Kingdom' && !asPurity
-            ? parseKingdomLevelCost(resolvedCard.cost) ?? 0
-            : 0;
-        next = {
-          ...next,
-          nextInstanceSeq: next.nextInstanceSeq + 1,
-          cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
-          players: {
-            ...next.players,
-            [item.actor]: {
-              ...actorState,
-              frontSlots: item.targetRow === 'front' ? targetSlots : actorState.frontSlots,
-              backSlots: item.targetRow === 'back' ? targetSlots : actorState.backSlots,
-              playedMaxKingdomLvThisTurn: Math.max(actorState.playedMaxKingdomLvThisTurn, playedLv),
-            },
-          },
-        };
-        next = normalizePlayerBoardSlots(next, item.actor);
-        const liveInst = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
-        if (!isBoardCardInactive(liveInst) && getStoreCapacityForInstance(liveInst) > 0) {
-          next = openMachineStoreWindow(next, liveInst.controller);
-        }
-        next = pushEvent(
-          next,
-          item.actor,
-          'RESOLVE',
-          `Unique rule: replaced existing copy — ${resolvedCard.name} entered ${item.targetRow} Slot ${liveInst.slotIndex + 1}.`
-        );
-
-        const oppId = otherPlayer(item.actor);
-        const allWatchers = collectSortedActiveBoardInstances(next).filter(
-          (b) => b.instanceId !== inst.instanceId
-        );
-
-        for (const watcher of allWatchers) {
-          const latestWatcher = findBoardInstance(next, watcher!.instanceId);
-          if (!latestWatcher) continue;
-          for (const h of getEffectiveHooksForInstance(latestWatcher.instance)) {
-            if (latestWatcher.instance.controller === item.actor && h.onOwnerPlayedCard) {
-              next = h.onOwnerPlayedCard({
-                state: next,
-                self: latestWatcher.instance,
-                owner: item.actor,
-                playedInst: inst,
-                api,
-              });
-            }
-            if (latestWatcher.instance.controller === oppId && h.onOpponentPlayedCard) {
-              next = h.onOpponentPlayedCard({
-                state: next,
-                self: latestWatcher.instance,
-                owner: oppId,
-                playedInst: inst,
-                api,
-              });
-            }
-          }
-        }
-
-        if (inst.absorbedCards && inst.absorbedCards.length > 0) {
-          for (const absEntry of inst.absorbedCards) {
-            const freshAll = [
-              ...next.players.P1.frontSlots,
-              ...next.players.P1.backSlots,
-              ...next.players.P2.frontSlots,
-              ...next.players.P2.backSlots,
-            ].filter((b) => b !== null && !isBoardCardInactive(b));
-            for (const w of freshAll) {
-              const latestW = findBoardInstance(next, w!.instanceId);
-              if (!latestW) continue;
-              const latestSelf = findBoardInstance(next, inst.instanceId)?.instance ?? inst;
-              for (const h of getEffectiveHooksForInstance(latestW.instance)) {
-                if (h.onCardAbsorbed) {
-                  next = h.onCardAbsorbed({
-                    state: next,
-                    self: latestW.instance,
-                    owner: latestW.instance.controller,
-                    absorberInst: latestSelf,
-                    absorbedCard: absEntry.card,
-                    api,
-                  });
-                }
-              }
-            }
-          }
-        }
-
-        next = checkAttachedMpEmptyHook(next, inst.instanceId);
-        const script = getCardScript(resolvedCard);
-        if (
-          !item.playModeFlags?.skipPlayEffects &&
-          !asPurity &&
-          !inst.effectsDisabled &&
-          script?.onPlay &&
-          script.onPlay.length > 0 &&
-          !next.pendingPrompt
-        ) {
-          next = runEffectOps(
-            next,
-            script.onPlay,
-            { actor: item.actor, sourceCard: resolvedCard, sourceInstanceId: inst.instanceId },
-            cardCatalog
-          );
-        }
+        next = completeResolvedPlayCardPlacement(next, item, '', cardCatalog, {
+          skipUniqueCheck: true,
+        });
         break;
       }
 
@@ -3490,10 +3304,43 @@ export function runEffectOps(
         break;
       }
     }
+    const openedNestedChain =
+      (!wasReplyActive && next.replyChain.active) ||
+      (next.replyChain.active && next.replyChain.items.length > prevChainLen);
+    if (next.pendingPrompt || openedNestedChain) {
+      if (remainingOps.length > 0) {
+        const innerItems = next.resolutionQueue.filter((q) => !outerQueueIds.has(q.id));
+        const outerItems = next.resolutionQueue.filter((q) => outerQueueIds.has(q.id));
+        const contItem: StackItem = {
+          kind: 'ACTIVATE_CARD_EFFECT',
+          id: `cont-${next.nextEventSeq}`,
+          actor: context.actor,
+          sourceCard: context.sourceCard,
+          sourceInstanceId: context.sourceInstanceId,
+          abilityId: 'continuation',
+          label: `${context.sourceCard.name} (continued)`,
+          spd: 0,
+          ops: remainingOps,
+          isActivatable: context.isActivatable,
+          isOuterContinuation: true,
+        };
+        return {
+          ...next,
+          nextEventSeq: next.nextEventSeq + 1,
+          resolutionQueue: [...innerItems, contItem, ...outerItems],
+        };
+      }
+      return next;
+    }
   }
 
   // Invoke card-specific post-pipeline completion hook (e.g. Firestorm final barrage burn)
-  if (context.sourceInstanceId && !next.pendingPrompt && next.stage !== 'GAME_OVER') {
+  if (
+    context.sourceInstanceId &&
+    !next.pendingPrompt &&
+    !next.replyChain.active &&
+    next.stage !== 'GAME_OVER'
+  ) {
     const srcFound = findBoardInstance(next, context.sourceInstanceId);
     if (srcFound) {
       for (const h of getEffectiveHooksForInstance(srcFound.instance)) {
@@ -3658,5 +3505,13 @@ export function completeDrainSourcesContinuation(
   );
   return runEffectOps(next, cont.remainingOps, cont.context, cardCatalog);
 }
+
+registerTriggerQueueBindings({
+  runEffectOps,
+  getEngineOpsApi,
+  checkBeforeNonDestroyLeaveField,
+  releaseBanishedUnder,
+  destroyUnplacedBoardCandidate,
+});
 
 

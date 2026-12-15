@@ -190,6 +190,9 @@ test('CN028 Chronite Blaster (Play) deals 2 damage and CN057 Respawner G (Auto) 
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [state.pendingPrompt.candidates[0].id] },
     catalog
   );
+  while (state.replyChain.active) {
+    state = passBoth(state);
+  }
   assert.equal(state.players.P1.discard.length, 0, 'Respawner Heralded KG030 out of discard');
   assert.equal(state.players.P1.frontSlots[1]?.card.id, 'KG030', 'Respawner Heralded KG030 onto field');
   assert.equal(state.players.P1.frontSlots[1]?.exhausted, true, 'Respawner Heralded card enters exhausted');

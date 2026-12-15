@@ -88,6 +88,7 @@ export interface OnlineRoomController {
   leaveRoom: () => void;
   submitDeck: (deck: DeckList) => void;
   setReady: (ready: boolean) => void;
+  startMatch: () => void;
   setFirstPlayerPref: (pref: FirstPlayerPreference) => void;
   setHoldPriority: (hold: boolean) => void;
   dispatch: (action: MatchAction) => void;
@@ -880,6 +881,15 @@ export function useOnlineRoomController(): OnlineRoomController {
     [sendRaw]
   );
 
+  const startMatch = useCallback(() => {
+    setError(null);
+    setLastErrorCode(null);
+    if (!sendRaw({ type: 'START_MATCH' })) {
+      setError('Not connected to room. Waiting to reconnect…');
+      setLastErrorCode('NOT_CONNECTED');
+    }
+  }, [sendRaw]);
+
   const setFirstPlayerPref = useCallback(
     (firstPlayerPref: FirstPlayerPreference) => {
       setError(null);
@@ -1011,6 +1021,7 @@ export function useOnlineRoomController(): OnlineRoomController {
     leaveRoom,
     submitDeck,
     setReady,
+    startMatch,
     setFirstPlayerPref,
     setHoldPriority,
     dispatch,

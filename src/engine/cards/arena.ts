@@ -284,7 +284,7 @@ export const ARENA_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       );
       return res.state;
     },
-    applyTargets: ({ state, op, refs, context, api }) => {
+    applyTargets: ({ state, op, refs, context, cardCatalog, api }) => {
       const ref = refs[0];
       if (!ref || ref.kind !== 'BOARD_CARD') return state;
       const attackItem = op.payload?.attackItem as AttackStackItem | undefined;
@@ -292,53 +292,87 @@ export const ARENA_CUSTOM_OPS: Record<string, CustomOpHandler> = {
       const backFound = findBoardInstance(state, ref.instanceId);
       if (!backFound || backFound.row !== 'back') return state;
 
-      let next = state;
       if (
         backFound.instance.card.faceState === 'CROWD_MEMBER' &&
         backFound.instance.controller === context.actor
       ) {
-        const paid = payHeadlineCrowdMemberCost(next, context.actor, backFound.instance, api);
-        if (!paid.paid) {
+        const check = canPayHeadlineCrowdMemberCost(state, context.actor, backFound.instance);
+        if (!check.legal) {
           return api.pushEvent(
-            next,
+            state,
             context.actor,
             'ERROR',
-            `Tag Partner could not Headline ${backFound.instance.card.name}: ${paid.reason ?? 'unable to pay cost'}.`
+            `Tag Partner could not Headline ${backFound.instance.card.name}: ${check.reason ?? 'unable to pay cost'}.`
           );
         }
-        next = paid.state;
       }
 
-      // Mark Tag Partner as swapped so AR004_RESUME_ATTACK does not re-run Tag Partner's attack
-      if (context.sourceInstanceId) {
-        next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
-          ...inst,
-          customFlags: { ...inst.customFlags, tagPartnerSwappedThisAttack: true },
-        }));
-      }
-
-      // Headline chosen Back card to Front
-      next = api.headlineBoardCard(next, ref.instanceId, {
+      const prevChainLen = state.replyChain.items.length;
+      const wasChainActive = state.replyChain.active;
+      let next = api.headlineBoardCard(state, ref.instanceId, {
         free: false,
         unexhausted: true,
+        allowTempArenaOverCap: true,
         reason: `${context.sourceCard.name} Tag-In`,
+        cardCatalog,
       });
 
-      // Sideline Tag Partner
-      if (context.sourceInstanceId && findBoardInstance(next, context.sourceInstanceId)?.row === 'front') {
-        next = api.sidelineBoardCard(next, context.sourceInstanceId, {
+      const openedHeadlinePlay =
+        (!wasChainActive && next.replyChain.active) ||
+        (next.replyChain.active && next.replyChain.items.length > prevChainLen);
+
+      if (openedHeadlinePlay) {
+        const finishItem = {
+          kind: 'ACTIVATE_CARD_EFFECT' as const,
+          id: `ar004-finish-${next.nextEventSeq}`,
           actor: context.actor,
-          reason: `${context.sourceCard.name} Tag-In`,
-        });
+          sourceCard: context.sourceCard,
+          sourceInstanceId: context.sourceInstanceId,
+          abilityId: 'ar004-finish-tag-swap',
+          label: `${context.sourceCard.name} (finish Tag-In)`,
+          spd: 0,
+          ops: [
+            {
+              op: 'FACTION_CUSTOM' as const,
+              handlerId: 'AR004_FINISH_TAG_SWAP',
+              payload: {
+                tagPartnerInstanceId: context.sourceInstanceId,
+                headlinedInstanceId: ref.instanceId,
+                attackItem,
+              },
+            },
+          ],
+          isOuterContinuation: true,
+        };
+        return {
+          ...next,
+          nextEventSeq: next.nextEventSeq + 1,
+          resolutionQueue: [finishItem, ...next.resolutionQueue],
+        };
       }
 
-      // Exhaust the newly Headlined attacker (taking over the attack) and enqueue the battle
+      // Face-up Back card moved immediately without opening a nested card-play Reply Chain
       const newAtkFound = findBoardInstance(next, ref.instanceId);
-      if (newAtkFound) {
+      if (newAtkFound && newAtkFound.row === 'front') {
+        if (context.sourceInstanceId) {
+          next = updateBoardInstance(next, context.sourceInstanceId, (inst) => ({
+            ...inst,
+            customFlags: { ...inst.customFlags, tagPartnerSwappedThisAttack: true },
+          }));
+        }
         next = updateBoardInstance(next, newAtkFound.instance.instanceId, (inst) => ({
           ...inst,
           exhausted: true,
         }));
+        if (
+          context.sourceInstanceId &&
+          findBoardInstance(next, context.sourceInstanceId)?.row === 'front'
+        ) {
+          next = api.sidelineBoardCard(next, context.sourceInstanceId, {
+            actor: context.actor,
+            reason: `${context.sourceCard.name} Tag-In`,
+          });
+        }
         const swappedAttack: AttackStackItem = {
           ...attackItem,
           id: `tag-atk-${next.nextEventSeq}`,
@@ -348,8 +382,166 @@ export const ARENA_CUSTOM_OPS: Record<string, CustomOpHandler> = {
         };
         next = {
           ...next,
-          resolutionQueue: [swappedAttack, ...next.resolutionQueue],
+          nextEventSeq: next.nextEventSeq + 1,
+          resolutionQueue: [...next.resolutionQueue, swappedAttack],
         };
+      }
+      return next;
+    },
+  },
+
+  AR004_FINISH_TAG_SWAP: {
+    run: ({ state, op, context, api }) => {
+      const attackItem = op.payload?.attackItem as AttackStackItem | undefined;
+      const headlinedInstanceId = String(op.payload?.headlinedInstanceId ?? '');
+      const tagPartnerInstanceId =
+        (op.payload?.tagPartnerInstanceId as string | null | undefined) ?? context.sourceInstanceId;
+      if (!attackItem || !headlinedInstanceId) return state;
+
+      const newAtkFound = findBoardInstance(state, headlinedInstanceId);
+      // If the Headlined Crowd Member was countered or returned to Back on fizzle, do not Sideline Tag Partner;
+      // AR004_RESUME_ATTACK will resume Tag Partner's original attack!
+      if (!newAtkFound || newAtkFound.row !== 'front') {
+        return state;
+      }
+
+      let next = state;
+      if (tagPartnerInstanceId) {
+        next = updateBoardInstance(next, tagPartnerInstanceId, (inst) => ({
+          ...inst,
+          customFlags: { ...inst.customFlags, tagPartnerSwappedThisAttack: true },
+        }));
+      }
+
+      next = updateBoardInstance(next, newAtkFound.instance.instanceId, (inst) => ({
+        ...inst,
+        exhausted: true,
+      }));
+
+      if (tagPartnerInstanceId && findBoardInstance(next, tagPartnerInstanceId)?.row === 'front') {
+        next = api.sidelineBoardCard(next, tagPartnerInstanceId, {
+          actor: context.actor,
+          reason: `${context.sourceCard.name} Tag-In`,
+        });
+      }
+
+      const swappedAttack: AttackStackItem = {
+        ...attackItem,
+        id: `tag-atk-${next.nextEventSeq}`,
+        attackerInstanceId: newAtkFound.instance.instanceId,
+        attackerName: newAtkFound.instance.card.name,
+        tagSwapResolved: true,
+      };
+      // Append swappedAttack AFTER remaining outer continuations so all queued (Play) and (Auto) triggers
+      // drain completely BEFORE swappedAttack begins Step 3/4/5 combat!
+      return {
+        ...next,
+        nextEventSeq: next.nextEventSeq + 1,
+        resolutionQueue: [...next.resolutionQueue, swappedAttack],
+      };
+    },
+  },
+
+  ARENA_POST_HEADLINE_ATTACK: {
+    run: ({ state, op, context, api }) => {
+      const attackerInstanceId = String(op.payload?.attackerInstanceId ?? '');
+      const targetInstanceId = String(op.payload?.targetInstanceId ?? '');
+      if (!attackerInstanceId || !targetInstanceId) return state;
+      const tgtNow = findBoardInstance(state, targetInstanceId);
+      const atkNow = findBoardInstance(state, attackerInstanceId);
+      if (!tgtNow || tgtNow.row !== 'front' || !atkNow) return state;
+      return api.enqueueAttackOnChain(
+        state,
+        context.actor,
+        attackerInstanceId,
+        tgtNow.instance.controller,
+        tgtNow.instance.instanceId
+      );
+    },
+  },
+
+  AR_HEADLINE_DIRECT_INSTANCE: {
+    run: ({ state, op, context, cardCatalog, api }) => {
+      const targetInstanceId = String(op.payload?.targetInstanceId ?? '');
+      if (!targetInstanceId) return state;
+      const preFound = findBoardInstance(state, targetInstanceId);
+      if (!preFound || preFound.row !== 'back') return state;
+      const free = Boolean(op.payload?.free);
+      const unexhausted = op.payload?.unexhausted === false ? false : true;
+      const thenAttack = Boolean(op.payload?.thenAttack);
+
+      if (
+        !free &&
+        preFound.instance.card.faceState === 'CROWD_MEMBER' &&
+        preFound.instance.controller === context.actor
+      ) {
+        const check = canPayHeadlineCrowdMemberCost(state, context.actor, preFound.instance);
+        if (!check.legal) {
+          return api.pushEvent(
+            state,
+            context.actor,
+            'ERROR',
+            `Cannot Headline ${preFound.instance.card.name}: ${check.reason ?? 'unable to pay play cost.'}`
+          );
+        }
+      }
+
+      const prevChainLen = state.replyChain.items.length;
+      const wasChainActive = state.replyChain.active;
+      let next = api.headlineBoardCard(state, targetInstanceId, {
+        free,
+        unexhausted,
+        reason: context.sourceCard.name,
+        cardCatalog,
+      });
+
+      const openedHeadlinePlay =
+        (!wasChainActive && next.replyChain.active) ||
+        (next.replyChain.active && next.replyChain.items.length > prevChainLen);
+
+      if (openedHeadlinePlay) {
+        if (thenAttack && context.sourceInstanceId) {
+          const contItem = {
+            kind: 'ACTIVATE_CARD_EFFECT' as const,
+            id: `hl-atk-cont-${next.nextEventSeq}`,
+            actor: context.actor,
+            sourceCard: context.sourceCard,
+            sourceInstanceId: context.sourceInstanceId,
+            abilityId: 'headline-attack-cont',
+            label: `${context.sourceCard.name} (continued)`,
+            spd: 0,
+            ops: [
+              {
+                op: 'FACTION_CUSTOM' as const,
+                handlerId: 'ARENA_POST_HEADLINE_ATTACK',
+                payload: {
+                  attackerInstanceId: context.sourceInstanceId,
+                  targetInstanceId,
+                },
+              },
+            ],
+            isOuterContinuation: true,
+          };
+          next = {
+            ...next,
+            nextEventSeq: next.nextEventSeq + 1,
+            resolutionQueue: [contItem, ...next.resolutionQueue],
+          };
+        }
+        return next;
+      }
+
+      if (thenAttack && context.sourceInstanceId) {
+        const tgtNow = findBoardInstance(next, targetInstanceId);
+        if (tgtNow && findBoardInstance(next, context.sourceInstanceId)) {
+          next = api.enqueueAttackOnChain(
+            next,
+            context.actor,
+            context.sourceInstanceId,
+            tgtNow.instance.controller,
+            tgtNow.instance.instanceId
+          );
+        }
       }
       return next;
     },

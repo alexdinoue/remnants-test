@@ -922,7 +922,10 @@ test('Regression: ZL001 Mirror Unique conflict must open standard Unique prompt 
     },
   };
 
-  const prompted = reanimateCardFromDiscard(state, 'P1', 'P1', 0, { free: true }, catalog, getEngineOpsApi());
+  let prompted = reanimateCardFromDiscard(state, 'P1', 'P1', 0, { free: true }, catalog, getEngineOpsApi());
+  while (prompted.replyChain.active) {
+    prompted = dispatchMatchAction(prompted, { type: 'PASS_PRIORITY', player: prompted.priorityPlayer }, catalog);
+  }
   assert.equal(prompted.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Unique conflict during Reanimate must prompt instead of silently destroying');
   assert.ok(
     findBoardInstance(prompted, 'mir-reg'),
