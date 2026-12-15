@@ -1,4 +1,5 @@
 import {
+  collectSortedActiveBoardInstances,
   describeUniqueConflict,
   findAllControlledUniqueConflicts,
   findBoardInstance,
@@ -8,6 +9,7 @@ import {
   isSlotLocked,
   makeBoardInstance,
   normalizePlayerBoardSlots,
+  otherPlayer,
   payOutsideFieldPlayDiscardTax,
   pushEvent,
   removeFromShelterLists,
@@ -19,10 +21,13 @@ import { hasFactionAccess } from './factionAccess';
 import {
   doesCardIgnoreSlotLimit,
   doesInstanceIgnoreSlotLimit,
+  getEffectiveSpdInState,
   getRowSlotCapacity,
   instHasFaction,
 } from './factions';
 import { getStoreCapacityForInstance, openMachineStoreWindow } from './machines';
+import { pushStackItem } from './stack';
+import { enqueueOrDrainTriggeredEffects } from './triggerQueue';
 import type {
   AbsorbedCardEntry,
   BoardCardInstance,
@@ -30,7 +35,9 @@ import type {
   CardDefinition,
   EngineOpsApi,
   MatchState,
+  PlayCardStackItem,
   PlayerId,
+  QueuedTriggeredEffect,
 } from './types';
 
 export function isCrowdMember(inst: BoardCardInstance | null | undefined): boolean {
@@ -66,62 +73,44 @@ export function findOpenRegularOrOverflowSlot(
 export function notifyCardExhausted(
   state: MatchState,
   instanceId: string,
-  api: EngineOpsApi
+  _api: EngineOpsApi
 ): MatchState {
   const found = findBoardInstance(state, instanceId);
   if (!found || isCrowdMember(found.instance) || isBoardCardInactive(found.instance)) return state;
-  let next = state;
-  for (const h of getEffectiveHooksForInstance(found.instance)) {
-    if (h.onSelfExhausted) {
-      const latest = findBoardInstance(next, instanceId)?.instance ?? found.instance;
-      next = h.onSelfExhausted({
-        state: next,
-        self: latest,
-        owner: latest.controller,
-        api,
-      });
-    }
+  if (!getEffectiveHooksForInstance(found.instance).some((h) => Boolean(h.onSelfExhausted))) {
+    return state;
   }
-  return next;
+  return enqueueOrDrainTriggeredEffects(state, [
+    {
+      kind: 'WATCHER_HOOK',
+      hook: 'onSelfExhausted',
+      watcherInstanceId: found.instance.instanceId,
+      owner: found.instance.controller,
+    },
+  ]);
 }
 
 export function notifyCardUnexhausted(
   state: MatchState,
   owner: PlayerId,
   targetCard: CardDefinition,
-  api: EngineOpsApi
+  _api: EngineOpsApi
 ): MatchState {
-  let next = state;
-  const watchers: BoardCardInstance[] = [];
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    for (const b of [...next.players[pid].frontSlots, ...next.players[pid].backSlots]) {
-      if (
-        b !== null &&
-        b.controller === owner &&
-        !isCrowdMember(b) &&
-        !isBoardCardInactive(b) &&
-        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardUnexhausted))
-      ) {
-        watchers.push(b);
-      }
-    }
-  }
-  for (const w of watchers) {
-    const fresh = findBoardInstance(next, w.instanceId);
-    if (!fresh || isBoardCardInactive(fresh.instance)) continue;
-    for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-      if (h.onCardUnexhausted) {
-        next = h.onCardUnexhausted({
-          state: next,
-          self: fresh.instance,
-          owner: fresh.instance.controller,
-          targetCard,
-          api,
-        });
-      }
-    }
-  }
-  return next;
+  const watchers = collectSortedActiveBoardInstances(state).filter(
+    (b) =>
+      b.controller === owner &&
+      !isCrowdMember(b) &&
+      getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardUnexhausted))
+  );
+  if (watchers.length === 0) return state;
+  const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+    kind: 'WATCHER_HOOK',
+    hook: 'onCardUnexhausted',
+    watcherInstanceId: w.instanceId,
+    owner: w.controller,
+    payload: { targetCard },
+  }));
+  return enqueueOrDrainTriggeredEffects(state, items);
 }
 
 /**
@@ -291,36 +280,26 @@ function fireOnCardSidelinedHooks(
   sidelinedInstanceId: string,
   sidelinedCard: CardDefinition,
   sidelinedOwner: PlayerId,
-  api: EngineOpsApi
+  _api: EngineOpsApi
 ): MatchState {
-  let next = state;
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-      (b): b is BoardCardInstance =>
-        b !== null &&
-        !isCrowdMember(b) &&
-        !isBoardCardInactive(b) &&
-        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardSidelined))
-    );
-    for (const w of watchers) {
-      const fresh = findBoardInstance(next, w.instanceId);
-      if (!fresh || isBoardCardInactive(fresh.instance)) continue;
-      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-        if (h.onCardSidelined) {
-          next = h.onCardSidelined({
-            state: next,
-            self: fresh.instance,
-            owner: fresh.instance.controller,
-            sidelinedInstanceId,
-            sidelinedCard,
-            sidelinedOwner,
-            api,
-          });
-        }
-      }
-    }
-  }
-  return next;
+  const watchers = collectSortedActiveBoardInstances(state).filter(
+    (b) =>
+      !isCrowdMember(b) &&
+      getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardSidelined))
+  );
+  if (watchers.length === 0) return state;
+  const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+    kind: 'WATCHER_HOOK',
+    hook: 'onCardSidelined',
+    watcherInstanceId: w.instanceId,
+    owner: w.controller,
+    payload: {
+      sidelinedInstanceId,
+      sidelinedCard,
+      sidelinedOwner,
+    },
+  }));
+  return enqueueOrDrainTriggeredEffects(state, items);
 }
 
 /**
@@ -450,9 +429,17 @@ export function sidelineBoardCard(
 export function headlineBoardCard(
   state: MatchState,
   targetInstanceId: string,
-  options: { free?: boolean; unexhausted?: boolean; reason?: string } | undefined,
+  options:
+    | {
+        free?: boolean;
+        unexhausted?: boolean;
+        allowTempArenaOverCap?: boolean;
+        reason?: string;
+        cardCatalog?: Map<string, CardDefinition>;
+      }
+    | undefined,
   api: EngineOpsApi,
-  runPlayOps?: (state: MatchState, inst: BoardCardInstance) => MatchState
+  _runPlayOps?: (state: MatchState, inst: BoardCardInstance) => MatchState
 ): MatchState {
   const found = findBoardInstance(state, targetInstanceId);
   if (!found || found.row !== 'back') return state;
@@ -501,87 +488,62 @@ export function headlineBoardCard(
     ...(needsTempHp ? { tempHeadlineHp: true } : {}),
   };
 
-  // Keyword #66 (Unique): flipping a facedown Crowd Member faceup into a Unique card
-  // triggers Unique conflict resolution if controller already controls that Unique name.
+  // Flipping a facedown Crowd Member faceup via Headline is a card play (ARR02 / A2 / A3):
+  // Reveal -> Reply Window -> Cost Paid (unless free) -> Enters Field -> (Auto) Live -> (Play) queued FIFO
   if (wasCrowdMember) {
-    const uniqueConflicts = findAllControlledUniqueConflicts(
-      afterBackRemoved,
-      owner,
-      restoredCard,
-      found.instance.instanceId
-    );
-    if (uniqueConflicts.length > 0) {
-      const trueOwner = found.instance.owner ?? restoredCard.originalOwner ?? owner;
-      const lockedConflict = uniqueConflicts.find((c) =>
-        isSlotLocked(afterBackRemoved, c.playerId, c.row, c.slotIndex)
-      );
-      if (lockedConflict) {
-        const destroyedIncoming = destroyUnplacedBoardCandidate(
-          afterBackRemoved,
-          trueOwner,
-          owner,
-          restoredCard,
-          'front',
-          `Unique rule conflict (${restoredCard.name})`,
-          {
-            attachedMp: found.instance.attachedMp,
-            absorbedCards: found.instance.absorbedCards,
-            customFlags: resolvedCustomFlags,
-          }
-        );
-        return pushEvent(
-          destroyedIncoming,
-          owner,
-          'RESOLVE',
-          `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — newly Headlined ${restoredCard.name} was destroyed before (Play) effects.`
-        );
-      }
-      const copy = describeUniqueConflict(restoredCard, uniqueConflicts, 'Headline');
-      const baseDirectOp = {
-        op: 'UNIQUE_RESOLVE_DIRECT' as const,
-        existingInstanceId: uniqueConflicts[0].instance.instanceId,
-        existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
-        placementKind: 'HEADLINE' as const,
-        owner,
+    const trueOwner = found.instance.owner ?? restoredCard.originalOwner ?? owner;
+    const spd = getEffectiveSpdInState(afterBackRemoved, restoredCard, owner);
+    const stackItem: PlayCardStackItem = {
+      kind: 'PLAY_CARD',
+      id: `stack-headline-${afterBackRemoved.nextEventSeq}`,
+      actor: owner,
+      card: { ...restoredCard, originalOwner: trueOwner },
+      targetRow: 'front',
+      targetSlotIndex: 0,
+      spd,
+      isReply: false,
+      fromHand: false,
+      costsAlreadyPaid: false,
+      origin: {
+        zone: 'HEADLINE_CROWD',
+        boardOwner: owner,
+        previousSlotIndex: found.slotIndex,
+        previousInstance: found.instance,
+      },
+      costOptions: {
+        free: Boolean(options?.free),
+        fromOutsideField: false,
+        forHeadline: true,
+        costPayer: owner,
+        excludeAbsorbInstanceId: found.instance.instanceId,
+      },
+      placementExtras: {
         trueOwner,
-        actor: owner,
-        card: restoredCard,
-        destRow: 'front' as const,
-        exhausted: resolvedExhausted,
-        wasExhausted,
-        attachedMp: found.instance.attachedMp,
-        absorbedOnPlay: found.instance.absorbedCards,
+        controller: owner,
+        instanceIdToReuse: found.instance.instanceId,
+        existingInstanceBase: found.instance,
+        exhaustedOverride: resolvedExhausted,
         setAtk: baseAtk ?? undefined,
         setHp: needsTempHp ? 1 : (baseHp ?? undefined),
         customFlags: resolvedCustomFlags,
-        reason: options?.reason,
-      };
-      return {
-        ...afterBackRemoved,
-        pendingPrompt: {
-          kind: 'CHOOSE_OPTION',
-          player: owner,
-          title: copy.title,
-          description: copy.description,
-          options: [
-            {
-              label: copy.destroyExistingLabel,
-              ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
-            },
-            {
-              label: copy.destroyNewLabel,
-              ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
-            },
-          ],
-          remainingOps: [],
-          context: {
-            actor: owner,
-            sourceCard: restoredCard,
-            sourceInstanceId: null,
-          },
-        },
-      };
-    }
+        allowTempArenaOverCap: Boolean(options?.allowTempArenaOverCap),
+        autoFindOpenSlotInRow: true,
+        wasHeadlinedCrowd: true,
+        wasHeadlinedFromExhausted: wasExhausted,
+        reasonLabel: options?.reason,
+      },
+    };
+    const next = pushStackItem(afterBackRemoved, owner, stackItem, spd);
+    return pushEvent(
+      next,
+      owner,
+      'PLAY',
+      `${p.name} revealed Crowd Member ${restoredCard.name} to Headline${
+        options?.free ? ' for free' : ''
+      } (SPD ${spd}, Speed Floor ${next.replyChain.speedFloor}). ${
+        next.players[next.priorityPlayer ?? otherPlayer(owner)].name
+      } has Reply priority.`
+    );
   }
 
   const frontIsNonSlot = doesCardIgnoreSlotLimit(restoredCard, 'front', resolvedCustomFlags);
@@ -595,10 +557,10 @@ export function headlineBoardCard(
     row: 'front',
     slotIndex: destIdx,
     exhausted: resolvedExhausted,
-    currentAtk: wasCrowdMember ? baseAtk : found.instance.currentAtk,
-    currentHp: wasCrowdMember ? (needsTempHp ? 1 : baseHp) : (found.instance.currentHp ?? 1),
-    maxHp: wasCrowdMember ? (needsTempHp ? 1 : baseHp) : (found.instance.maxHp ?? 1),
-    currentDur: wasCrowdMember ? restoredCard.dur : found.instance.currentDur,
+    currentAtk: found.instance.currentAtk,
+    currentHp: found.instance.currentHp ?? 1,
+    maxHp: found.instance.maxHp ?? 1,
+    currentDur: found.instance.currentDur,
     customFlags: resolvedCustomFlags,
   };
   nextFront[destIdx] = movedInst;
@@ -615,61 +577,37 @@ export function headlineBoardCard(
     },
   };
   next = normalizePlayerBoardSlots(next, owner);
-  if (wasCrowdMember) {
-    const liveMoved = findBoardInstance(next, movedInst.instanceId)?.instance ?? movedInst;
-    if (!isBoardCardInactive(liveMoved) && getStoreCapacityForInstance(liveMoved) > 0) {
-      next = openMachineStoreWindow(next, liveMoved.controller);
-    }
-  }
 
   next = pushEvent(
     next,
     owner,
     'EFFECT',
-    `Headlined ${restoredCard.name} to ${p.name}'s Front #${destIdx + 1}${wasCrowdMember ? ' (flipped faceup)' : ''}${options?.reason ? ` — ${options.reason}` : ''}.`
+    `Headlined ${restoredCard.name} to ${p.name}'s Front #${destIdx + 1}${options?.reason ? ` — ${options.reason}` : ''}.`
   );
 
   if (wasExhausted && !movedInst.exhausted) {
     next = notifyCardUnexhausted(next, owner, restoredCard, api);
   }
 
-  // Trigger onCardHeadlined hooks across both boards (e.g. Taunting Combatant +1 ATK, Solo Champion auto-Sideline)
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-      (b): b is BoardCardInstance =>
-        b !== null &&
-        b.instanceId !== movedInst.instanceId &&
-        !isCrowdMember(b) &&
-        !isBoardCardInactive(b) &&
-        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardHeadlined))
-    );
-    for (const w of watchers) {
-      const fresh = findBoardInstance(next, w.instanceId);
-      if (!fresh || isBoardCardInactive(fresh.instance)) continue;
-      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-        if (h.onCardHeadlined) {
-          next = h.onCardHeadlined({
-            state: next,
-            self: fresh.instance,
-            owner: fresh.instance.controller,
-            headlinedInstanceId: movedInst.instanceId,
-            headlinedOwner: owner,
-            api,
-          });
-        }
-      }
-    }
-  }
-
-  // If a Crowd Member was Headlined and is still in Front, treat it as played (trigger onPlay)
-  if (wasCrowdMember && runPlayOps) {
-    const stillOnFront = findBoardInstance(next, movedInst.instanceId);
-    if (stillOnFront && stillOnFront.row === 'front') {
-      const script = getCardScript(stillOnFront.instance.card);
-      if (script?.onPlay && script.onPlay.length > 0) {
-        next = runPlayOps(next, stillOnFront.instance);
-      }
-    }
+  // Trigger onCardHeadlined hooks across both boards (queued FIFO via triggerQueue)
+  const headlinedWatchers = collectSortedActiveBoardInstances(next).filter(
+    (b) =>
+      b.instanceId !== movedInst.instanceId &&
+      !isCrowdMember(b) &&
+      getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardHeadlined))
+  );
+  if (headlinedWatchers.length > 0) {
+    const items: QueuedTriggeredEffect[] = headlinedWatchers.map((w) => ({
+      kind: 'WATCHER_HOOK',
+      hook: 'onCardHeadlined',
+      watcherInstanceId: w.instanceId,
+      owner: w.controller,
+      payload: {
+        headlinedInstanceId: movedInst.instanceId,
+        headlinedOwner: owner,
+      },
+    }));
+    next = enqueueOrDrainTriggeredEffects(next, items, options?.cardCatalog);
   }
 
   return next;
@@ -751,31 +689,24 @@ export function completeHeadlinedUniquePlacement(
     next = notifyCardUnexhausted(next, owner, restoredCard, api);
   }
 
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-      (b): b is BoardCardInstance =>
-        b !== null &&
-        b.instanceId !== movedInst.instanceId &&
-        !isCrowdMember(b) &&
-        !isBoardCardInactive(b) &&
-        getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardHeadlined))
-    );
-    for (const w of watchers) {
-      const fresh = findBoardInstance(next, w.instanceId);
-      if (!fresh || isBoardCardInactive(fresh.instance)) continue;
-      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-        if (h.onCardHeadlined) {
-          next = h.onCardHeadlined({
-            state: next,
-            self: fresh.instance,
-            owner: fresh.instance.controller,
-            headlinedInstanceId: movedInst.instanceId,
-            headlinedOwner: owner,
-            api,
-          });
-        }
-      }
-    }
+  const headlinedWatchers = collectSortedActiveBoardInstances(next).filter(
+    (b) =>
+      b.instanceId !== movedInst.instanceId &&
+      !isCrowdMember(b) &&
+      getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardHeadlined))
+  );
+  if (headlinedWatchers.length > 0) {
+    const items: QueuedTriggeredEffect[] = headlinedWatchers.map((w) => ({
+      kind: 'WATCHER_HOOK',
+      hook: 'onCardHeadlined',
+      watcherInstanceId: w.instanceId,
+      owner: w.controller,
+      payload: {
+        headlinedInstanceId: movedInst.instanceId,
+        headlinedOwner: owner,
+      },
+    }));
+    next = enqueueOrDrainTriggeredEffects(next, items);
   }
 
   if (runPlayOps) {

@@ -1,5 +1,6 @@
 import {
   applyLivingOnNonDrawHandEntry,
+  collectSortedActiveBoardInstances,
   describeUniqueConflict,
   findAllControlledUniqueConflicts,
   findBoardInstance,
@@ -60,6 +61,8 @@ import {
   spendAvailableMachinePower,
 } from './machines';
 import { buryCard } from './reanimators';
+import { completeResolvedPlayCardPlacement, pushStackItem } from './stack';
+import { enqueueOrDrainTriggeredEffects } from './triggerQueue';
 import type {
   AbsorbedCardEntry,
   BoardCardInstance,
@@ -69,7 +72,10 @@ import type {
   FactionRuleStackItem,
   MatchAction,
   MatchState,
+  PlayCardOrigin,
+  PlayCardStackItem,
   PlayerId,
+  QueuedTriggeredEffect,
 } from './types';
 
 export type HeraldDestination =
@@ -84,6 +90,7 @@ export interface HeraldCardOptions {
   actor?: PlayerId;
   fromInstanceId?: string;
   fromOnField?: boolean;
+  originOverride?: PlayCardOrigin;
   targetRow?: BoardRow;
   targetSlotIndex?: number;
   exhausted?: boolean;
@@ -479,45 +486,24 @@ function fireOnCardHeraldedHooks(
   heraldedCard: CardDefinition,
   toZone: HeraldDestination
 ): MatchState {
-  let next = state;
-  const api = getEngineOpsApi();
-  const watchers: Array<{ instanceId: string; controller: PlayerId }> = [];
-
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const p = next.players[pid];
-    for (const inst of [...p.frontSlots, ...p.backSlots]) {
-      if (!inst || isBoardCardInactive(inst)) continue;
-      if (inst.controller === heraldActor || (toZone === 'FIELD' && inst.controller === fieldTargetOwner)) {
-        watchers.push({ instanceId: inst.instanceId, controller: inst.controller });
-      }
-      for (const att of inst.attachedActiveCards ?? []) {
-        if (isBoardCardInactive(att)) continue;
-        if (att.controller === heraldActor || (toZone === 'FIELD' && att.controller === fieldTargetOwner)) {
-          watchers.push({ instanceId: att.instanceId, controller: att.controller });
-        }
-      }
-    }
-  }
-
-  for (const w of watchers) {
-    if (next.stage === 'GAME_OVER') break;
-    const fresh = findBoardInstance(next, w.instanceId);
-    if (!fresh) continue;
-    for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-      if (!h.onCardHeralded) continue;
-      next = h.onCardHeralded({
-        state: next,
-        self: fresh.instance,
-        owner: fresh.instance.controller,
-        heraldActor,
-        heraldedCard,
-        toZone,
-        api,
-      });
-    }
-  }
-
-  return next;
+  const watchers = collectSortedActiveBoardInstances(state).filter(
+    (b) =>
+      (b.controller === heraldActor || (toZone === 'FIELD' && b.controller === fieldTargetOwner)) &&
+      getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardHeralded))
+  );
+  if (watchers.length === 0) return state;
+  const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+    kind: 'WATCHER_HOOK',
+    hook: 'onCardHeralded',
+    watcherInstanceId: w.instanceId,
+    owner: w.controller,
+    payload: {
+      heraldActor,
+      heraldedCard,
+      toZone,
+    },
+  }));
+  return enqueueOrDrainTriggeredEffects(state, items);
 }
 
 function firePlayWatchers(
@@ -525,44 +511,39 @@ function firePlayWatchers(
   actor: PlayerId,
   playedInst: BoardCardInstance
 ): MatchState {
-  let next = state;
-  const api = getEngineOpsApi();
   const oppId = otherPlayer(actor);
-  const allWatchers = [
-    ...next.players.P1.frontSlots,
-    ...next.players.P1.backSlots,
-    ...next.players.P2.frontSlots,
-    ...next.players.P2.backSlots,
-  ].filter(
-    (b): b is BoardCardInstance =>
-      b !== null && b.instanceId !== playedInst.instanceId && !isBoardCardInactive(b)
+  const allWatchers = collectSortedActiveBoardInstances(state).filter(
+    (b) => b.instanceId !== playedInst.instanceId
   );
-
+  const items: QueuedTriggeredEffect[] = [];
   for (const w of allWatchers) {
-    const latest = findBoardInstance(next, w.instanceId);
-    if (!latest) continue;
-    for (const h of getEffectiveHooksForInstance(latest.instance)) {
-      if (latest.instance.controller === actor && h.onOwnerPlayedCard) {
-        next = h.onOwnerPlayedCard({
-          state: next,
-          self: latest.instance,
-          owner: actor,
-          playedInst,
-          api,
-        });
-      }
-      if (latest.instance.controller === oppId && h.onOpponentPlayedCard) {
-        next = h.onOpponentPlayedCard({
-          state: next,
-          self: latest.instance,
-          owner: oppId,
-          playedInst,
-          api,
-        });
-      }
+    const wh = getEffectiveHooksForInstance(w);
+    if (w.controller === actor && wh.some((h) => Boolean(h.onOwnerPlayedCard))) {
+      items.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onOwnerPlayedCard',
+        watcherInstanceId: w.instanceId,
+        owner: actor,
+        payload: {
+          playedInstanceId: playedInst.instanceId,
+          playedSnapshot: playedInst,
+        },
+      });
+    }
+    if (w.controller === oppId && wh.some((h) => Boolean(h.onOpponentPlayedCard))) {
+      items.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onOpponentPlayedCard',
+        watcherInstanceId: w.instanceId,
+        owner: oppId,
+        payload: {
+          playedInstanceId: playedInst.instanceId,
+          playedSnapshot: playedInst,
+        },
+      });
     }
   }
-  return next;
+  return enqueueOrDrainTriggeredEffects(state, items);
 }
 
 /**
@@ -850,27 +831,6 @@ export function heraldCardWithResult(
 
     case 'FIELD': {
       const fromOutsideField = !options?.fromInstanceId && !options?.fromOnField;
-      let paidAbsorbedEntries: AbsorbedCardEntry[] = [];
-      if (!isFree) {
-        const paid = detachAndPayBoardPlayCosts(next, owner, reverted, {
-          cnDiscount: options?.cnDiscount,
-          excludeAbsorbInstanceId: options?.fromInstanceId,
-          fromOutsideField,
-        });
-        next = paid.state;
-        paidAbsorbedEntries = paid.absorbedEntries;
-      } else if (fromOutsideField) {
-        const taxPaid = payOutsideFieldPlayDiscardTax(
-          next,
-          owner,
-          options?.reason ?? `Herald ${reverted.name}`
-        );
-        if (!taxPaid.paid) {
-          return { state: next, heralded: false };
-        }
-        next = taxPaid.state;
-      }
-
       const fieldPlayer = next.players[owner];
       let destRow: BoardRow;
       if (options?.targetRow) {
@@ -913,57 +873,25 @@ export function heraldCardWithResult(
         }
       }
 
-      // Full-row Herald handling (Chronites L2: trigger (Play) effects, then destroy)
-      if (!openSlot) {
-        if (paidAbsorbedEntries.length > 0) {
-          const syntheticHost = makeBoardInstance(
-            `inst-herald-host-${next.nextInstanceSeq}`,
-            reverted,
-            owner,
-            destRow,
-            0,
-            false,
-            { owner: trueOwner, controller: owner, absorbedCards: paidAbsorbedEntries }
-          );
-          next = detachOrphanedAbsorbedCardsFromHost(
-            next,
-            syntheticHost,
-            `${reverted.name} full-row Herald`,
-            'HOST_DESTROYED',
-            getEngineOpsApi()
-          );
-        }
-        if (hasFactionAccess(next.players[owner], 'Chronites', 2, undefined, next)) {
-          next = pushEvent(
-            next,
-            owner,
-            'EFFECT',
-            `Chronites L2: No open ${destRow === 'front' ? 'Future' : 'Past'} slot for Heralded ${reverted.name} → triggering (Play) then destroying.`
-          );
-          next = fireOnCardHeraldedHooks(next, actor, owner, reverted, 'FIELD');
-          const script = getCardScript(reverted);
-          const ops: EffectOp[] = [
-            ...(!options?.skipPlayEffects && !options?.effectsDisabled && script?.onPlay
-              ? script.onPlay
-              : []),
-            {
-              op: 'DESTROY_UNPLACED_CANDIDATE',
-              card: reverted,
-              owner: trueOwner,
-              controller: owner,
-              row: destRow,
-              reason: `Chronites L2: ${reverted.name} had no open slot after (Play)`,
-            },
-          ];
-          next = runEffectOps(
-            next,
-            ops,
-            { actor: owner, sourceCard: reverted, sourceInstanceId: null },
-            options?.cardCatalog
-          );
-          return { state: next, heralded: true };
-        }
+      const canAbsorbFreeSlotInRow =
+        !isFree &&
+        getEffectivePlayCost(next, fieldPlayer, reverted, {
+          cnDiscount: options?.cnDiscount,
+          fromOutsideField,
+        }).geneAbsorb > 0 &&
+        (destRow === 'front' ? fieldPlayer.frontSlots : fieldPlayer.backSlots).some(
+          (s, idx) =>
+            s !== null &&
+            s.controller === owner &&
+            !isBoardCardInactive(s) &&
+            !isSlotLocked(next, owner, destRow, idx)
+        );
 
+      if (
+        !openSlot &&
+        !canAbsorbFreeSlotInRow &&
+        !hasFactionAccess(fieldPlayer, 'Chronites', 2, undefined, next)
+      ) {
         next = destroyUnplacedBoardCandidate(
           next,
           trueOwner,
@@ -975,188 +903,61 @@ export function heraldCardWithResult(
         return { state: next, heralded: false };
       }
 
-      const arenaL2Unexhausted =
-        cardHasFaction(reverted, 'Arena') &&
-        hasFactionAccess(next.players[owner], 'Arena', 2, undefined, next);
-      const exhausted =
-        options?.exhausted !== undefined
-          ? options.exhausted
-          : isMinionCard(reverted)
-            ? !arenaL2Unexhausted
-            : false;
+      const resolvedOrigin: PlayCardOrigin =
+        options?.originOverride ??
+        (options?.fromInstanceId || options?.fromOnField
+          ? { zone: 'FIELD_BANISH', boardOwner: owner }
+          : { zone: 'DISCARD', discardOwner: trueOwner, rawCard: card });
 
-      // Keyword #66 (Unique): check AFTER confirming an open slot exists
-      const uniqueConflicts = findAllControlledUniqueConflicts(next, owner, reverted);
-      if (uniqueConflicts.length > 0) {
-        const lockedConflict = uniqueConflicts.find((c) =>
-          isSlotLocked(next, c.playerId, c.row, c.slotIndex)
-        );
-        if (lockedConflict) {
-          next = destroyUnplacedBoardCandidate(
-            next,
-            trueOwner,
-            owner,
-            reverted,
-            destRow,
-            `Unique rule conflict (${reverted.name})`,
-            { absorbedCards: paidAbsorbedEntries }
-          );
-          next = pushEvent(
-            next,
-            owner,
-            'RESOLVE',
-            `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — newly Heralded ${reverted.name} was destroyed before (Play) effects.`
-          );
-          return { state: next, heralded: false };
-        }
-        const copy = describeUniqueConflict(reverted, uniqueConflicts, 'Herald');
-        const baseDirectOp = {
-          op: 'UNIQUE_RESOLVE_DIRECT' as const,
-          existingInstanceId: uniqueConflicts[0].instance.instanceId,
-          existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
-          placementKind: 'HERALD' as const,
-          owner,
+      const spd = getEffectiveSpdInState(next, reverted, owner);
+      const stackItem: PlayCardStackItem = {
+        kind: 'PLAY_CARD',
+        id: `stack-herald-${next.nextEventSeq}`,
+        actor: owner,
+        card: { ...reverted, originalOwner: trueOwner },
+        targetRow: destRow,
+        targetSlotIndex: openSlot?.slotIndex ?? options?.targetSlotIndex ?? 0,
+        spd,
+        isReply: false,
+        fromHand: false,
+        costsAlreadyPaid: false,
+        origin: resolvedOrigin,
+        costOptions: {
+          free: isFree,
+          cnDiscount: options?.cnDiscount,
+          fromOutsideField,
+          forHerald: true,
+          costPayer: owner,
+          excludeAbsorbInstanceId: options?.fromInstanceId,
+        },
+        placementExtras: {
           trueOwner,
-          actor,
-          card: reverted,
-          destRow,
-          exhausted,
-          absorbedOnPlay: paidAbsorbedEntries.length > 0 ? paidAbsorbedEntries : undefined,
+          controller: owner,
+          exhaustedOverride: options?.exhausted,
           setAtk: options?.setAtk,
           setHp: options?.setHp,
           effectsDisabled: options?.effectsDisabled,
           skipPlayEffects: options?.skipPlayEffects,
-          customFlags: options?.customFlags,
-          customCounters: options?.customCounters,
-          afterPlayOps: options?.afterPlayOps,
-          reason: options?.reason,
-        };
-        return {
-          state: {
-            ...next,
-            pendingPrompt: {
-              kind: 'CHOOSE_OPTION',
-              player: owner,
-              title: copy.title,
-              description: copy.description,
-              options: [
-                {
-                  label: copy.destroyExistingLabel,
-                  ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
-                },
-                {
-                  label: copy.destroyNewLabel,
-                  ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
-                },
-              ],
-              remainingOps: [],
-              context: {
-                actor: owner,
-                sourceCard: reverted,
-                sourceInstanceId: null,
-              },
-            },
-          },
-          heralded: true,
-        };
-      }
-
-      const instance = makeBoardInstance(
-        `inst-${next.nextInstanceSeq}`,
-        reverted,
-        owner,
-        destRow,
-        openSlot.slotIndex,
-        exhausted,
-        {
-          owner: trueOwner,
-          controller: owner,
-          currentAtk: options?.setAtk !== undefined ? options.setAtk : reverted.atk,
-          currentHp: options?.setHp !== undefined ? options.setHp : reverted.hp,
-          maxHp: options?.setHp !== undefined ? options.setHp : reverted.hp,
-          absorbedCards: paidAbsorbedEntries,
-          effectsDisabled: Boolean(options?.effectsDisabled),
-          customFlags: options?.customFlags ? { ...options.customFlags } : {},
-          customCounters: options?.customCounters ? { ...options.customCounters } : {},
-        }
-      );
-
-      openSlot.slots[openSlot.slotIndex] = instance;
-      const latestFieldPlayer = next.players[owner];
-
-      next = {
-        ...next,
-        nextInstanceSeq: next.nextInstanceSeq + 1,
-        cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
-        players: {
-          ...next.players,
-          [owner]: {
-            ...latestFieldPlayer,
-            frontSlots: destRow === 'front' ? openSlot.slots : latestFieldPlayer.frontSlots,
-            backSlots: destRow === 'back' ? openSlot.slots : latestFieldPlayer.backSlots,
-          },
+          customFlags: options?.customFlags ? { ...options.customFlags } : undefined,
+          customCounters: options?.customCounters ? { ...options.customCounters } : undefined,
+          allowChroniteL2FullRowPlayDestroy: true,
+          autoFindOpenSlotInRow: options?.targetSlotIndex === undefined,
+          heraldActor: actor,
+          reasonLabel: options?.reason,
         },
       };
-      next = normalizePlayerBoardSlots(next, owner);
-      const livePlaced = findBoardInstance(next, instance.instanceId)?.instance ?? instance;
-      if (!isBoardCardInactive(livePlaced) && getStoreCapacityForInstance(livePlaced) > 0) {
-        next = openMachineStoreWindow(next, livePlaced.controller);
-      }
 
-      if (options?.reason) {
-        next = pushEvent(
-          next,
-          owner,
-          'EFFECT',
-          `Heralded ${reverted.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${livePlaced.slotIndex + 1} (${options.reason}).`
-        );
-      } else {
-        next = pushEvent(
-          next,
-          owner,
-          'EFFECT',
-          `Heralded ${reverted.name} to ${destRow === 'front' ? 'Future' : 'Past'} Slot ${livePlaced.slotIndex + 1}.`
-        );
-      }
-
-      next = firePlayWatchers(next, owner, livePlaced);
-      if (paidAbsorbedEntries.length > 0) {
-        const api = getEngineOpsApi();
-        for (const absEntry of paidAbsorbedEntries) {
-          next = fireOnCardAbsorbedHooks(next, livePlaced.instanceId, absEntry.card, api);
-          const selfAbsHook = getCardHooks(absEntry.card)?.onCardAbsorbed;
-          const latestHost = findBoardInstance(next, livePlaced.instanceId)?.instance;
-          if (selfAbsHook && latestHost) {
-            next = selfAbsHook({
-              state: next,
-              self: latestHost,
-              owner: latestHost.controller,
-              absorberInst: latestHost,
-              absorbedCard: absEntry.card,
-              api,
-            });
-          }
-        }
-      }
-      next = fireOnCardHeraldedHooks(next, actor, owner, reverted, 'FIELD');
-
-      const script = getCardScript(reverted);
-      const playOps: EffectOp[] = [
-        ...(!options?.skipPlayEffects && !options?.effectsDisabled && script?.onPlay
-          ? script.onPlay
-          : []),
-        ...(options?.afterPlayOps ?? []),
-      ];
-
-      if (playOps.length > 0 && !next.pendingPrompt && next.stage !== 'GAME_OVER') {
-        next = runEffectOps(
-          next,
-          playOps,
-          { actor: owner, sourceCard: reverted, sourceInstanceId: instance.instanceId },
-          options?.cardCatalog
-        );
-      }
-
+      next = pushStackItem(next, owner, stackItem, spd);
+      next = pushEvent(
+        next,
+        actor,
+        'PLAY',
+        `Heralding ${reverted.name} to ${destRow === 'front' ? 'Future' : 'Past'}${
+          isFree ? ' for free' : ''
+        } (SPD ${spd}, Speed Floor ${next.replyChain.speedFloor}${
+          options?.reason ? ` — ${options.reason}` : ''
+        }). ${next.players[next.priorityPlayer ?? otherPlayer(owner)].name} has Reply priority.`
+      );
       return { state: next, heralded: true };
     }
   }
@@ -1351,37 +1152,24 @@ function fireAgeRevertHooks(
   targetInst: BoardCardInstance,
   direction: 'AGE' | 'REVERT'
 ): MatchState {
-  let next = state;
-  const api = getEngineOpsApi();
-  const watchers: string[] = [];
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const p = next.players[pid];
-    for (const inst of [...p.frontSlots, ...p.backSlots]) {
-      if (!inst || inst.instanceId === targetInst.instanceId || isBoardCardInactive(inst)) continue;
-      watchers.push(inst.instanceId);
-      for (const att of inst.attachedActiveCards ?? []) {
-        if (!isBoardCardInactive(att)) watchers.push(att.instanceId);
-      }
-    }
-  }
-  for (const id of watchers) {
-    if (next.stage === 'GAME_OVER') break;
-    const fresh = findBoardInstance(next, id);
-    if (!fresh) continue;
-    for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-      if (h.onCardAgedOrReverted) {
-        next = h.onCardAgedOrReverted({
-          state: next,
-          self: fresh.instance,
-          owner: fresh.instance.controller,
-          targetInst,
-          direction,
-          api,
-        });
-      }
-    }
-  }
-  return next;
+  const watchers = collectSortedActiveBoardInstances(state).filter(
+    (b) =>
+      b.instanceId !== targetInst.instanceId &&
+      getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardAgedOrReverted))
+  );
+  if (watchers.length === 0) return state;
+  const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+    kind: 'WATCHER_HOOK',
+    hook: 'onCardAgedOrReverted',
+    watcherInstanceId: w.instanceId,
+    owner: w.controller,
+    payload: {
+      targetInstanceId: targetInst.instanceId,
+      targetSnapshot: targetInst,
+      direction,
+    },
+  }));
+  return enqueueOrDrainTriggeredEffects(state, items);
 }
 
 /**
@@ -1503,48 +1291,7 @@ export function ageOrRevertBoardInstance(
       })()
     : findOpenSlotInRow(next, controller, destRow);
 
-  if (!openSlot) {
-    if (hasFactionAccess(destPlayer, 'Chronites', 2, undefined, next)) {
-      next = pushEvent(
-        next,
-        controller,
-        'DUR',
-        `${current.card.name} ${actionVerb} into ${flippedDef.name}, but no open ${destRow === 'front' ? 'Future' : 'Past'} slot remained → triggering (Play) then destroying.`
-      );
-      const script = getCardScript(preservedFlippedDef);
-      const taggedPlayOps: EffectOp[] = (script?.onPlay ?? []).map((op) =>
-        op.op === 'FACTION_CUSTOM'
-          ? { ...op, payload: { ...op.payload, flippedFromStats } }
-          : op
-      );
-      const ops: EffectOp[] = [
-        ...taggedPlayOps,
-        {
-          op: 'DESTROY_UNPLACED_CANDIDATE',
-          card: preservedFlippedDef,
-          owner: trueOwner,
-          controller,
-          row: destRow,
-          reason: `Chronites L2: ${preservedFlippedDef.name} had no open slot after (Play)`,
-          flippedFromId: current.card.id,
-          flippedFromStats,
-        },
-      ];
-      next = runEffectOps(
-        next,
-        ops,
-        { actor: controller, sourceCard: preservedFlippedDef, sourceInstanceId: null },
-        options?.cardCatalog
-      );
-      return maybeOpenAgedPlayReplyOpportunity(
-        next,
-        controller,
-        preservedFlippedDef,
-        null,
-        direction
-      );
-    }
-
+  if (!openSlot && !hasFactionAccess(destPlayer, 'Chronites', 2, undefined, next)) {
     next = destroyUnplacedBoardCandidate(
       next,
       trueOwner,
@@ -1557,145 +1304,60 @@ export function ageOrRevertBoardInstance(
     return next;
   }
 
-  const arenaL2Unexhausted =
-    cardHasFaction(preservedFlippedDef, 'Arena') && hasFactionAccess(destPlayer, 'Arena', 2);
-  const entersExhausted = isMinionCard(preservedFlippedDef) ? !arenaL2Unexhausted : false;
-
-  // Keyword #66 (Unique): check AFTER confirming an open slot exists
-  const uniqueConflicts = findAllControlledUniqueConflicts(next, controller, preservedFlippedDef);
-  if (uniqueConflicts.length > 0) {
-    const lockedConflict = uniqueConflicts.find((c) =>
-      isSlotLocked(next, c.playerId, c.row, c.slotIndex)
-    );
-    if (lockedConflict) {
-      next = destroyUnplacedBoardCandidate(
-        next,
-        trueOwner,
-        controller,
-        preservedFlippedDef,
-        destRow,
-        `Unique rule conflict (${preservedFlippedDef.name})`,
-        {
-          flippedFromId: current.card.id,
-          flippedFromStats,
-        }
-      );
-      return pushEvent(
-        next,
-        controller,
-        'DUR',
-        `Unique rule: existing ${lockedConflict.instance.card.name} is in a locked slot — flipped ${preservedFlippedDef.name} was destroyed before (Play) effects.`
-      );
-    }
-    const copy = describeUniqueConflict(preservedFlippedDef, uniqueConflicts, 'flip into');
-    const baseDirectOp = {
-      op: 'UNIQUE_RESOLVE_DIRECT' as const,
-      existingInstanceId: uniqueConflicts[0].instance.instanceId,
-      existingInstanceIds: uniqueConflicts.map((c) => c.instance.instanceId),
-      placementKind: 'CHRONITE_FLIP' as const,
-      owner: controller,
+  const spd = getEffectiveSpdInState(next, preservedFlippedDef, controller);
+  const stackItem: PlayCardStackItem = {
+    kind: 'PLAY_CARD',
+    id: `stack-flip-${next.nextEventSeq}`,
+    actor: controller,
+    card: preservedFlippedDef,
+    targetRow: destRow,
+    targetSlotIndex: openSlot?.slotIndex ?? 0,
+    spd,
+    isReply: false,
+    fromHand: false,
+    costsAlreadyPaid: true,
+    origin: {
+      zone: 'CHRONITE_FLIP',
+      boardOwner,
+      direction,
+      previousRow: row,
+      previousSlotIndex: slotIndex,
+      previousCard: current.card,
+    },
+    costOptions: {
+      free: true,
+      fromOutsideField: false,
+    },
+    placementExtras: {
       trueOwner,
-      actor: controller,
-      card: preservedFlippedDef,
-      destRow,
-      exhausted: entersExhausted,
-      flippedFromId: current.card.id,
-      flippedFromStats,
-      flipDirection: direction,
-    };
-    return {
-      ...next,
-      pendingPrompt: {
-        kind: 'CHOOSE_OPTION',
-        player: controller,
-        title: copy.title,
-        description: copy.description,
-        options: [
-          {
-            label: copy.destroyExistingLabel,
-            ops: [{ ...baseDirectOp, mode: 'DESTROY_EXISTING' }],
-          },
-          {
-            label: copy.destroyNewLabel,
-            ops: [{ ...baseDirectOp, mode: 'DESTROY_NEW' }],
-          },
-        ],
-        remainingOps: [],
-        context: {
-          actor: controller,
-          sourceCard: preservedFlippedDef,
-          sourceInstanceId: null,
-        },
-      },
-    };
-  }
-
-  const flippedInstance = makeInstance(
-    `inst-${next.nextInstanceSeq}`,
-    preservedFlippedDef,
-    controller,
-    destRow,
-    openSlot.slotIndex,
-    entersExhausted,
-    {
-      owner: trueOwner,
       controller,
       flippedFromId: current.card.id,
       flippedFromStats,
-    }
-  );
-  openSlot.slots[openSlot.slotIndex] = flippedInstance;
-
-  const latestDest = next.players[controller];
-  next = {
-    ...next,
-    nextInstanceSeq: next.nextInstanceSeq + 1,
-    cardsPlayedThisTurn: (next.cardsPlayedThisTurn ?? 0) + 1,
-    players: {
-      ...next.players,
-      [controller]: {
-        ...latestDest,
-        frontSlots: destRow === 'front' ? openSlot.slots : latestDest.frontSlots,
-        backSlots: destRow === 'back' ? openSlot.slots : latestDest.backSlots,
-      },
+      flipDirection: direction,
+      allowChroniteL2FullRowPlayDestroy: true,
+      autoFindOpenSlotInRow: true,
+      reasonLabel: options?.reasonLabel,
     },
   };
-  next = normalizePlayerBoardSlots(next, controller);
-  const liveFlipped = findBoardInstance(next, flippedInstance.instanceId)?.instance ?? flippedInstance;
-  if (!isBoardCardInactive(liveFlipped) && getStoreCapacityForInstance(liveFlipped) > 0) {
-    next = openMachineStoreWindow(next, liveFlipped.controller);
-  }
 
-  next = pushEvent(
-    next,
-    controller,
-    'DUR',
-    `${current.card.name} ${actionVerb} into ${flippedDef.name} (${destRow === 'front' ? 'Future' : 'Past'} Slot ${liveFlipped.slotIndex + 1}).`
-  );
-
-  next = fireAgeRevertHooks(next, liveFlipped, direction);
-  next = firePlayWatchers(next, controller, liveFlipped);
-
-  const script = getCardScript(preservedFlippedDef);
-  if (script?.onPlay && script.onPlay.length > 0 && !next.pendingPrompt && next.stage !== 'GAME_OVER') {
-    next = runEffectOps(
+  if (direction === 'AGE' && controllerSuppressesReplyOnAge(next, controller)) {
+    next = pushEvent(
       next,
-      script.onPlay,
-      {
-        actor: controller,
-        sourceCard: preservedFlippedDef,
-        sourceInstanceId: flippedInstance.instanceId,
-      },
-      options?.cardCatalog
+      controller,
+      'EFFECT',
+      `${current.card.name} ${actionVerb} into ${preservedFlippedDef.name} (Reply Opportunity suppressed).`
     );
+    return completeResolvedPlayCardPlacement(next, stackItem, '', options?.cardCatalog);
   }
 
-  return maybeOpenAgedPlayReplyOpportunity(
+  next = pushStackItem(next, controller, stackItem, spd);
+  return pushEvent(
     next,
     controller,
-    preservedFlippedDef,
-    flippedInstance,
-    direction
+    'PLAY',
+    `${current.card.name} ${actionVerb} → revealed ${preservedFlippedDef.name} (SPD ${spd}, Speed Floor ${next.replyChain.speedFloor}). ${
+      next.players[next.priorityPlayer ?? otherPlayer(controller)].name
+    } has Reply priority.`
   );
 }
 

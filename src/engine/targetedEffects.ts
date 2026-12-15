@@ -89,6 +89,7 @@ import {
   spendAvailableMachinePower,
 } from './machines';
 import { buryCard } from './reanimators';
+import { withEffectScope } from './triggerQueue';
 import type {
   AttackStackItem,
   BoardRow,
@@ -115,6 +116,24 @@ import {
 import { runEffectOps } from './effectRunner';
 
 export function applyTargetedEffectOp(
+  state: MatchState,
+  op: EffectOp,
+  refs: TargetRef[],
+  context: EffectContext,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  const boardTargetIds = refs
+    .filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD')
+    .map((r) => r.instanceId);
+  return withEffectScope(
+    state,
+    context.sourceInstanceId,
+    boardTargetIds.length > 0 ? boardTargetIds : undefined,
+    (scopedState) => applyTargetedEffectOpScoped(scopedState, op, refs, context, cardCatalog)
+  );
+}
+
+function applyTargetedEffectOpScoped(
   state: MatchState,
   op: EffectOp,
   refs: TargetRef[],
@@ -508,27 +527,69 @@ export function applyTargetedEffectOp(
         const remainingQueue = next.resolutionQueue.filter((_, i) => i !== idx);
         next = { ...next, resolutionQueue: remainingQueue };
         if (canceled.kind === 'PLAY_CARD') {
-          next = sendCardToDiscard(next, canceled.actor, canceled.card);
-          for (const mp of canceled.attachedMpOnPlay ?? []) {
-            next = orphanCardsForPlayer(next, canceled.actor, [mp], {
-              forceMp: true,
-              reason: `${canceled.card.name} canceled`,
-            });
+          const cardToDiscard =
+            canceled.origin?.zone === 'HAND'
+              ? canceled.origin.originalHandCard
+              : canceled.origin?.zone === 'DISCARD' ||
+                  canceled.origin?.zone === 'DECK' ||
+                  canceled.origin?.zone === 'OBLIVION'
+                ? canceled.origin.rawCard
+                : canceled.card;
+          const trueOwner =
+            canceled.placementExtras?.trueOwner ??
+            cardToDiscard.originalOwner ??
+            canceled.actor;
+          next = sendCardToDiscard(next, canceled.actor, {
+            ...cardToDiscard,
+            originalOwner: trueOwner,
+          });
+          if (canceled.origin?.zone === 'HEADLINE_CROWD') {
+            const prevInst = canceled.origin.previousInstance;
+            if (prevInst.attachedMp.length > 0) {
+              next = orphanCardsForPlayer(next, prevInst.controller, prevInst.attachedMp, {
+                forceMp: true,
+                reason: `${canceled.card.name} canceled`,
+              });
+            }
+            if ((prevInst.absorbedCards ?? []).length > 0) {
+              next = detachOrphanedAbsorbedCardsFromHost(
+                next,
+                prevInst,
+                `${canceled.card.name} canceled`,
+                'ORPHANED',
+                api
+              );
+            }
+            if (prevInst.banishedUnder.length > 0) {
+              next = releaseBanishedUnder(next, prevInst, `${canceled.card.name} canceled`);
+            }
           }
-          for (const abs of canceled.absorbedOnPlay ?? []) {
-            const absCard = abs.faceDownHusk
-              ? { ...abs.card, originalFace: abs.card.originalFace ?? abs.card, faceState: 'HUSK' as const }
-              : abs.card;
-            next = rescueOrphanedHusksL3(next, canceled.actor, [absCard], {
-              reason: `${canceled.card.name} canceled`,
-              api,
-            });
+          if (canceled.costsAlreadyPaid) {
+            for (const mp of canceled.attachedMpOnPlay ?? []) {
+              next = orphanCardsForPlayer(next, canceled.actor, [mp], {
+                forceMp: true,
+                reason: `${canceled.card.name} canceled`,
+              });
+            }
+            for (const abs of canceled.absorbedOnPlay ?? []) {
+              const absCard = abs.faceDownHusk
+                ? {
+                    ...abs.card,
+                    originalFace: abs.card.originalFace ?? abs.card,
+                    faceState: 'HUSK' as const,
+                  }
+                : abs.card;
+              next = rescueOrphanedHusksL3(next, canceled.actor, [absCard], {
+                reason: `${canceled.card.name} canceled`,
+                api,
+              });
+            }
           }
           next = pushEvent(
             next,
             context.actor,
             'EFFECT',
-            `${context.sourceCard.name} canceled ${canceled.card.name} on the Reply Chain → sent to Discard!`
+            `${context.sourceCard.name} canceled ${canceled.card.name} on the Reply Chain → sent to Discard (0 play cost paid)!`
           );
         }
       }
@@ -1633,6 +1694,7 @@ export function applyTargetedEffectOp(
     }
 
     case 'NOBLE_REDIRECT_EFFECT': {
+      const outerQueueIds = new Set(next.resolutionQueue.map((q) => q.id));
       const applied = applyTargetedEffectOp(
         next,
         op.activeOp,
@@ -1640,7 +1702,6 @@ export function applyTargetedEffectOp(
         op.originalContext,
         cardCatalog
       );
-      if (applied.pendingPrompt) return applied;
       const redirectedIds = refs
         .filter((r): r is Extract<TargetRef, { kind: 'BOARD_CARD' }> => r.kind === 'BOARD_CARD')
         .map((r) => r.instanceId);
@@ -1656,6 +1717,28 @@ export function applyTargetedEffectOp(
               ],
             }
           : op.originalContext;
+      if (applied.pendingPrompt || (!next.replyChain.active && applied.replyChain.active)) {
+        if (op.remainingOps.length === 0) return applied;
+        const innerItems = applied.resolutionQueue.filter((q) => !outerQueueIds.has(q.id));
+        const outerItems = applied.resolutionQueue.filter((q) => outerQueueIds.has(q.id));
+        const contItem = {
+          kind: 'ACTIVATE_CARD_EFFECT' as const,
+          id: `redirect-cont-${applied.nextEventSeq}`,
+          actor: nextContext.actor,
+          sourceCard: nextContext.sourceCard,
+          sourceInstanceId: nextContext.sourceInstanceId,
+          abilityId: `redirect-cont-${applied.nextEventSeq}`,
+          label: `${nextContext.sourceCard.name} (continued)`,
+          spd: 0,
+          ops: op.remainingOps,
+          isOuterContinuation: true,
+        };
+        return {
+          ...applied,
+          nextEventSeq: applied.nextEventSeq + 1,
+          resolutionQueue: [...innerItems, contItem, ...outerItems],
+        };
+      }
       return runEffectOps(applied, op.remainingOps, nextContext, cardCatalog);
     }
 
@@ -1740,7 +1823,8 @@ export function applyTargetedEffectOp(
     }
 
     case 'HEADLINE_TARGET': {
-      for (const ref of refs) {
+      for (let idx = 0; idx < refs.length; idx++) {
+        const ref = refs[idx];
         if (ref.kind !== 'BOARD_CARD') continue;
         const preFound = findBoardInstance(next, ref.instanceId);
         if (!preFound) continue;
@@ -1749,18 +1833,19 @@ export function applyTargetedEffectOp(
           preFound.instance.card.faceState === 'CROWD_MEMBER' &&
           preFound.instance.controller === context.actor
         ) {
-          const paid = payHeadlineCrowdMemberCost(next, context.actor, preFound.instance, api);
-          if (!paid.paid) {
+          const check = canPayHeadlineCrowdMemberCost(next, context.actor, preFound.instance);
+          if (!check.legal) {
             next = pushEvent(
               next,
               context.actor,
               'ERROR',
-              `Cannot Headline ${preFound.instance.card.name}: ${paid.reason ?? 'unable to pay play cost.'}`
+              `Cannot Headline ${preFound.instance.card.name}: ${check.reason ?? 'unable to pay play cost.'}`
             );
             continue;
           }
-          next = paid.state;
         }
+        const prevChainLen = next.replyChain.items.length;
+        const wasChainActive = next.replyChain.active;
         next = headlineBoardCard(
           next,
           ref.instanceId,
@@ -1768,25 +1853,64 @@ export function applyTargetedEffectOp(
             free: op.free,
             unexhausted: op.unexhausted ?? true,
             reason: context.sourceCard.name,
+            cardCatalog,
           },
-          api,
-          (st, playedInst) => {
-            const script = getCardScript(playedInst.card);
-            if (script?.onPlay && script.onPlay.length > 0 && !st.pendingPrompt) {
-              return runEffectOps(
-                st,
-                script.onPlay,
-                {
-                  actor: playedInst.controller,
-                  sourceCard: playedInst.card,
-                  sourceInstanceId: playedInst.instanceId,
-                },
-                cardCatalog
-              );
-            }
-            return st;
-          }
+          api
         );
+
+        const openedHeadlinePlay =
+          (!wasChainActive && next.replyChain.active) ||
+          (next.replyChain.active && next.replyChain.items.length > prevChainLen);
+
+        if (openedHeadlinePlay) {
+          const postOps: EffectOp[] = [];
+          if (op.thenAttack && context.sourceInstanceId) {
+            postOps.push({
+              op: 'FACTION_CUSTOM',
+              handlerId: 'ARENA_POST_HEADLINE_ATTACK',
+              payload: {
+                attackerInstanceId: context.sourceInstanceId,
+                targetInstanceId: ref.instanceId,
+              },
+            });
+          }
+          const restRefs = refs.slice(idx + 1).filter((r) => r.kind === 'BOARD_CARD');
+          for (const remRef of restRefs) {
+            if (remRef.kind === 'BOARD_CARD') {
+              postOps.push({
+                op: 'FACTION_CUSTOM',
+                handlerId: 'AR_HEADLINE_DIRECT_INSTANCE',
+                payload: {
+                  targetInstanceId: remRef.instanceId,
+                  free: op.free,
+                  unexhausted: op.unexhausted ?? true,
+                  thenAttack: op.thenAttack,
+                },
+              });
+            }
+          }
+          if (postOps.length > 0) {
+            const contItem: StackItem = {
+              kind: 'ACTIVATE_CARD_EFFECT',
+              id: `hl-cont-${next.nextEventSeq}`,
+              actor: context.actor,
+              sourceCard: context.sourceCard,
+              sourceInstanceId: context.sourceInstanceId,
+              abilityId: 'headline-continuation',
+              label: `${context.sourceCard.name} (continued)`,
+              spd: 0,
+              ops: postOps,
+              isActivatable: context.isActivatable,
+              isOuterContinuation: true,
+            };
+            next = {
+              ...next,
+              nextEventSeq: next.nextEventSeq + 1,
+              resolutionQueue: [contItem, ...next.resolutionQueue],
+            };
+          }
+          return next;
+        }
 
         if (op.thenAttack && context.sourceInstanceId) {
           const tgtNow = findBoardInstance(next, ref.instanceId);

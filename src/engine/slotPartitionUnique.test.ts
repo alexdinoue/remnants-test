@@ -425,8 +425,11 @@ test('Temporary Arena Headline past rowCap works and is destroyed at End phase w
   assert.ok(crowd1 && isCrowdMember(crowd1));
   assert.ok(crowd2 && isCrowdMember(crowd2));
 
-  // Headline crowd1 into full Front -> temporarily placed into Front overflow index 7
+  // Headline crowd1 into full Front -> opens Reply Window, then temporarily placed into Front overflow index 7
   state = headlineBoardCard(state, crowd1.instanceId, { free: true }, getEngineOpsApi());
+  while (state.replyChain.active) {
+    state = passBoth(state);
+  }
   assert.equal(state.players.P1.frontSlots[5]?.card.faceState, 'DRONE');
   assert.equal(state.players.P1.frontSlots[6]?.customFlags.isClown, true);
   assert.equal(state.players.P1.frontSlots[7]?.card.id, 'KG030', 'Temporary Headlined card placed in overflow index 7');
@@ -491,7 +494,8 @@ test('Unique card safety: fizzles without Unique prompt on occupied/locked slot;
     'Existing Unique copy remains intact when incoming copy fizzles'
   );
   assert.equal(state.players.P1.frontSlots[1], null);
-  assert.equal(state.players.P1.discard[0]?.id, 'KG009', 'Fizzled incoming copy sent to discard');
+  assert.equal(state.players.P1.hand[0]?.id, 'KG009', 'Slot-blocked incoming hand play returns to Hand with 0 cost paid (A2)');
+  assert.equal(state.players.P1.discard.length, 0);
 
   // 2. Existing Unique is in a locked slot -> omit UNIQUE_DESTROY_EXISTING and auto-destroy incoming copy!
   let lockedExistingState = createInitialMatchState(
@@ -621,6 +625,9 @@ test('Unique enforcement on Headlined Crowd Member, Heralded Chronite, and Flipp
   assert.ok(crowdFan && isCrowdMember(crowdFan));
 
   hlState = headlineBoardCard(hlState, crowdFan.instanceId, { free: true }, getEngineOpsApi());
+  while (hlState.replyChain.active) {
+    hlState = passBoth(hlState);
+  }
   assert.equal(hlState.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Headlining a Crowd Member into a duplicate Unique prompts Unique conflict');
   // Choose option 1: destroy newly Headlined copy (keep existing)
   hlState = dispatchMatchAction(
@@ -659,10 +666,13 @@ test('Unique enforcement on Headlined Crowd Member, Heralded Chronite, and Flipp
       },
     },
   };
-  const heraldFull = heraldCard(hState, 'P1', cardById('CN038'), 'FIELD', {
+  let heraldFull = heraldCard(hState, 'P1', cardById('CN038'), 'FIELD', {
     forFree: true,
     cardCatalog: catalog,
   });
+  while (heraldFull.replyChain.active) {
+    heraldFull = passBoth(heraldFull);
+  }
   assert.notEqual(heraldFull.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Herald onto full row does NOT prompt Unique conflict');
   assert.equal(heraldFull.players.P1.frontSlots[0]?.instanceId, 'cmd-1', 'Existing Unique untouched');
 
@@ -681,6 +691,9 @@ test('Unique enforcement on Headlined Crowd Member, Heralded Chronite, and Flipp
     forFree: true,
     cardCatalog: catalog,
   });
+  while (heraldOpen.replyChain.active) {
+    heraldOpen = passBoth(heraldOpen);
+  }
   assert.equal(heraldOpen.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Herald into open slot prompts Unique conflict');
   // Choose option 0: replace existing CN038
   heraldOpen = dispatchMatchAction(
@@ -727,6 +740,9 @@ test('Unique enforcement on Headlined Crowd Member, Heralded Chronite, and Flipp
     makeBoardInstance,
     { cardCatalog: catalog }
   );
+  while (flipState.replyChain.active) {
+    flipState = passBoth(flipState);
+  }
   assert.equal(flipState.pendingPrompt?.kind, 'CHOOSE_OPTION', 'Aging into duplicate Unique CN046 prompts Unique conflict');
   flipState = dispatchMatchAction(
     flipState,

@@ -64,13 +64,15 @@ export function getPlayerFactionEffects(
   const isMyTurn = state.activePlayer === playerId;
   const isReplyOpen = state.replyChain.active;
   const hasPrompt = state.pendingPrompt !== null;
+  const isLockedInPay = Boolean(player.activePayDiscount?.lockedIn);
   const phase = state.phase;
-  const canUseNowBase = isMatchActive && isMyTurn && !isReplyOpen && !hasPrompt;
+  const canUseNowBase = isMatchActive && isMyTurn && !isReplyOpen && !hasPrompt && !isLockedInPay;
 
   const inactiveTimingReason = (requiredPhaseText: string): string => {
     if (!isMatchActive) return state.stage === 'GAME_OVER' ? 'Match over' : 'Setup';
     if (hasPrompt) return 'Resolve prompt';
     if (isReplyOpen) return 'Reply open';
+    if (isLockedInPay) return 'Finish/Cancel Pay';
     if (!isMyTurn) return 'Opp turn';
     return requiredPhaseText;
   };

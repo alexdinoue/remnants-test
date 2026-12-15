@@ -125,6 +125,9 @@ test('Chronites L0 Age/Revert: 0-DUR flips, flippedFromStats, exhausted minions 
   };
 
   state = resolveZeroDurForPlayer(state, 'P1', catalog);
+  while (state.replyChain.active) {
+    state = passBoth(state);
+  }
 
   // Both flipped to Future (frontSlots)
   assert.equal(state.players.P1.backSlots[0], null);
@@ -176,6 +179,10 @@ test('Chronites L0 Age/Revert: 0-DUR flips, flippedFromStats, exhausted minions 
     },
   };
   state = resolveZeroDurForPlayer(state, 'P1', catalog);
+  assert.equal(state.replyChain.active, true, 'Revert opens a Reply Window');
+  while (state.replyChain.active) {
+    state = passBoth(state);
+  }
   const revertedTrainee = state.players.P1.backSlots[0]!;
   assert.equal(revertedTrainee.card.id, 'CN007');
   assert.equal(revertedTrainee.flippedFromStats?.reason, 'REVERT');
@@ -372,6 +379,9 @@ test('Chronites L2: Future play from hand, Draw-phase 0-DUR flip, full-row (Play
     forFree: true,
     cardCatalog: catalog,
   });
+  while (state.replyChain.active) {
+    state = passBoth(state);
+  }
   assert.equal(state.players.P1.life, p1LifeBefore + 1, 'Full-row L2 Herald triggered (Play) effect');
   assert.equal(state.players.P1.discard[0]?.id, 'CN043', 'Full-row L2 Herald destroyed card after (Play)');
 
@@ -424,8 +434,11 @@ test('Chronites L2: Future play from hand, Draw-phase 0-DUR flip, full-row (Play
     catalog
   );
   assert.equal(l4State.lastError, null);
-  l4State = passBoth(l4State);
-  // Prompted to discard 1 hand card for 1 CN
+  l4State = passBoth(l4State); // resolves ACTIVATE_DISCARD_ABILITY -> reveals CN024 on replyChain
+  while (l4State.replyChain.active) {
+    l4State = passBoth(l4State);
+  }
+  // Prompted to pay 1 CN (Set-Aside or Hand discard)
   assert.equal(l4State.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
   l4State = dispatchMatchAction(
     l4State,
@@ -452,7 +465,9 @@ test('Chronites L2: Future play from hand, Draw-phase 0-DUR flip, full-row (Play
     catalog
   );
   assert.equal(l4State.lastError, null);
-  l4State = passBoth(l4State);
+  while (l4State.replyChain.active) {
+    l4State = passBoth(l4State);
+  }
   // After battle or no target, Planar Wraith RFGs and deals 1 DMG to controller
   assert.equal(l4State.players.P1.removedFromGame.some((c) => c.id === 'CN024' || c.id === 'CN023'), true);
   assert.equal(l4State.players.P1.life, lifeBeforeHand - 1);
@@ -635,6 +650,9 @@ test('Chronites Key Cards: CN005, CN020, CN022, CN026, CN034, CN035, CN045, CN04
     skipPlayEffects: true,
     cardCatalog: catalog,
   });
+  while (s2.replyChain.active) {
+    s2 = passBoth(s2);
+  }
   assert.equal(s2.players.P1.frontSlots[0]?.currentDur, 10, 'CN022 gained +3 DUR (7 -> 10)');
   assert.equal(s2.players.P1.backSlots[0]?.currentDur, 0, 'Heralded CN015 lost 3 DUR (3 -> 0)');
 
@@ -916,12 +934,18 @@ test('Chronites Key Cards: CN005, CN020, CN022, CN026, CN034, CN035, CN045, CN04
     },
   };
   s5 = tickDurationForPlayer(s5, 'P1', catalog);
+  while (s5.replyChain.active) {
+    s5 = passBoth(s5);
+  }
   if (s5.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
     s5 = dispatchMatchAction(
       s5,
       { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: [`board:${kg27.instanceId}`] },
       catalog
     );
+  }
+  while (s5.replyChain.active) {
+    s5 = passBoth(s5);
   }
   assert.equal(s5.players.P2.frontSlots[0]?.effectsDisabled, true, 'Reverted CN051 disabled Heralded card effects');
 
@@ -933,6 +957,9 @@ test('Chronites Key Cards: CN005, CN020, CN022, CN026, CN034, CN035, CN045, CN04
   );
   s5 = passBoth(s5);
   s5 = destroyBoardCard(s5, 'P1', 'front', 0, 'P2', 'Destroy test');
+  while (s5.replyChain.active) {
+    s5 = passBoth(s5);
+  }
   assert.equal(s5.players.P1.frontSlots[0], null, 'Phoenix left Front');
   const revertedEgg = s5.players.P1.backSlots.find((s) => s?.card.id === 'CN059');
   assert.ok(revertedEgg, 'CN060 Phoenix Reverted to CN059 Egg instead of dying');
@@ -1264,8 +1291,12 @@ test('Regression: CN005 Temporal Guidestone suppresses Reply Opportunity on Agin
     },
   };
   sNoGuide = resolveZeroDurForPlayer(sNoGuide, 'P1', catalog);
-  assert.equal(sNoGuide.players.P1.frontSlots[0]?.card.id, 'CN040');
   assert.equal(sNoGuide.replyChain.active, true, 'Aging without CN005 opens a Reply Opportunity');
+  assert.equal(
+    sNoGuide.replyChain.items[0]?.kind === 'PLAY_CARD' ? sNoGuide.replyChain.items[0].card.id : null,
+    'CN040'
+  );
+  assert.equal(sNoGuide.players.P1.frontSlots[0], null, 'Aged face enters field only after Replies');
   sNoGuide = dispatchMatchAction(sNoGuide, { type: 'PASS_PRIORITY', player: 'P1' }, catalog);
   sNoGuide = dispatchMatchAction(
     sNoGuide,
@@ -1273,6 +1304,26 @@ test('Regression: CN005 Temporal Guidestone suppresses Reply Opportunity on Agin
     catalog
   );
   assert.equal(sNoGuide.lastError, null, 'Opponent can Reply to Aged play when CN005 is absent');
+  while (sNoGuide.replyChain.active || sNoGuide.pendingPrompt) {
+    if (sNoGuide.replyChain.active) {
+      sNoGuide = passBoth(sNoGuide);
+    } else if (sNoGuide.pendingPrompt?.kind === 'CHOOSE_TARGETS') {
+      const ids =
+        sNoGuide.pendingPrompt.minTargets === 0
+          ? []
+          : sNoGuide.pendingPrompt.candidates
+              .slice(0, sNoGuide.pendingPrompt.minTargets)
+              .map((c) => c.id);
+      sNoGuide = dispatchMatchAction(
+        sNoGuide,
+        { type: 'RESOLVE_EFFECT_PROMPT', player: sNoGuide.pendingPrompt.player, selectedTargetIds: ids },
+        catalog
+      );
+    } else {
+      break;
+    }
+  }
+  assert.equal(sNoGuide.players.P1.frontSlots[0]?.card.id, 'CN040');
 
   // 2. With active CN005 on P1 field: Aging CN039 -> CN040 does NOT open a Reply Opportunity
   let sWithGuide = createInitialMatchState(cnL4, kgL4, 'MATCH');
@@ -1385,6 +1436,9 @@ test('Regression: Full-row L2+ Age preserves flippedFromStats for CN016 draw & r
   };
 
   state = resolveZeroDurForPlayer(state, 'P1', catalog);
+  while (state.replyChain.active) {
+    state = passBoth(state);
+  }
   // CN015 Aged -> CN016 into full Front: heals +3 (6 -> 9), draws 1 for Aged (deck 2 -> 1, hand 0 -> 1), then destroyed to Discard
   assert.equal(state.players.P1.life, 9, 'Full-row L2+ Age of CN016 healed 3 missing HP');
   assert.equal(state.players.P1.hand.length, 1, 'Full-row L2+ Age of CN016 drew 1 card because it Aged');
@@ -1665,6 +1719,9 @@ test('Regression: 0-DUR Chronites check flips each initial 0-DUR card at most on
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
     catalog
   );
+  while (twoAccel.replyChain.active) {
+    twoAccel = passBoth(twoAccel);
+  }
   assert.equal(twoAccel.pendingPrompt, null, '0-DUR batch must terminate after each initial CN019 flips once');
   assert.equal(twoAccel.players.P1.frontSlots[0]?.card.id, 'CN020', 'First CN019 Aged once into CN020 and stayed CN020');
   assert.equal(twoAccel.players.P1.frontSlots[1]?.card.id, 'CN020', 'Second CN019 Aged once into CN020 and stayed CN020');
@@ -1715,6 +1772,9 @@ test('Regression: 0-DUR Chronites check flips each initial 0-DUR card at most on
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
     catalog
   );
+  while (endBatch.replyChain.active) {
+    endBatch = passBoth(endBatch);
+  }
   // Only the 2 remaining initial candidates (end-accel and end-fledg) may appear in the next Flip Order prompt!
   assert.equal(endBatch.pendingPrompt?.kind, 'CHOOSE_OPTION');
   assert.equal(
@@ -1731,6 +1791,9 @@ test('Regression: 0-DUR Chronites check flips each initial 0-DUR card at most on
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
     catalog
   );
+  while (endBatch.replyChain.active) {
+    endBatch = passBoth(endBatch);
+  }
   assert.equal(endBatch.pendingPrompt, null);
   assert.equal(endBatch.activePlayer, 'P2', 'Turn transitioned to P2 after all 3 initial 0-DUR flips resolved once');
   assert.equal(endBatch.phase, 'S');
@@ -1781,6 +1844,9 @@ test('Regression: 0-DUR Chronites check flips each initial 0-DUR card at most on
   promptBatch = resolveZeroDurForPlayer(promptBatch, 'P1', catalog, {
     orderInstanceIds: ['cn09-zero', 'cn19-zero'],
   });
+  while (promptBatch.replyChain.active) {
+    promptBatch = passBoth(promptBatch);
+  }
   assert.equal(promptBatch.pendingPrompt?.kind, 'CHOOSE_TARGETS', 'CN010 (Play) opened target prompt mid-batch');
   // Target kg-replay so CN010 finishes its (Play), then CONTINUE_ZERO_DUR flips cn19-zero -> CN020 once and stops
   promptBatch = dispatchMatchAction(
@@ -1788,6 +1854,9 @@ test('Regression: 0-DUR Chronites check flips each initial 0-DUR card at most on
     { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedTargetIds: ['board:kg-replay'] },
     catalog
   );
+  while (promptBatch.replyChain.active) {
+    promptBatch = passBoth(promptBatch);
+  }
   assert.equal(promptBatch.pendingPrompt, null, 'Mid-batch prompt resumed and completed without looping on CN020');
   assert.equal(
     promptBatch.players.P1.frontSlots.some((s) => s?.card.id === 'CN010'),

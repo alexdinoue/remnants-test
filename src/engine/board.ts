@@ -18,6 +18,7 @@ import {
   isMinionCard,
   normalizeLeadingOrder,
 } from './factions';
+import { enqueueOrDrainTriggeredEffects } from './triggerQueue';
 import type {
   BoardCardInstance,
   BoardRow,
@@ -29,6 +30,7 @@ import type {
   PlayerId,
   PlayerResources,
   PlayerState,
+  QueuedTriggeredEffect,
   TurnPhase,
 } from './types';
 
@@ -635,27 +637,19 @@ export function checkDeckEmptiedHooks(state: MatchState, playerId: PlayerId): Ma
   ) {
     return state;
   }
-  let next = state;
-  const api = registeredOpsApiProvider();
-  const watchers = collectSortedActiveBoardInstances(next).filter((b) => b.controller === playerId);
-  for (const w of watchers) {
-    if (next.stage === 'GAME_OVER') break;
-    const fresh = findBoardInstance(next, w.instanceId);
-    if (!fresh || fresh.instance.controller !== playerId || isBoardCardInactive(fresh.instance)) {
-      continue;
-    }
-    for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-      if (h.onOwnerDeckEmptied) {
-        next = h.onOwnerDeckEmptied({
-          state: next,
-          self: fresh.instance,
-          owner: fresh.instance.controller,
-          api,
-        });
-      }
-    }
-  }
-  return next;
+  const watchers = collectSortedActiveBoardInstances(state).filter(
+    (b) =>
+      b.controller === playerId &&
+      getEffectiveHooksForInstance(b).some((h) => Boolean(h.onOwnerDeckEmptied))
+  );
+  if (watchers.length === 0) return state;
+  const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+    kind: 'WATCHER_HOOK',
+    hook: 'onOwnerDeckEmptied',
+    watcherInstanceId: w.instanceId,
+    owner: w.controller,
+  }));
+  return enqueueOrDrainTriggeredEffects(state, items);
 }
 
 export function getShelterProvider(
@@ -832,15 +826,33 @@ export function removeFromShelterLists(
 }
 
 export function cloneWithoutHistory(state: MatchState): Omit<MatchState, 'history'> {
-  const { history: _history, ...rest } = state;
-  return structuredClone(rest);
+  const {
+    history: _history,
+    promptCancelSnapshot: _snap,
+    preActivationCancelMeta: _meta,
+    ...rest
+  } = state;
+  return { ...structuredClone(rest), promptCancelSnapshot: null, preActivationCancelMeta: null };
+}
+
+export function captureCancelSnapshot(
+  state: MatchState
+): Omit<MatchState, 'history' | 'promptCancelSnapshot'> {
+  const {
+    history: _history,
+    promptCancelSnapshot: _snap,
+    preActivationCancelMeta: _meta,
+    ...rest
+  } = state;
+  return { ...structuredClone(rest), preActivationCancelMeta: null };
 }
 
 export function pushEvent(
   state: MatchState,
   actor: PlayerId | 'SYSTEM',
   kind: EngineEvent['kind'],
-  message: string
+  message: string,
+  meta?: { sourceInstanceId?: string; targetInstanceIds?: string[] }
 ): MatchState {
   if (state.fastSim) {
     return {
@@ -848,6 +860,10 @@ export function pushEvent(
       nextEventSeq: state.nextEventSeq + 1,
     };
   }
+  const sourceInstanceId = meta?.sourceInstanceId ?? state.activeSourceInstanceId ?? undefined;
+  const rawTargets = meta?.targetInstanceIds ?? state.activeTargetInstanceIds;
+  const targetInstanceIds =
+    rawTargets && rawTargets.length > 0 ? Array.from(new Set(rawTargets)) : undefined;
   const event: EngineEvent = {
     id: state.nextEventSeq,
     turn: state.turnNumber,
@@ -855,6 +871,8 @@ export function pushEvent(
     actor,
     kind,
     message,
+    ...(sourceInstanceId ? { sourceInstanceId } : {}),
+    ...(targetInstanceIds ? { targetInstanceIds } : {}),
   };
   return {
     ...state,
@@ -882,6 +900,12 @@ export function markPlayerDefeated(
     winReason: reason,
     pendingPrompt: null,
     resolutionQueue: [],
+    triggeredEffectQueue: [],
+    activeEffectDepth: 0,
+    activeSourceInstanceId: null,
+    activeTargetInstanceIds: undefined,
+    promptCancelSnapshot: null,
+    preActivationCancelMeta: null,
     replyChain: {
       active: false,
       speedFloor: 0,
@@ -976,25 +1000,22 @@ export function sendCardToDiscard(
   };
 
   if (options?.fromHand && registeredOpsApiProvider) {
-    const api = registeredOpsApiProvider();
-    const watcherIds = collectSortedActiveBoardInstances(next).map((b) => b.instanceId);
-    for (const wId of watcherIds) {
-      if (next.stage === 'GAME_OVER') break;
-      const fresh = findBoardInstance(next, wId);
-      if (!fresh) continue;
-      for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-        if (h.onCardDiscarded) {
-          next = h.onCardDiscarded({
-            state: next,
-            self: fresh.instance,
-            owner: fresh.instance.controller,
-            discardedCard: storedCard,
-            fromPlayer: actingController,
-            fromZone: 'HAND',
-            api,
-          });
-        }
-      }
+    const watchers = collectSortedActiveBoardInstances(next).filter((b) =>
+      getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardDiscarded))
+    );
+    if (watchers.length > 0) {
+      const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+        kind: 'WATCHER_HOOK',
+        hook: 'onCardDiscarded',
+        watcherInstanceId: w.instanceId,
+        owner: w.controller,
+        payload: {
+          discardedCard: storedCard,
+          fromPlayer: actingController,
+          fromZone: 'HAND',
+        },
+      }));
+      next = enqueueOrDrainTriggeredEffects(next, items);
     }
   }
 
@@ -1404,27 +1425,20 @@ export function drawCardsForPlayer(
     drawn += 1;
 
     if (next.stage === 'ACTIVE' && registeredOpsApiProvider) {
-      const api = registeredOpsApiProvider();
       const watchers = collectSortedActiveBoardInstances(next).filter(
-        (b) => b.controller === playerId
+        (b) =>
+          b.controller === playerId &&
+          getEffectiveHooksForInstance(b).some((h) => Boolean(h.onOwnerDrewCard))
       );
-      for (const w of watchers) {
-        if (next.stage === 'GAME_OVER') break;
-        const fresh = findBoardInstance(next, w.instanceId);
-        if (!fresh || fresh.instance.controller !== playerId || isBoardCardInactive(fresh.instance)) {
-          continue;
-        }
-        for (const h of getEffectiveHooksForInstance(fresh.instance)) {
-          if (h.onOwnerDrewCard) {
-            next = h.onOwnerDrewCard({
-              state: next,
-              self: fresh.instance,
-              owner: fresh.instance.controller,
-              drawnCard: topCard,
-              api,
-            });
-          }
-        }
+      if (watchers.length > 0) {
+        const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+          kind: 'WATCHER_HOOK',
+          hook: 'onOwnerDrewCard',
+          watcherInstanceId: w.instanceId,
+          owner: w.controller,
+          payload: { drawnCard: topCard },
+        }));
+        next = enqueueOrDrainTriggeredEffects(next, items);
       }
       if (deckEmptiedOnThisDraw && next.players[playerId].deck.length === 0) {
         next = checkDeckEmptiedHooks(next, playerId);

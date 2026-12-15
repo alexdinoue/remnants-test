@@ -7,6 +7,7 @@ import {
   OPENING_HAND_SIZE,
   STARTING_PLAYER_LIFE,
   applyLivingOnNonDrawHandEntry,
+  captureCancelSnapshot,
   checkDeckEmptiedHooks,
   createPlayerState,
   drawCardsForPlayer,
@@ -16,10 +17,8 @@ import {
   isSlotLocked,
   markPlayerDefeated,
   normalizePlayerBoardSlots,
-  orphanCardsForPlayer,
   otherPlayer,
   pushEvent,
-  removeFromShelterLists,
   sendCardToDiscard,
   snapshotHistory,
   updateBoardInstance,
@@ -38,18 +37,23 @@ import { getAttackLegality } from './combat';
 import {
   applyNonHandMpSpend,
   buildHandCostCandidates,
+  collectCnCostCandidates,
   collectMpCostCandidates,
+  collectStorePowerCostCandidates,
   formatMpSpendNote,
   getReserveMpForPlayer,
+  parseCnCostSourceIds,
   parseMpCostSourceIds,
+  parseStorePowerSourceIds,
+  shouldPromptCnPayment,
   shouldPromptMpPayment,
+  shouldPromptStorePowerPayment,
 } from './costs';
 import {
   applyDamageToBoardCard,
   convertBoardCardToMp,
   destroyBoardCard,
   getEngineOpsApi,
-  releaseBanishedUnder,
 } from './damage';
 import { shuffleCards } from './decks';
 import {
@@ -64,6 +68,7 @@ import {
 } from './effectRunner';
 import { hasFactionAccess } from './factionAccess';
 import {
+  canCardConsumeLockedPay,
   canPayHeadlineCrowdMemberCost,
   cardHasFaction,
   computePayDiscountForCard,
@@ -74,6 +79,7 @@ import {
   getEffectivePlayCost,
   getEffectiveSpdInState,
   getHandMpCardsCount,
+  getReanimatorHandPlayLimit,
   getRowSlotCapacity,
   isCardCombatPlayable,
   isCardRepliable,
@@ -83,7 +89,6 @@ import {
   validateLoyalty,
 } from './factions';
 import {
-  buildAbsorbedEntry,
   getAbsorbableUnitCountForInstance,
   validateGeneHuntersFactionRule,
 } from './geneHunters';
@@ -91,7 +96,6 @@ import {
   allocatePowerToStores,
   closeMachineStoreWindows,
   resolveTransferMachinePower,
-  spendAvailableMachinePower,
   validateMachinesFactionRule,
 } from './machines';
 import { buryCard } from './reanimators';
@@ -107,11 +111,13 @@ import {
 } from './phases';
 import {
   canReplyWithSpeed,
+  continueStackPlayCostResolution,
   drainResolutionQueue,
   pushStackItem,
   resolveReplyChain,
   resolveSingleStackItem,
 } from './stack';
+import { drainTriggeredEffectQueue, withEffectScope } from './triggerQueue';
 import type {
   AbsorbedCardEntry,
   BoardRow,
@@ -121,9 +127,13 @@ import type {
   MatchAction,
   MatchMode,
   MatchState,
+  PayDiscount,
+  PlayCardOrigin,
+  PlayCardStackItem,
   PlayerId,
   PlayerResources,
   PlayerState,
+  PreselectedPlayCosts,
   PromptCandidate,
   StackItem,
   TargetRef,
@@ -202,8 +212,13 @@ function enqueueCardPlay(args: {
   spd: number;
   isReply: boolean;
   fromHand: boolean;
+  origin?: PlayCardOrigin;
+  committedPay?: PayDiscount | null;
+  costsAlreadyPaid?: boolean;
+  costOptions?: PlayCardStackItem['costOptions'];
   attachedMpOnPlay?: CardDefinition[];
   absorbedOnPlay?: AbsorbedCardEntry[];
+  firestormSelfFinalHit?: boolean;
   playModeFlags?: {
     free?: boolean;
     skipPlayEffects?: boolean;
@@ -222,11 +237,15 @@ function enqueueCardPlay(args: {
     spd,
     isReply,
     fromHand,
+    origin,
+    committedPay,
+    costsAlreadyPaid,
+    costOptions,
     attachedMpOnPlay,
     absorbedOnPlay,
+    firestormSelfFinalHit,
     playModeFlags,
     costNote,
-    cardCatalog,
   } = args;
   const actorName = state.players[player].name;
   const newSpeedFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
@@ -240,6 +259,11 @@ function enqueueCardPlay(args: {
     spd,
     isReply,
     fromHand,
+    origin,
+    committedPay,
+    costsAlreadyPaid,
+    costOptions,
+    firestormSelfFinalHit,
     attachedMpOnPlay: attachedMpOnPlay && attachedMpOnPlay.length > 0 ? attachedMpOnPlay : undefined,
     absorbedOnPlay: absorbedOnPlay && absorbedOnPlay.length > 0 ? absorbedOnPlay : undefined,
     playModeFlags,
@@ -322,6 +346,53 @@ export function dispatchMatchAction(
   action: MatchAction,
   cardCatalog?: Map<string, CardDefinition>
 ): MatchState {
+  const result = dispatchMatchActionCore(state, action, cardCatalog);
+  if (
+    result.lastError === null &&
+    (result.stage === 'ACTIVE' || result.stage === 'GS_USE') &&
+    !result.pendingPrompt &&
+    !result.replyChain.active &&
+    (result.triggeredEffectQueue?.length ?? 0) > 0
+  ) {
+    return drainTriggeredEffectQueue(result, cardCatalog);
+  }
+  return result;
+}
+
+const PAY_LOCKED_BLOCKED_ACTIONS = new Set<MatchAction['type']>([
+  'CONVERT_HAND_CARD_TO_MP',
+  'CONVERT_BOARD_CARD_TO_MP',
+  'ATTACH_MP_TO_BOARD_CARD',
+  'OPEN_ATTACH_MP_PROMPT',
+  'ATTACH_MP_BATCH',
+  'ACTIVATE_BOARD_ABILITY',
+  'ACTIVATE_OBLIVION_ABILITY',
+  'ACTIVATE_DISCARD_ABILITY',
+  'TRANSFER_MACHINE_POWER',
+  'DECLARE_ATTACK',
+  'ACTIVATE_FACTION_RULE',
+  'EXHAUST_CROWD_MEMBER',
+  'RETURN_SIDELINED_TO_FRONT',
+]);
+
+function dispatchMatchActionCore(
+  state: MatchState,
+  action: MatchAction,
+  cardCatalog?: Map<string, CardDefinition>
+): MatchState {
+  if (
+    'player' in action &&
+    action.player &&
+    state.players[action.player]?.activePayDiscount?.lockedIn &&
+    PAY_LOCKED_BLOCKED_ACTIONS.has(action.type)
+  ) {
+    const paySource = state.players[action.player].activePayDiscount!.sourceName;
+    return failAction(
+      state,
+      action.player,
+      `Active Pay (${paySource}) locks you into playing a matching card — play a matching card or Cancel Pay first.`
+    );
+  }
   if (
     action.type === 'ADVANCE_PHASE' ||
     action.type === 'PLAY_CARD' ||
@@ -783,9 +854,26 @@ export function dispatchMatchAction(
         );
       }
 
+      if (
+        actorState.activePayDiscount?.lockedIn &&
+        !canCardConsumeLockedPay(state, actorState, action.card)
+      ) {
+        return failAction(
+          state,
+          action.player,
+          `Active Pay (${actorState.activePayDiscount.sourceName}) locks you into playing a matching card (or Cancel Pay first).`
+        );
+      }
+
       const spentPay =
         actorState.activePayDiscount !== null &&
+        canCardConsumeLockedPay(state, actorState, action.card) &&
         doesCardMatchPayFilter(action.card, actorState.activePayDiscount.filter);
+      const committedPay = spentPay ? actorState.activePayDiscount : null;
+      const payOptKey =
+        committedPay?.sourceInstanceId && committedPay?.abilityId
+          ? `ability:${committedPay.sourceInstanceId}:${committedPay.abilityId}`
+          : null;
 
       const withHistory: MatchState = {
         ...state,
@@ -797,6 +885,9 @@ export function dispatchMatchAction(
                 [action.player]: {
                   ...actorState,
                   activePayDiscount: spentPay ? null : actorState.activePayDiscount,
+                  optUsed: payOptKey
+                    ? { ...actorState.optUsed, [payOptKey]: 1 }
+                    : actorState.optUsed,
                   pendingSpdModifier: 0,
                 },
               }
@@ -811,6 +902,9 @@ export function dispatchMatchAction(
         spd,
         isReply: state.replyChain.active,
         fromHand: false,
+        committedPay,
+        costsAlreadyPaid: true,
+        costOptions: { free: true, fromOutsideField: false },
         cardCatalog,
       });
     }
@@ -996,6 +1090,25 @@ export function dispatchMatchAction(
         );
       }
 
+      if (!asPurityToken && cardHasFaction(cardToPlay, 'Reanimators')) {
+        const pendingReanimHandPlays = state.replyChain.items.filter(
+          (it) =>
+            it.kind === 'PLAY_CARD' &&
+            it.actor === action.player &&
+            it.fromHand &&
+            !it.playModeFlags?.asPurityToken &&
+            cardHasFaction(it.card, 'Reanimators')
+        ).length;
+        const cap = getReanimatorHandPlayLimit(actorState);
+        if (actorState.reanimatorHandPlaysThisTurn + pendingReanimHandPlays >= cap) {
+          return failAction(
+            state,
+            action.player,
+            `Reanimators hand-play cap reached (${actorState.reanimatorHandPlaysThisTurn + pendingReanimHandPlays}/${cap} this turn).`
+          );
+        }
+      }
+
       const effCost = getEffectivePlayCost(state, actorState, cardToPlay, {
         useAlternateCost: action.useAlternateCost,
         asPurityToken,
@@ -1009,36 +1122,134 @@ export function dispatchMatchAction(
           idx < actorState.hand.length &&
           Boolean(actorState.hand[idx].isMpCard)
       );
-      const attachedMpOnPlay = attachIndices.map((idx) => ({
-        ...actorState.hand[idx],
-        isMpCard: true,
-      }));
+      if (attachIndices.length > 0 && cardToPlay.faction !== 'Sorcerers') {
+        return failAction(
+          state,
+          action.player,
+          'Only Sorcerer cards can attach MP from hand when played.'
+        );
+      }
       const reservedSet = new Set<number>([action.handIndex, ...attachIndices]);
 
-      let cnFromPool = 0;
-      let setAsideUsed = 0;
-      let cnUnpaid = 0;
+      // Pre-select ambiguous cost choices before revealing onto replyChain (0 cost mutated yet per A2)
+      const prePlayCancelSnap = captureCancelSnapshot(state);
+      let resolvedCnCostSources: string[] | undefined = action.cnCostSources;
+      let cnFromPoolPreview = 0;
+      let setAsideUsedPreview = 0;
+      let cnUnpaidPreview = 0;
+
       if (effCost.chroniteCn > 0) {
-        const maxSetAside = Math.min(actorState.chroniteSetAsideCards.length, effCost.chroniteCn);
-        setAsideUsed = Math.max(
-          0,
-          Math.min(maxSetAside, action.useChroniteSetAsideCount ?? maxSetAside)
-        );
-        const remainingCn = effCost.chroniteCn - setAsideUsed;
-        cnFromPool = Math.min(actorState.resources.chroniteCn, remainingCn);
-        cnUnpaid = remainingCn - cnFromPool;
+        if (action.cnCostSources) {
+          const cnCands = collectCnCostCandidates(actorState, reservedSet);
+          const parsedCn = parseCnCostSourceIds(action.cnCostSources, cnCands);
+          if (!parsedCn.valid || action.cnCostSources.length !== effCost.chroniteCn) {
+            return failAction(
+              state,
+              action.player,
+              `Select exactly ${effCost.chroniteCn} valid CN source(s) to pay for ${cardToPlay.name}.`
+            );
+          }
+          parsedCn.handIndices.forEach((idx) => reservedSet.add(idx));
+          resolvedCnCostSources = [...action.cnCostSources];
+        } else if (
+          actorState.chroniteSetAsideCards.length > 0 &&
+          action.useChroniteSetAsideCount === undefined &&
+          !action.discardCostIndices
+        ) {
+          const nonCnHandReq =
+            (effCost.zalTax ?? 0) +
+            effCost.extraDiscard +
+            effCost.sorcererObliterate +
+            effCost.reanimatorBury;
+          const maxHandForCn = Math.max(
+            0,
+            actorState.hand.length - reservedSet.size - nonCnHandReq
+          );
+          const rawCnCands = collectCnCostCandidates(actorState, reservedSet);
+          const cnCands = rawCnCands.filter((c) => {
+            if (!c.id.startsWith('cn-hand:')) return true;
+            if (maxHandForCn <= 0 || c.ref.kind !== 'HAND_INDEX') return false;
+            if (effCost.sorcererMp > 0) {
+              const testRes = new Set<number>([...reservedSet, c.ref.index]);
+              if (collectMpCostCandidates(actorState, testRes).length < effCost.sorcererMp) {
+                return false;
+              }
+            }
+            return true;
+          });
+          if (cnCands.length < effCost.chroniteCn) {
+            return failAction(
+              state,
+              action.player,
+              `${cardToPlay.name} requires ${effCost.chroniteCn} CN (only ${cnCands.length} CN source(s) available).`
+            );
+          }
+          if (shouldPromptCnPayment(cnCands, effCost.chroniteCn)) {
+            return {
+              ...state,
+              lastError: null,
+              promptCancelSnapshot: prePlayCancelSnap,
+              pendingPrompt: {
+                kind: 'CHOOSE_COST_CARDS',
+                player: action.player,
+                title: `${cardToPlay.name} — Pay ${effCost.chroniteCn} CN`,
+                description: `Choose ${effCost.chroniteCn} CN source${effCost.chroniteCn > 1 ? 's' : ''} (Set-Aside CN cards and/or Hand cards to discard) for ${cardToPlay.name}.`,
+                minTargets: effCost.chroniteCn,
+                maxTargets: effCost.chroniteCn,
+                candidates: cnCands,
+                continuation: { kind: 'PLAY_FROM_HAND_CN', action },
+                canCancel: true,
+              },
+            };
+          }
+          const autoIds = cnCands.slice(0, effCost.chroniteCn).map((c) => c.id);
+          const parsedAuto = parseCnCostSourceIds(autoIds, cnCands);
+          parsedAuto.handIndices.forEach((idx) => reservedSet.add(idx));
+          resolvedCnCostSources = autoIds;
+        } else {
+          const maxSetAside = Math.min(actorState.chroniteSetAsideCards.length, effCost.chroniteCn);
+          setAsideUsedPreview = Math.max(
+            0,
+            Math.min(maxSetAside, action.useChroniteSetAsideCount ?? maxSetAside)
+          );
+          const remainingCn = effCost.chroniteCn - setAsideUsedPreview;
+          cnFromPoolPreview = Math.min(actorState.resources.chroniteCn, remainingCn);
+          cnUnpaidPreview = remainingCn - cnFromPoolPreview;
+        }
       }
 
-      const requiredHandDiscards = cnUnpaid + (effCost.zalTax ?? 0) + effCost.extraDiscard;
+      const requiredHandDiscards = cnUnpaidPreview + (effCost.zalTax ?? 0) + effCost.extraDiscard;
       const requiredObliterates = effCost.sorcererObliterate;
       const requiredBuries = effCost.reanimatorBury;
       const requiredAbsorbs = effCost.geneAbsorb;
+      const totalHandCostCards = requiredHandDiscards + requiredObliterates + requiredBuries;
 
       const availableOtherIndices = actorState.hand
         .map((_, idx) => idx)
         .filter((idx) => !reservedSet.has(idx));
+      if (availableOtherIndices.length < totalHandCostCards) {
+        return failAction(
+          state,
+          action.player,
+          `${cardToPlay.name} requires ${totalHandCostCards} other card(s) from hand to pay play costs (only ${availableOtherIndices.length} available).`
+        );
+      }
 
-      let discardIndices: number[] = [];
+      const buildEligibleHandPool = (): number[] =>
+        actorState.hand
+          .map((_, idx) => idx)
+          .filter((idx) => {
+            if (reservedSet.has(idx)) return false;
+            if (effCost.sorcererMp > 0 && actorState.hand[idx]?.isMpCard) {
+              const testRes = new Set<number>([...reservedSet, idx]);
+              if (collectMpCostCandidates(actorState, testRes).length < effCost.sorcererMp) {
+                return false;
+              }
+            }
+            return true;
+          });
+
+      let resolvedDiscardIndices: number[] | undefined;
       if (requiredHandDiscards > 0) {
         if (action.discardCostIndices) {
           const cleaned = Array.from(new Set(action.discardCostIndices)).filter(
@@ -1051,38 +1262,43 @@ export function dispatchMatchAction(
               `${cardToPlay.name} requires discarding ${requiredHandDiscards} other card${requiredHandDiscards > 1 ? 's' : ''} from hand as cost.`
             );
           }
-          discardIndices = cleaned;
+          cleaned.forEach((idx) => reservedSet.add(idx));
+          resolvedDiscardIndices = cleaned;
         } else {
-          if (availableOtherIndices.length < requiredHandDiscards) {
+          const discPool = buildEligibleHandPool();
+          if (discPool.length < requiredHandDiscards) {
             return failAction(
               state,
               action.player,
-              `${cardToPlay.name} requires discarding ${requiredHandDiscards} card${requiredHandDiscards > 1 ? 's' : ''} from hand (only ${availableOtherIndices.length} other card${availableOtherIndices.length === 1 ? '' : 's'} available).`
+              `${cardToPlay.name} requires discarding ${requiredHandDiscards} other card(s) from hand while preserving required MP.`
             );
           }
-          return {
-            ...state,
-            lastError: null,
-            pendingPrompt: {
-              kind: 'CHOOSE_COST_CARDS',
-              player: action.player,
-              title: `${cardToPlay.name} — Choose Discard Cost`,
-              description: `Select ${requiredHandDiscards} card${requiredHandDiscards > 1 ? 's' : ''} from your hand to discard as cost for playing ${cardToPlay.name}.`,
-              minTargets: requiredHandDiscards,
-              maxTargets: requiredHandDiscards,
-              candidates: buildHandCostCandidates(actorState, availableOtherIndices, 'cost-hand'),
-              continuation: { kind: 'PLAY_FROM_HAND_DISCARD', action },
-            },
-          };
+          if (discPool.length === requiredHandDiscards) {
+            discPool.forEach((idx) => reservedSet.add(idx));
+            resolvedDiscardIndices = discPool;
+          } else {
+            return {
+              ...state,
+              lastError: null,
+              promptCancelSnapshot: prePlayCancelSnap,
+              pendingPrompt: {
+                kind: 'CHOOSE_COST_CARDS',
+                player: action.player,
+                title: `${cardToPlay.name} — Choose Discard Cost`,
+                description: `Select ${requiredHandDiscards} card${requiredHandDiscards > 1 ? 's' : ''} from your hand to discard as cost for ${cardToPlay.name}.`,
+                minTargets: requiredHandDiscards,
+                maxTargets: requiredHandDiscards,
+                candidates: buildHandCostCandidates(actorState, discPool, 'cost-hand'),
+                continuation: { kind: 'PLAY_FROM_HAND_DISCARD', action },
+                canCancel: true,
+              },
+            };
+          }
         }
       }
-      discardIndices.forEach((idx) => reservedSet.add(idx));
 
-      let obliterateIndices: number[] = [];
+      let resolvedObliterateIndices: number[] | undefined;
       if (requiredObliterates > 0) {
-        const obPool = actorState.hand
-          .map((_, idx) => idx)
-          .filter((idx) => !reservedSet.has(idx));
         if (action.obliterateCostIndices) {
           const cleaned = Array.from(new Set(action.obliterateCostIndices)).filter(
             (idx) => !reservedSet.has(idx) && idx >= 0 && idx < actorState.hand.length
@@ -1094,45 +1310,43 @@ export function dispatchMatchAction(
               `${cardToPlay.name} requires obliterating ${requiredObliterates} other card(s) from hand (OB${requiredObliterates}).`
             );
           }
-          obliterateIndices = cleaned;
+          cleaned.forEach((idx) => reservedSet.add(idx));
+          resolvedObliterateIndices = cleaned;
         } else {
+          const obPool = buildEligibleHandPool();
           if (obPool.length < requiredObliterates) {
             return failAction(
               state,
               action.player,
-              `${cardToPlay.name} requires obliterating ${requiredObliterates} other card(s) from hand (OB${requiredObliterates}).`
+              `${cardToPlay.name} requires obliterating ${requiredObliterates} other card(s) from hand while preserving required MP.`
             );
           }
-          return {
-            ...state,
-            lastError: null,
-            pendingPrompt: {
-              kind: 'CHOOSE_COST_CARDS',
-              player: action.player,
-              title: `${cardToPlay.name} — Choose Obliterate Cost (OB${requiredObliterates})`,
-              description: `Select ${requiredObliterates} card${requiredObliterates > 1 ? 's' : ''} from your hand to obliterate as cost for playing ${cardToPlay.name}.`,
-              minTargets: requiredObliterates,
-              maxTargets: requiredObliterates,
-              candidates: buildHandCostCandidates(actorState, obPool, 'cost-hand'),
-              continuation: {
-                kind: 'PLAY_FROM_HAND_OBLITERATE',
-                action: {
-                  ...action,
-                  discardCostIndices:
-                    discardIndices.length > 0 ? discardIndices : action.discardCostIndices,
-                },
+          if (obPool.length === requiredObliterates) {
+            obPool.forEach((idx) => reservedSet.add(idx));
+            resolvedObliterateIndices = obPool;
+          } else {
+            return {
+              ...state,
+              lastError: null,
+              promptCancelSnapshot: prePlayCancelSnap,
+              pendingPrompt: {
+                kind: 'CHOOSE_COST_CARDS',
+                player: action.player,
+                title: `${cardToPlay.name} — Choose Obliterate Cost (OB${requiredObliterates})`,
+                description: `Select ${requiredObliterates} card${requiredObliterates > 1 ? 's' : ''} from your hand to obliterate as cost for ${cardToPlay.name}.`,
+                minTargets: requiredObliterates,
+                maxTargets: requiredObliterates,
+                candidates: buildHandCostCandidates(actorState, obPool, 'cost-hand'),
+                continuation: { kind: 'PLAY_FROM_HAND_OBLITERATE', action },
+                canCancel: true,
               },
-            },
-          };
+            };
+          }
         }
-        obliterateIndices.forEach((idx) => reservedSet.add(idx));
       }
 
-      let buryIndices: number[] = [];
+      let resolvedBuryIndices: number[] | undefined;
       if (requiredBuries > 0) {
-        const buryPool = actorState.hand
-          .map((_, idx) => idx)
-          .filter((idx) => !reservedSet.has(idx));
         if (action.buryCostIndices) {
           const cleaned = Array.from(new Set(action.buryCostIndices)).filter(
             (idx) => !reservedSet.has(idx) && idx >= 0 && idx < actorState.hand.length
@@ -1144,49 +1358,46 @@ export function dispatchMatchAction(
               `${cardToPlay.name} requires burying ${requiredBuries} other card(s) from hand (B${requiredBuries}).`
             );
           }
-          buryIndices = cleaned;
+          cleaned.forEach((idx) => reservedSet.add(idx));
+          resolvedBuryIndices = cleaned;
         } else {
+          const buryPool = buildEligibleHandPool();
           if (buryPool.length < requiredBuries) {
             return failAction(
               state,
               action.player,
-              `${cardToPlay.name} requires burying ${requiredBuries} other card(s) from hand (B${requiredBuries}).`
+              `${cardToPlay.name} requires burying ${requiredBuries} other card(s) from hand while preserving required MP.`
             );
           }
-          return {
-            ...state,
-            lastError: null,
-            pendingPrompt: {
-              kind: 'CHOOSE_COST_CARDS',
-              player: action.player,
-              title: `${cardToPlay.name} — Choose Bury Cost (B${requiredBuries})`,
-              description: `Select ${requiredBuries} card${requiredBuries > 1 ? 's' : ''} from your hand to Bury as cost for playing ${cardToPlay.name}.`,
-              minTargets: requiredBuries,
-              maxTargets: requiredBuries,
-              candidates: buildHandCostCandidates(actorState, buryPool, 'cost-hand'),
-              continuation: {
-                kind: 'PLAY_FROM_HAND_BURY',
-                action: {
-                  ...action,
-                  discardCostIndices:
-                    discardIndices.length > 0 ? discardIndices : action.discardCostIndices,
-                  obliterateCostIndices:
-                    obliterateIndices.length > 0
-                      ? obliterateIndices
-                      : action.obliterateCostIndices,
-                },
+          if (buryPool.length === requiredBuries) {
+            buryPool.forEach((idx) => reservedSet.add(idx));
+            resolvedBuryIndices = buryPool;
+          } else {
+            return {
+              ...state,
+              lastError: null,
+              promptCancelSnapshot: prePlayCancelSnap,
+              pendingPrompt: {
+                kind: 'CHOOSE_COST_CARDS',
+                player: action.player,
+                title: `${cardToPlay.name} — Choose Bury Cost (B${requiredBuries})`,
+                description: `Select ${requiredBuries} card${requiredBuries > 1 ? 's' : ''} from your hand to bury as cost for ${cardToPlay.name}.`,
+                minTargets: requiredBuries,
+                maxTargets: requiredBuries,
+                candidates: buildHandCostCandidates(actorState, buryPool, 'cost-hand'),
+                continuation: { kind: 'PLAY_FROM_HAND_BURY', action },
+                canCancel: true,
               },
-            },
-          };
+            };
+          }
         }
-        buryIndices.forEach((idx) => reservedSet.add(idx));
       }
 
-      let absorbTargetIds: string[] = [];
+      let resolvedAbsorbIds: string[] | undefined;
       if (requiredAbsorbs > 0) {
         const controlledInstances: Array<{
-          playerId: PlayerId;
-          inst: NonNullable<PlayerState['frontSlots'][number]>;
+          inst: import('./types').BoardCardInstance;
+          instId: string;
           units: number;
         }> = [];
         for (const pid of ['P1', 'P2'] as PlayerId[]) {
@@ -1195,8 +1406,8 @@ export function dispatchMatchAction(
             if (!inst || inst.controller !== action.player || isBoardCardInactive(inst)) return;
             if (isSlotLocked(state, pid, 'front', idx)) return;
             controlledInstances.push({
-              playerId: pid,
               inst,
+              instId: inst.instanceId,
               units: getAbsorbableUnitCountForInstance(inst),
             });
           });
@@ -1204,8 +1415,8 @@ export function dispatchMatchAction(
             if (!inst || inst.controller !== action.player || isBoardCardInactive(inst)) return;
             if (isSlotLocked(state, pid, 'back', idx)) return;
             controlledInstances.push({
-              playerId: pid,
               inst,
+              instId: inst.instanceId,
               units: getAbsorbableUnitCountForInstance(inst),
             });
           });
@@ -1222,7 +1433,7 @@ export function dispatchMatchAction(
           const cleanedIds = Array.from(new Set(action.absorbTargetInstanceIds));
           let chosenUnits = 0;
           for (const id of cleanedIds) {
-            const match = controlledInstances.find((e) => e.inst.instanceId === id);
+            const match = controlledInstances.find((e) => e.instId === id);
             if (!match) {
               return failAction(
                 state,
@@ -1239,147 +1450,180 @@ export function dispatchMatchAction(
               `${cardToPlay.name} requires absorbing at least ${requiredAbsorbs} unit(s) (selected ${chosenUnits}).`
             );
           }
-          absorbTargetIds = cleanedIds;
+          resolvedAbsorbIds = cleanedIds;
+        } else if (
+          controlledInstances.length === 1 ||
+          totalUnitsAvailable === requiredAbsorbs
+        ) {
+          resolvedAbsorbIds = controlledInstances.map((e) => e.instId);
         } else {
-          const candidates: PromptCandidate[] = controlledInstances.map(({ playerId, inst, units }) => ({
+          const absorbCandidates: PromptCandidate[] = controlledInstances.map(({ inst, units }) => ({
             id: `cost-absorb:${inst.instanceId}`,
-            label: `${inst.card.name} (${inst.row} #${inst.slotIndex + 1})`,
-            sublabel: units > 1 ? `Counts as ${units} units` : '1 unit',
-            ref: {
-              kind: 'BOARD_CARD',
-              playerId,
-              row: inst.row,
-              slotIndex: inst.slotIndex,
-              instanceId: inst.instanceId,
-            },
+            label: `${inst.card.name} (${inst.row === 'front' ? 'Front' : 'Back'} #${inst.slotIndex + 1})`,
+            sublabel: units > 1 ? `Counts as ${units} Absorb units` : '1 Absorb unit',
+            ref: { kind: 'BOARD_CARD', instanceId: inst.instanceId },
           }));
           return {
             ...state,
             lastError: null,
+            promptCancelSnapshot: prePlayCancelSnap,
             pendingPrompt: {
               kind: 'CHOOSE_COST_CARDS',
               player: action.player,
-              title: `${cardToPlay.name} — Choose Absorb Targets (A${requiredAbsorbs})`,
-              description: `Select controlled board card(s) providing at least ${requiredAbsorbs} Absorb unit(s) for playing ${cardToPlay.name}.`,
+              title: `${cardToPlay.name} — Choose Absorb Cost (A${requiredAbsorbs})`,
+              description: `Select controlled card(s) on your field totaling at least ${requiredAbsorbs} Absorb unit${requiredAbsorbs > 1 ? 's' : ''} for ${cardToPlay.name}.`,
               minTargets: 1,
-              maxTargets: Math.min(candidates.length, requiredAbsorbs),
-              candidates,
-              continuation: {
-                kind: 'PLAY_FROM_HAND_ABSORB',
-                action: {
-                  ...action,
-                  discardCostIndices:
-                    discardIndices.length > 0 ? discardIndices : action.discardCostIndices,
-                  obliterateCostIndices:
-                    obliterateIndices.length > 0
-                      ? obliterateIndices
-                      : action.obliterateCostIndices,
-                  buryCostIndices:
-                    buryIndices.length > 0 ? buryIndices : action.buryCostIndices,
-                },
-              },
+              maxTargets: Math.min(requiredAbsorbs, absorbCandidates.length),
+              candidates: absorbCandidates,
+              continuation: { kind: 'PLAY_FROM_HAND_ABSORB', action },
+              canCancel: true,
             },
           };
         }
       }
 
-      const reqMachineP = effCost.machinePower;
-      let reqArenaC = effCost.arenaCheers;
-      let reqArenaB = effCost.arenaBoos;
-      if (effCost.arenaEitherCheerOrBoo > 0) {
-        const reqEither = effCost.arenaEitherCheerOrBoo;
-        if (
-          actorState.resources.arenaCheers >= reqEither &&
-          actorState.resources.arenaCheers >= actorState.resources.arenaBoos
-        ) {
-          reqArenaC = reqEither;
-        } else if (actorState.resources.arenaBoos >= reqEither) {
-          reqArenaB = reqEither;
-        } else {
-          reqArenaC = reqEither;
-        }
-      }
-      const reqSorcererMp = effCost.sorcererMp;
-
-      let mpHandIndices: number[] = [];
-      let mpPoolCount = 0;
-      let mpReserveSpend = new Map<string, number>();
-      if (reqSorcererMp > 0) {
+      let resolvedMpSources: string[] | undefined;
+      if (effCost.sorcererMp > 0) {
         const mpCandidates = collectMpCostCandidates(actorState, reservedSet);
-        if (mpCandidates.length < reqSorcererMp) {
+        if (mpCandidates.length < effCost.sorcererMp) {
           return failAction(
             state,
             action.player,
-            `${cardToPlay.name} requires ${reqSorcererMp} MP after reserving attached MP (only ${mpCandidates.length} MP available).`
+            `${cardToPlay.name} requires ${effCost.sorcererMp} MP after reserving attached MP and hand costs (only ${mpCandidates.length} MP available).`
           );
         }
         if (action.mpCostSources) {
           const parsedMp = parseMpCostSourceIds(action.mpCostSources, mpCandidates);
-          if (!parsedMp.valid || action.mpCostSources.length !== reqSorcererMp) {
+          if (!parsedMp.valid || action.mpCostSources.length !== effCost.sorcererMp) {
             return failAction(
               state,
               action.player,
-              `Select exactly ${reqSorcererMp} valid MP source${reqSorcererMp > 1 ? 's' : ''} to pay for ${cardToPlay.name}.`
+              `Select exactly ${effCost.sorcererMp} valid MP source${effCost.sorcererMp > 1 ? 's' : ''} to pay for ${cardToPlay.name}.`
             );
           }
-          mpHandIndices = parsedMp.handIndices;
-          mpPoolCount = parsedMp.poolCount;
-          mpReserveSpend = parsedMp.reserveSpend;
-        } else if (shouldPromptMpPayment(mpCandidates, reqSorcererMp)) {
+          resolvedMpSources = [...action.mpCostSources];
+        } else if (!shouldPromptMpPayment(mpCandidates, effCost.sorcererMp)) {
+          resolvedMpSources = mpCandidates.slice(0, effCost.sorcererMp).map((c) => c.id);
+        } else {
           return {
             ...state,
             lastError: null,
+            promptCancelSnapshot: prePlayCancelSnap,
             pendingPrompt: {
               kind: 'CHOOSE_COST_CARDS',
               player: action.player,
-              title: `${cardToPlay.name} — Choose ${reqSorcererMp} MP to Pay`,
-              description: `Choose which ${reqSorcererMp} MP card${reqSorcererMp > 1 ? 's' : ''} (or reserve MP) to spend for playing ${cardToPlay.name}.`,
-              minTargets: reqSorcererMp,
-              maxTargets: reqSorcererMp,
+              title: `${cardToPlay.name} — Choose ${effCost.sorcererMp} MP to Pay`,
+              description: `Choose which ${effCost.sorcererMp} MP card${effCost.sorcererMp > 1 ? 's' : ''} (or reserve MP) to spend for ${cardToPlay.name}.`,
+              minTargets: effCost.sorcererMp,
+              maxTargets: effCost.sorcererMp,
               candidates: mpCandidates,
-              continuation: {
-                kind: 'PLAY_FROM_HAND_MP',
-                action: {
-                  ...action,
-                  discardCostIndices:
-                    discardIndices.length > 0 ? discardIndices : action.discardCostIndices,
-                  obliterateCostIndices:
-                    obliterateIndices.length > 0 ? obliterateIndices : action.obliterateCostIndices,
-                  buryCostIndices:
-                    buryIndices.length > 0 ? buryIndices : action.buryCostIndices,
-                  absorbTargetInstanceIds:
-                    absorbTargetIds.length > 0 ? absorbTargetIds : action.absorbTargetInstanceIds,
-                },
-              },
+              continuation: { kind: 'PLAY_FROM_HAND_MP', action },
+              canCancel: true,
             },
           };
-        } else {
-          const parsedMp = parseMpCostSourceIds(
-            mpCandidates.slice(0, reqSorcererMp).map((c) => c.id),
-            mpCandidates
-          );
-          mpHandIndices = parsedMp.handIndices;
-          mpPoolCount = parsedMp.poolCount;
-          mpReserveSpend = parsedMp.reserveSpend;
         }
-        mpHandIndices.forEach((idx) => reservedSet.add(idx));
       }
 
-      const nextHandAfterBase = actorState.hand.filter((_, idx) => !reservedSet.has(idx));
-      const costDiscardedCards = discardIndices.map((idx) => actorState.hand[idx]);
-      const costBuriedCards = buryIndices.map((idx) => actorState.hand[idx]);
-      const costObliteratedCards = obliterateIndices.map((idx) => ({
-        ...actorState.hand[idx],
-        isMpCard: false,
-      }));
-      const costMpHandCards = mpHandIndices.map((idx) => actorState.hand[idx]);
+      let resolvedMachinePowerSources: string[] | undefined;
+      if (effCost.machinePower > 0) {
+        const storePowerNeeded = Math.max(
+          0,
+          effCost.machinePower - Math.max(0, actorState.resources.machinePower)
+        );
+        if (storePowerNeeded > 0) {
+          const pwrCands = collectStorePowerCostCandidates(state, action.player);
+          if (action.machinePowerSources) {
+            const parsedPwr = parseStorePowerSourceIds(
+              action.machinePowerSources,
+              pwrCands.candidates
+            );
+            if (!parsedPwr.valid || action.machinePowerSources.length !== storePowerNeeded) {
+              return failAction(
+                state,
+                action.player,
+                `Select exactly ${storePowerNeeded} valid Stored Power source(s) to pay for ${cardToPlay.name}.`
+              );
+            }
+            resolvedMachinePowerSources = [...action.machinePowerSources];
+          } else if (
+            shouldPromptStorePowerPayment(
+              pwrCands.candidates,
+              pwrCands.storeInstanceCount,
+              storePowerNeeded
+            )
+          ) {
+            return {
+              ...state,
+              lastError: null,
+              promptCancelSnapshot: prePlayCancelSnap,
+              pendingPrompt: {
+                kind: 'CHOOSE_COST_CARDS',
+                player: action.player,
+                title: `${cardToPlay.name} — Choose Stored Power (${storePowerNeeded}P)`,
+                description: `Choose ${storePowerNeeded} Stored Power unit${storePowerNeeded > 1 ? 's' : ''} across your Store cards to pay for ${cardToPlay.name}.`,
+                minTargets: storePowerNeeded,
+                maxTargets: storePowerNeeded,
+                candidates: pwrCands.candidates,
+                continuation: { kind: 'PLAY_FROM_HAND_POWER', action },
+                canCancel: true,
+              },
+            };
+          } else {
+            resolvedMachinePowerSources = pwrCands.candidates
+              .slice(0, storePowerNeeded)
+              .map((c) => c.id);
+          }
+        }
+      }
 
-      const usedSetAsideCards =
-        setAsideUsed > 0 ? actorState.chroniteSetAsideCards.slice(0, setAsideUsed) : [];
-      const remainingSetAsideCards =
-        setAsideUsed > 0
-          ? actorState.chroniteSetAsideCards.slice(setAsideUsed)
-          : actorState.chroniteSetAsideCards;
+      // Shift preselected hand indices down by 1 for indices > action.handIndex after removing the revealed card
+      const shiftHandIdx = (idx: number): number =>
+        idx > action.handIndex ? idx - 1 : idx;
+      const shiftPrefixedHandId = (id: string, prefix: string): string => {
+        if (!id.startsWith(prefix)) return id;
+        const rawIdx = Number(id.slice(prefix.length));
+        if (!Number.isInteger(rawIdx)) return id;
+        return `${prefix}${shiftHandIdx(rawIdx)}`;
+      };
+
+      const preselectedCosts: PreselectedPlayCosts = {
+        ...(attachIndices.length > 0
+          ? { attachedMpHandIndices: attachIndices.map(shiftHandIdx) }
+          : {}),
+        ...(resolvedDiscardIndices
+          ? { discardCostIndices: resolvedDiscardIndices.map(shiftHandIdx) }
+          : {}),
+        ...(resolvedObliterateIndices
+          ? { obliterateCostIndices: resolvedObliterateIndices.map(shiftHandIdx) }
+          : {}),
+        ...(resolvedBuryIndices
+          ? { buryCostIndices: resolvedBuryIndices.map(shiftHandIdx) }
+          : {}),
+        ...(resolvedAbsorbIds
+          ? { absorbTargetInstanceIds: [...resolvedAbsorbIds] }
+          : {}),
+        ...(resolvedMpSources
+          ? {
+              mpCostSources: resolvedMpSources.map((id) =>
+                shiftPrefixedHandId(id, 'mp-hand:')
+              ),
+            }
+          : {}),
+        ...(resolvedCnCostSources
+          ? {
+              cnCostSources: resolvedCnCostSources.map((id) =>
+                shiftPrefixedHandId(id, 'cn-hand:')
+              ),
+            }
+          : {}),
+        ...(action.useChroniteSetAsideCount !== undefined
+          ? { useChroniteSetAsideCount: action.useChroniteSetAsideCount }
+          : {}),
+        ...(action.arenaSpendChoice ? { arenaSpendChoice: action.arenaSpendChoice } : {}),
+        ...(resolvedMachinePowerSources
+          ? { machinePowerSources: [...resolvedMachinePowerSources] }
+          : {}),
+      };
 
       const consumedActivePay =
         !effCost.costReductionBlocked &&
@@ -1387,187 +1631,69 @@ export function dispatchMatchAction(
         (cardHasFaction(cardToPlay, 'Kingdom') ||
           hasFactionAccess(actorState, 'Kingdom', 2, undefined, state)) &&
         doesCardMatchPayFilter(cardToPlay, actorState.activePayDiscount.filter);
+      const committedPay = consumedActivePay ? actorState.activePayDiscount : null;
+      const payOptKey =
+        committedPay?.sourceInstanceId && committedPay?.abilityId
+          ? `ability:${committedPay.sourceInstanceId}:${committedPay.abilityId}`
+          : null;
 
-      const consumedPendingCostRed =
-        !effCost.costReductionBlocked &&
-        actorState.pendingCostReduction !== null &&
-        actorState.pendingCostReduction.remainingTurns === undefined &&
-        (actorState.pendingCostReduction.filter === 'ANY' ||
-          (actorState.pendingCostReduction.filter === 'CHRONITES' &&
-            cardHasFaction(cardToPlay, 'Chronites')) ||
-          (actorState.pendingCostReduction.filter === 'NON_CHRONITES' &&
-            !cardHasFaction(cardToPlay, 'Chronites')));
-
-      const nextResources: PlayerResources = {
-        ...actorState.resources,
-        arenaCheers: Math.max(0, actorState.resources.arenaCheers - reqArenaC),
-        arenaBoos: Math.max(0, actorState.resources.arenaBoos - reqArenaB),
-        chroniteCn: Math.max(0, actorState.resources.chroniteCn - cnFromPool),
-      };
-
-      let workingState: MatchState = {
+      // Reveal step only: remove ONLY the played card from hand (all costs & attached MP commit post-Reply at Cost Paid!)
+      const nextHandAfterReveal = actorState.hand.filter((_, idx) => idx !== action.handIndex);
+      const workingState: MatchState = {
         ...state,
         history: snapshotHistory(state),
         players: {
           ...state.players,
           [action.player]: {
             ...actorState,
-            hand: nextHandAfterBase,
-            oblivion: [...costObliteratedCards.reverse(), ...actorState.oblivion],
-            chroniteSetAsideCards: remainingSetAsideCards,
-            removedFromGame: [...actorState.removedFromGame, ...usedSetAsideCards],
-            resources: nextResources,
+            hand: nextHandAfterReveal,
             activePayDiscount: consumedActivePay ? null : actorState.activePayDiscount,
-            pendingCostReduction: consumedPendingCostRed
-              ? null
-              : actorState.pendingCostReduction,
+            optUsed: payOptKey
+              ? { ...actorState.optUsed, [payOptKey]: 1 }
+              : actorState.optUsed,
             pendingSpdModifier: 0,
-            reanimatorHandPlaysThisTurn: cardHasFaction(cardToPlay, 'Reanimators')
-              ? actorState.reanimatorHandPlaysThisTurn + 1
-              : actorState.reanimatorHandPlaysThisTurn,
           },
         },
       };
 
-      if (reqMachineP > 0) {
-        workingState = spendAvailableMachinePower(workingState, action.player, reqMachineP).state;
-      }
-
-      for (const dc of costDiscardedCards) {
-        workingState = sendCardToDiscard(workingState, action.player, dc, { fromHand: true });
-      }
-      for (const bc of costBuriedCards) {
-        if (workingState.stage === 'GAME_OVER') break;
-        workingState = buryCard(workingState, action.player, bc, 'HAND', getEngineOpsApi());
-      }
-      if (workingState.stage === 'GAME_OVER') {
-        return workingState;
-      }
-      for (const mpCard of costMpHandCards) {
-        workingState = sendCardToDiscard(workingState, action.player, mpCard, {
-          forceMp: true,
-          fromHand: true,
-        });
-      }
-
-      const absorbedOnPlay: AbsorbedCardEntry[] = [];
-      for (const absId of absorbTargetIds) {
-        let foundAbs = findBoardInstance(workingState, absId);
-        if (!foundAbs) continue;
-        for (const h of getEffectiveHooksForInstance(foundAbs.instance)) {
-          if (h.onBeforeLeaveField) {
-            const latestSelf = findBoardInstance(workingState, absId)?.instance ?? foundAbs.instance;
-            workingState = h.onBeforeLeaveField({
-              state: workingState,
-              self: latestSelf,
-              owner: latestSelf.controller,
-              reason: `${cardToPlay.name} Absorb cost`,
-              api: getEngineOpsApi(),
-            });
-          }
-        }
-        foundAbs = findBoardInstance(workingState, absId);
-        if (!foundAbs) continue;
-        const absInst = foundAbs.instance;
-        const absOwner = foundAbs.playerId;
-        const ownerP = workingState.players[absOwner];
-        const nextFront =
-          foundAbs.row === 'front'
-            ? ownerP.frontSlots.map((s, idx) => (idx === foundAbs.slotIndex ? null : s))
-            : ownerP.frontSlots;
-        const nextBack =
-          foundAbs.row === 'back'
-            ? ownerP.backSlots.map((s, idx) => (idx === foundAbs.slotIndex ? null : s))
-            : ownerP.backSlots;
-        workingState = {
-          ...workingState,
-          players: {
-            ...workingState.players,
-            [absOwner]: {
-              ...ownerP,
-              frontSlots: nextFront,
-              backSlots: nextBack,
-            },
-          },
-        };
-        workingState = removeFromShelterLists(workingState, absOwner, absInst.instanceId);
-        workingState = normalizePlayerBoardSlots(workingState, absOwner);
-        if (absInst.attachedMp.length > 0) {
-          workingState = orphanCardsForPlayer(workingState, absInst.owner, absInst.attachedMp, {
-            forceMp: true,
-            reason: `${absInst.card.name} was Absorbed`,
-          });
-        }
-        for (const att of absInst.attachedActiveCards ?? []) {
-          workingState = sendCardToDiscard(workingState, att.owner, att.card);
-        }
-        workingState = releaseBanishedUnder(workingState, absInst, `${absInst.card.name} Absorbed`);
-        absorbedOnPlay.push(
-          buildAbsorbedEntry(absInst.card, absInst.owner, workingState.nextEventSeq)
-        );
-        for (const sub of absInst.absorbedCards ?? []) {
-          absorbedOnPlay.push(sub);
-        }
-      }
-
-      let mpNote = '';
-      if (reqSorcererMp > 0) {
-        const nonHand = applyNonHandMpSpend(
-          workingState,
-          action.player,
-          mpPoolCount,
-          mpReserveSpend,
-          getEngineOpsApi()
-        );
-        workingState = nonHand.state;
-        mpNote = formatMpSpendNote(costMpHandCards.length, nonHand.paidPool, nonHand.paidReserve);
-      }
-
       const notes: string[] = [];
-      if (costDiscardedCards.length > 0) {
-        notes.push(`discarded ${costDiscardedCards.map((c) => c.name).join(', ')}`);
-      }
-      if (costBuriedCards.length > 0) {
-        notes.push(`buried ${costBuriedCards.map((c) => c.name).join(', ')}`);
-      }
-      if (costObliteratedCards.length > 0) {
-        notes.push(`obliterated ${costObliteratedCards.map((c) => c.name).join(', ')}`);
-      }
-      if (absorbedOnPlay.length > 0) {
-        notes.push(`absorbed ${absorbedOnPlay.length} card(s)`);
-      }
-      if (usedSetAsideCards.length > 0) {
-        notes.push(`used ${usedSetAsideCards.length} set-aside CN`);
-      }
-      if (mpNote) notes.push(`paid ${mpNote}`);
-      if (attachedMpOnPlay.length > 0) notes.push(`attached ${attachedMpOnPlay.length} MP`);
-      if (asPurityToken) notes.push('played as Purity Token');
+      if (asPurityToken) notes.push('as Purity Token');
       if (effCost.usedAlternateCost) notes.push('alternate cost');
-      if (consumedActivePay && actorState.activePayDiscount) {
-        notes.push(
-          `consumed ${actorState.activePayDiscount.sourceName} Pay ${actorState.activePayDiscount.amount}`
-        );
+      if (committedPay) {
+        notes.push(`using ${committedPay.sourceName} Pay ${committedPay.amount}`);
       } else if (payDiscount > 0 && !effCost.costReductionBlocked) {
         notes.push(`Pay ${payDiscount} discount`);
       }
-      const costNote = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+      const revealNote = notes.length > 0 ? ` (${notes.join('; ')})` : '';
 
       return enqueueCardPlay({
         state: workingState,
         player: action.player,
-        card: cardToPlay,
+        card: { ...cardToPlay, originalOwner: handCard.originalOwner ?? action.player },
         row: action.row,
         slotIndex: targetSlotIndex,
         spd,
         isReply,
         fromHand: true,
-        attachedMpOnPlay,
-        absorbedOnPlay,
+        costsAlreadyPaid: false,
+        committedPay,
+        origin: {
+          zone: 'HAND',
+          handOwner: action.player,
+          originalHandCard: handCard,
+          preselectedCosts,
+        },
+        costOptions: {
+          useAlternateCost: Boolean(action.useAlternateCost && effCost.usedAlternateCost),
+          asPurityToken,
+          fromOutsideField: true,
+          costPayer: action.player,
+        },
         playModeFlags:
           asPurityToken || effCost.usedAlternateCost
             ? { asPurityToken, asAlternateBury: effCost.usedAlternateCost }
             : undefined,
-        costNote,
+        costNote: revealNote,
         cardCatalog,
       });
     }
@@ -1778,9 +1904,11 @@ export function dispatchMatchAction(
       if (mpIndices.length === 0) {
         return failAction(state, action.player, 'You have no MP cards in hand to attach.');
       }
+      const preOpenSnap = captureCancelSnapshot(state);
       return {
         ...state,
         lastError: null,
+        promptCancelSnapshot: preOpenSnap,
         pendingPrompt: {
           kind: 'CHOOSE_COST_CARDS',
           player: action.player,
@@ -1790,6 +1918,7 @@ export function dispatchMatchAction(
           maxTargets: mpIndices.length,
           candidates: buildHandCostCandidates(actor, mpIndices, 'attach-mp'),
           continuation: { kind: 'ATTACH_MP_BATCH', targetInstanceId: action.targetInstanceId },
+          canCancel: true,
         },
       };
     }
@@ -1985,7 +2114,59 @@ export function dispatchMatchAction(
         );
       }
 
-      let next: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
+      // Pure (Pay) board abilities stage a cancelable locked-in Pay discount without opening a Reply Chain,
+      // deferring OPT commitment until card play and source destruction until Card Cost Paid!
+      if (!isReply && ability.ops.length === 1 && ability.ops[0].op === 'GRANT_PAY') {
+        const grantOp = ability.ops[0];
+        const stagedState: MatchState = {
+          ...state,
+          history: snapshotHistory(state),
+          lastError: null,
+          players: {
+            ...state.players,
+            [action.player]: {
+              ...actor,
+              activePayDiscount: {
+                amount: grantOp.amount,
+                filter: grantOp.filter,
+                sourceName: found.instance.card.name,
+                sourceInstanceId: found.instance.instanceId,
+                abilityId: ability.abilityId,
+                destroySourceOnPay: Boolean(grantOp.destroySelfAfter),
+                lockedIn: true,
+              },
+            },
+          },
+        };
+        return pushEvent(
+          stagedState,
+          action.player,
+          'EFFECT',
+          `${actor.name} staged ${found.instance.card.name} — Pay ${grantOp.amount}${
+            grantOp.filter !== 'ANY' ? ` (${grantOp.filter})` : ''
+          } (select a matching card to play or Cancel Pay).`,
+          { sourceInstanceId: found.instance.instanceId }
+        );
+      }
+
+      const preBoardSnap = !isReply ? captureCancelSnapshot(state) : null;
+      const preBoardMeta = !isReply
+        ? {
+            actor: action.player,
+            rngSeed: state.rngSeed,
+            p1DeckLen: state.players.P1.deck.length,
+            p2DeckLen: state.players.P2.deck.length,
+            allowPublicZoneCancel: true,
+          }
+        : null;
+
+      let next: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        lastError: null,
+        promptCancelSnapshot: preBoardSnap,
+        preActivationCancelMeta: preBoardMeta,
+      };
       if (ability.activationType === 'EXH') {
         const wasExh = found.instance.exhausted;
         next = updateBoardInstance(next, found.instance.instanceId, (inst) => ({
@@ -2025,6 +2206,7 @@ export function dispatchMatchAction(
         spd,
         ops: ability.ops,
         isActivatable: true,
+        allowPreCommitCancel: !isReply,
       };
       next = pushStackItem(next, action.player, stackItem, newFloor);
       return pushEvent(
@@ -2076,6 +2258,19 @@ export function dispatchMatchAction(
       }
       if (!ability) {
         return failAction(state, action.player, `Hand ability "${action.abilityId}" not found on ${card.name}.`);
+      }
+
+      const isDiscountedHandSelfPlay =
+        ability.ops.length === 1 && ability.ops[0].op === 'PLAY_FIRESTORM_DISCOUNTED';
+      if (
+        actor.activePayDiscount?.lockedIn &&
+        (!isDiscountedHandSelfPlay || !canCardConsumeLockedPay(state, actor, effectiveCard))
+      ) {
+        return failAction(
+          state,
+          action.player,
+          `Active Pay (${actor.activePayDiscount.sourceName}) locks you into playing a matching card — play a matching card or Cancel Pay first.`
+        );
       }
 
       if (effectiveCard.faction !== 'Zal' && !effectiveCard.l0Override) {
@@ -2153,6 +2348,89 @@ export function dispatchMatchAction(
       const speedCheck = canReplyWithSpeed(state, spd);
       if (!speedCheck.legal) {
         return failAction(state, action.player, speedCheck.reason ?? 'Speed Floor violation.');
+      }
+
+      if (isDiscountedHandSelfPlay) {
+        const backCap = getRowSlotCapacity(state, actor, 'back');
+        const openBack = actor.backSlots.findIndex(
+          (s, idx) =>
+            idx < backCap &&
+            s === null &&
+            !isSlotLocked(state, action.player, 'back', idx) &&
+            !state.replyChain.items.some(
+              (it) =>
+                it.kind === 'PLAY_CARD' &&
+                it.actor === action.player &&
+                it.targetRow === 'back' &&
+                it.targetSlotIndex === idx
+            )
+        );
+        if (openBack === -1) {
+          return failAction(
+            state,
+            action.player,
+            `${effectiveCard.name} (Hand) Pay 1 requires an open unlocked Back slot.`
+          );
+        }
+
+        const costReductionBlocked = actor.blockCostReductionUntilStartOf !== null;
+        const consumedPay =
+          !costReductionBlocked &&
+          actor.activePayDiscount !== null &&
+          canCardConsumeLockedPay(state, actor, effectiveCard) &&
+          doesCardMatchPayFilter(effectiveCard, actor.activePayDiscount.filter)
+            ? actor.activePayDiscount
+            : null;
+        const payOptKey =
+          consumedPay?.sourceInstanceId && consumedPay?.abilityId
+            ? `ability:${consumedPay.sourceInstanceId}:${consumedPay.abilityId}`
+            : null;
+
+        const workingState: MatchState = {
+          ...state,
+          history: snapshotHistory(state),
+          lastError: null,
+          players: {
+            ...state.players,
+            [action.player]: {
+              ...actor,
+              hand: actor.hand.filter((_, i) => i !== action.handIndex),
+              activePayDiscount: consumedPay ? null : actor.activePayDiscount,
+              optUsed: payOptKey
+                ? { ...actor.optUsed, [payOptKey]: 1 }
+                : actor.optUsed,
+              pendingSpdModifier: 0,
+            },
+          },
+        };
+
+        return enqueueCardPlay({
+          state: workingState,
+          player: action.player,
+          card: { ...effectiveCard, originalOwner: card.originalOwner ?? action.player },
+          row: 'back',
+          slotIndex: openBack,
+          spd,
+          isReply,
+          fromHand: true,
+          costsAlreadyPaid: false,
+          committedPay: consumedPay,
+          firestormSelfFinalHit: true,
+          origin: {
+            zone: 'HAND',
+            handOwner: action.player,
+            originalHandCard: card,
+          },
+          costOptions: {
+            extraPayAmount: 1,
+            fromOutsideField: true,
+            costPayer: action.player,
+          },
+          costNote: ` ((Hand) Pay 1${
+            consumedPay ? ` + ${consumedPay.sourceName} Pay ${consumedPay.amount}` : ''
+          })`,
+          cardCatalog,
+        });
       }
 
       const nextHand =
@@ -2362,6 +2640,16 @@ export function dispatchMatchAction(
         return op;
       });
 
+      const preOblSnap = !isReply ? captureCancelSnapshot(state) : null;
+      const preOblMeta = !isReply
+        ? {
+            actor: action.player,
+            rngSeed: state.rngSeed,
+            p1DeckLen: state.players.P1.deck.length,
+            p2DeckLen: state.players.P2.deck.length,
+            allowPublicZoneCancel: true,
+          }
+        : null;
       const newFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
       const stackItem: StackItem = {
         kind: 'ACTIVATE_CARD_EFFECT',
@@ -2374,9 +2662,16 @@ export function dispatchMatchAction(
         spd,
         ops: boundOps,
         isActivatable: true,
+        allowPreCommitCancel: !isReply,
       };
 
-      let workingState: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
+      let workingState: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        lastError: null,
+        promptCancelSnapshot: preOblSnap,
+        preActivationCancelMeta: preOblMeta,
+      };
       if (ability.opt || (actor.pendingSpdModifier ?? 0) !== 0) {
         workingState = {
           ...workingState,
@@ -2516,6 +2811,16 @@ export function dispatchMatchAction(
         return failAction(state, action.player, `${effectiveCard.name} (${ability.label}) is Once Per Turn (OPT).`);
       }
 
+      const preDisSnap = !isReply ? captureCancelSnapshot(state) : null;
+      const preDisMeta = !isReply
+        ? {
+            actor: action.player,
+            rngSeed: state.rngSeed,
+            p1DeckLen: state.players.P1.deck.length,
+            p2DeckLen: state.players.P2.deck.length,
+            allowPublicZoneCancel: true,
+          }
+        : null;
       const newFloor = isReply ? Math.max(state.replyChain.speedFloor, spd) : spd;
       const stackItem: StackItem = {
         kind: 'ACTIVATE_CARD_EFFECT',
@@ -2528,9 +2833,16 @@ export function dispatchMatchAction(
         spd,
         ops: ability.ops,
         isActivatable: true,
+        allowPreCommitCancel: !isReply,
       };
 
-      let workingState: MatchState = { ...state, history: snapshotHistory(state), lastError: null };
+      let workingState: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        lastError: null,
+        promptCancelSnapshot: preDisSnap,
+        preActivationCancelMeta: preDisMeta,
+      };
       if (ability.opt || (actor.pendingSpdModifier ?? 0) !== 0) {
         workingState = {
           ...workingState,
@@ -2569,94 +2881,185 @@ export function dispatchMatchAction(
       );
     }
 
+    case 'CANCEL_PAY': {
+      if (state.stage !== 'ACTIVE' || state.pendingPrompt || state.replyChain.active) {
+        return failAction(state, action.player, 'Cannot cancel Pay while a prompt or Reply Chain is active.');
+      }
+      const actor = state.players[action.player];
+      if (!actor.activePayDiscount?.lockedIn) {
+        return failAction(state, action.player, 'No active Pay is currently staged.');
+      }
+      const sourceName = actor.activePayDiscount.sourceName;
+      const cleared: MatchState = {
+        ...state,
+        history: snapshotHistory(state),
+        lastError: null,
+        players: {
+          ...state.players,
+          [action.player]: {
+            ...actor,
+            activePayDiscount: null,
+          },
+        },
+      };
+      return pushEvent(cleared, action.player, 'INFO', `${actor.name} cancelled ${sourceName} Pay.`);
+    }
+
+    case 'CANCEL_PROMPT':
     case 'CANCEL_COST_PROMPT': {
       const prompt = state.pendingPrompt;
-      if (!prompt || prompt.kind !== 'CHOOSE_COST_CARDS') return state;
+      if (!prompt) return state;
+      if (action.type === 'CANCEL_COST_PROMPT' && prompt.kind !== 'CHOOSE_COST_CARDS') {
+        return state;
+      }
       if (action.player !== prompt.player) {
         return failAction(
           state,
           action.player,
-          `Only ${state.players[prompt.player].name} can cancel this cost prompt.`
+          `Only ${state.players[prompt.player].name} can cancel this prompt.`
         );
       }
 
-      const cont = prompt.continuation;
-      // Pre-commit cost prompts (no resource, OPT, or exhaust consumed yet): clean cancel
-      if (
-        cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
-        cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
-        cont.kind === 'PLAY_FROM_HAND_BURY' ||
-        cont.kind === 'PLAY_FROM_HAND_ABSORB' ||
-        cont.kind === 'PLAY_FROM_HAND_MP' ||
-        cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
-        cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
-        cont.kind === 'ATTACH_MP_BATCH'
-      ) {
-        return { ...state, pendingPrompt: null, lastError: null };
-      }
+      if (prompt.kind === 'CHOOSE_COST_CARDS') {
+        const cont = prompt.continuation;
+        // Optional mid-resolution prompts: declining falls back cleanly to the non-boost/normal branch
+        if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'DECONSTRUCTOR_BOOST') {
+          const mode = cont.mode;
+          let next: MatchState = {
+            ...state,
+            pendingPrompt: null,
+            promptCancelSnapshot: null,
+            preActivationCancelMeta: null,
+            lastError: null,
+          };
+          next = pushEvent(
+            next,
+            cont.context.actor,
+            'EFFECT',
+            `${cont.context.sourceCard.name} (Auto): Declined Drain boost — dealing base ${mode.baseAmount} damage.`
+          );
+          next = applyDamageToBoardCard(
+            next,
+            mode.targetInstanceId,
+            mode.baseAmount,
+            mode.sourceLabel,
+            mode.actor,
+            {
+              isBattleDamage: mode.isBattleDamage,
+              isFrontSource: mode.isFrontSource,
+              sourceInstanceId: cont.context.sourceInstanceId ?? undefined,
+              bypassDeconstructorPrompt: true,
+            }
+          ).state;
+          next = runEffectOps(next, cont.remainingOps, cont.context, cardCatalog);
+          return next.pendingPrompt || next.replyChain.active
+            ? next
+            : drainResolutionQueue(next, cardCatalog);
+        }
 
-      // Optional mid-resolution prompts: declining the cost falls back cleanly to the non-boost/normal branch
-      if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'DECONSTRUCTOR_BOOST') {
-        const mode = cont.mode;
-        let next: MatchState = { ...state, pendingPrompt: null, lastError: null };
-        next = pushEvent(
-          next,
-          cont.context.actor,
-          'EFFECT',
-          `${cont.context.sourceCard.name} (Auto): Declined Drain boost — dealing base ${mode.baseAmount} damage.`
-        );
-        next = applyDamageToBoardCard(
-          next,
-          mode.targetInstanceId,
-          mode.baseAmount,
-          mode.sourceLabel,
-          mode.actor,
-          {
-            isBattleDamage: mode.isBattleDamage,
-            isFrontSource: mode.isFrontSource,
-            sourceInstanceId: cont.context.sourceInstanceId ?? undefined,
-            bypassDeconstructorPrompt: true,
+        if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'NUMB_KEEP_EXHAUSTED') {
+          const mode = cont.mode;
+          let next: MatchState = {
+            ...state,
+            pendingPrompt: null,
+            promptCancelSnapshot: null,
+            preActivationCancelMeta: null,
+            lastError: null,
+          };
+          next = updateBoardInstance(next, mode.targetInstanceId, (inst) => ({
+            ...inst,
+            exhausted: false,
+          }));
+          next = pushEvent(
+            next,
+            cont.context.actor,
+            'EFFECT',
+            `${cont.context.sourceCard.name} (Auto): Declined 3 MP Drain — target unexhausted normally.`
+          );
+          next = runEffectOps(next, cont.remainingOps, cont.context, cardCatalog);
+          return next.pendingPrompt || next.replyChain.active
+            ? next
+            : drainResolutionQueue(next, cardCatalog);
+        }
+
+        if (cont.kind === 'PUPPETED_DISCARD_X') {
+          let next: MatchState = {
+            ...state,
+            pendingPrompt: null,
+            promptCancelSnapshot: null,
+            preActivationCancelMeta: null,
+            lastError: null,
+          };
+          next = applyDamageToBoardCard(
+            next,
+            cont.sourceInstanceId,
+            cont.amount,
+            cont.sourceLabel,
+            cont.actor,
+            { bypassPuppetedPrompt: true }
+          ).state;
+          return next.pendingPrompt || next.replyChain.active
+            ? next
+            : drainResolutionQueue(next, cardCatalog);
+        }
+
+        // Legacy pre-commit cost prompts without side effects
+        if (
+          cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
+          cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
+          cont.kind === 'PLAY_FROM_HAND_BURY' ||
+          cont.kind === 'PLAY_FROM_HAND_ABSORB' ||
+          cont.kind === 'PLAY_FROM_HAND_MP' ||
+          cont.kind === 'PLAY_FROM_HAND_CN' ||
+          cont.kind === 'PLAY_FROM_HAND_POWER' ||
+          cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
+          cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
+          cont.kind === 'ATTACH_MP_BATCH'
+        ) {
+          if (state.promptCancelSnapshot) {
+            return {
+              ...structuredClone(state.promptCancelSnapshot),
+              history: state.history,
+              pendingPrompt: null,
+              promptCancelSnapshot: null,
+              preActivationCancelMeta: null,
+              lastError: null,
+            };
           }
-        ).state;
-        next = runEffectOps(next, cont.remainingOps, cont.context, cardCatalog);
-        return drainResolutionQueue(next, cardCatalog);
+          return {
+            ...state,
+            pendingPrompt: null,
+            promptCancelSnapshot: null,
+            preActivationCancelMeta: null,
+            lastError: null,
+          };
+        }
       }
 
-      if (cont.kind === 'DRAIN_SOURCES' && cont.mode?.kind === 'NUMB_KEEP_EXHAUSTED') {
-        const mode = cont.mode;
-        let next: MatchState = { ...state, pendingPrompt: null, lastError: null };
-        next = updateBoardInstance(next, mode.targetInstanceId, (inst) => ({
-          ...inst,
-          exhausted: false,
-        }));
-        next = pushEvent(
-          next,
-          cont.context.actor,
-          'EFFECT',
-          `${cont.context.sourceCard.name} (Auto): Declined 3 MP Drain — target unexhausted normally.`
-        );
-        next = runEffectOps(next, cont.remainingOps, cont.context, cardCatalog);
-        return drainResolutionQueue(next, cardCatalog);
+      if (prompt.canCancel) {
+        if (state.promptCancelSnapshot) {
+          return {
+            ...structuredClone(state.promptCancelSnapshot),
+            history: state.history,
+            pendingPrompt: null,
+            promptCancelSnapshot: null,
+            preActivationCancelMeta: null,
+            lastError: null,
+          };
+        }
+        return {
+          ...state,
+          pendingPrompt: null,
+          promptCancelSnapshot: null,
+          preActivationCancelMeta: null,
+          lastError: null,
+        };
       }
 
-      if (cont.kind === 'PUPPETED_DISCARD_X') {
-        let next: MatchState = { ...state, pendingPrompt: null, lastError: null };
-        next = applyDamageToBoardCard(
-          next,
-          cont.sourceInstanceId,
-          cont.amount,
-          cont.sourceLabel,
-          cont.actor,
-          { bypassPuppetedPrompt: true }
-        ).state;
-        return drainResolutionQueue(next, cardCatalog);
-      }
-
-      // Mandatory mid-resolution cost prompts (ability/trigger already committed): cannot silently abort
       return failAction(
         state,
         action.player,
-        'This effect is already resolving — select the required cost card(s) or use Undo to revert the activation.'
+        'This effect is already resolving — complete the prompt selection or use Undo in local play.'
       );
     }
 
@@ -2759,8 +3162,65 @@ export function dispatchMatchAction(
           selectedCands.push(cand);
         }
 
-        const cleared: MatchState = { ...state, pendingPrompt: null, lastError: null };
+        const cleared: MatchState = {
+          ...state,
+          pendingPrompt: null,
+          promptCancelSnapshot: null,
+          preActivationCancelMeta: null,
+          lastError: null,
+        };
         const cont = prompt.continuation;
+        if (cont.kind === 'COMMIT_STACK_PLAY_COST') {
+          const updatedAccumulated: PreselectedPlayCosts = { ...cont.accumulated };
+          switch (cont.step) {
+            case 'CN':
+              updatedAccumulated.cnCostSources = ids;
+              break;
+            case 'DISCARD':
+              updatedAccumulated.discardCostIndices = selectedCands
+                .map((c) => (c.ref.kind === 'HAND_INDEX' ? c.ref.index : -1))
+                .filter((i) => i >= 0);
+              break;
+            case 'OBLITERATE':
+              updatedAccumulated.obliterateCostIndices = selectedCands
+                .map((c) => (c.ref.kind === 'HAND_INDEX' ? c.ref.index : -1))
+                .filter((i) => i >= 0);
+              break;
+            case 'BURY':
+              updatedAccumulated.buryCostIndices = selectedCands
+                .map((c) => (c.ref.kind === 'HAND_INDEX' ? c.ref.index : -1))
+                .filter((i) => i >= 0);
+              break;
+            case 'ABSORB': {
+              const pickedIds = selectedCands
+                .map((c) => (c.ref.kind === 'BOARD_CARD' ? c.ref.instanceId : ''))
+                .filter((id) => id.length > 0);
+              updatedAccumulated.absorbTargetInstanceIds = [
+                ...(cont.accumulated.absorbTargetInstanceIds ?? []),
+                ...pickedIds,
+              ];
+              break;
+            }
+            case 'MP':
+              updatedAccumulated.mpCostSources = ids;
+              break;
+            case 'MACHINE_POWER':
+              updatedAccumulated.machinePowerSources = ids;
+              break;
+          }
+          const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
+          const afterCost = continueStackPlayCostResolution(
+            withHistory,
+            cont.stackItem,
+            updatedAccumulated,
+            cardCatalog
+          );
+          return finalizeDrainedPrompt(
+            afterCost.pendingPrompt || afterCost.replyChain.active
+              ? afterCost
+              : drainResolutionQueue(afterCost, cardCatalog)
+          );
+        }
         if (cont.kind === 'KINGDOM_E_DISCARD_LEVEL') {
           const ref = selectedCands[0]?.ref;
           if (!ref || ref.kind !== 'HAND_INDEX') return cleared;
@@ -2834,20 +3294,40 @@ export function dispatchMatchAction(
             cardCatalog
           );
         }
+        if (cont.kind === 'PLAY_FROM_HAND_CN') {
+          return dispatchMatchAction(
+            cleared,
+            { ...cont.action, cnCostSources: ids },
+            cardCatalog
+          );
+        }
+        if (cont.kind === 'PLAY_FROM_HAND_POWER') {
+          return dispatchMatchAction(
+            cleared,
+            { ...cont.action, machinePowerSources: ids },
+            cardCatalog
+          );
+        }
         if (cont.kind === 'FACTION_CUSTOM') {
           const handler = getCustomOpHandler(cont.handlerId);
           if (handler?.completeCost) {
             const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
-            const afterCustom = handler.completeCost({
-              state: withHistory,
-              continuation: cont,
-              selectedIds: ids,
-              candidates: prompt.candidates,
-              api: getEngineOpsApi(),
-              cardCatalog,
-            });
+            const afterCustom = withEffectScope(
+              withHistory,
+              cont.context.sourceInstanceId ?? cont.sourceInstanceId,
+              undefined,
+              (scoped) =>
+                handler.completeCost!({
+                  state: scoped,
+                  continuation: cont,
+                  selectedIds: ids,
+                  candidates: prompt.candidates,
+                  api: getEngineOpsApi(),
+                  cardCatalog,
+                })
+            );
             return finalizeDrainedPrompt(
-              afterCustom.pendingPrompt
+              afterCustom.pendingPrompt || afterCustom.replyChain.active
                 ? afterCustom
                 : drainResolutionQueue(afterCustom, cardCatalog)
             );
@@ -2856,15 +3336,21 @@ export function dispatchMatchAction(
         }
         if (cont.kind === 'DRAIN_SOURCES') {
           const withHistory: MatchState = { ...cleared, history: snapshotHistory(state) };
-          const afterDrain = completeDrainSourcesContinuation(
+          const afterDrain = withEffectScope(
             withHistory,
-            cont,
-            ids,
-            prompt.candidates,
-            cardCatalog
+            cont.context.sourceInstanceId ?? cont.sourceInstanceId,
+            undefined,
+            (scoped) =>
+              completeDrainSourcesContinuation(
+                scoped,
+                cont,
+                ids,
+                prompt.candidates,
+                cardCatalog
+              )
           );
           return finalizeDrainedPrompt(
-            afterDrain.pendingPrompt
+            afterDrain.pendingPrompt || afterDrain.replyChain.active
               ? afterDrain
               : drainResolutionQueue(afterDrain, cardCatalog)
           );
@@ -2895,7 +3381,7 @@ export function dispatchMatchAction(
             cont.targetInstanceId,
             indices
           );
-          return transformed.pendingPrompt
+          return transformed.pendingPrompt || transformed.replyChain.active
             ? transformed
             : drainResolutionQueue(transformed, cardCatalog);
         }
@@ -2911,7 +3397,7 @@ export function dispatchMatchAction(
             cont.sourceLabel,
             indices
           );
-          return prevented.pendingPrompt
+          return prevented.pendingPrompt || prevented.replyChain.active
             ? prevented
             : drainResolutionQueue(prevented, cardCatalog);
         }
@@ -2922,7 +3408,7 @@ export function dispatchMatchAction(
             cont.sourceInstanceId,
             selectedCands.map((c) => c.ref)
           );
-          return nextAfterOb.pendingPrompt
+          return nextAfterOb.pendingPrompt || nextAfterOb.replyChain.active
             ? nextAfterOb
             : drainResolutionQueue(nextAfterOb, cardCatalog);
         }
@@ -2940,12 +3426,17 @@ export function dispatchMatchAction(
           history: snapshotHistory(state),
           lastError: null,
           pendingPrompt: null,
+          promptCancelSnapshot: null,
+          preActivationCancelMeta: null,
         };
         const logged = pushEvent(
           cleared,
           action.player,
           'EFFECT',
-          `${prompt.context.sourceCard.name}: chose "${chosen.label}".`
+          `${prompt.context.sourceCard.name}: chose "${chosen.label}".`,
+          prompt.context.sourceInstanceId
+            ? { sourceInstanceId: prompt.context.sourceInstanceId }
+            : undefined
         );
         const afterOps = runEffectOps(
           logged,
@@ -2954,7 +3445,9 @@ export function dispatchMatchAction(
           cardCatalog
         );
         return finalizeDrainedPrompt(
-          afterOps.pendingPrompt ? afterOps : drainResolutionQueue(afterOps, cardCatalog)
+          afterOps.pendingPrompt || afterOps.replyChain.active
+            ? afterOps
+            : drainResolutionQueue(afterOps, cardCatalog)
         );
       }
 
@@ -2983,6 +3476,8 @@ export function dispatchMatchAction(
         history: snapshotHistory(state),
         lastError: null,
         pendingPrompt: null,
+        promptCancelSnapshot: null,
+        preActivationCancelMeta: null,
       };
 
       if (refs.length === 0 && prompt.activeOp.op !== 'SHELTER_TARGETS') {
@@ -3009,7 +3504,9 @@ export function dispatchMatchAction(
         );
         const afterSkip = runEffectOps(skippedState, nextRemainingOps, prompt.context, cardCatalog);
         return finalizeDrainedPrompt(
-          afterSkip.pendingPrompt ? afterSkip : drainResolutionQueue(afterSkip, cardCatalog)
+          afterSkip.pendingPrompt || afterSkip.replyChain.active
+            ? afterSkip
+            : drainResolutionQueue(afterSkip, cardCatalog)
         );
       }
 
@@ -3041,9 +3538,20 @@ export function dispatchMatchAction(
               ],
             }
           : prompt.context;
-      const applied = applyTargetedEffectOp(cleared, prompt.activeOp, refs, nextContext, cardCatalog);
-      if (applied.pendingPrompt) {
+      const allSelectedBoardIds = refs
+        .filter((r): r is { kind: 'BOARD_CARD'; instanceId: string } => r.kind === 'BOARD_CARD')
+        .map((r) => r.instanceId);
+      const outerQueueIds = new Set(cleared.resolutionQueue.map((q) => q.id));
+      const applied = withEffectScope(
+        cleared,
+        nextContext.sourceInstanceId,
+        allSelectedBoardIds.length > 0 ? allSelectedBoardIds : undefined,
+        (scoped) => applyTargetedEffectOp(scoped, prompt.activeOp, refs, nextContext, cardCatalog)
+      );
+      if (applied.pendingPrompt || (!state.replyChain.active && applied.replyChain.active)) {
         if (prompt.remainingOps.length > 0) {
+          const innerItems = applied.resolutionQueue.filter((q) => !outerQueueIds.has(q.id));
+          const outerItems = applied.resolutionQueue.filter((q) => outerQueueIds.has(q.id));
           const continuationItem: StackItem = {
             kind: 'ACTIVATE_CARD_EFFECT',
             id: `cont-${applied.nextEventSeq}`,
@@ -3055,16 +3563,21 @@ export function dispatchMatchAction(
             spd: 0,
             ops: prompt.remainingOps,
             isActivatable: nextContext.isActivatable,
+            isOuterContinuation: true,
           };
           return {
             ...applied,
-            resolutionQueue: [continuationItem, ...applied.resolutionQueue],
+            nextEventSeq: applied.nextEventSeq + 1,
+            resolutionQueue: [...innerItems, continuationItem, ...outerItems],
           };
         }
         return applied;
       }
       const afterOps = runEffectOps(applied, prompt.remainingOps, nextContext, cardCatalog);
-      const drained = afterOps.pendingPrompt ? afterOps : drainResolutionQueue(afterOps, cardCatalog);
+      const drained =
+        afterOps.pendingPrompt || afterOps.replyChain.active
+          ? afterOps
+          : drainResolutionQueue(afterOps, cardCatalog);
       return finalizeDrainedPrompt(drained);
     }
 
@@ -3249,6 +3762,7 @@ export function dispatchMatchAction(
 
       const actor = state.players[action.player];
       const usedCount = actor.optUsed[action.ruleId] ?? 0;
+      const preFactionRuleSnap = captureCancelSnapshot(state);
       let workingState: MatchState = { ...state, history: snapshotHistory(state) };
       let label = '';
 
@@ -3307,6 +3821,7 @@ export function dispatchMatchAction(
             return {
               ...state,
               lastError: null,
+              promptCancelSnapshot: preFactionRuleSnap,
               pendingPrompt: {
                 kind: 'CHOOSE_COST_CARDS',
                 player: action.player,
@@ -3316,6 +3831,7 @@ export function dispatchMatchAction(
                 maxTargets: 1,
                 candidates: buildHandCostCandidates(actor, eligibleIndices, 'cost-hand'),
                 continuation: { kind: 'KINGDOM_E_DISCARD_LEVEL' },
+                canCancel: true,
               },
             };
           }
@@ -3390,6 +3906,7 @@ export function dispatchMatchAction(
             return {
               ...state,
               lastError: null,
+              promptCancelSnapshot: preFactionRuleSnap,
               pendingPrompt: {
                 kind: 'CHOOSE_COST_CARDS',
                 player: action.player,
@@ -3399,6 +3916,7 @@ export function dispatchMatchAction(
                 maxTargets: 3,
                 candidates: mpCandidates,
                 continuation: { kind: 'SORCERERS_GR_3MP_DRAW' },
+                canCancel: true,
               },
             };
           } else {
@@ -3651,7 +4169,22 @@ export function dispatchMatchAction(
         `${actor.name} activated ${label}.`
       );
       next = resolveSingleStackItem(next, stackItem, cardCatalog);
-      if (!next.pendingPrompt) {
+      if (next.pendingPrompt) {
+        const noHiddenInfoRevealed =
+          next.rngSeed === state.rngSeed &&
+          next.players.P1.deck.length === state.players.P1.deck.length &&
+          next.players.P2.deck.length === state.players.P2.deck.length;
+        if (noHiddenInfoRevealed) {
+          next = {
+            ...next,
+            promptCancelSnapshot: preFactionRuleSnap,
+            pendingPrompt: {
+              ...next.pendingPrompt,
+              canCancel: true,
+            },
+          };
+        }
+      } else if (!next.replyChain.active) {
         next = drainResolutionQueue(next, cardCatalog);
       }
       if (next.stage === 'GS_USE' && !next.pendingPrompt && !next.replyChain.active) {

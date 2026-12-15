@@ -484,7 +484,7 @@ export function resolveZeroDurForPlayer(
     if (next.stage === 'GAME_OVER') break;
     const outerQueueIds = new Set(next.resolutionQueue.map((q) => q.id));
     next = resolveSingleZeroDurEntry(next, entry.inst.instanceId, targetPlayerId, cardCatalog);
-    if (next.pendingPrompt) {
+    if (next.pendingPrompt || next.replyChain.active) {
       const remainingIds = zeroList
         .slice(i + 1)
         .map((rem) => rem.inst.instanceId)
@@ -564,7 +564,7 @@ export function runPhaseAutoEntries(
 
   for (let i = 0; i < boardEntries.length; i++) {
     if (next.stage === 'GAME_OVER') return next;
-    if (next.pendingPrompt) {
+    if (next.pendingPrompt || next.replyChain.active) {
       const contItem: StackItem = {
         kind: 'CONTINUE_PHASE_AUTOS',
         id: `phase-auto-cont-${next.nextEventSeq}`,
@@ -596,7 +596,7 @@ export function runPhaseAutoEntries(
 
   for (let j = 0; j < discardEntries.length; j++) {
     if (next.stage === 'GAME_OVER') return next;
-    if (next.pendingPrompt) {
+    if (next.pendingPrompt || next.replyChain.active) {
       const contItem: StackItem = {
         kind: 'CONTINUE_PHASE_AUTOS',
         id: `phase-auto-cont-${next.nextEventSeq}`,
@@ -635,7 +635,7 @@ export function runBoardPhaseAutoEffects(
 
   // If a prompt is already open before phase autos begin (e.g. Chronites 0-DUR flip or Turn-1 discard),
   // defer snapshotting and executing all phase autos until after the prompt resolves.
-  if (state.pendingPrompt) {
+  if (state.pendingPrompt || state.replyChain.active) {
     const contItem: StackItem = {
       kind: 'CONTINUE_PHASE_AUTOS',
       id: `phase-auto-cont-${state.nextEventSeq}`,
@@ -1202,7 +1202,7 @@ export function finalizeEndPhaseAndStartNextTurn(
   if (!hasFactionAccess(next.players[active], 'Chronites', 2, undefined, next)) {
     next = resolveZeroDurForPlayer(next, active, cardCatalog, { promptOnMultipleChronites: true });
   }
-  if (next.pendingPrompt) {
+  if (next.pendingPrompt || next.replyChain.active) {
     return {
       ...next,
       resolutionQueue: [
@@ -1218,7 +1218,7 @@ export function finalizeEndPhaseAndStartNextTurn(
   }
   if (!hasFactionAccess(next.players[opp], 'Chronites', 4, undefined, next)) {
     next = resolveZeroDurForPlayer(next, opp, cardCatalog, { promptOnMultipleChronites: true });
-    if (next.pendingPrompt) {
+    if (next.pendingPrompt || next.replyChain.active) {
       return {
         ...next,
         resolutionQueue: [
@@ -1291,6 +1291,23 @@ export function advancePhase(
       };
     }
     next = revertTemporaryModifiers(next, nextPhase);
+    // Clear any staged Pay lock-in on phase transition
+    if (
+      next.players.P1.activePayDiscount?.lockedIn ||
+      next.players.P2.activePayDiscount?.lockedIn
+    ) {
+      next = {
+        ...next,
+        players: {
+          P1: next.players.P1.activePayDiscount?.lockedIn
+            ? { ...next.players.P1, activePayDiscount: null }
+            : next.players.P1,
+          P2: next.players.P2.activePayDiscount?.lockedIn
+            ? { ...next.players.P2, activePayDiscount: null }
+            : next.players.P2,
+        },
+      };
+    }
     next = { ...next, phase: nextPhase, priorityPlayer: state.activePlayer };
     next = pushEvent(
       next,

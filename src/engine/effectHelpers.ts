@@ -41,6 +41,7 @@ import { shuffleCards } from './decks';
 import { collectTargetCandidates, describeEffectOp } from './effects';
 import { hasFactionAccess } from './factionAccess';
 import { getStoreCapacityForInstance, openMachineStoreWindow } from './machines';
+import { enqueueOrDrainTriggeredEffects } from './triggerQueue';
 import {
   computePayDiscountForCard,
   doesCardIgnoreSlotLimit,
@@ -638,14 +639,17 @@ export function replayBoardCardInstance(
   if (!skipPlayTrigger) {
     const script = getCardScript(baseCard);
     if (script?.onPlay && script.onPlay.length > 0) {
-      next = runEffectOps(
+      next = enqueueOrDrainTriggeredEffects(
         next,
-        script.onPlay,
-        {
-          actor: controller,
-          sourceCard: baseCard,
-          sourceInstanceId: liveFresh.instanceId,
-        },
+        [
+          {
+            kind: 'ON_PLAY',
+            actor: controller,
+            sourceCard: baseCard,
+            instanceId: liveFresh.instanceId,
+            ops: script.onPlay,
+          },
+        ],
         cardCatalog
       );
     }

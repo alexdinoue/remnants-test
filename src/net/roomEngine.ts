@@ -33,6 +33,7 @@ export interface AuthoritativeSeatData {
 
 export interface AuthoritativeRoomData {
   roomCode: string;
+  hostSeat: PlayerId;
   phase: RoomPhase;
   format: ReleaseFormatId;
   inviteOnly: boolean;
@@ -96,6 +97,8 @@ const ALLOWED_ONLINE_ACTION_TYPES = new Set<string>([
   'PASS_GS_USE',
   'RESOLVE_EFFECT_PROMPT',
   'CANCEL_COST_PROMPT',
+  'CANCEL_PROMPT',
+  'CANCEL_PAY',
   'RESOLVE_HAND_LIMIT_DISCARD',
   'PASS_PRIORITY',
   'ADVANCE_PHASE',
@@ -145,6 +148,7 @@ export function createRoom(
 
   return {
     roomCode: roomCode.trim().toUpperCase(),
+    hostSeat: 'P1',
     phase: 'LOBBY',
     format,
     inviteOnly,
@@ -162,9 +166,10 @@ export function createRoom(
 
 /**
  * Normalizes a persisted room record loaded from Durable Object storage so pre-existing rooms
- * created before format/invite fields existed upgrade seamlessly without missing-field errors.
+ * created before format/invite/hostSeat fields existed upgrade seamlessly without missing-field errors.
  */
 export function normalizeStoredRoom(raw: AuthoritativeRoomData): AuthoritativeRoomData {
+  const hostSeat: PlayerId = raw.hostSeat === 'P2' ? 'P2' : 'P1';
   const format: ReleaseFormatId = isReleaseFormatId(raw.format) ? raw.format : 'wave1';
   const inviteOnly = Boolean(raw.inviteOnly);
   const inviteToken =
@@ -173,6 +178,7 @@ export function normalizeStoredRoom(raw: AuthoritativeRoomData): AuthoritativeRo
       : null;
   return {
     ...raw,
+    hostSeat,
     format,
     inviteOnly,
     inviteToken,
@@ -212,6 +218,7 @@ function toPlayerMeta(seatData: AuthoritativeSeatData | null): RoomPlayerMeta | 
 export function toRoomPublicState(room: AuthoritativeRoomData): RoomPublicState {
   return {
     roomCode: room.roomCode,
+    hostSeat: room.hostSeat === 'P2' ? 'P2' : 'P1',
     phase: room.phase,
     format: isReleaseFormatId(room.format) ? room.format : 'wave1',
     inviteOnly: Boolean(room.inviteOnly),
@@ -660,8 +667,8 @@ export function setReady(
   room: AuthoritativeRoomData,
   seat: RoomSeat,
   ready: boolean,
-  catalog: Map<string, CardDefinition>,
-  seed: number
+  _catalog?: Map<string, CardDefinition>,
+  _seed?: number
 ): RoomResult<{ matchStarted: boolean }> {
   if (seat === 'SPECTATOR') {
     return {
@@ -705,23 +712,98 @@ export function setReady(
     version: room.version + 1,
   };
 
-  const p1 = updatedRoom.seats.P1;
-  const p2 = updatedRoom.seats.P2;
-  if (p1?.deck && p2?.deck && p1.ready && p2.ready) {
-    const startedRoom = startMatchInRoom(updatedRoom, catalog, seed);
-    return {
-      ok: true,
-      room: startedRoom,
-      broadcast: 'SNAPSHOT',
-      matchStarted: true,
-    };
-  }
-
   return {
     ok: true,
     room: updatedRoom,
     broadcast: 'ROOM_UPDATE',
     matchStarted: false,
+  };
+}
+
+/**
+ * Host-only match start trigger (`START_MATCH`).
+ * Requires the caller to be `room.hostSeat` in `LOBBY`, both player seats occupied with valid
+ * submitted decks, and the guest seat ready; marks the host ready and starts the match.
+ */
+export function startRoomMatch(
+  room: AuthoritativeRoomData,
+  seat: RoomSeat,
+  catalog: Map<string, CardDefinition>,
+  seed: number
+): RoomResult<{ matchStarted: boolean }> {
+  if (seat === 'SPECTATOR') {
+    return {
+      ok: false,
+      code: 'SPECTATOR_READ_ONLY',
+      message: 'Spectators cannot start the match.',
+    };
+  }
+  const seatData = room.seats[seat];
+  if (!seatData) {
+    return {
+      ok: false,
+      code: 'SEAT_NOT_FOUND',
+      message: 'Join the room first.',
+    };
+  }
+  const hostSeat: PlayerId = room.hostSeat === 'P2' ? 'P2' : 'P1';
+  if (seat !== hostSeat) {
+    return {
+      ok: false,
+      code: 'FORBIDDEN_NOT_HOST',
+      message: 'Only the room host can start the match.',
+    };
+  }
+  if (room.phase !== 'LOBBY') {
+    return {
+      ok: false,
+      code: 'INVALID_PHASE',
+      message: 'The match can only be started from the lobby.',
+    };
+  }
+
+  const guestSeat = otherPlayer(hostSeat);
+  const hostData = room.seats[hostSeat];
+  const guestData = room.seats[guestSeat];
+  if (!hostData || !guestData) {
+    return {
+      ok: false,
+      code: 'WAITING_FOR_OPPONENT',
+      message: 'Both player seats must be occupied before starting the match.',
+    };
+  }
+  if (!hostData.deck || !guestData.deck) {
+    return {
+      ok: false,
+      code: 'DECK_REQUIRED',
+      message: 'Both players must submit a legal 40-card deck before starting the match.',
+    };
+  }
+  if (!guestData.ready) {
+    return {
+      ok: false,
+      code: 'GUEST_NOT_READY',
+      message: 'Wait for your opponent to mark Ready before starting the match.',
+    };
+  }
+
+  const readyRoom: AuthoritativeRoomData = {
+    ...room,
+    seats: {
+      ...room.seats,
+      [hostSeat]: {
+        ...hostData,
+        ready: true,
+      },
+    },
+    version: room.version + 1,
+  };
+  const startedRoom = startMatchInRoom(readyRoom, catalog, seed);
+  return {
+    ok: true,
+    room: startedRoom,
+    broadcast: 'SNAPSHOT',
+    matchStarted: true,
   };
 }
 
@@ -742,6 +824,14 @@ export function setFirstPlayerPref(
       ok: false,
       code: 'SEAT_NOT_FOUND',
       message: 'Join the room first.',
+    };
+  }
+  const hostSeat: PlayerId = room.hostSeat === 'P2' ? 'P2' : 'P1';
+  if (seat !== hostSeat) {
+    return {
+      ok: false,
+      code: 'FORBIDDEN_NOT_HOST',
+      message: 'Only the room host can change the first player setting.',
     };
   }
   if (room.phase === 'IN_GAME') {
@@ -1076,6 +1166,14 @@ export function returnToLobby(
       ok: false,
       code: 'SEAT_NOT_FOUND',
       message: 'Join the room first.',
+    };
+  }
+  const hostSeat: PlayerId = room.hostSeat === 'P2' ? 'P2' : 'P1';
+  if (seat !== hostSeat) {
+    return {
+      ok: false,
+      code: 'FORBIDDEN_NOT_HOST',
+      message: 'Only the room host can return the room to the lobby.',
     };
   }
   if (room.phase !== 'FINISHED') {

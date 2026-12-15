@@ -21,6 +21,7 @@ import {
   setFirstPlayerPref,
   setHoldPriority,
   setReady,
+  startRoomMatch,
   submitDeck,
   toRoomPublicState,
   verifyRoomInviteToken,
@@ -234,6 +235,11 @@ export class MatchRoomDO extends DurableObject<Env> {
       }
       case 'SET_READY': {
         const res = setReady(this.room, seat, parsed.ready, catalog, generateCryptoSeed());
+        await this.applyResult(ws, res);
+        return;
+      }
+      case 'START_MATCH': {
+        const res = startRoomMatch(this.room, seat, catalog, generateCryptoSeed());
         await this.applyResult(ws, res);
         return;
       }

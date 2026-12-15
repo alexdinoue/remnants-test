@@ -13,6 +13,7 @@ import {
   createInitialMatchState,
   dispatchMatchAction,
   getAttackLegality,
+  resolveReplyChain,
 } from './reducer';
 import { createSeedDataset } from '../data/tabs';
 import type { CardDefinition, DeckList, MatchState } from './types';
@@ -325,6 +326,8 @@ test('DUR clock destroys standard cards at 0 DUR and Ages/Reverts Chronites via 
   assert.equal(state.players.P1.frontSlots[0], null);
 
   state = dispatchMatchAction(state, { type: 'TICK_DUR', player: 'P1' }, catalog);
+  assert.equal(state.replyChain.active, true, '0-DUR Chronite Age opens Reply Window');
+  state = resolveReplyChain(state, catalog);
   assert.equal(state.players.P1.backSlots[0], null);
   assert.equal(state.players.P1.frontSlots[0]?.card.id, 'CN040');
   assert.equal(state.players.P1.frontSlots[0]?.card.name, 'Anomaly β');

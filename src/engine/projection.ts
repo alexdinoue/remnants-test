@@ -113,6 +113,12 @@ export function projectStateForSeat(state: MatchState, seat: ViewerSeat): MatchS
     },
     pendingPrompt: projectedPrompt,
     resolutionQueue: [],
+    triggeredEffectQueue: [],
+    activeEffectDepth: 0,
+    activeSourceInstanceId: null,
+    activeTargetInstanceIds: undefined,
+    promptCancelSnapshot: null,
+    preActivationCancelMeta: null,
     history: [],
   };
 }
@@ -151,6 +157,12 @@ export function projectStateForObserver(state: MatchState): MatchState {
     },
     pendingPrompt: state.pendingPrompt,
     resolutionQueue: [],
+    triggeredEffectQueue: [],
+    activeEffectDepth: 0,
+    activeSourceInstanceId: null,
+    activeTargetInstanceIds: undefined,
+    promptCancelSnapshot: null,
+    preActivationCancelMeta: null,
     history: [],
   };
 }

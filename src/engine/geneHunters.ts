@@ -1,4 +1,5 @@
 import {
+  collectSortedActiveBoardInstances,
   findBoardInstance,
   isBoardCardInactive,
   isSlotLocked,
@@ -22,6 +23,7 @@ import {
 import { getEngineOpsApi, releaseBanishedUnder } from './damage';
 import { hasFactionAccess } from './factionAccess';
 import { doesInstanceIgnoreSlotLimit, getRowSlotCapacity } from './factions';
+import { enqueueOrDrainTriggeredEffects } from './triggerQueue';
 import type {
   AbsorbedCardEntry,
   BoardCardInstance,
@@ -34,6 +36,7 @@ import type {
   PlayerId,
   PlayerState,
   PromptCandidate,
+  QueuedTriggeredEffect,
 } from './types';
 
 export const HUSK_TOKEN_CARD_ID = 'HUSK_TOKEN';
@@ -138,110 +141,97 @@ export function notifyBoardCardPlayed(
   state: MatchState,
   actor: PlayerId,
   playedInst: BoardCardInstance,
-  api: EngineOpsApi,
+  _api: EngineOpsApi,
   options?: { incrementCardsPlayed?: boolean }
 ): MatchState {
-  let next = options?.incrementCardsPlayed
+  const next = options?.incrementCardsPlayed
     ? { ...state, cardsPlayedThisTurn: (state.cardsPlayedThisTurn ?? 0) + 1 }
     : state;
 
   const oppId = otherPlayer(actor);
-  const allWatchers = [
-    ...next.players.P1.frontSlots,
-    ...next.players.P1.backSlots,
-    ...next.players.P2.frontSlots,
-    ...next.players.P2.backSlots,
-  ].filter((b): b is BoardCardInstance => b !== null && b.instanceId !== playedInst.instanceId && !isBoardCardInactive(b));
+  const allWatchers = collectSortedActiveBoardInstances(next).filter(
+    (b) => b.instanceId !== playedInst.instanceId
+  );
 
+  const items: QueuedTriggeredEffect[] = [];
   for (const watcher of allWatchers) {
-    const latestWatcher = findBoardInstance(next, watcher.instanceId);
-    if (!latestWatcher) continue;
-    for (const h of getEffectiveHooksForInstance(latestWatcher.instance)) {
-      if (latestWatcher.instance.controller === actor && h.onOwnerPlayedCard) {
-        next = h.onOwnerPlayedCard({
-          state: next,
-          self: latestWatcher.instance,
-          owner: actor,
-          playedInst,
-          api,
-        });
-      }
-      if (latestWatcher.instance.controller === oppId && h.onOpponentPlayedCard) {
-        next = h.onOpponentPlayedCard({
-          state: next,
-          self: latestWatcher.instance,
-          owner: oppId,
-          playedInst,
-          api,
-        });
-      }
+    const wh = getEffectiveHooksForInstance(watcher);
+    if (watcher.controller === actor && wh.some((h) => Boolean(h.onOwnerPlayedCard))) {
+      items.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onOwnerPlayedCard',
+        watcherInstanceId: watcher.instanceId,
+        owner: actor,
+        payload: {
+          playedInstanceId: playedInst.instanceId,
+          playedSnapshot: playedInst,
+        },
+      });
+    }
+    if (watcher.controller === oppId && wh.some((h) => Boolean(h.onOpponentPlayedCard))) {
+      items.push({
+        kind: 'WATCHER_HOOK',
+        hook: 'onOpponentPlayedCard',
+        watcherInstanceId: watcher.instanceId,
+        owner: oppId,
+        payload: {
+          playedInstanceId: playedInst.instanceId,
+          playedSnapshot: playedInst,
+        },
+      });
     }
   }
-  return next;
+  return enqueueOrDrainTriggeredEffects(next, items);
 }
 
 export function fireOnCardAbsorbedHooks(
   state: MatchState,
   absorberInstanceId: string,
   absorbedCard: CardDefinition,
-  api: EngineOpsApi
+  _api: EngineOpsApi
 ): MatchState {
-  let next = state;
-  const watchers = [
-    ...next.players.P1.frontSlots,
-    ...next.players.P1.backSlots,
-    ...next.players.P2.frontSlots,
-    ...next.players.P2.backSlots,
-  ].filter((b): b is BoardCardInstance => b !== null && !isBoardCardInactive(b));
-
-  for (const w of watchers) {
-    const latestW = findBoardInstance(next, w.instanceId);
-    const latestAbsorber = findBoardInstance(next, absorberInstanceId);
-    if (!latestW || !latestAbsorber) continue;
-    for (const h of getEffectiveHooksForInstance(latestW.instance)) {
-      if (h.onCardAbsorbed) {
-        next = h.onCardAbsorbed({
-          state: next,
-          self: latestW.instance,
-          owner: latestW.instance.controller,
-          absorberInst: latestAbsorber.instance,
-          absorbedCard,
-          api,
-        });
-      }
-    }
-  }
-  return next;
+  const absorberFound = findBoardInstance(state, absorberInstanceId);
+  if (!absorberFound) return state;
+  const watchers = collectSortedActiveBoardInstances(state).filter((b) =>
+    getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardAbsorbed))
+  );
+  if (watchers.length === 0) return state;
+  const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+    kind: 'WATCHER_HOOK',
+    hook: 'onCardAbsorbed',
+    watcherInstanceId: w.instanceId,
+    owner: w.controller,
+    payload: {
+      absorberInstanceId,
+      absorberSnapshot: absorberFound.instance,
+      absorbedCard,
+    },
+  }));
+  return enqueueOrDrainTriggeredEffects(state, items);
 }
 
 export function fireOnCardMovedHooks(
   state: MatchState,
   movedInstanceId: string,
-  api: EngineOpsApi
+  _api: EngineOpsApi
 ): MatchState {
-  let next = state;
-  for (const pid of ['P1', 'P2'] as PlayerId[]) {
-    const watchers = [...next.players[pid].frontSlots, ...next.players[pid].backSlots].filter(
-      (b): b is BoardCardInstance => b !== null && !isBoardCardInactive(b)
-    );
-    for (const w of watchers) {
-      const freshW = findBoardInstance(next, w.instanceId);
-      const freshMoved = findBoardInstance(next, movedInstanceId);
-      if (!freshW || !freshMoved) continue;
-      for (const h of getEffectiveHooksForInstance(freshW.instance)) {
-        if (h.onCardMoved) {
-          next = h.onCardMoved({
-            state: next,
-            self: freshW.instance,
-            owner: freshW.instance.controller,
-            movedInst: freshMoved.instance,
-            api,
-          });
-        }
-      }
-    }
-  }
-  return next;
+  const movedFound = findBoardInstance(state, movedInstanceId);
+  if (!movedFound) return state;
+  const watchers = collectSortedActiveBoardInstances(state).filter((b) =>
+    getEffectiveHooksForInstance(b).some((h) => Boolean(h.onCardMoved))
+  );
+  if (watchers.length === 0) return state;
+  const items: QueuedTriggeredEffect[] = watchers.map((w) => ({
+    kind: 'WATCHER_HOOK',
+    hook: 'onCardMoved',
+    watcherInstanceId: w.instanceId,
+    owner: w.controller,
+    payload: {
+      movedInstanceId,
+      movedSnapshot: movedFound.instance,
+    },
+  }));
+  return enqueueOrDrainTriggeredEffects(state, items);
 }
 
 export function playCardAsHusk(
@@ -509,14 +499,19 @@ export function absorbTargetOntoHost(
     const selfAbsorbHook = getCardHooks(storedCard)?.onCardAbsorbed;
     const latestHost = findBoardInstance(next, hostInstanceId)?.instance;
     if (selfAbsorbHook && latestHost) {
-      next = selfAbsorbHook({
-        state: next,
-        self: targetInst,
-        owner: targetInst.owner,
-        absorberInst: latestHost,
-        absorbedCard: storedCard,
-        api,
-      });
+      next = enqueueOrDrainTriggeredEffects(next, [
+        {
+          kind: 'WATCHER_HOOK',
+          hook: 'onAbsorbedSelfHook',
+          watcherInstanceId: targetInst.instanceId,
+          watcherSnapshot: targetInst,
+          owner: targetInst.owner,
+          payload: {
+            absorberInstanceId: hostInstanceId,
+            absorbedCard: storedCard,
+          },
+        },
+      ]);
     }
 
     for (const entry of newEntries) {

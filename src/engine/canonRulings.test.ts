@@ -323,6 +323,9 @@ test('Canon Rulings #6, #7, #8, #9, #10, #22: Arena AR024 battle-only ATK, AR018
       catalog
     );
   }
+  while (s22Paid.replyChain.active) {
+    s22Paid = passBoth(s22Paid);
+  }
   assert.equal(s22Paid.players.P1.frontSlots[0]?.card.id, 'AR001', 'Crowd Member Headlined to Front');
   assert.equal(s22Paid.players.P1.resources.arenaBoos, 1, 'Deducted 1 Boo play cost for Headlined Crowd Member');
 });
@@ -836,7 +839,7 @@ test('Balance Patch 1 (Dec 13): MC013 heal 2 (no Initialize), RA022 Play Draw 1 
       P2: { ...sSub.players.P2, hand: [cardById('AR030', 'P2')] },
     },
   };
-  const paidFreeReanim = reanimateCardFromDiscard(
+  let paidFreeReanim = reanimateCardFromDiscard(
     withOneHand,
     'P2',
     'P2',
@@ -845,6 +848,9 @@ test('Balance Patch 1 (Dec 13): MC013 heal 2 (no Initialize), RA022 Play Draw 1 
     catalog,
     getEngineOpsApi()
   );
+  while (paidFreeReanim.replyChain.active) {
+    paidFreeReanim = passBoth(paidFreeReanim);
+  }
   assert.equal(paidFreeReanim.players.P2.frontSlots[0]?.card.id, 'MC030', 'Free Reanimate succeeded after paying 1 discard');
   assert.equal(paidFreeReanim.players.P2.hand.length, 0, 'Subjugate consumed 1 hand card for free Reanimate');
   assert.equal(paidFreeReanim.players.P2.discard[0]?.id, 'AR030', 'Discarded hand card went to Discard');
@@ -930,6 +936,9 @@ test('Balance Patch 1 (Dec 13): MC013 heal 2 (no Initialize), RA022 Play Draw 1 
       { type: 'RESOLVE_EFFECT_PROMPT', player: 'P2', selectedTargetIds: ['board:cm-onboard'] },
       catalog
     );
+  }
+  while (sHead.replyChain.active) {
+    sHead = passBoth(sHead);
   }
   assert.equal(sHead.players.P2.frontSlots[0]?.card.id, 'AR030', 'Crowd Member Headlined with 0 hand cards under Subjugate');
 });

@@ -27,6 +27,7 @@ export interface RoomPlayerMeta {
 
 export interface RoomPublicState {
   roomCode: string;
+  hostSeat: PlayerId;
   phase: RoomPhase;
   format: ReleaseFormatId;
   inviteOnly: boolean;
@@ -49,6 +50,7 @@ export type ClientToServerMessage =
     }
   | { type: 'SUBMIT_DECK'; deck: DeckList }
   | { type: 'SET_READY'; ready: boolean }
+  | { type: 'START_MATCH' }
   | { type: 'SET_FIRST_PLAYER'; firstPlayerPref: FirstPlayerPreference }
   | { type: 'SET_HOLD_PRIORITY'; holdPriority: boolean }
   | { type: 'DISPATCH_ACTION'; action: MatchAction; clientSeq?: number }
@@ -199,6 +201,9 @@ export function parseClientMessage(raw: string): ClientToServerMessage | null {
       if (typeof parsed.ready !== 'boolean') return null;
       return { type: 'SET_READY', ready: parsed.ready };
     }
+
+    case 'START_MATCH':
+      return { type: 'START_MATCH' };
 
     case 'SET_FIRST_PLAYER': {
       if (!isFirstPlayerPreference(parsed.firstPlayerPref)) return null;

@@ -132,6 +132,7 @@ function pushToResolutionQueue(
     label,
     spd: 0,
     ops,
+    isOuterContinuation: front,
   };
   return {
     ...state,

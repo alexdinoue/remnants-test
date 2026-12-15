@@ -71,6 +71,10 @@ export interface PayDiscount {
   amount: number;
   filter: PayTargetFilter;
   sourceName: string;
+  sourceInstanceId?: string;
+  abilityId?: string;
+  destroySourceOnPay?: boolean;
+  lockedIn?: boolean;
 }
 
 export interface CardDefinition {
@@ -644,6 +648,12 @@ export type EffectOp =
       flippedFromStats?: BoardCardInstance['flippedFromStats'];
     }
   | {
+      op: 'COMMIT_STACK_PLAY_ARENA_CHOICE';
+      choice: 'CHEER' | 'BOO';
+      stackItem: PlayCardStackItem;
+      accumulated: PreselectedPlayCosts;
+    }
+  | {
       op: 'FACTION_CUSTOM';
       handlerId: string;
       label?: string;
@@ -702,7 +712,8 @@ export interface EngineOpsApi {
     state: MatchState,
     actor: PlayerId | 'SYSTEM',
     kind: EngineEvent['kind'],
-    message: string
+    message: string,
+    meta?: { sourceInstanceId?: string; targetInstanceIds?: string[] }
   ) => MatchState;
   findBoardInstance: (
     state: MatchState,
@@ -791,7 +802,13 @@ export interface EngineOpsApi {
   headlineBoardCard: (
     state: MatchState,
     instanceId: string,
-    options?: { free?: boolean; unexhausted?: boolean; reason?: string }
+    options?: {
+      free?: boolean;
+      unexhausted?: boolean;
+      reason?: string;
+      allowTempArenaOverCap?: boolean;
+      cardCatalog?: Map<string, CardDefinition>;
+    }
   ) => MatchState;
   sidelineFromHand: (
     state: MatchState,
@@ -1626,6 +1643,7 @@ export type TargetRef =
   | { kind: 'DISCARD_INDEX'; owner: PlayerId; index: number }
   | { kind: 'OBLIVION_INDEX'; owner: PlayerId; index: number }
   | { kind: 'HAND_INDEX'; owner: PlayerId; index: number }
+  | { kind: 'SET_ASIDE_INDEX'; owner: PlayerId; index: number }
   | { kind: 'MP_ZONE_CARD'; zone: 'HAND' | 'DISCARD'; owner: PlayerId; index: number };
 
 export interface PromptCandidate {
@@ -1633,6 +1651,103 @@ export interface PromptCandidate {
   label: string;
   sublabel?: string;
   ref: TargetRef;
+}
+
+export interface PreselectedPlayCosts {
+  discardCostIndices?: number[];
+  obliterateCostIndices?: number[];
+  buryCostIndices?: number[];
+  absorbTargetInstanceIds?: string[];
+  mpCostSources?: string[];
+  cnCostSources?: string[];
+  useChroniteSetAsideCount?: number;
+  arenaSpendChoice?: 'CHEER' | 'BOO';
+  machinePowerSources?: string[];
+  attachedMpHandIndices?: number[];
+}
+
+export type PlayCardOrigin =
+  | {
+      zone: 'HAND';
+      handOwner: PlayerId;
+      originalHandCard: CardDefinition;
+      attachMpHandIndices?: number[];
+      preselectedCosts?: PreselectedPlayCosts;
+    }
+  | {
+      zone: 'DISCARD';
+      discardOwner: PlayerId;
+      position?: 'TOP' | 'BOTTOM';
+      rawCard: CardDefinition;
+    }
+  | {
+      zone: 'DECK';
+      deckOwner: PlayerId;
+      position: 'TOP' | 'BOTTOM';
+      rawCard: CardDefinition;
+    }
+  | {
+      zone: 'OBLIVION';
+      oblivionOwner: PlayerId;
+      rawCard: CardDefinition;
+    }
+  | {
+      zone: 'HEADLINE_CROWD';
+      boardOwner: PlayerId;
+      previousSlotIndex: number;
+      previousInstance: BoardCardInstance;
+    }
+  | {
+      zone: 'CHRONITE_FLIP';
+      boardOwner: PlayerId;
+      direction: 'AGE' | 'REVERT';
+      previousRow: BoardRow;
+      previousSlotIndex: number;
+      previousCard: CardDefinition;
+    }
+  | {
+      zone: 'FIELD_BANISH';
+      boardOwner: PlayerId;
+    }
+  | { zone: 'SANDBOX' };
+
+export interface PlayCardCostOptions {
+  free?: boolean;
+  cnDiscount?: number;
+  extraPayAmount?: number;
+  avgCostReduction?: number;
+  useAlternateCost?: boolean;
+  asPurityToken?: boolean;
+  fromOutsideField?: boolean;
+  forHerald?: boolean;
+  forHeadline?: boolean;
+  costPayer?: PlayerId;
+  excludeAbsorbInstanceId?: string;
+}
+
+export interface PlayCardPlacementExtras {
+  trueOwner?: PlayerId;
+  controller?: PlayerId;
+  instanceIdToReuse?: string;
+  exhaustedOverride?: boolean;
+  setAtk?: number;
+  setHp?: number;
+  effectsDisabled?: boolean;
+  skipPlayEffects?: boolean;
+  customFlags?: Record<string, boolean>;
+  customCounters?: Record<string, number>;
+  flippedFromId?: string | null;
+  flippedFromStats?: BoardCardInstance['flippedFromStats'];
+  flipDirection?: 'AGE' | 'REVERT';
+  allowTempArenaOverCap?: boolean;
+  allowChroniteL2FullRowPlayDestroy?: boolean;
+  autoFindOpenSlotInRow?: boolean;
+  heraldActor?: PlayerId;
+  wasHeadlinedCrowd?: boolean;
+  wasHeadlinedFromExhausted?: boolean;
+  wasReanimated?: boolean;
+  reasonLabel?: string;
+  existingInstanceBase?: BoardCardInstance;
 }
 
 export interface PlayCardStackItem {
@@ -1655,6 +1770,11 @@ export interface PlayCardStackItem {
   };
   firestormSelfFinalHit?: boolean;
   effectsDisabledUntilStartOf?: PlayerId;
+  origin?: PlayCardOrigin;
+  committedPay?: PayDiscount | null;
+  costsAlreadyPaid?: boolean;
+  costOptions?: PlayCardCostOptions;
+  placementExtras?: PlayCardPlacementExtras;
 }
 
 export interface AttackStackItem {
@@ -1692,6 +1812,8 @@ export interface CardEffectStackItem {
   spd: number;
   ops: EffectOp[];
   isActivatable?: boolean;
+  isOuterContinuation?: boolean;
+  allowPreCommitCancel?: boolean;
 }
 
 export interface FinalizeBattleStackItem {
@@ -1771,6 +1893,7 @@ export type PendingPrompt =
       player: PlayerId;
       handLimit: number;
       requiredCount: number;
+      canCancel?: boolean;
     }
   | {
       kind: 'CHOOSE_TARGETS';
@@ -1783,6 +1906,7 @@ export type PendingPrompt =
       activeOp: EffectOp;
       remainingOps: EffectOp[];
       context: EffectContext;
+      canCancel?: boolean;
     }
   | {
       kind: 'CHOOSE_OPTION';
@@ -1792,6 +1916,7 @@ export type PendingPrompt =
       options: Array<{ label: string; ops: EffectOp[] }>;
       remainingOps: EffectOp[];
       context: EffectContext;
+      canCancel?: boolean;
     }
   | {
       kind: 'SORCERERS_GS_CHOOSE_CARD';
@@ -1799,6 +1924,7 @@ export type PendingPrompt =
       title: string;
       description: string;
       candidates: PromptCandidate[];
+      canCancel?: boolean;
     }
   | {
       kind: 'CHOOSE_COST_CARDS';
@@ -1809,6 +1935,7 @@ export type PendingPrompt =
       maxTargets: number;
       candidates: PromptCandidate[];
       continuation: CostChoiceContinuation;
+      canCancel?: boolean;
     };
 
 export type CostChoiceContinuation =
@@ -1851,6 +1978,28 @@ export type CostChoiceContinuation =
   | {
       kind: 'PLAY_FROM_HAND_ABSORB';
       action: Extract<MatchAction, { type: 'PLAY_FROM_HAND' }>;
+    }
+  | {
+      kind: 'PLAY_FROM_HAND_CN';
+      action: Extract<MatchAction, { type: 'PLAY_FROM_HAND' }>;
+    }
+  | {
+      kind: 'PLAY_FROM_HAND_POWER';
+      action: Extract<MatchAction, { type: 'PLAY_FROM_HAND' }>;
+    }
+  | {
+      kind: 'COMMIT_STACK_PLAY_COST';
+      step:
+        | 'CN'
+        | 'DISCARD'
+        | 'OBLITERATE'
+        | 'BURY'
+        | 'ABSORB'
+        | 'MP'
+        | 'MACHINE_POWER';
+      stackItem: PlayCardStackItem;
+      accumulated: PreselectedPlayCosts;
+      remainingAbsorbUnits?: number;
     }
   | {
       kind: 'FACTION_CUSTOM';
@@ -1916,6 +2065,82 @@ export interface EngineEvent {
   actor: PlayerId | 'SYSTEM';
   kind: 'INFO' | 'PLAY' | 'REPLY' | 'RESOLVE' | 'COMBAT' | 'DUR' | 'LOYALTY' | 'EFFECT' | 'ERROR';
   message: string;
+  sourceInstanceId?: string;
+  targetInstanceIds?: string[];
+}
+
+export type QueuedTriggeredEffect =
+  | {
+      kind: 'ON_PLAY';
+      actor: PlayerId;
+      sourceCard: CardDefinition;
+      instanceId: string | null;
+      ops: EffectOp[];
+      requireFrontRow?: boolean;
+      postPlayRemoveFromGame?: boolean;
+      fullRowDestroyAfter?: {
+        owner: PlayerId;
+        controller: PlayerId;
+        row: BoardRow;
+        reason: string;
+        flippedFromId?: string | null;
+        flippedFromStats?: BoardCardInstance['flippedFromStats'];
+      };
+    }
+  | {
+      kind: 'POST_PLAY_RFG';
+      instanceId: string;
+    }
+  | {
+      kind: 'FULL_ROW_DESTROY_AFTER_PLAY';
+      card: CardDefinition;
+      owner: PlayerId;
+      controller: PlayerId;
+      row: BoardRow;
+      reason: string;
+      flippedFromId?: string | null;
+      flippedFromStats?: BoardCardInstance['flippedFromStats'];
+    }
+  | {
+      kind: 'WATCHER_HOOK';
+      hook:
+        | 'onOwnerPlayedCard'
+        | 'onOpponentPlayedCard'
+        | 'onCardAbsorbed'
+        | 'onAbsorbedSelfHook'
+        | 'onAttachedMpEmpty'
+        | 'onAttachedMpDepleted'
+        | 'onCardHeadlined'
+        | 'onCardSidelined'
+        | 'onCardUnexhausted'
+        | 'onSelfExhausted'
+        | 'onCardHeralded'
+        | 'onCardAgedOrReverted'
+        | 'onDestroyed'
+        | 'onAnyCardDestroyed'
+        | 'onControlledCardDestroyed'
+        | 'onOwnerDestroyedCard'
+        | 'onLinkedTargetDestroyed'
+        | 'onConvertedToMp'
+        | 'onCardDiscarded'
+        | 'onCardBuried'
+        | 'onCardMoved'
+        | 'onCardActivatedEffect'
+        | 'onPlayerTookDamage'
+        | 'onOwnerDrewCard'
+        | 'onOwnerDeckEmptied';
+      watcherInstanceId: string;
+      watcherSnapshot?: BoardCardInstance;
+      owner: PlayerId;
+      payload?: Record<string, unknown>;
+    };
+
+export interface PreActivationCancelMeta {
+  actor: PlayerId;
+  rngSeed: number;
+  p1DeckLen: number;
+  p2DeckLen: number;
+  allowPublicZoneCancel: boolean;
 }
 
 export interface MatchState {
@@ -1933,6 +2158,16 @@ export interface MatchState {
   replyChain: ReplyChainState;
   /** Remaining LIFO items being resolved when a prompt pauses mid-chain */
   resolutionQueue: StackItem[];
+  /** Deterministic FIFO queue of non-nesting triggered (Play) and (Auto) reaction effects (GA #16) */
+  triggeredEffectQueue?: QueuedTriggeredEffect[];
+  /** Current synchronous card-effect execution depth (> 0 defers newly triggered effects to triggeredEffectQueue) */
+  activeEffectDepth?: number;
+  /** Transient attribution metadata for EngineEvent logging */
+  activeSourceInstanceId?: string | null;
+  activeTargetInstanceIds?: string[];
+  /** Server-side pre-commit rollback snapshot for cancelable prompts (stripped in projection) */
+  promptCancelSnapshot?: Omit<MatchState, 'history' | 'promptCancelSnapshot'> | null;
+  preActivationCancelMeta?: PreActivationCancelMeta | null;
   pendingPrompt: PendingPrompt | null;
   /** Active slot locks (Lockdown) cleared at start of controller's next turn */
   lockedSlots: LockedSlotMark[];
@@ -2046,6 +2281,12 @@ export type MatchAction =
       buryCostIndices?: number[];
       /** Chronites L4 GS set-aside CN cards used to pay CN cost */
       useChroniteSetAsideCount?: number;
+      /** Explicit CN payment source IDs ('cn-setaside:idx', 'cn-hand:idx', 'cn-pool:n') */
+      cnCostSources?: string[];
+      /** Explicit Arena dual-cost choice ('CHEER' | 'BOO') for XC or XB cards */
+      arenaSpendChoice?: 'CHEER' | 'BOO';
+      /** Explicit Machine Store Power source IDs ('pwr-store:instId:n') */
+      machinePowerSources?: string[];
       /** Alternate play cost mode (e.g. Bury floor(avgCost) or Absorb floor(avgCost)) */
       useAlternateCost?: boolean;
       /** Play VOID or off-faction L2+ card as a 1/1 textless Purity Token in Front */
@@ -2146,6 +2387,8 @@ export type MatchAction =
       selectedOptionIndex?: number;
     }
   | { type: 'CANCEL_COST_PROMPT'; player: PlayerId }
+  | { type: 'CANCEL_PROMPT'; player: PlayerId }
+  | { type: 'CANCEL_PAY'; player: PlayerId }
   | { type: 'RESOLVE_HAND_LIMIT_DISCARD'; player: PlayerId; handIndices: number[] }
   | { type: 'PASS_PRIORITY'; player: PlayerId }
   | { type: 'ADVANCE_PHASE' }
