@@ -1,9 +1,19 @@
-import { ExternalLink, Heart, KeyRound, Sparkles } from 'lucide-react';
+import { ExternalLink, Heart, KeyRound, Sparkles, Wifi, WifiOff } from 'lucide-react';
 import { PUBLIC_BETA_FORMAT, RELEASE_FORMATS } from '../engine/decks';
 import type { ReleaseFormatId } from '../engine/types';
+import type { ConnectionStatus } from '../net/matchController';
+import type { RoomSeat } from '../net/protocol';
 import { DISCORD_INVITE_URL, SUPPORTER_URL, YOUTUBE_CHANNEL_URL } from './releaseConfig';
 
 export type WorkspaceView = 'play' | 'deckbuilder' | 'codex' | 'studio' | 'harness';
+
+export interface TopBarOnlineRoomBanner {
+  roomCode: string;
+  connectionStatus: ConnectionStatus;
+  seat: RoomSeat | null;
+  inGame: boolean;
+  onReturnToRoom: () => void;
+}
 
 interface TopBarProps {
   activeView: WorkspaceView;
@@ -14,6 +24,7 @@ interface TopBarProps {
   canAccessDevTools?: boolean;
   previewPublicUi?: boolean;
   onTogglePreviewPublicUi?: () => void;
+  onlineRoomBanner?: TopBarOnlineRoomBanner | null;
 }
 
 const PUBLIC_NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
@@ -36,6 +47,7 @@ export function TopBar({
   canAccessDevTools = false,
   previewPublicUi = false,
   onTogglePreviewPublicUi,
+  onlineRoomBanner = null,
 }: TopBarProps) {
   const showDevNav = canAccessDevTools && !previewPublicUi;
   const formatSpec = RELEASE_FORMATS[activeFormat] ?? RELEASE_FORMATS[PUBLIC_BETA_FORMAT];
@@ -97,6 +109,33 @@ export function TopBar({
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          {onlineRoomBanner && activeView !== 'play' && (
+            <button
+              type="button"
+              onClick={onlineRoomBanner.onReturnToRoom}
+              title="Your online room connection stays live while you browse — click to return"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                onlineRoomBanner.connectionStatus === 'connected'
+                  ? 'border-[#16A34A]/75 bg-[#052E16]/85 text-[#86EFAC] hover:bg-[#14532D]'
+                  : 'border-[#D97706]/75 bg-[#451A03]/85 text-[#FDE68A] hover:bg-[#78350F]'
+              }`}
+            >
+              {onlineRoomBanner.connectionStatus === 'connected' ? (
+                <Wifi className="h-3 w-3 text-[#4ADE80] shrink-0" aria-hidden="true" />
+              ) : (
+                <WifiOff className="h-3 w-3 text-[#FBBF24] shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                Online Room {onlineRoomBanner.roomCode} ·{' '}
+                {onlineRoomBanner.connectionStatus === 'connected'
+                  ? onlineRoomBanner.inGame
+                    ? 'Match Live'
+                    : 'Connected'
+                  : 'Reconnecting'}
+                {' — Return'}
+              </span>
+            </button>
+          )}
           {DISCORD_INVITE_URL && (
             <a
               href={DISCORD_INVITE_URL}

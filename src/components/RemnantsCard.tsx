@@ -135,7 +135,8 @@ export function RemnantsCard({
     x: number,
     labelY: number,
     valY: number,
-    valueFill = '#FFFFFF'
+    valueFill = '#FFFFFF',
+    labelFill = '#FFFFFF'
   ) => {
     const hasVal = val !== null && val !== undefined;
     if (!hasVal && !theme.showEmptyStatLabels) return null;
@@ -158,7 +159,7 @@ export function RemnantsCard({
           textAnchor="middle"
           fontSize={geom.statLabelSize}
           fontWeight={800}
-          fill="#FFFFFF"
+          fill={labelFill}
           stroke="#000000"
           strokeWidth={4.5}
           strokeLinejoin="round"
@@ -344,7 +345,10 @@ export function RemnantsCard({
               geom.rightRailX,
               geom.topStatLabelY,
               geom.topStatValueY,
-              liveStats?.spdColor ?? '#FFFFFF'
+              liveStats?.spdColor && liveStats.spdColor !== '#FFFFFF'
+                ? liveStats.spdColor
+                : '#FBBF24',
+              '#FDE68A'
             )}
             {renderStatSlot(
               'DUR',
@@ -352,7 +356,10 @@ export function RemnantsCard({
               geom.rightRailX,
               geom.bottomStatLabelY,
               geom.bottomStatValueY,
-              liveStats?.durColor ?? '#FFFFFF'
+              liveStats?.durColor && liveStats.durColor !== '#FFFFFF'
+                ? liveStats.durColor
+                : '#38BDF8',
+              '#7DD3FC'
             )}
           </g>
         )}

@@ -92,7 +92,7 @@ export function HandZone({
   onConvertHandToMp,
 }: HandZoneProps) {
   const player = match.players[playerId];
-  const { artOverrides } = useCardVisualConfig();
+  const { theme, artOverrides } = useCardVisualConfig();
   const [mulliganSelected, setMulliganSelected] = useState<number[]>([]);
   const [discardSelected, setDiscardSelected] = useState<number[]>([]);
   const [hoveredHandIdx, setHoveredHandIdx] = useState<number | null>(null);
@@ -255,13 +255,15 @@ export function HandZone({
                     <MatchCardHoverPortal
                       anchor={handHover.anchor}
                       card={tokenInfo.activeFaceCard}
-                      otherSideCard={tokenInfo.isToken ? tokenInfo.otherSideCard : null}
+                      otherSideCard={tokenInfo.otherSideCard}
                       otherSideLabel={tokenInfo.otherSideHeading}
                       activeSideLabel={
-                        tokenInfo.isToken ? `${tokenInfo.displayName} (Hand)` : undefined
+                        tokenInfo.isToken
+                          ? `${tokenInfo.displayName} (Hand)`
+                          : (tokenInfo.activeSideLabel ?? undefined)
                       }
                       caption={
-                        tokenInfo.isToken && tokenInfo.otherSideCard
+                        tokenInfo.otherSideCard
                           ? `Other Side: ${tokenInfo.otherSideCard.name}`
                           : null
                       }
@@ -277,15 +279,17 @@ export function HandZone({
                       onSelectHandCard(playerId, isSelected ? null : idx);
                     }}
                     title={
-                      tokenInfo.isToken
-                        ? `${tokenInfo.displayName}${
-                            tokenInfo.otherSideCard
-                              ? ` (Other Side: ${tokenInfo.otherSideCard.name})`
-                              : ''
-                          } — hover or click to inspect`
-                        : `${card.revealedInHand ? 'Revealed: ' : ''}${card.name} · ${card.type}${
-                            isCardUnique(card) ? ' (Unique)' : ''
-                          } · ${card.faction} L${card.loyaltyLevel ?? 0} (Cost ${card.cost || '0'})`
+                      theme.showMatchHoverCard
+                        ? undefined
+                        : tokenInfo.isToken
+                          ? `${tokenInfo.displayName}${
+                              tokenInfo.otherSideCard
+                                ? ` (Other Side: ${tokenInfo.otherSideCard.name})`
+                                : ''
+                            } — hover or click to inspect`
+                          : `${card.revealedInHand ? 'Revealed: ' : ''}${card.name} · ${card.type}${
+                              isCardUnique(card) ? ' (Unique)' : ''
+                            } · ${card.faction} L${card.loyaltyLevel ?? 0} (Cost ${card.cost || '0'})`
                     }
                     aria-label={`Inspect ${player.name} ${tokenInfo.displayName}${
                       tokenInfo.otherSideCard ? ` (${tokenInfo.otherSideCard.name})` : ''
@@ -366,11 +370,29 @@ export function HandZone({
           <span className="text-[#94A3B8]">
             Discard <span className="font-mono tabular-nums text-[#CBD5E1]">{player.discard.length}</span>
           </span>
-          {player.oblivion.length > 0 && (
+          <span aria-hidden="true" className="text-[#475569]">·</span>
+          <span className="text-[#94A3B8]">
+            Oblivion <span className="font-mono tabular-nums text-[#CBD5E1]">{player.oblivion.length}</span>
+          </span>
+          {player.removedFromGame.length > 0 && (
             <>
               <span aria-hidden="true" className="text-[#475569]">·</span>
-              <span className="text-[#94A3B8]">
-                Oblivion <span className="font-mono tabular-nums text-[#CBD5E1]">{player.oblivion.length}</span>
+              <span className="text-[#FCA5A5]">
+                Removed{' '}
+                <span className="font-mono tabular-nums font-semibold">
+                  {player.removedFromGame.length}
+                </span>
+              </span>
+            </>
+          )}
+          {player.chroniteSetAsideCards.length > 0 && (
+            <>
+              <span aria-hidden="true" className="text-[#475569]">·</span>
+              <span className="text-[#E9D5FF]">
+                Set-Aside CN{' '}
+                <span className="font-mono tabular-nums font-semibold">
+                  {player.chroniteSetAsideCards.length}
+                </span>
               </span>
             </>
           )}
@@ -496,19 +518,25 @@ export function HandZone({
                   <MatchCardHoverPortal
                     anchor={handHover.anchor}
                     card={tokenInfo.activeFaceCard}
-                    otherSideCard={tokenInfo.isToken ? tokenInfo.otherSideCard : null}
+                    otherSideCard={tokenInfo.otherSideCard}
                     otherSideLabel={tokenInfo.otherSideHeading}
                     activeSideLabel={
-                      tokenInfo.isToken ? `${tokenInfo.displayName} (Hand)` : undefined
+                      tokenInfo.isToken
+                        ? `${tokenInfo.displayName} (Hand)`
+                        : (tokenInfo.activeSideLabel ?? undefined)
                     }
                   />
                 )}
                 <button
                   type="button"
                   onClick={() => onSelectHandCard(playerId, isSelected ? null : idx)}
-                  title={`${tokenInfo.displayName}${
-                    tokenInfo.otherSideCard ? ` (Other Side: ${tokenInfo.otherSideCard.name})` : ''
-                  }`}
+                  title={
+                    theme.showMatchHoverCard
+                      ? undefined
+                      : `${tokenInfo.displayName}${
+                          tokenInfo.otherSideCard ? ` (Other Side: ${tokenInfo.otherSideCard.name})` : ''
+                        }`
+                  }
                   className={`relative h-14 w-24 rounded overflow-hidden border bg-[#0F172A] px-1.5 py-1 flex flex-col justify-between text-left shadow-xs cursor-pointer ${
                     isSelected ? 'border-[#7DD3FC] ring-1 ring-[#38BDF8]/70' : 'border-[#38BDF8]'
                   }`}
@@ -732,15 +760,17 @@ export function HandZone({
                           }
                         : undefined
                     }
-                    otherSideCard={isHandToken ? tokenInfo.otherSideCard : null}
+                    otherSideCard={tokenInfo.otherSideCard}
                     otherSideLabel={tokenInfo.otherSideHeading}
                     activeSideLabel={
-                      isHandToken ? `${tokenInfo.displayName} (Hand)` : undefined
+                      isHandToken
+                        ? `${tokenInfo.displayName} (Hand)`
+                        : (tokenInfo.activeSideLabel ?? undefined)
                     }
                     caption={
                       replyBlockReason
                         ? `Cannot Reply: ${replyBlockReason}`
-                        : isHandToken && tokenInfo.otherSideCard
+                        : tokenInfo.otherSideCard
                           ? `Other Side: ${tokenInfo.otherSideCard.name}`
                           : null
                     }
@@ -766,15 +796,17 @@ export function HandZone({
                   type="button"
                   onClick={handleClick}
                   title={
-                    isHandToken
-                      ? `${tokenInfo.displayName}${
-                          tokenInfo.otherSideCard
-                            ? ` (Other Side: ${tokenInfo.otherSideCard.name})`
-                            : ''
-                        }`
-                      : card.effects
-                        ? `${card.name}\n${card.effects}`
-                        : card.name
+                    theme.showMatchHoverCard
+                      ? undefined
+                      : isHandToken
+                        ? `${tokenInfo.displayName}${
+                            tokenInfo.otherSideCard
+                              ? ` (Other Side: ${tokenInfo.otherSideCard.name})`
+                              : ''
+                          }`
+                        : card.effects
+                          ? `${card.name}\n${card.effects}`
+                          : card.name
                   }
                   aria-label={`${player.name} hand card ${idx + 1}: ${tokenInfo.displayName}${
                     tokenInfo.otherSideCard ? ` (${tokenInfo.otherSideCard.name})` : ''
@@ -868,11 +900,16 @@ export function HandZone({
                               ? replyBlockReason
                               : tokenInfo.displayType}
                         </span>
-                        <span className="text-[#94A3B8]">
-                          S{effectiveSpd}
-                          {tokenInfo.activeFaceCard.dur !== null
-                            ? `·D${tokenInfo.activeFaceCard.dur}`
-                            : ''}
+                        <span className="shrink-0">
+                          <span className="text-[#FBBF24]">S{effectiveSpd}</span>
+                          {tokenInfo.activeFaceCard.dur !== null && (
+                            <>
+                              <span className="text-[#64748B]">·</span>
+                              <span className="text-[#38BDF8]">
+                                D{tokenInfo.activeFaceCard.dur}
+                              </span>
+                            </>
+                          )}
                         </span>
                       </div>
                     </>

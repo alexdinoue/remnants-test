@@ -32,10 +32,18 @@ export interface PlayerVisualPulse {
   expiresAt: number;
 }
 
+export interface TriggeredBoardInstancePulse {
+  instanceId: string;
+  label: string;
+  targetInstanceIds: string[];
+  expiresAt: number;
+}
+
 export interface DiffedVisualFeedback {
   boardPulses: Record<string, BoardInstanceVisualPulse>;
   slotGhosts: Record<string, DestroyedSlotGhost>;
   playerPulses: Partial<Record<PlayerId, PlayerVisualPulse>>;
+  triggeredInstances: Record<string, TriggeredBoardInstancePulse>;
 }
 
 interface IndexedInst {
@@ -108,6 +116,8 @@ export function diffMatchStatesForVisualFeedback(
   const boardPulses: Record<string, BoardInstanceVisualPulse> = {};
   const slotGhosts: Record<string, DestroyedSlotGhost> = {};
   const playerPulses: Partial<Record<PlayerId, PlayerVisualPulse>> = {};
+  const triggeredInstances: Record<string, TriggeredBoardInstancePulse> = {};
+  const triggerExpiresAt = nowMs + 1600;
 
   let anyChange = false;
 
@@ -236,7 +246,106 @@ export function diffMatchStatesForVisualFeedback(
     }
   }
 
-  return anyChange ? { boardPulses, slotGhosts, playerPulses } : null;
+  // 4. Detect board cards whose (Auto) / (Play) / Gene / activated abilities just triggered
+  const prevStackIds = new Set(prev.replyChain.items.map((it) => it.id));
+  for (const item of next.replyChain.items) {
+    if (prevStackIds.has(item.id)) continue;
+    if (item.kind === 'ACTIVATE_CARD_EFFECT' && item.sourceInstanceId && nextMap.has(item.sourceInstanceId)) {
+      triggeredInstances[item.sourceInstanceId] = {
+        instanceId: item.sourceInstanceId,
+        label: '⚡ Triggered',
+        targetInstanceIds: [],
+        expiresAt: triggerExpiresAt,
+      };
+      anyChange = true;
+    }
+  }
+
+  const newTriggerEvents = next.actionLog.filter(
+    (ev) =>
+      ev.id >= prev.nextEventSeq &&
+      (ev.kind === 'EFFECT' || ev.kind === 'RESOLVE' || ev.kind === 'REPLY')
+  );
+
+  for (const ev of newTriggerEvents) {
+    const extEv = ev as EngineEvent & {
+      sourceInstanceId?: string;
+      targetInstanceIds?: string[];
+    };
+    let sourceId: string | null =
+      extEv.sourceInstanceId && nextMap.has(extEv.sourceInstanceId)
+        ? extEv.sourceInstanceId
+        : null;
+
+    if (!sourceId) {
+      // Fallback: match the earliest-mentioned surviving board card (preferring ev.actor's board)
+      const msgLower = ev.message.toLowerCase();
+      if (!NOISE_PHASE_RE.test(ev.message)) {
+        let bestId: string | null = null;
+        let bestPos = Number.POSITIVE_INFINITY;
+        let bestActorMatch = false;
+        let bestNameLen = 0;
+
+        for (const [candId, entry] of nextMap.entries()) {
+          const tok = resolveTokenFace({ card: entry.inst.card, inst: entry.inst });
+          const candidateNames = [tok.displayName, entry.inst.card.name]
+            .map((n) => n.trim())
+            .filter((n) => n.length >= 3);
+          for (const rawName of candidateNames) {
+            const pos = msgLower.indexOf(rawName.toLowerCase());
+            if (pos < 0 || pos > 48) continue;
+            const actorMatch = ev.actor !== 'SYSTEM' && entry.inst.controller === ev.actor;
+            const isBetter =
+              (actorMatch && !bestActorMatch) ||
+              (actorMatch === bestActorMatch &&
+                (pos < bestPos || (pos === bestPos && rawName.length > bestNameLen)));
+            if (isBetter) {
+              bestId = candId;
+              bestPos = pos;
+              bestActorMatch = actorMatch;
+              bestNameLen = rawName.length;
+            }
+          }
+        }
+        sourceId = bestId;
+      }
+    }
+
+    if (!sourceId) continue;
+
+    const triggerLabel = /\(Auto\)/i.test(ev.message)
+      ? '⚡ (Auto)'
+      : /\(Play\)|\bInitialize\b/i.test(ev.message)
+        ? '⚡ (Play)'
+        : /\bGene\b/i.test(ev.message)
+          ? '⚡ Gene'
+          : '⚡ Triggered';
+
+    const explicitTargets = Array.isArray(extEv.targetInstanceIds)
+      ? extEv.targetInstanceIds.filter((tid) => tid !== sourceId && nextMap.has(tid))
+      : [];
+    const fallbackTargets =
+      explicitTargets.length > 0
+        ? explicitTargets
+        : Object.keys(boardPulses)
+            .filter((tid) => tid !== sourceId)
+            .slice(0, 2);
+
+    const existing = triggeredInstances[sourceId];
+    const mergedTargets = Array.from(
+      new Set([...(existing?.targetInstanceIds ?? []), ...fallbackTargets])
+    ).slice(0, 3);
+
+    triggeredInstances[sourceId] = {
+      instanceId: sourceId,
+      label: existing && existing.label !== '⚡ Triggered' ? existing.label : triggerLabel,
+      targetInstanceIds: mergedTargets,
+      expiresAt: triggerExpiresAt,
+    };
+    anyChange = true;
+  }
+
+  return anyChange ? { boardPulses, slotGhosts, playerPulses, triggeredInstances } : null;
 }
 
 export interface LastActionSpotlight {

@@ -7,11 +7,13 @@ import { HIDDEN_CARD_ID, projectStateForSeat } from '../engine/projection';
 import { createInitialMatchState } from '../engine/reducer';
 import type { CardDefinition, MatchState } from '../engine/types';
 import { ZAL_GENERATOR_SPELL_CARD_ID } from '../engine/zal';
+import { diffMatchStatesForVisualFeedback } from './matchVisualFeedback';
 import {
   buildPromptTargetIndex,
   findNextInstancePromptCandidateId,
   makeBoardSlotPromptKey,
   makeHandSlotPromptKey,
+  makeSetAsideSlotPromptKey,
 } from './promptTargetMap';
 import {
   isClownTokenInstance,
@@ -369,4 +371,156 @@ test('promptTargetMap: indexes board cards, empty slots, player HP pills, hand c
     findNextInstancePromptCandidateId(cands, 'inst-bat', ['c-board-1a', 'c-board-1b']),
     'c-board-1b'
   );
+});
+
+test('tokenFace: non-token Chronites Past <-> Future pairs resolve linked otherSideCard without marking isToken', () => {
+  const cnPast = requireSeedCard('CN001');
+  const cnFuture = requireSeedCard('CN002');
+
+  const pastInfo = resolveTokenFace({ card: cnPast, cardCatalog: seedCatalog });
+  assert.equal(pastInfo.isToken, false);
+  assert.equal(pastInfo.isTrueMimic, false);
+  assert.equal(pastInfo.otherSideCard?.id, 'CN002');
+  assert.equal(pastInfo.otherSideHeading, 'Other Side (Future Face)');
+  assert.equal(pastInfo.activeSideLabel, 'Active Face (Past)');
+
+  const futureInfo = resolveTokenFace({ card: cnFuture, cardCatalog: seedCatalog });
+  assert.equal(futureInfo.isToken, false);
+  assert.equal(futureInfo.isTrueMimic, false);
+  assert.equal(futureInfo.otherSideCard?.id, 'CN001');
+  assert.equal(futureInfo.otherSideHeading, 'Other Side (Past Face)');
+  assert.equal(futureInfo.activeSideLabel, 'Active Face (Future)');
+
+  // Token back created FROM a Chronites card still treats the token back as active and CN001 as Original Card
+  const mpFromCn: CardDefinition = {
+    ...cnPast,
+    isMpCard: true,
+    faceState: 'MP',
+    originalFace: cnPast,
+  };
+  const mpInfo = resolveTokenFace({ card: mpFromCn, cardCatalog: seedCatalog });
+  assert.equal(mpInfo.isToken, true);
+  assert.equal(mpInfo.otherSideCard?.id, 'CN001');
+  assert.equal(mpInfo.otherSideHeading, 'Other Side (Original Card)');
+});
+
+test('promptTargetMap: indexes Chronites cn-hand:<idx> and cn-setaside:<idx> cost candidates', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Chronites: 4 },
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    'MATCH'
+  );
+  const cnPromptState: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    pendingPrompt: {
+      kind: 'CHOOSE_COST_CARDS',
+      player: 'P1',
+      title: 'Pay 2 CN',
+      description: 'Choose Hand cards to discard or Set-Aside CN to remove from game.',
+      minTargets: 2,
+      maxTargets: 2,
+      candidates: [
+        {
+          id: 'cn-hand:0',
+          label: 'Hand: Chrono Scout',
+          ref: { kind: 'HAND_INDEX', owner: 'P1', index: 0 },
+        },
+        {
+          id: 'cn-setaside:1',
+          label: 'Set-Aside CN #2',
+          ref: { kind: 'PLAYER', playerId: 'P1' },
+        },
+      ],
+      continuation: { kind: 'KINGDOM_E_DISCARD_LEVEL' },
+    },
+  };
+
+  const indexed = buildPromptTargetIndex(cnPromptState, 'P1', false);
+  assert.ok(indexed);
+  assert.equal(indexed.byHandSlotKey.get(makeHandSlotPromptKey('P1', 0))?.id, 'cn-hand:0');
+  assert.equal(
+    indexed.bySetAsideSlotKey.get(makeSetAsideSlotPromptKey('P1', 1))?.id,
+    'cn-setaside:1'
+  );
+});
+
+test('matchVisualFeedback: highlights triggering board cards via sourceInstanceId or actor+name fallback', () => {
+  const base = createInitialMatchState(
+    { ...createEmptyLoyalty(), Kingdom: 4 },
+    { ...createEmptyLoyalty(), Sorcerers: 4 },
+    'MATCH'
+  );
+  const srcCard = requireSeedCard('KG001');
+  const tgtCard = requireSeedCard('SR001');
+  const srcInst = makeBoardInstance('inst-src-kg', srcCard, 'P1', 'front', 0, false);
+  const tgtInstBefore = makeBoardInstance('inst-tgt-sr', tgtCard, 'P2', 'front', 0, false);
+  const tgtInstAfter = { ...tgtInstBefore, currentHp: (tgtInstBefore.currentHp ?? 2) - 1 };
+
+  const prev: MatchState = {
+    ...base,
+    stage: 'ACTIVE',
+    nextEventSeq: 10,
+    players: {
+      ...base.players,
+      P1: { ...base.players.P1, frontSlots: [srcInst, null, null, null, null] },
+      P2: { ...base.players.P2, frontSlots: [tgtInstBefore, null, null, null, null] },
+    },
+  };
+
+  // Case 1: Explicit sourceInstanceId + targetInstanceIds on EngineEvent
+  const nextExplicit: MatchState = {
+    ...prev,
+    nextEventSeq: 11,
+    players: {
+      ...prev.players,
+      P2: { ...prev.players.P2, frontSlots: [tgtInstAfter, null, null, null, null] },
+    },
+    actionLog: [
+      {
+        id: 10,
+        turn: 2,
+        phase: 'G',
+        actor: 'P1',
+        kind: 'EFFECT',
+        message: `${srcCard.name} (Auto): Dealt 1 damage.`,
+        ...( {
+          sourceInstanceId: 'inst-src-kg',
+          targetInstanceIds: ['inst-tgt-sr'],
+        } as Record<string, unknown> ),
+      },
+      ...prev.actionLog,
+    ],
+  };
+
+  const diff1 = diffMatchStatesForVisualFeedback(prev, nextExplicit, 1000);
+  assert.ok(diff1);
+  assert.equal(diff1.triggeredInstances['inst-src-kg']?.label, '⚡ (Auto)');
+  assert.deepEqual(diff1.triggeredInstances['inst-src-kg']?.targetInstanceIds, ['inst-tgt-sr']);
+
+  // Case 2: Fallback actor + card name matching when sourceInstanceId is omitted
+  const nextFallback: MatchState = {
+    ...prev,
+    nextEventSeq: 11,
+    players: {
+      ...prev.players,
+      P2: { ...prev.players.P2, frontSlots: [tgtInstAfter, null, null, null, null] },
+    },
+    actionLog: [
+      {
+        id: 10,
+        turn: 2,
+        phase: 'G',
+        actor: 'P1',
+        kind: 'EFFECT',
+        message: `P1's ${srcCard.name} (Play): Dealt 1 damage to ${tgtCard.name}.`,
+      },
+      ...prev.actionLog,
+    ],
+  };
+
+  const diff2 = diffMatchStatesForVisualFeedback(prev, nextFallback, 1000);
+  assert.ok(diff2);
+  assert.equal(diff2.triggeredInstances['inst-src-kg']?.label, '⚡ (Play)');
+  assert.deepEqual(diff2.triggeredInstances['inst-src-kg']?.targetInstanceIds, ['inst-tgt-sr']);
 });

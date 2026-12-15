@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search, Shuffle, Sparkles, X } from 'lucide-react';
-import { getFactionIconUrl } from '../data/cardArt';
 import {
   RELEASE_FORMATS,
   getAllowedFactionsForFormat,
@@ -9,6 +8,7 @@ import {
 } from '../engine/decks';
 import { FACTION_COLORS } from '../engine/factions';
 import type { CardDefinition, DeckList, FactionId, ReleaseFormatId } from '../engine/types';
+import { getCardLoyaltyCrestUrl } from './cardVisualConfig';
 import {
   FACTION_SHORT_LABELS,
   enrichDeckForSelector,
@@ -360,7 +360,9 @@ export function DeckSelectorPicker({
                     const active = factionFilter === fp.id;
                     const color = fp.faction ? FACTION_COLORS[fp.faction] : '#94A3B8';
                     const iconUrl =
-                      fp.faction && fp.faction !== 'Zal' ? getFactionIconUrl(fp.faction, 4) : null;
+                      fp.faction && fp.faction !== 'Zal'
+                        ? getCardLoyaltyCrestUrl(fp.faction, 0)
+                        : null;
                     return (
                       <button
                         key={fp.id}
@@ -375,6 +377,13 @@ export function DeckSelectorPicker({
                       >
                         {iconUrl ? (
                           <img src={iconUrl} alt="" className="h-3.5 w-3.5 object-contain" />
+                        ) : fp.faction === 'Zal' ? (
+                          <span
+                            aria-hidden="true"
+                            className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs bg-[#F8FAFC] font-mono text-[9px] font-extrabold leading-none text-[#0F172A]"
+                          >
+                            Z
+                          </span>
                         ) : fp.faction ? (
                           <span
                             aria-hidden="true"

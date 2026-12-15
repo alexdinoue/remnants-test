@@ -66,7 +66,7 @@ import {
   loadStoredRoomSession,
   normalizeRoomCodeInput,
   savePlayerName,
-  useOnlineRoomController,
+  type OnlineRoomController,
 } from '../net/useOnlineRoomController';
 import { DeckSelectorPicker } from './DeckSelectorPicker';
 import { PlayerMatchView } from './PlayerMatchView';
@@ -88,6 +88,7 @@ interface ActiveSoloSession {
 }
 
 interface PlayLobbyProps {
+  online: OnlineRoomController;
   dataset: RemnantsDataset;
   playtestDecks: DeckList[];
   customDecks: DeckList[];
@@ -221,6 +222,7 @@ function ActiveSoloMatch({
 }
 
 export function PlayLobby({
+  online,
   dataset,
   playtestDecks,
   customDecks,
@@ -253,8 +255,7 @@ export function PlayLobby({
   );
   const [activeSession, setActiveSession] = useState<ActiveSoloSession | null>(null);
 
-  // Online 1v1 state
-  const online = useOnlineRoomController();
+  // Online 1v1 state (controller lives at App root so switching to Deck Builder / Codex never disconnects!)
   const [playerName, setPlayerName] = useState<string>(() => prefs.playerName);
   const [joinCodeInput, setJoinCodeInput] = useState<string>(() =>
     initialRoomCode ? normalizeRoomCodeInput(initialRoomCode) : ''
@@ -699,6 +700,10 @@ export function PlayLobby({
     );
   };
 
+  const onlineHostSeat: PlayerId =
+    ((online.room as { hostSeat?: PlayerId } | null)?.hostSeat ?? 'P1');
+  const isOnlineHost = online.seat !== null && online.seat === onlineHostSeat;
+
   // =========================================================================
   // ACTIVE MATCH VIEWS (Online 1v1 Player, Online Spectator, or Solo vs. Bot)
   // =========================================================================
@@ -714,6 +719,7 @@ export function PlayLobby({
           onExitMatch: handleLeaveOnlineRoom,
         }}
         cardCatalog={cardCatalog}
+        isOnlineHost={isOnlineHost}
         onlineError={online.error}
         onDismissOnlineError={online.clearError}
         onReconnect={online.reconnect}
@@ -1089,6 +1095,11 @@ export function PlayLobby({
                         <span className="font-mono text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
                           Seat {pid}
                         </span>
+                        {pid === onlineHostSeat && (
+                          <span className="rounded bg-[#0284C7]/20 border border-[#38BDF8]/55 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]">
+                            Host
+                          </span>
+                        )}
                         {isMe && (
                           <span className="rounded bg-[#D97706]/20 border border-[#D97706]/50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FDE68A]">
                             You
@@ -1288,12 +1299,19 @@ export function PlayLobby({
                 {renderInlineDeckImporter('ONLINE')}
               </section>
 
-              {/* First Player Preference + Ready Up Control */}
+              {/* First Player Preference (Host-Controlled) + Start Match / Ready Up Control */}
               <section className="rounded-lg border border-[#334155] bg-[#1E293B] p-5 flex flex-col justify-between space-y-5">
                 <div className="space-y-3">
-                  <div className="flex items-center gap-2">
-                    <Swords className="h-4 w-4 text-[#D97706]" aria-hidden="true" />
-                    <h2 className="text-sm font-semibold text-[#F8FAFC]">First Player</h2>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Swords className="h-4 w-4 text-[#D97706]" aria-hidden="true" />
+                      <h2 className="text-sm font-semibold text-[#F8FAFC]">First Player</h2>
+                    </div>
+                    {!isOnlineHost && (
+                      <span className="rounded border border-[#334155] bg-[#0F172A] px-2 py-0.5 font-mono text-[10px] text-[#94A3B8]">
+                        Host Setting
+                      </span>
+                    )}
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     {(
@@ -1312,6 +1330,22 @@ export function PlayLobby({
                       ] as Array<{ id: FirstPlayerPreference; label: string; sub: string }>
                     ).map((opt) => {
                       const selected = room.firstPlayerPref === opt.id;
+                      if (!isOnlineHost) {
+                        return (
+                          <div
+                            key={opt.id}
+                            aria-current={selected ? 'true' : undefined}
+                            className={`rounded-md border p-2.5 text-left space-y-0.5 ${
+                              selected
+                                ? 'border-[#D97706] bg-[#D97706]/15 text-[#F8FAFC]'
+                                : 'border-[#334155]/60 bg-[#0F172A]/60 text-[#64748B]'
+                            }`}
+                          >
+                            <p className="text-xs font-semibold truncate">{opt.label}</p>
+                            <p className="text-[11px] text-[#94A3B8]">{opt.sub}</p>
+                          </div>
+                        );
+                      }
                       return (
                         <button
                           key={opt.id}
@@ -1333,31 +1367,82 @@ export function PlayLobby({
                   </div>
                 </div>
 
-                <div className="space-y-2.5 border-t border-[#334155]/70 pt-4">
-                  <button
-                    type="button"
-                    disabled={
-                      !mySeatMeta?.deckSubmitted || online.connectionStatus !== 'connected'
-                    }
-                    onClick={() => online.setReady(!(mySeatMeta?.ready ?? false))}
-                    className={`w-full inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      mySeatMeta?.ready
-                        ? 'border border-[#475569] bg-[#0F172A] text-[#E2E8F0] hover:border-[#94A3B8]'
-                        : 'bg-[#16A34A] text-white hover:bg-[#22C55E] shadow-[0_6px_20px_rgba(22,163,74,0.3)]'
-                    }`}
-                  >
-                    <UserCheck className="h-4 w-4" aria-hidden="true" />
-                    <span>{mySeatMeta?.ready ? 'Cancel Ready' : 'Ready Up'}</span>
-                  </button>
+                {(() => {
+                  const guestSeat: PlayerId = onlineHostSeat === 'P1' ? 'P2' : 'P1';
+                  const guestMeta = room.players[guestSeat];
+                  const hostCanStartMatch = Boolean(
+                    isOnlineHost &&
+                      online.connectionStatus === 'connected' &&
+                      mySeatMeta?.deckSubmitted &&
+                      guestMeta?.deckSubmitted &&
+                      guestMeta?.ready
+                  );
 
-                  <p className="text-center text-xs text-[#94A3B8]">
-                    {!mySeatMeta?.deckSubmitted
-                      ? 'Submit a legal 40-card deck above to enable Ready Up.'
-                      : mySeatMeta.ready
-                        ? 'You are Ready — waiting for your opponent to ready up!'
-                        : 'Match starts automatically when both players are Ready!'}
-                  </p>
-                </div>
+                  if (isOnlineHost) {
+                    return (
+                      <div className="space-y-2.5 border-t border-[#334155]/70 pt-4">
+                        <button
+                          type="button"
+                          disabled={!hostCanStartMatch}
+                          onClick={() => {
+                            const extOnline = online as OnlineRoomController & {
+                              startMatch?: () => void;
+                            };
+                            if (typeof extOnline.startMatch === 'function') {
+                              extOnline.startMatch();
+                            } else {
+                              online.setReady(true);
+                            }
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#16A34A] px-5 py-3 text-sm font-bold text-white hover:bg-[#22C55E] shadow-[0_6px_20px_rgba(22,163,74,0.3)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                          <span>Start Match</span>
+                        </button>
+
+                        <p className="text-center text-xs text-[#94A3B8]">
+                          {!mySeatMeta?.deckSubmitted
+                            ? 'Submit your legal 40-card deck on the left first.'
+                            : !guestMeta
+                              ? 'Waiting for opponent to join the room…'
+                              : !guestMeta.deckSubmitted
+                                ? `Waiting for ${guestMeta.displayName} to submit a deck…`
+                                : !guestMeta.ready
+                                  ? `Waiting for ${guestMeta.displayName} to click Ready Up…`
+                                  : 'Both decks submitted and opponent is Ready — click Start Match!'}
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="space-y-2.5 border-t border-[#334155]/70 pt-4">
+                      <button
+                        type="button"
+                        disabled={
+                          !mySeatMeta?.deckSubmitted || online.connectionStatus !== 'connected'
+                        }
+                        onClick={() => online.setReady(!(mySeatMeta?.ready ?? false))}
+                        className={`w-full inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          mySeatMeta?.ready
+                            ? 'border border-[#475569] bg-[#0F172A] text-[#E2E8F0] hover:border-[#94A3B8]'
+                            : 'bg-[#16A34A] text-white hover:bg-[#22C55E] shadow-[0_6px_20px_rgba(22,163,74,0.3)]'
+                        }`}
+                      >
+                        <UserCheck className="h-4 w-4" aria-hidden="true" />
+                        <span>{mySeatMeta?.ready ? 'Cancel Ready' : 'Ready Up'}</span>
+                      </button>
+
+                      <p className="text-center text-xs text-[#94A3B8]">
+                        {!mySeatMeta?.deckSubmitted
+                          ? 'Submit a legal 40-card deck on the left to enable Ready Up.'
+                          : mySeatMeta.ready
+                            ? 'Waiting for Host to start match...'
+                            : 'Click Ready Up once your deck is submitted so the Host can start the match.'}
+                      </p>
+                    </div>
+                  );
+                })()}
               </section>
             </div>
           ) : null}

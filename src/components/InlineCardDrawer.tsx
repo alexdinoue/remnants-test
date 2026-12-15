@@ -30,6 +30,8 @@ import {
 import { isHiddenCard } from '../engine/projection';
 import type { BoardRow, CardDefinition, MatchState, PlayerId } from '../engine/types';
 import { getDeclaredFactionCount } from '../engine/zal';
+import { isKeywordsReferenceCard } from './cardVisualConfig';
+import { FormattedEffectText } from './FormattedEffectText';
 import { computeBoardCardStatDiff, type HpVisualTone, type StatDeltaTone } from './statDiff';
 import { resolveTokenFace } from './tokenFace';
 
@@ -44,6 +46,18 @@ function inspectorStatPillClass(tone: StatDeltaTone | HpVisualTone): string {
     return 'border-[#FB7185]/45 bg-[#FB7185]/10 text-[#FB7185]';
   }
   return 'border-[#334155]/80 bg-[#1E293B]/65 text-[#CBD5E1]';
+}
+
+function inspectorSpdPillClass(tone: StatDeltaTone): string {
+  if (tone === 'buff') return 'border-[#4ADE80]/50 bg-[#4ADE80]/10 text-[#4ADE80]';
+  if (tone === 'debuff') return 'border-[#FB7185]/50 bg-[#FB7185]/10 text-[#FB7185]';
+  return 'border-[#D97706]/55 bg-[#78350F]/25 text-[#FBBF24]';
+}
+
+function inspectorDurPillClass(tone: StatDeltaTone): string {
+  if (tone === 'buff') return 'border-[#4ADE80]/50 bg-[#4ADE80]/10 text-[#4ADE80]';
+  if (tone === 'debuff') return 'border-[#FB7185]/50 bg-[#FB7185]/10 text-[#FB7185]';
+  return 'border-[#0284C7]/55 bg-[#0C4A6E]/30 text-[#38BDF8]';
 }
 
 /**
@@ -105,19 +119,24 @@ export function TokenOtherSideDetails({
         <span className="rounded border border-[#334155] bg-[#1E293B]/80 px-1.5 py-0.5">
           HP {card.hp ?? '—'}
         </span>
-        <span className="rounded border border-[#334155] bg-[#1E293B]/80 px-1.5 py-0.5">
+        <span className="rounded border border-[#D97706]/55 bg-[#78350F]/25 px-1.5 py-0.5 text-[#FBBF24]">
           SPD {card.spd ?? 0}
         </span>
         {card.dur !== null && (
-          <span className="rounded border border-[#334155] bg-[#1E293B]/80 px-1.5 py-0.5">
+          <span className="rounded border border-[#0284C7]/55 bg-[#0C4A6E]/30 px-1.5 py-0.5 text-[#38BDF8]">
             DUR {card.dur}
           </span>
         )}
       </div>
 
-      <p className="whitespace-pre-wrap rounded border border-[#334155]/70 bg-[#1E293B]/55 px-2.5 py-1.5 text-xs leading-relaxed text-[#CBD5E1]">
-        {card.effects && card.effects.trim().length > 0 ? card.effects : 'Textless card.'}
-      </p>
+      <div className="rounded border border-[#334155]/70 bg-[#1E293B]/55 px-2.5 py-1.5 text-xs leading-relaxed text-[#CBD5E1]">
+        <FormattedEffectText
+          text={card.effects}
+          layout={card.layout}
+          isKeywordsCard={isKeywordsReferenceCard(card)}
+          emptyFallback="Textless card."
+        />
+      </div>
     </div>
   );
 }
@@ -323,18 +342,22 @@ export function InlineCardDrawer({
               </span>
 
               <span
-                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${inspectorStatPillClass(statDiff.spd.tone)}`}
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${inspectorSpdPillClass(statDiff.spd.tone)}`}
               >
-                <span>SPD {statDiff.spd.current ?? 0}</span>
+                <span>
+                  <span className="text-[#FBBF24]">SPD</span> {statDiff.spd.current ?? 0}
+                </span>
                 {statDiff.spd.detailText && (
                   <span className="font-semibold">({statDiff.spd.detailText})</span>
                 )}
               </span>
 
               <span
-                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${inspectorStatPillClass(statDiff.dur.tone)}`}
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${inspectorDurPillClass(statDiff.dur.tone)}`}
               >
-                <span>DUR {statDiff.dur.current ?? '—'}</span>
+                <span>
+                  <span className="text-[#38BDF8]">DUR</span> {statDiff.dur.current ?? '—'}
+                </span>
                 {statDiff.dur.detailText && (
                   <span className="font-semibold">({statDiff.dur.detailText})</span>
                 )}
@@ -507,9 +530,13 @@ export function InlineCardDrawer({
         </div>
 
         {tokenInfo.displayEffects && (
-          <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
-            {tokenInfo.displayEffects}
-          </p>
+          <div className="rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
+            <FormattedEffectText
+              text={tokenInfo.displayEffects}
+              layout={tokenInfo.activeFaceCard.layout}
+              isKeywordsCard={isKeywordsReferenceCard(tokenInfo.activeFaceCard)}
+            />
+          </div>
         )}
 
         {hasDrainAbility && reserveHp > 0 && (
@@ -678,8 +705,8 @@ export function InlineCardDrawer({
           </div>
         )}
 
-        {/* Dedicated "Other Side (Original Card)" panel for tokens & Mimic — zero art per Hard Guardrail #1 */}
-        {(tokenInfo.isToken || tokenInfo.isTrueMimic) && tokenInfo.otherSideCard && (
+        {/* Dedicated "Other Side" panel for tokens, Mimic, and Chronites Past/Future — zero art per Hard Guardrail #1 */}
+        {tokenInfo.otherSideCard && (
           <TokenOtherSideDetails
             heading={tokenInfo.otherSideHeading ?? 'Other Side (Original Card)'}
             card={tokenInfo.otherSideCard}
@@ -811,11 +838,16 @@ export function InlineCardDrawer({
                       ? `· ${tokenInfo.activeFaceCard.region} `
                       : ''}
                     · {tokenInfo.activeFaceCard.atk ?? '—'}/
-                    {tokenInfo.activeFaceCard.hp ?? '—'} · SPD{' '}
-                    {getEffectiveSpdInState(match, tokenInfo.activeFaceCard, playerId)}
-                    {tokenInfo.activeFaceCard.dur !== null
-                      ? ` · DUR ${tokenInfo.activeFaceCard.dur}`
-                      : ''}
+                    {tokenInfo.activeFaceCard.hp ?? '—'} ·{' '}
+                    <span className="text-[#FBBF24]">
+                      SPD {getEffectiveSpdInState(match, tokenInfo.activeFaceCard, playerId)}
+                    </span>
+                    {tokenInfo.activeFaceCard.dur !== null && (
+                      <>
+                        {' · '}
+                        <span className="text-[#38BDF8]">DUR {tokenInfo.activeFaceCard.dur}</span>
+                      </>
+                    )}
                     {!isHandToken && isCardRepliable(resolvedSelectedHandDef) ? ' · (Re)' : ''}
                   </span>
                 </>
@@ -843,9 +875,13 @@ export function InlineCardDrawer({
         ) : (
           <>
             {tokenInfo.displayEffects && (
-              <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
-                {tokenInfo.displayEffects}
-              </p>
+              <div className="rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
+                <FormattedEffectText
+                  text={tokenInfo.displayEffects}
+                  layout={tokenInfo.activeFaceCard.layout}
+                  isKeywordsCard={isKeywordsReferenceCard(tokenInfo.activeFaceCard)}
+                />
+              </div>
             )}
 
             {!readOnly && (
@@ -965,8 +1001,8 @@ export function InlineCardDrawer({
           </>
         )}
 
-        {/* Dedicated "Other Side (Original Card)" panel for hand tokens (MP, Void, Husk, etc.) */}
-        {isHandToken && tokenInfo.otherSideCard && (
+        {/* Dedicated "Other Side" panel for hand tokens (MP, Void, Husk) and Chronites Past/Future — zero art per Hard Guardrail #1 */}
+        {tokenInfo.otherSideCard && (
           <TokenOtherSideDetails
             heading={tokenInfo.otherSideHeading ?? 'Other Side (Original Card)'}
             card={tokenInfo.otherSideCard}

@@ -9,6 +9,7 @@ import {
   getCardLoyaltyCrestUrl,
   isKeywordsReferenceCard,
   parseCardVisualConfigJson,
+  readBoardCardModeCookie,
   resolveCardArtTransform,
   tokenizeCardEffectParagraphs,
   wrapClassicCardTitle,
@@ -213,6 +214,105 @@ describe('cardVisualConfig & Classic Layout Engine', () => {
     assert.equal(parsed.theme.factionColors.Kingdom, STYLE_STANDARDS_FACTION_HEX.Kingdom);
     assert.equal(parsed.theme.cornerRadius, 36);
     assert.equal(parsed.artOverrides.SR002?.zoom, 1.25);
+    assert.equal(parsed.theme.boardCardMode, 'compact');
+
+    const withCookieFallback = parseCardVisualConfigJson(
+      JSON.stringify({ version: 1, theme: {} }),
+      'full'
+    );
+    assert.equal(withCookieFallback?.theme.boardCardMode, 'full');
+    assert.equal(
+      readBoardCardModeCookie('foo=1; remnants_board_card_mode=full; bar=2'),
+      'full'
+    );
+    assert.equal(
+      readBoardCardModeCookie('remnants_board_card_mode=compact'),
+      'compact'
+    );
+    assert.equal(readBoardCardModeCookie('remnants_board_card_mode=invalid'), null);
+  });
+
+  it('bolds 100% of Phase, Gene, (--), bracketed/quoted prefixes, Repliable, Repeatable, Initialize, and OPT across seedTabs without bolding prose parentheses', () => {
+    // 1. Gene + Phase + OPT + Repeatable + Initialize + Stacked (--)(--)
+    const geneAndInit = tokenizeCardEffectParagraphs(
+      'Gene G/R (Use): Consume 2 to raise target minion HP by 2. OPT per card. Repeatable 2\nS (Auto): Create 3 Power. Draw 1 card. Initialize\nG/R (Hand)(Obl): Herald this card to the field for free, then remove it after its (Play) effect',
+      'Text',
+      false
+    );
+    assert.deepEqual(geneAndInit[0][0], { text: 'Gene G/R (Use): ', bold: true });
+    assert.equal(
+      geneAndInit[0].some((s) => s.text === 'OPT per card' && s.bold),
+      true
+    );
+    assert.equal(
+      geneAndInit[0].some((s) => s.text === 'Repeatable 2' && s.bold),
+      true
+    );
+    assert.deepEqual(geneAndInit[1][0], { text: 'S (Auto): ', bold: true });
+    assert.equal(
+      geneAndInit[1].some((s) => s.text === 'Initialize' && s.bold),
+      true
+    );
+    assert.deepEqual(geneAndInit[2][0], { text: 'G/R (Hand)(Obl): ', bold: true });
+    assert.equal(
+      geneAndInit[2].some((s) => s.text === '(Play)' && s.bold),
+      true
+    );
+
+    // 2. Bracketed sub-abilities, smart-quoted granted abilities, and prose parentheses exclusion
+    const complexProse = tokenizeCardEffectParagraphs(
+      '(Auto): Choose up to 1 target (up to 3 in (Front)), then [(Use): Lower LV by 1. Repeatable]\n\u201CG/R (Use): Destroy this card to reduce cost by 1\u201D\nwhen activating a (Use) or (Exh) Pay effect',
+      'Text',
+      false
+    );
+    assert.equal(
+      complexProse[0].some((s) => s.bold && s.text.includes('(up to 3')),
+      false,
+      'Prose parentheticals must not be bolded'
+    );
+    assert.equal(
+      complexProse[0].some((s) => s.bold && s.text.includes('(Front)')),
+      false,
+      'Non-marker (Front) must not be bolded'
+    );
+    assert.equal(
+      complexProse[0].some((s) => s.text === '(Use):' && s.bold),
+      true
+    );
+    assert.equal(
+      complexProse[1].some((s) => s.text === 'G/R (Use): ' && s.bold),
+      true
+    );
+    assert.equal(
+      complexProse[2].some((s) => s.text === '(Use)' && s.bold),
+      true
+    );
+    assert.equal(
+      complexProse[2].some((s) => s.text === '(Exh)' && s.bold),
+      true
+    );
+
+    // 3. Exhaustive sweep of all 286 canonical seed cards: every whitelisted marker & modifier must be inside a bold span
+    const dataset = createSeedDataset();
+    const mustBoldRe =
+      /\b(?:Repliable|Repeatable(?:\s+\d+)?|Initialize|OPT(?:\s+per\s+card)?)\b|\((?:Auto|Play|Re,\s*Play|Use|Exh|Hand|Obl|Dis|Pay|Re)\)/g;
+    for (const card of dataset.cards) {
+      if (!card.effects) continue;
+      const isKw = isKeywordsReferenceCard(card);
+      const paras = tokenizeCardEffectParagraphs(card.effects, card.layout, isKw);
+      const boldCombined = paras
+        .flat()
+        .filter((s) => s.bold)
+        .map((s) => s.text)
+        .join(' | ');
+      for (const m of card.effects.matchAll(mustBoldRe)) {
+        assert.equal(
+          boldCombined.includes(m[0]),
+          true,
+          `Expected "${m[0]}" on ${card.id} to be bolded, got bold spans: ${boldCombined}`
+        );
+      }
+    }
   });
 });
 

@@ -4,7 +4,10 @@ import type { CardDefinition, CardLayout, FactionId } from '../engine/types';
 
 export const CARD_VISUAL_STORAGE_KEY = 'remnants_card_visual_config_v1';
 export const CARD_PROTOTYPES_STORAGE_KEY = 'remnants_card_studio_prototypes_v1';
+export const BOARD_CARD_MODE_COOKIE_KEY = 'remnants_board_card_mode';
 const CARD_VISUAL_EVENT = 'remnants:card-visual-config-updated';
+
+export type BoardCardDisplayMode = 'compact' | 'full';
 
 /** Canonical print & digital palette from the Style Standards tab in seedTabs.json */
 export const STYLE_STANDARDS_FACTION_HEX: Record<FactionId, string> = {
@@ -42,6 +45,7 @@ export interface CardDesignTheme {
   boxBorderWidth: number;
   inlineLoyaltyIconsOnRules: boolean;
   showMatchHoverCard: boolean;
+  boardCardMode: BoardCardDisplayMode;
 }
 
 export interface CardArtTransform {
@@ -83,6 +87,7 @@ export const DEFAULT_CLASSIC_THEME: CardDesignTheme = {
   boxBorderWidth: 3.5,
   inlineLoyaltyIconsOnRules: true,
   showMatchHoverCard: true,
+  boardCardMode: 'compact',
 };
 
 /** Built-in canonical per-card art defaults */
@@ -175,6 +180,10 @@ export function normalizeCardDesignTheme(
       typeof src.showMatchHoverCard === 'boolean'
         ? src.showMatchHoverCard
         : DEFAULT_CLASSIC_THEME.showMatchHoverCard,
+    boardCardMode:
+      src.boardCardMode === 'full' || src.boardCardMode === 'compact'
+        ? src.boardCardMode
+        : DEFAULT_CLASSIC_THEME.boardCardMode,
   };
 }
 
@@ -282,10 +291,17 @@ export interface EffectTextSpan {
   isKeywordHeader?: boolean;
 }
 
-const LEADING_PREFIX_RE =
-  /^((?:GS|S|D|G|C|R|E)(?:\/(?:S|D|G|C|R|E))*(?:\s*\([^)]+\))?:|\([^)]+\):)\s*/;
+const EFFECT_TYPE_TAG_SOURCE = '(?:Auto|Play|Re,\\s*Play|Use|Exh|Hand|Obl|Dis|Pay|Re)';
+const PHASE_MARKER_SOURCE = '(?:GS|S|D|G|C|R|E)(?:\\/(?:S|D|G|C|R|E))*';
 
-const INLINE_TOKEN_RE = /(\[L[0-4]\]|\(Re\)|\bRepliable\b|\bRepeatable(?:\s+\d+)?\b)/g;
+const LEADING_PREFIX_RE = new RegExp(
+  `^((?:Gene\\s+)?(?:${PHASE_MARKER_SOURCE}\\s+)?(?:\\s*\\(${EFFECT_TYPE_TAG_SOURCE}\\))+:)\\s*`
+);
+
+const INLINE_TOKEN_RE = new RegExp(
+  `(\\[L[0-4]\\]|\\b(?:Gene\\s+(?:${PHASE_MARKER_SOURCE}\\s+)?|${PHASE_MARKER_SOURCE}\\s+)(?:\\s*\\(${EFFECT_TYPE_TAG_SOURCE}\\))+:?|(?:\\(${EFFECT_TYPE_TAG_SOURCE}\\))+:?|\\b(?:Repliable|Repeatable(?:\\s+\\d+)?|Initialize|OPT(?:\\s+per\\s+card)?)\\b)`,
+  'g'
+);
 
 export function isKeywordsReferenceCard(card: Pick<CardDefinition, 'id' | 'name' | 'layout'>): boolean {
   if (card.layout !== 'Rules') return false;
@@ -344,7 +360,16 @@ export function tokenizeCardEffectParagraphs(
         }
       }
     } else {
-      // Optional leading [L1]..[L4] tag before timing prefix
+      // Preserve leading opening smart/straight quote before a quoted granted ability (e.g. ZL018)
+      if ((rest.startsWith('\u201C') || rest.startsWith('"')) && rest.length > 1) {
+        const afterQuote = rest.slice(1);
+        if (/^(?:\[L[0-4]\]\s*)?(?:Gene\s+|(?:GS|S|D|G|C|R|E)\b|\()/.test(afterQuote)) {
+          spans.push({ text: rest[0], bold: false });
+          rest = afterQuote;
+        }
+      }
+
+      // Optional leading [L0]..[L4] tag before timing prefix
       const leadingTierMatch = rest.match(/^(\[L([0-4])\])\s*/);
       if (leadingTierMatch) {
         spans.push({
@@ -357,7 +382,8 @@ export function tokenizeCardEffectParagraphs(
 
       const prefixMatch = rest.match(LEADING_PREFIX_RE);
       if (prefixMatch) {
-        spans.push({ text: `${prefixMatch[1]} `, bold: true });
+        const trailingSpace = prefixMatch[0].length > prefixMatch[1].length ? ' ' : '';
+        spans.push({ text: `${prefixMatch[1]}${trailingSpace}`, bold: true });
         rest = rest.slice(prefixMatch[0].length);
       }
     }
@@ -747,11 +773,50 @@ export function computeClassicCardGeometry(
   };
 }
 
-export function parseCardVisualConfigJson(rawJson: string): CardVisualConfigBundle | null {
+export function readBoardCardModeCookie(cookieStr?: string): BoardCardDisplayMode | null {
+  const source =
+    cookieStr !== undefined
+      ? cookieStr
+      : typeof document !== 'undefined'
+        ? document.cookie
+        : '';
+  if (!source) return null;
+  for (const part of source.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(`${BOARD_CARD_MODE_COOKIE_KEY}=`)) {
+      const value = decodeURIComponent(trimmed.slice(BOARD_CARD_MODE_COOKIE_KEY.length + 1)).trim();
+      if (value === 'full' || value === 'compact') return value;
+    }
+  }
+  return null;
+}
+
+function writeBoardCardModeCookie(mode: BoardCardDisplayMode): void {
+  if (typeof document === 'undefined') return;
+  try {
+    document.cookie = `${BOARD_CARD_MODE_COOKIE_KEY}=${encodeURIComponent(
+      mode
+    )}; path=/; max-age=31536000; SameSite=Lax`;
+  } catch {
+    // Ignore cookie write errors in restricted contexts
+  }
+}
+
+export function parseCardVisualConfigJson(
+  rawJson: string,
+  cookieFallbackMode?: BoardCardDisplayMode | null
+): CardVisualConfigBundle | null {
   try {
     const parsed = JSON.parse(rawJson) as Partial<CardVisualConfigBundle>;
     if (!parsed || typeof parsed !== 'object') return null;
-    const theme = normalizeCardDesignTheme(parsed.theme);
+    const rawTheme = (parsed.theme ?? {}) as Partial<CardDesignTheme>;
+    const theme = normalizeCardDesignTheme({
+      ...rawTheme,
+      boardCardMode:
+        rawTheme.boardCardMode === 'full' || rawTheme.boardCardMode === 'compact'
+          ? rawTheme.boardCardMode
+          : (cookieFallbackMode ?? DEFAULT_CLASSIC_THEME.boardCardMode),
+    });
     const artOverrides: Record<string, Partial<CardArtTransform>> = {};
     if (parsed.artOverrides && typeof parsed.artOverrides === 'object') {
       for (const [cardId, entry] of Object.entries(parsed.artOverrides)) {
@@ -781,10 +846,11 @@ export function loadCardVisualConfig(): CardVisualConfigBundle {
       artOverrides: {},
     };
   }
+  const cookieMode = readBoardCardModeCookie();
   try {
     const raw = window.localStorage.getItem(CARD_VISUAL_STORAGE_KEY);
     if (raw) {
-      const parsed = parseCardVisualConfigJson(raw);
+      const parsed = parseCardVisualConfigJson(raw, cookieMode);
       if (parsed) {
         cachedBundle = parsed;
         return parsed;
@@ -795,7 +861,11 @@ export function loadCardVisualConfig(): CardVisualConfigBundle {
   }
   cachedBundle = {
     version: 1,
-    theme: { ...DEFAULT_CLASSIC_THEME, factionColors: { ...STYLE_STANDARDS_FACTION_HEX } },
+    theme: {
+      ...DEFAULT_CLASSIC_THEME,
+      factionColors: { ...STYLE_STANDARDS_FACTION_HEX },
+      boardCardMode: cookieMode ?? DEFAULT_CLASSIC_THEME.boardCardMode,
+    },
     artOverrides: {},
   };
   return cachedBundle;
@@ -814,6 +884,7 @@ export function saveCardVisualConfig(next: CardVisualConfigBundle): void {
   } catch {
     // Ignore quota or private browsing errors
   }
+  writeBoardCardModeCookie(normalized.theme.boardCardMode);
   window.dispatchEvent(new CustomEvent(CARD_VISUAL_EVENT));
 }
 

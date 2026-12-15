@@ -6,18 +6,23 @@ import {
   type FactionEffectEntry,
 } from '../engine/factionEffects';
 import type { FactionRuleActionId, MatchState, PlayerId } from '../engine/types';
+import { FormattedEffectText } from './FormattedEffectText';
 
 interface FactionEffectsPanelProps {
   match: MatchState;
   playerId: PlayerId;
   defaultExpanded?: boolean;
-  onActivateFactionRule: (playerId: PlayerId, ruleId: FactionRuleActionId) => void;
+  readOnly?: boolean;
+  headingLabel?: string;
+  onActivateFactionRule?: (playerId: PlayerId, ruleId: FactionRuleActionId) => void;
 }
 
 export function FactionEffectsPanel({
   match,
   playerId,
   defaultExpanded = true,
+  readOnly = false,
+  headingLabel,
   onActivateFactionRule,
 }: FactionEffectsPanelProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -100,18 +105,20 @@ export function FactionEffectsPanel({
           </p>
 
           {showDetails && (
-            <p className="text-[10px] leading-snug text-[#94A3B8]">
-              {entry.description}
-            </p>
+            <FormattedEffectText
+              text={entry.description}
+              faction={entry.faction}
+              className="text-[10px] leading-snug text-[#94A3B8]"
+            />
           )}
         </div>
 
-        {(entry.actionRuleId || entry.usageText) && (
+        {((!readOnly && entry.actionRuleId && onActivateFactionRule) || entry.usageText) && (
           <div className="flex items-center justify-between gap-1.5 pt-0.5">
             <span className="font-mono text-[10px] text-[#64748B] truncate">
               {entry.usageText ?? ''}
             </span>
-            {entry.actionRuleId && (
+            {!readOnly && entry.actionRuleId && onActivateFactionRule && (
               <button
                 type="button"
                 disabled={!isReady}
@@ -150,8 +157,11 @@ export function FactionEffectsPanel({
           ) : (
             <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8] shrink-0" aria-hidden="true" />
           )}
-          <Sparkles className="h-3.5 w-3.5 text-[#D97706] shrink-0" aria-hidden="true" />
-          <span>Faction Effects</span>
+          <Sparkles
+            className={`h-3.5 w-3.5 shrink-0 ${readOnly ? 'text-[#38BDF8]' : 'text-[#D97706]'}`}
+            aria-hidden="true"
+          />
+          <span>{headingLabel ?? 'Faction Effects'}</span>
           <span aria-hidden="true" className="text-[#475569]">·</span>
           <span className="font-mono text-[11px] tabular-nums text-[#94A3B8]">
             {readyCount > 0 && (

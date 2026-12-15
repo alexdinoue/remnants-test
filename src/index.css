@@ -98,6 +98,26 @@
   animation: remnants-impact-positive 0.55s ease-out;
 }
 
+@keyframes remnants-trigger-spotlight {
+  0% {
+    box-shadow: 0 0 0 0 rgba(232, 121, 249, 0.9), 0 0 0 0 rgba(251, 191, 36, 0.7);
+  }
+  25% {
+    box-shadow: 0 0 0 2.5px rgba(240, 171, 252, 0.98), 0 0 22px rgba(217, 70, 239, 0.78),
+      0 0 34px rgba(251, 191, 36, 0.42);
+  }
+  70% {
+    box-shadow: 0 0 0 2px rgba(240, 171, 252, 0.85), 0 0 16px rgba(217, 70, 239, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(232, 121, 249, 0);
+  }
+}
+
+.animate-remnants-trigger-spotlight {
+  animation: remnants-trigger-spotlight 1.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

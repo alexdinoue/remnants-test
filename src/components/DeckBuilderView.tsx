@@ -61,6 +61,7 @@ import {
   normalizeDeckList,
   serializeDeckToJson,
 } from '../storage/deckStorage';
+import { getCardLoyaltyCrestUrl } from './cardVisualConfig';
 import { CatalogCardTile } from './CatalogCardTile';
 import { DeckSelectorPicker } from './DeckSelectorPicker';
 import {
@@ -1125,7 +1126,59 @@ export function DeckBuilderView({
               )}
             </div>
 
-            {/* Faction Select */}
+            {/* L0-Icon Faction Filter Pills + Faction Select */}
+            <div
+              role="group"
+              aria-label="Quick filter cards by faction"
+              className="flex flex-wrap items-center gap-1"
+            >
+              <button
+                type="button"
+                aria-pressed={factionFilter === 'ALL'}
+                onClick={() => setFactionFilter('ALL')}
+                className={`rounded border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  factionFilter === 'ALL'
+                    ? 'border-[#D97706] bg-[#263347] text-[#F8FAFC]'
+                    : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                }`}
+              >
+                All
+              </button>
+              {visibleFactions.map((f) => {
+                const active = factionFilter === f;
+                const l0Icon = getCardLoyaltyCrestUrl(f, 0);
+                return (
+                  <button
+                    key={`pill-${f}`}
+                    type="button"
+                    title={f}
+                    aria-label={`Filter ${f}`}
+                    aria-pressed={active}
+                    onClick={() => setFactionFilter(f)}
+                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#D97706] bg-[#263347] text-[#F8FAFC]'
+                        : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                    }`}
+                  >
+                    {l0Icon ? (
+                      <img src={l0Icon} alt="" className="h-3.5 w-3.5 object-contain" />
+                    ) : f === 'Zal' ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs bg-[#F8FAFC] font-mono text-[9px] font-extrabold leading-none text-[#0F172A]"
+                      >
+                        Z
+                      </span>
+                    ) : null}
+                    <span className="text-[10px]">
+                      {f === 'Gene Hunters' ? 'GH' : f === 'Zal' ? 'Zal' : f.slice(0, 2).toUpperCase()}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             <select
               aria-label="Filter by faction"
               value={factionFilter}
@@ -1268,7 +1321,15 @@ export function DeckBuilderView({
                     ] as const
                   ).map((stat) => (
                     <div key={stat.label} className="grid grid-cols-12 gap-1 items-center">
-                      <span className="col-span-3 font-mono text-[11px] text-[#94A3B8]">
+                      <span
+                        className={`col-span-3 font-mono text-[11px] ${
+                          stat.label === 'SPD'
+                            ? 'text-[#FBBF24] font-semibold'
+                            : stat.label === 'DUR'
+                              ? 'text-[#38BDF8] font-semibold'
+                              : 'text-[#94A3B8]'
+                        }`}
+                      >
                         {stat.label}
                       </span>
                       <select

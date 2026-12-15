@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { FACTION_COLORS, isCardRepliable, isCardUnique } from '../engine/factions';
 import type { CardDefinition } from '../engine/types';
+import { isKeywordsReferenceCard } from './cardVisualConfig';
+import { FormattedEffectText } from './FormattedEffectText';
 import { RemnantsCard } from './RemnantsCard';
 
 interface DeckQuantityControls {
@@ -169,9 +171,26 @@ export function CatalogCardTile({
             </div>
           </div>
 
-          <div className="mx-auto w-full max-w-[360px]">
-            <RemnantsCard card={activeFace} className="drop-shadow-xl" />
-          </div>
+          {linkedFace ? (
+            <div className="mx-auto grid w-full max-w-[680px] grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <p className="text-center font-mono text-[10px] font-bold uppercase tracking-wider text-[#FDE68A]">
+                  {activeFace.region === 'Future' ? 'Future Face' : 'Past Face'} (Active)
+                </p>
+                <RemnantsCard card={activeFace} className="drop-shadow-xl" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-center font-mono text-[10px] font-bold uppercase tracking-wider text-[#BAE6FD]">
+                  Other Side ({(flipped ? card : linkedFace).region === 'Future' ? 'Future Face' : 'Past Face'})
+                </p>
+                <RemnantsCard card={flipped ? card : linkedFace} className="drop-shadow-xl" />
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto w-full max-w-[360px]">
+              <RemnantsCard card={activeFace} className="drop-shadow-xl" />
+            </div>
+          )}
 
           {deckControls && <div className="pt-1">{renderQtyBar()}</div>}
         </div>
@@ -240,15 +259,25 @@ export function CatalogCardTile({
                 {activeFace.atk !== null || activeFace.hp !== null
                   ? `${activeFace.atk ?? '—'}/${activeFace.hp ?? '—'}`
                   : 'No ATK/HP'}
-                {` · SPD ${activeFace.spd ?? 0}`}
-                {activeFace.dur !== null ? ` · DUR ${activeFace.dur}` : ''}
+                {' · '}
+                <span className="text-[#FBBF24]">SPD {activeFace.spd ?? 0}</span>
+                {activeFace.dur !== null && (
+                  <>
+                    {' · '}
+                    <span className="text-[#38BDF8]">DUR {activeFace.dur}</span>
+                  </>
+                )}
               </span>
             </div>
 
             {activeFace.effects ? (
-              <p className="text-xs leading-relaxed text-[#CBD5E1] whitespace-pre-line">
-                {activeFace.effects}
-              </p>
+              <FormattedEffectText
+                text={activeFace.effects}
+                layout={activeFace.layout}
+                isKeywordsCard={isKeywordsReferenceCard(activeFace)}
+                faction={activeFace.faction}
+                className="text-xs leading-relaxed text-[#CBD5E1]"
+              />
             ) : (
               <p className="text-xs italic text-[#64748B]">Textless card</p>
             )}

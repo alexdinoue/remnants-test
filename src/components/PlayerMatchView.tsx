@@ -33,6 +33,8 @@ import {
 import { RELEASE_FORMATS } from '../engine/decks';
 import { isHiddenCard } from '../engine/projection';
 import {
+  getActiveFactionsForPlayer,
+  getEffectiveFactionTier,
   getEffectiveLoyaltyAllocation,
   hasFactionAccess,
 } from '../engine/factionAccess';
@@ -86,6 +88,8 @@ import type {
   CardDefinition,
   EngineEvent,
   FactionRuleActionId,
+  MatchAction,
+  NonZalFactionId,
   PlayerId,
   PromptCandidate,
   TurnPhase,
@@ -101,8 +105,14 @@ import {
   type BattlefieldTetherSpec,
 } from './BattlefieldTetherOverlay';
 import { BoardCardTile, type PromptTargetVisualState } from './BoardCardTile';
+import {
+  getCardLoyaltyCrestUrl,
+  isKeywordsReferenceCard,
+  useCardVisualConfig,
+} from './cardVisualConfig';
 import { EffectPromptPanel } from './EffectPromptPanel';
 import { FactionEffectsPanel } from './FactionEffectsPanel';
+import { FormattedEffectText } from './FormattedEffectText';
 import { HandZone } from './HandZone';
 import { InlineCardDrawer, TokenOtherSideDetails } from './InlineCardDrawer';
 import { MatchCardHoverPortal, useMatchCardHover } from './MatchCardHoverPreview';
@@ -113,12 +123,14 @@ import {
   type BoardInstanceVisualPulse,
   type DestroyedSlotGhost,
   type PlayerVisualPulse,
+  type TriggeredBoardInstancePulse,
 } from './matchVisualFeedback';
 import {
   buildPromptTargetIndex,
   findNextInstancePromptCandidateId,
   makeBoardSlotPromptKey,
   makeHandSlotPromptKey,
+  makeSetAsideSlotPromptKey,
 } from './promptTargetMap';
 import {
   computeSmartPhaseAdvanceStep,
@@ -136,7 +148,7 @@ import { resolveTokenFace } from './tokenFace';
 
 type DrawerTab = 'inspector' | 'log' | 'zones';
 type LogFilter = 'all' | 'plays' | 'combat' | 'errors';
-type ZoneFocus = 'discard' | 'oblivion' | 'deck';
+type ZoneFocus = 'discard' | 'oblivion' | 'removed' | 'setAside' | 'deck';
 
 const SHORT_PHASE_NAMES: Record<TurnPhase, string> = {
   S: 'Start',
@@ -186,6 +198,7 @@ interface PlayerMatchViewProps {
   fullControl?: boolean;
   onToggleFullControl?: () => void;
   spectator?: boolean;
+  isOnlineHost?: boolean;
   onlineError?: string | null;
   onDismissOnlineError?: () => void;
   onReconnect?: () => void;
@@ -197,6 +210,7 @@ export function PlayerMatchView({
   fullControl = false,
   onToggleFullControl,
   spectator = false,
+  isOnlineHost = true,
   onlineError = null,
   onDismissOnlineError,
   onReconnect,
@@ -289,6 +303,12 @@ export function PlayerMatchView({
   const [playerPulses, setPlayerPulses] = useState<Partial<Record<PlayerId, PlayerVisualPulse>>>(
     {}
   );
+  const [triggeredInstances, setTriggeredInstances] = useState<
+    Record<string, TriggeredBoardInstancePulse>
+  >({});
+  const { theme: cardVisualTheme, updateTheme: updateCardVisualTheme } = useCardVisualConfig();
+  const [hoveredZoneRowKey, setHoveredZoneRowKey] = useState<string | null>(null);
+  const zoneRowHover = useMatchCardHover(true);
   const [recentClashTether, setRecentClashTether] = useState<{
     id: string;
     attackerId: string;
@@ -363,6 +383,9 @@ export function PlayerMatchView({
     setBoardPulses((cur) => ({ ...cur, ...diffed.boardPulses }));
     setSlotGhosts((cur) => ({ ...cur, ...diffed.slotGhosts }));
     setPlayerPulses((cur) => ({ ...cur, ...diffed.playerPulses }));
+    if (Object.keys(diffed.triggeredInstances).length > 0) {
+      setTriggeredInstances((cur) => ({ ...cur, ...diffed.triggeredInstances }));
+    }
 
     const cleanupTimer = window.setTimeout(() => {
       const checkNow = typeof performance !== 'undefined' ? performance.now() : nowMs + 1200;
@@ -390,8 +413,20 @@ export function PlayerMatchView({
       });
     }, 1180);
 
+    const triggerCleanupTimer = window.setTimeout(() => {
+      const checkNow = typeof performance !== 'undefined' ? performance.now() : nowMs + 1650;
+      setTriggeredInstances((cur) => {
+        const next: Record<string, TriggeredBoardInstancePulse> = {};
+        for (const [k, v] of Object.entries(cur)) {
+          if (v.expiresAt > checkNow) next[k] = v;
+        }
+        return next;
+      });
+    }, 1640);
+
     return () => {
       window.clearTimeout(cleanupTimer);
+      window.clearTimeout(triggerCleanupTimer);
       if (clashCleanupTimer !== null) window.clearTimeout(clashCleanupTimer);
     };
   }, [state]);
@@ -634,14 +669,26 @@ export function PlayerMatchView({
     [promptTargetIdx, dispatch]
   );
 
-  // Determine whether an active cost prompt is cancellable via Esc / right-click
+  // Determine whether an active prompt or locked-in Pay mode is cancellable via Esc / right-click
+  const isViewerPayLockedIn =
+    !isObserver &&
+    Boolean((viewerPlayer.activePayDiscount as { lockedIn?: boolean } | null)?.lockedIn);
+
   const canCancelActiveCostPrompt = useMemo(() => {
     if (isObserver || !state.pendingPrompt || state.pendingPrompt.player !== viewerSeat) {
       return false;
     }
+    if (Boolean((state.pendingPrompt as { canCancel?: boolean }).canCancel)) {
+      return true;
+    }
     if (state.pendingPrompt.kind !== 'CHOOSE_COST_CARDS') return false;
+    const hasCnCandidates = state.pendingPrompt.candidates.some(
+      (c) => c.id.startsWith('cn-hand:') || c.id.startsWith('cn-setaside:')
+    );
     const cont = state.pendingPrompt.continuation;
+    const contKind = (cont as { kind: string }).kind;
     return (
+      hasCnCandidates ||
       cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
       cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
       cont.kind === 'PLAY_FROM_HAND_BURY' ||
@@ -649,7 +696,9 @@ export function PlayerMatchView({
       cont.kind === 'PLAY_FROM_HAND_MP' ||
       cont.kind === 'KINGDOM_E_DISCARD_LEVEL' ||
       cont.kind === 'SORCERERS_GR_3MP_DRAW' ||
-      cont.kind === 'ATTACH_MP_BATCH'
+      cont.kind === 'ATTACH_MP_BATCH' ||
+      contKind.startsWith('PLAY_FROM_HAND_') ||
+      contKind.includes('CN')
     );
   }, [isObserver, state.pendingPrompt, viewerSeat]);
 
@@ -690,6 +739,10 @@ export function PlayerMatchView({
       setSelectedPromptIds([]);
       return true;
     }
+    if (isViewerPayLockedIn && !state.pendingPrompt) {
+      dispatch({ type: 'CANCEL_PAY', player: viewerSeat } as unknown as MatchAction);
+      return true;
+    }
     return false;
   }, [
     confirmingConcede,
@@ -702,6 +755,8 @@ export function PlayerMatchView({
     selectedPromptIds.length,
     smartPhaseTracker,
     batchCrowdQueue,
+    isViewerPayLockedIn,
+    state.pendingPrompt,
   ]);
 
   const handleToggleReplyPhaseLock = useCallback((phase: TurnPhase) => {
@@ -1293,7 +1348,29 @@ export function PlayerMatchView({
     return ids;
   }, [topReplyStackItem]);
 
-  // SVG Curved Battlefield Tethers (Attack Aim, Active Floor Stack Attacks, Recent Clash, Shelter Links)
+  // Map pending PLAY_CARD items on the Reply Chain to their target board slot (`${actor}:${row}:${slotIndex}`)
+  const pendingIncomingPlaysBySlotKey = useMemo(() => {
+    const map = new Map<
+      string,
+      { stackItemId: string; card: CardDefinition; spd: number; actor: PlayerId; row: BoardRow; slotIndex: number }
+    >();
+    if (!state.replyChain.active) return map;
+    for (const item of state.replyChain.items) {
+      if (item.kind === 'PLAY_CARD') {
+        map.set(`${item.actor}:${item.targetRow}:${item.targetSlotIndex}`, {
+          stackItemId: item.id,
+          card: item.card,
+          spd: item.spd,
+          actor: item.actor,
+          row: item.targetRow,
+          slotIndex: item.targetSlotIndex,
+        });
+      }
+    }
+    return map;
+  }, [state.replyChain.active, state.replyChain.items]);
+
+  // SVG Curved Battlefield Tethers (Attack Aim, Active Floor Stack Attacks/Plays, Triggered Effects, Recent Clash, Shelter Links)
   const activeBattlefieldTethers: BattlefieldTetherSpec[] = useMemo(() => {
     const list: BattlefieldTetherSpec[] = [];
 
@@ -1318,7 +1395,7 @@ export function PlayerMatchView({
       }
     }
 
-    // 2. Active Reply Chain Stack Attacks & Plays
+    // 2. Active Reply Chain Stack Attacks & Pending Card Plays
     if (state.replyChain.active) {
       for (let i = 0; i < state.replyChain.items.length; i++) {
         const item = state.replyChain.items[i];
@@ -1333,11 +1410,33 @@ export function PlayerMatchView({
             tone: 'stack-attack',
             label: isTop ? `SPD ${item.kind === 'DECLARE_ATTACK' ? item.spd : 'Clash'}` : undefined,
           });
+        } else if (item.kind === 'PLAY_CARD') {
+          list.push({
+            id: `stack-play-${item.id}`,
+            fromSelector: `[data-reply-stack-item-id="${item.id}"]`,
+            toSelector: `[data-pending-play-id="${item.id}"]`,
+            tone: 'stack-play',
+            label: isTop ? `SPD ${item.spd}` : undefined,
+          });
         }
       }
     }
 
-    // 3. Recent Resolved Attack Clash Flash (750ms)
+    // 3. Transient Effect Trigger Tethers (Source Card -> Affected Target Card(s))
+    for (const trig of Object.values(triggeredInstances)) {
+      for (let i = 0; i < trig.targetInstanceIds.length; i++) {
+        const tgtId = trig.targetInstanceIds[i];
+        list.push({
+          id: `trig-${trig.instanceId}-${tgtId}`,
+          fromSelector: `[data-board-inst-id="${trig.instanceId}"]`,
+          toSelector: `[data-board-inst-id="${tgtId}"]`,
+          tone: 'effect-trigger',
+          label: i === 0 ? trig.label : undefined,
+        });
+      }
+    }
+
+    // 4. Recent Resolved Attack Clash Flash (750ms)
     if (recentClashTether && !state.replyChain.active) {
       list.push({
         id: recentClashTether.id,
@@ -1349,7 +1448,7 @@ export function PlayerMatchView({
       });
     }
 
-    // 4. Hovered Shelter Building -> Sheltered Minions
+    // 5. Hovered Shelter Building -> Sheltered Minions
     if (hoveredShelterGroupIds && hoveredShelterGroupIds.length >= 2) {
       const providerId = hoveredShelterGroupIds[0];
       for (let i = 1; i < hoveredShelterGroupIds.length; i++) {
@@ -1373,6 +1472,7 @@ export function PlayerMatchView({
     oppSeat,
     state.replyChain.active,
     state.replyChain.items,
+    triggeredInstances,
     recentClashTether,
     hoveredShelterGroupIds,
   ]);
@@ -1472,7 +1572,7 @@ export function PlayerMatchView({
     );
   };
 
-  // Helper: render compact faction loyalty & resource chips for either seat
+  // Helper: render compact faction loyalty (including dynamically unlocked L0!) & resource chips for either seat
   const renderStatusResourceChips = (pid: PlayerId) => {
     const p = state.players[pid];
     const loyaltyInfo = validateLoyalty(p.loyalty);
@@ -1484,10 +1584,52 @@ export function PlayerMatchView({
       topDeckCard !== undefined &&
       !isHiddenCard(topDeckCard);
 
+    const activeFactions = getActiveFactionsForPlayer(p, state);
+    const orderedTierFactions: Array<{
+      faction: NonZalFactionId;
+      declared: number;
+      effective: number;
+    }> = [];
+    const seenPositive = new Set<NonZalFactionId>();
+    for (const f of p.leadingLoyaltyOrder) {
+      const eff = getEffectiveFactionTier(p, f, state) ?? 0;
+      const decl = p.loyalty[f] ?? 0;
+      if (decl > 0 || eff > 0) {
+        orderedTierFactions.push({ faction: f, declared: decl, effective: eff });
+        seenPositive.add(f);
+      }
+    }
+    for (const entry of activeFactions) {
+      const eff = getEffectiveFactionTier(p, entry.faction, state);
+      if (eff !== null && eff > 0 && !seenPositive.has(entry.faction)) {
+        orderedTierFactions.push({
+          faction: entry.faction,
+          declared: p.loyalty[entry.faction] ?? 0,
+          effective: eff,
+        });
+        seenPositive.add(entry.faction);
+      }
+    }
+
+    const activeL0Factions = activeFactions
+      .map((entry) => entry.faction)
+      .filter((f) => !seenPositive.has(f) && getEffectiveFactionTier(p, f, state) === 0);
+
+    const hasZalActive =
+      Boolean(p.usesZal) ||
+      p.frontSlots.some((inst) => inst && inst.card.faction === 'Zal') ||
+      p.backSlots.some((inst) => inst && inst.card.faction === 'Zal') ||
+      p.hand.some((c) => !isHiddenCard(c) && c.faction === 'Zal') ||
+      p.discard.some((c) => !isHiddenCard(c) && c.faction === 'Zal') ||
+      p.oblivion.some((c) => !isHiddenCard(c) && c.faction === 'Zal');
+
+    const collapseAllL0 =
+      Boolean(p.allFactionsL0) && !p.suppressAllLr0AndGrantedRules && activeL0Factions.length >= 4;
+
     return (
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        {loyaltyInfo.declaredFactions.length > 0 ? (
-          p.leadingLoyaltyOrder.map((f) => (
+        {orderedTierFactions.length > 0 ? (
+          orderedTierFactions.map(({ faction: f, declared, effective }) => (
             <span
               key={f}
               className="inline-flex items-center gap-1 rounded border border-[#334155] bg-[#0F172A]/80 px-1.5 py-0.5 font-mono text-[10px] text-[#CBD5E1]"
@@ -1498,14 +1640,60 @@ export function PlayerMatchView({
                 style={{ backgroundColor: FACTION_COLORS[f] ?? '#64748B' }}
               />
               <span>
-                {f} L{p.loyalty[f]}
+                {f}{' '}
+                {declared > 0 && effective !== declared
+                  ? `L${declared}→L${effective}`
+                  : `L${effective}`}
               </span>
             </span>
           ))
-        ) : (
-          <span className="rounded border border-[#334155] bg-[#0F172A]/80 px-1.5 py-0.5 font-mono text-[10px] text-[#CBD5E1]">
+        ) : loyaltyInfo.declaredFactions.length === 0 ? (
+          <span className="rounded border border-[#E2E8F0]/50 bg-[#0F172A]/85 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#F8FAFC]">
             Mono-Zal
           </span>
+        ) : null}
+
+        {orderedTierFactions.length > 0 && hasZalActive && (
+          <span className="rounded border border-[#E2E8F0]/45 bg-[#0F172A]/80 px-1.5 py-0.5 font-mono text-[10px] text-[#F8FAFC]">
+            Zal
+          </span>
+        )}
+
+        {collapseAllL0 ? (
+          <span
+            title={`All L0 Faction Rules Active: ${activeL0Factions.join(', ')}`}
+            className="inline-flex items-center gap-1 rounded border border-dashed border-[#38BDF8]/65 bg-[#0C4A6E]/35 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#BAE6FD]"
+          >
+            <Sparkles className="h-2.5 w-2.5 text-[#38BDF8]" aria-hidden="true" />
+            <span>All Factions L0</span>
+          </span>
+        ) : (
+          activeL0Factions.map((f) => {
+            const l0Icon = getCardLoyaltyCrestUrl(f, 0);
+            return (
+              <span
+                key={`${f}-l0`}
+                title={`${f} L0 Faction Rules unlocked`}
+                className="inline-flex items-center gap-1 rounded border border-dashed border-[#64748B]/80 bg-[#0F172A]/70 px-1.5 py-0.5 font-mono text-[10px] text-[#E2E8F0]"
+              >
+                {l0Icon ? (
+                  <img
+                    src={l0Icon}
+                    alt=""
+                    aria-hidden="true"
+                    className="h-3 w-3 shrink-0 object-contain"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-xs shrink-0"
+                    style={{ backgroundColor: FACTION_COLORS[f] ?? '#64748B' }}
+                  />
+                )}
+                <span>{f} L0</span>
+              </span>
+            );
+          })
         )}
 
         {hasFactionAccess(p, 'Kingdom', 0, undefined, state) && (
@@ -1558,8 +1746,46 @@ export function PlayerMatchView({
         )}
 
         {p.chroniteSetAsideCards.length > 0 && (
-          <span className="rounded border border-[#0284C7]/60 bg-[#0C4A6E]/35 px-1.5 py-0.5 font-mono text-[10px] text-[#7DD3FC]">
-            Set-Aside: {p.chroniteSetAsideCards.length} CN
+          <span className="inline-flex items-center gap-1 flex-wrap">
+            {pid === viewerSeat &&
+            !isObserver &&
+            promptTargetIdx &&
+            p.chroniteSetAsideCards.some((_, sIdx) =>
+              promptTargetIdx.bySetAsideSlotKey.has(makeSetAsideSlotPromptKey(pid, sIdx))
+            ) ? (
+              p.chroniteSetAsideCards.map((sc, sIdx) => {
+                const cand = promptTargetIdx.bySetAsideSlotKey.get(
+                  makeSetAsideSlotPromptKey(pid, sIdx)
+                );
+                if (!cand) return null;
+                const picked = selectedPromptIds.includes(cand.id);
+                return (
+                  <button
+                    key={`sa-pick-${sIdx}`}
+                    type="button"
+                    onClick={() => handleTogglePromptCandidateId(cand.id)}
+                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors cursor-pointer ${
+                      picked
+                        ? 'border-[#F59E0B] bg-[#D97706] text-[#0F172A] ring-1 ring-[#FDE68A]'
+                        : 'border-[#C084FC] bg-[#3B0764]/75 text-[#F3E8FF] hover:border-[#E9D5FF]'
+                    }`}
+                  >
+                    <span>
+                      {picked ? '✓ ' : ''}Set-Aside CN #{sIdx + 1}
+                      {!isHiddenCard(sc) ? ` (${sc.name})` : ''}
+                    </span>
+                  </button>
+                );
+              })
+            ) : (
+              <button
+                type="button"
+                onClick={() => openZoneDrawer(pid, 'setAside')}
+                className="rounded border border-[#C084FC]/60 bg-[#3B0764]/35 px-1.5 py-0.5 font-mono text-[10px] text-[#E9D5FF] hover:border-[#E9D5FF] cursor-pointer"
+              >
+                Set-Aside: {p.chroniteSetAsideCards.length} CN
+              </button>
+            )}
           </span>
         )}
 
@@ -1695,7 +1921,16 @@ export function PlayerMatchView({
     const backMeta = buildRowMeta('back', topology.backLabel, backCap, p.backSlots);
 
     const renderNonSlotTray = (meta: ReturnType<typeof buildRowMeta>) => {
-      if (meta.overflowEntries.length === 0 && !meta.canPlayToNonSlotZone) return null;
+      const nonSlotIncomingPlays = Array.from(pendingIncomingPlaysBySlotKey.values()).filter(
+        (it) => it.actor === pid && it.row === meta.row && it.slotIndex >= meta.rowCap
+      );
+      if (
+        meta.overflowEntries.length === 0 &&
+        !meta.canPlayToNonSlotZone &&
+        nonSlotIncomingPlays.length === 0
+      ) {
+        return null;
+      }
       const allCrowdTokens =
         meta.overflowEntries.length > 0 &&
         meta.overflowEntries.every(({ inst }) => inst.card.faceState === 'CROWD_MEMBER');
@@ -1820,6 +2055,7 @@ export function PlayerMatchView({
                   promptTarget={promptVis}
                   isStackSpotlightTarget={stackSpotlightBoardIds.has(inst.instanceId)}
                   visualPulse={boardPulses[inst.instanceId] ?? null}
+                  triggerPulse={triggeredInstances[inst.instanceId] ?? null}
                   isShelterHighlighted={Boolean(hoveredShelterGroupIds?.includes(inst.instanceId))}
                   onHoverShelterRelation={setHoveredShelterGroupIds}
                   isDraggingAny={isDraggingAction}
@@ -1852,6 +2088,32 @@ export function PlayerMatchView({
                 />
               );
             })}
+            {nonSlotIncomingPlays.map((incoming) => (
+              <BoardCardTile
+                key={`incoming-${incoming.stackItemId}`}
+                match={state}
+                playerId={pid}
+                row={meta.row}
+                rowLabel={meta.label}
+                slotIndex={incoming.slotIndex}
+                inst={null}
+                actingPlayerId={viewerSeat}
+                attackingInstId={effectiveAttackingInstId}
+                selectedBoardInstId={selectedBoardInstId}
+                isPlaceableTarget={false}
+                isAttachMpTarget={false}
+                isNonSlot
+                interactive={false}
+                pendingIncomingPlay={incoming}
+                onSlotClick={handleSlotClick}
+                onActivateBoardAbility={handleActivateBoardAbility}
+                onToggleAttackMode={handleToggleAttackMode}
+                onOpenAttachMpPrompt={handleOpenAttachMpPrompt}
+                onExhaustCrowdMember={handleExhaustCrowdMember}
+                onReturnSidelinedToFront={handleReturnSidelinedToFront}
+                onTransferMachinePower={handleTransferMachinePower}
+              />
+            ))}
             {meta.canPlayToNonSlotZone && (
               <button
                 type="button"
@@ -1888,12 +2150,17 @@ export function PlayerMatchView({
             inst === null && evaluateHandPlacement(activePlacementCard, meta.row, idx).legal
         );
 
+      const hasAnyIncomingPlay = meta.regularSlots.some((_, idx) =>
+        pendingIncomingPlaysBySlotKey.has(`${pid}:${meta.row}:${idx}`)
+      );
+
       const renderSlimEmptyLane =
         occupiedCount === 0 &&
         !hasAnySlotLock &&
         !hasAnyGhost &&
         !hasAnySlotPrompt &&
-        !hasAnyPlaceable;
+        !hasAnyPlaceable &&
+        !hasAnyIncomingPlay;
 
       const showHeadlinerBadge =
         meta.row === 'front' && topology.arenaFrontCap !== null && activeArenaFrontCount !== null;
@@ -1994,7 +2261,11 @@ export function PlayerMatchView({
                     inst && stackSpotlightBoardIds.has(inst.instanceId)
                   )}
                   visualPulse={inst ? boardPulses[inst.instanceId] ?? null : null}
+                  triggerPulse={inst ? triggeredInstances[inst.instanceId] ?? null : null}
                   destroyedGhost={!inst ? slotGhosts[`${pid}:${meta.row}:${idx}`] ?? null : null}
+                  pendingIncomingPlay={
+                    !inst ? pendingIncomingPlaysBySlotKey.get(`${pid}:${meta.row}:${idx}`) ?? null : null
+                  }
                   isShelterHighlighted={Boolean(
                     inst && hoveredShelterGroupIds?.includes(inst.instanceId)
                   )}
@@ -2155,7 +2426,7 @@ export function PlayerMatchView({
 
           if (stackPromptCand) {
             return (
-              <li key={item.id}>
+              <li key={item.id} data-reply-stack-item-id={item.id}>
                 <button
                   type="button"
                   onClick={() => handleTogglePromptCandidateId(stackPromptCand.id)}
@@ -2174,6 +2445,7 @@ export function PlayerMatchView({
           return (
             <li
               key={item.id}
+              data-reply-stack-item-id={item.id}
               className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1"
             >
               {textContent}
@@ -2630,6 +2902,28 @@ export function PlayerMatchView({
                 >
                   Oblivion ({oppPlayer.oblivion.length})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => openZoneDrawer(oppSeat, 'removed')}
+                  title="Cards permanently removed from the game"
+                  className={`rounded border px-2 py-0.5 font-mono tabular-nums cursor-pointer ${
+                    oppPlayer.removedFromGame.length > 0
+                      ? 'border-[#F43F5E]/55 bg-[#4C0519]/35 text-[#FDA4AF] hover:border-[#FB7185]'
+                      : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  Removed ({oppPlayer.removedFromGame.length})
+                </button>
+                {oppPlayer.chroniteSetAsideCards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openZoneDrawer(oppSeat, 'setAside')}
+                    title="Chronites [L4] Set-Aside CN cards"
+                    className="rounded border border-[#C084FC]/55 bg-[#3B0764]/35 px-2 py-0.5 font-mono tabular-nums text-[#E9D5FF] hover:border-[#E9D5FF] cursor-pointer"
+                  >
+                    CN Set-Aside ({oppPlayer.chroniteSetAsideCards.length})
+                  </button>
+                )}
                 {oppPlayer.orphans.length > 0 && (
                   <button
                     type="button"
@@ -2644,6 +2938,17 @@ export function PlayerMatchView({
             </div>
 
             {renderStatusResourceChips(oppSeat)}
+
+            {/* Opponent Read-Only Collapsible Faction Effects Panel */}
+            <FactionEffectsPanel
+              match={state}
+              playerId={oppSeat}
+              defaultExpanded={false}
+              readOnly
+              headingLabel={
+                isObserver ? `${getDisplayName(oppSeat)} Faction Effects` : 'Opponent Faction Effects'
+              }
+            />
 
             {/* Compact Opponent Hand Strip */}
             <HandZone
@@ -2788,7 +3093,7 @@ export function PlayerMatchView({
                       </button>
                     );
                   })()}
-                  {!spectator && onReturnToLobby && (
+                  {!spectator && onReturnToLobby && (mode !== 'online-1v1' || isOnlineHost) && (
                     <button
                       type="button"
                       onClick={() => {
@@ -3223,6 +3528,29 @@ export function PlayerMatchView({
                       )
                     )}
 
+                    {/* Persisted Board Card Display Toggle: Compact Boxes vs Full 5:7 Cards */}
+                    <button
+                      type="button"
+                      aria-pressed={cardVisualTheme.boardCardMode === 'full'}
+                      onClick={() =>
+                        updateCardVisualTheme({
+                          boardCardMode:
+                            cardVisualTheme.boardCardMode === 'full' ? 'compact' : 'full',
+                        })
+                      }
+                      title="Switch board slots between Compact Card Boxes and Full 5:7 Classic Cards (saved across sessions)"
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                        cardVisualTheme.boardCardMode === 'full'
+                          ? 'border-[#38BDF8] bg-[#0284C7]/25 text-[#BAE6FD]'
+                          : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#64748B] hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      <Layers className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>
+                        Cards: {cardVisualTheme.boardCardMode === 'full' ? 'Full' : 'Compact'}
+                      </span>
+                    </button>
+
                     {/* Sound Chime Toggle */}
                     {!isObserver && (
                       <button
@@ -3305,8 +3633,8 @@ export function PlayerMatchView({
                       )
                     )}
 
-                    {/* Mid-Game Navigation Protected by 2-Click Inline Confirmation! */}
-                    {!spectator && onReturnToLobby && (
+                    {/* Mid-Game Navigation Protected by 2-Click Inline Confirmation! (Hidden in active online-1v1 matches) */}
+                    {!spectator && onReturnToLobby && mode !== 'online-1v1' && (
                       confirmingNavAction === 'lobby-decks' ? (
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -3419,12 +3747,21 @@ export function PlayerMatchView({
                       }
                       className="min-w-0 flex-1 flex items-center gap-1.5"
                     >
-                      {lastActionSpotlight.matchedCard && (
-                        <MatchCardHoverPortal
-                          anchor={lastActionHover.anchor}
-                          card={lastActionSpotlight.matchedCard}
-                        />
-                      )}
+                      {lastActionSpotlight.matchedCard && (() => {
+                        const laTok = resolveTokenFace({
+                          card: lastActionSpotlight.matchedCard,
+                          cardCatalog,
+                        });
+                        return (
+                          <MatchCardHoverPortal
+                            anchor={lastActionHover.anchor}
+                            card={laTok.activeFaceCard}
+                            otherSideCard={laTok.otherSideCard}
+                            otherSideLabel={laTok.otherSideHeading}
+                            activeSideLabel={laTok.activeSideLabel ?? undefined}
+                          />
+                        );
+                      })()}
                       <History className="h-3 w-3 shrink-0 text-[#94A3B8]" aria-hidden="true" />
                       <span
                         className={`shrink-0 rounded border px-1 py-px font-mono text-[9px] font-semibold ${
@@ -3469,24 +3806,34 @@ export function PlayerMatchView({
                           ? `Play a glowing (Re) card/effect with SPD >= ${state.replyChain.speedFloor} or press Space / Pass Reply to resolve.`
                           : `Floor Active (Speed Floor SPD ${state.replyChain.speedFloor}) — waiting on ${getDisplayName(state.priorityPlayer)}.`}
                       </p>
-                      {topReplyPreviewCard && !isHiddenCard(topReplyPreviewCard) && (
-                        <div
-                          onMouseEnter={floorTopHover.onMouseEnter}
-                          onMouseLeave={floorTopHover.onMouseLeave}
-                          onPointerDown={floorTopHover.onPointerDown}
-                          className="inline-flex items-center gap-1.5 rounded border border-[#A78BFA]/60 bg-[#0F172A]/90 px-2 py-0.5 text-[11px] text-[#DDD6FE] cursor-help"
-                        >
-                          <MatchCardHoverPortal
-                            anchor={floorTopHover.anchor}
-                            card={topReplyPreviewCard}
-                            caption="Currently on Top of the Floor (hover preview)"
-                          />
-                          <Sparkles className="h-3 w-3 text-[#C4B5FD]" aria-hidden="true" />
-                          <span>
-                            Floor Card: <strong className="text-[#F8FAFC]">{topReplyPreviewCard.name}</strong> (hover)
-                          </span>
-                        </div>
-                      )}
+                      {topReplyPreviewCard && !isHiddenCard(topReplyPreviewCard) && (() => {
+                        const flTok = resolveTokenFace({
+                          card: topReplyPreviewCard,
+                          cardCatalog,
+                        });
+                        return (
+                          <div
+                            onMouseEnter={floorTopHover.onMouseEnter}
+                            onMouseLeave={floorTopHover.onMouseLeave}
+                            onPointerDown={floorTopHover.onPointerDown}
+                            className="inline-flex items-center gap-1.5 rounded border border-[#A78BFA]/60 bg-[#0F172A]/90 px-2 py-0.5 text-[11px] text-[#DDD6FE] cursor-help"
+                          >
+                            <MatchCardHoverPortal
+                              anchor={floorTopHover.anchor}
+                              card={flTok.activeFaceCard}
+                              otherSideCard={flTok.otherSideCard}
+                              otherSideLabel={flTok.otherSideHeading}
+                              activeSideLabel={flTok.activeSideLabel ?? undefined}
+                              caption="Currently on Top of the Floor (hover preview)"
+                            />
+                            <Sparkles className="h-3 w-3 text-[#C4B5FD]" aria-hidden="true" />
+                            <span>
+                              Floor Card:{' '}
+                              <strong className="text-[#F8FAFC]">{flTok.displayName}</strong> (hover)
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                     {renderReplyStackList()}
                   </div>
@@ -3680,6 +4027,7 @@ export function PlayerMatchView({
             {isViewerPrompt && (
               <EffectPromptPanel
                 match={state}
+                cardCatalog={cardCatalog}
                 selectedIds={selectedPromptIds}
                 onToggleCandidateId={handleTogglePromptCandidateId}
                 onResolveTargets={(player, selectedTargetIds) =>
@@ -3815,6 +4163,28 @@ export function PlayerMatchView({
                   >
                     Oblivion ({viewerPlayer.oblivion.length})
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => openZoneDrawer(viewerSeat, 'removed')}
+                    title="Cards permanently removed from the game"
+                    className={`rounded border px-2 py-0.5 font-mono tabular-nums cursor-pointer ${
+                      viewerPlayer.removedFromGame.length > 0
+                        ? 'border-[#F43F5E]/55 bg-[#4C0519]/35 text-[#FDA4AF] hover:border-[#FB7185]'
+                        : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#D97706] hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    Removed ({viewerPlayer.removedFromGame.length})
+                  </button>
+                  {viewerPlayer.chroniteSetAsideCards.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => openZoneDrawer(viewerSeat, 'setAside')}
+                      title="Chronites [L4] Set-Aside CN cards"
+                      className="rounded border border-[#C084FC]/55 bg-[#3B0764]/35 px-2 py-0.5 font-mono tabular-nums text-[#E9D5FF] hover:border-[#E9D5FF] cursor-pointer"
+                    >
+                      CN Set-Aside ({viewerPlayer.chroniteSetAsideCards.length})
+                    </button>
+                  )}
                   {viewerPlayer.orphans.length > 0 && (
                     <button
                       type="button"
@@ -3832,13 +4202,41 @@ export function PlayerMatchView({
             </div>
 
             {/* Compact Collapsible Faction Effects Reference Panel */}
-            {!isObserver && (
-              <FactionEffectsPanel
-                match={state}
-                playerId={viewerSeat}
-                defaultExpanded={false}
-                onActivateFactionRule={handleActivateFactionRule}
-              />
+            <FactionEffectsPanel
+              match={state}
+              playerId={viewerSeat}
+              defaultExpanded={false}
+              readOnly={isObserver}
+              headingLabel={
+                isObserver ? `${getDisplayName(viewerSeat)} Faction Effects` : 'Your Faction Effects'
+              }
+              onActivateFactionRule={isObserver ? undefined : handleActivateFactionRule}
+            />
+
+            {/* Kingdom Pay Lock-In & Cancel Banner */}
+            {isViewerPayLockedIn && viewerPlayer.activePayDiscount && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#10B981]/75 bg-[#064E3B]/70 px-3 py-1.5 text-xs text-[#ECFDF5]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-[#6EE7B7] shrink-0" aria-hidden="true" />
+                  <span>
+                    <strong>Pay Active (-{viewerPlayer.activePayDiscount.amount}):</strong> Select an
+                    eligible card from your hand to play with this Pay discount.
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    dispatch({ type: 'CANCEL_PAY', player: viewerSeat } as unknown as MatchAction)
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[#6EE7B7]/60 bg-[#0F172A]/85 px-2.5 py-0.5 text-[11px] font-semibold text-[#A7F3D0] hover:border-[#A7F3D0] hover:text-white cursor-pointer whitespace-nowrap"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                  <span>Cancel Pay (Esc)</span>
+                </button>
+              </div>
             )}
 
             {/* Activatable Oblivion (Obl) Abilities Strip */}
@@ -4168,11 +4566,11 @@ export function PlayerMatchView({
                             <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
                               {zActive.atk ?? '—'}/{zActive.hp ?? '—'}
                             </span>
-                            <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
+                            <span className="rounded border border-[#D97706]/55 bg-[#78350F]/25 px-1.5 py-0.5 text-[#FBBF24]">
                               SPD {zActive.spd ?? 0}
                             </span>
                             {zActive.dur !== null && (
-                              <span className="rounded border border-[#334155] bg-[#1E293B] px-1.5 py-0.5">
+                              <span className="rounded border border-[#0284C7]/55 bg-[#0C4A6E]/30 px-1.5 py-0.5 text-[#38BDF8]">
                                 DUR {zActive.dur}
                               </span>
                             )}
@@ -4184,12 +4582,16 @@ export function PlayerMatchView({
                           </div>
 
                           {zTok.displayEffects && (
-                            <p className="whitespace-pre-wrap rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
-                              {zTok.displayEffects}
-                            </p>
+                            <div className="rounded border border-[#334155]/80 bg-[#1E293B]/65 px-2.5 py-2 text-xs leading-relaxed text-[#CBD5E1]">
+                              <FormattedEffectText
+                                text={zTok.displayEffects}
+                                layout={zActive.layout}
+                                isKeywordsCard={isKeywordsReferenceCard(zActive)}
+                              />
+                            </div>
                           )}
 
-                          {zTok.isToken && zTok.otherSideCard && (
+                          {zTok.otherSideCard && (
                             <TokenOtherSideDetails
                               heading={zTok.otherSideHeading ?? 'Other Side (Original Card)'}
                               card={zTok.otherSideCard}
@@ -4415,6 +4817,7 @@ export function PlayerMatchView({
                     };
 
                     const formatZoneEntryLabel = (c: CardDefinition): string => {
+                      if (isHiddenCard(c)) return 'Hidden Card (Face-Down)';
                       const tok = resolveTokenFace({ card: c, cardCatalog });
                       if (tok.isToken) {
                         return tok.otherSideCard
@@ -4422,6 +4825,67 @@ export function PlayerMatchView({
                           : tok.displayName;
                       }
                       return c.name;
+                    };
+
+                    const renderZoneCardRow = (
+                      c: CardDefinition,
+                      zoneLabel: string,
+                      rowKey: string,
+                      textToneClass = 'text-[#CBD5E1]',
+                      rightBadge?: string
+                    ) => {
+                      const hidden = isHiddenCard(c);
+                      const tok = hidden ? null : resolveTokenFace({ card: c, cardCatalog });
+                      return (
+                        <li
+                          key={rowKey}
+                          onMouseEnter={(e) => {
+                            if (hidden) return;
+                            setHoveredZoneRowKey(rowKey);
+                            zoneRowHover.onMouseEnter(e);
+                          }}
+                          onMouseLeave={() => {
+                            if (hoveredZoneRowKey === rowKey) setHoveredZoneRowKey(null);
+                            zoneRowHover.onMouseLeave();
+                          }}
+                          onPointerDown={zoneRowHover.onPointerDown}
+                        >
+                          {tok && hoveredZoneRowKey === rowKey && (
+                            <MatchCardHoverPortal
+                              anchor={zoneRowHover.anchor}
+                              card={tok.activeFaceCard}
+                              otherSideCard={tok.otherSideCard}
+                              otherSideLabel={tok.otherSideHeading}
+                              activeSideLabel={tok.activeSideLabel ?? undefined}
+                              caption={`${zpName} · ${zoneLabel}`}
+                            />
+                          )}
+                          {hidden ? (
+                            <div className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-[11px] text-[#94A3B8]">
+                              <span className="truncate italic">Face-Down Set-Aside Card</span>
+                              <span className="font-mono text-[10px] text-[#64748B] shrink-0">
+                                1 CN
+                              </span>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => inspectFromZone(c, zoneLabel)}
+                              className={`w-full flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left text-[11px] ${textToneClass} hover:bg-[#1E293B] hover:text-[#F8FAFC] cursor-pointer`}
+                            >
+                              <span className="truncate">{formatZoneEntryLabel(c)}</span>
+                              <span className="font-mono text-[10px] text-[#64748B] shrink-0">
+                                {rightBadge ??
+                                  (c.isMpCard
+                                    ? 'MP'
+                                    : c.faceState === 'VOID'
+                                      ? 'Void'
+                                      : c.cost || '0')}
+                              </span>
+                            </button>
+                          )}
+                        </li>
+                      );
                     };
 
                     return (
@@ -4472,24 +4936,9 @@ export function PlayerMatchView({
                             <p className="text-[11px] text-[#64748B]">Empty</p>
                           ) : (
                             <ul className="space-y-1 max-h-44 overflow-y-auto">
-                              {zp.discard.map((c, i) => (
-                                <li key={`z-disc-${c.id}-${i}`}>
-                                  <button
-                                    type="button"
-                                    onClick={() => inspectFromZone(c, 'Discard')}
-                                    className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left text-[11px] text-[#CBD5E1] hover:bg-[#1E293B] hover:text-[#F8FAFC] cursor-pointer"
-                                  >
-                                    <span className="truncate">{formatZoneEntryLabel(c)}</span>
-                                    <span className="font-mono text-[10px] text-[#64748B] shrink-0">
-                                      {c.isMpCard
-                                        ? 'MP'
-                                        : c.faceState === 'VOID'
-                                          ? 'Void'
-                                          : c.cost || '0'}
-                                    </span>
-                                  </button>
-                                </li>
-                              ))}
+                              {zp.discard.map((c, i) =>
+                                renderZoneCardRow(c, 'Discard', `z-disc-${c.id}-${i}`)
+                              )}
                             </ul>
                           )}
                         </div>
@@ -4510,23 +4959,80 @@ export function PlayerMatchView({
                             <p className="text-[11px] text-[#64748B]">Empty</p>
                           ) : (
                             <ul className="space-y-1 max-h-44 overflow-y-auto">
-                              {zp.oblivion.map((c, i) => (
-                                <li key={`z-obl-${c.id}-${i}`}>
-                                  <button
-                                    type="button"
-                                    onClick={() => inspectFromZone(c, 'Oblivion')}
-                                    className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left text-[11px] text-[#DDD6FE] hover:bg-[#1E293B] hover:text-[#F8FAFC] cursor-pointer"
-                                  >
-                                    <span className="truncate">{formatZoneEntryLabel(c)}</span>
-                                    <span className="font-mono text-[10px] text-[#64748B] shrink-0">
-                                      {c.faceState === 'VOID' ? 'Void' : c.cost || '0'}
-                                    </span>
-                                  </button>
-                                </li>
-                              ))}
+                              {zp.oblivion.map((c, i) =>
+                                renderZoneCardRow(
+                                  c,
+                                  'Oblivion',
+                                  `z-obl-${c.id}-${i}`,
+                                  'text-[#DDD6FE]'
+                                )
+                              )}
                             </ul>
                           )}
                         </div>
+
+                        {/* Permanently Removed from Game */}
+                        <div
+                          className={`rounded-md border bg-[#0F172A] p-2.5 space-y-1.5 ${
+                            zonesFocus === 'removed' ? 'border-[#D97706]' : 'border-[#334155]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-[#F8FAFC]">Removed from Game</span>
+                            <span className="font-mono text-[11px] tabular-nums text-[#94A3B8]">
+                              {zp.removedFromGame.length}
+                            </span>
+                          </div>
+                          {zp.removedFromGame.length === 0 ? (
+                            <p className="text-[11px] text-[#64748B]">Empty</p>
+                          ) : (
+                            <ul className="space-y-1 max-h-44 overflow-y-auto">
+                              {zp.removedFromGame.map((c, i) =>
+                                renderZoneCardRow(
+                                  c,
+                                  'Removed from Game',
+                                  `z-rem-${c.id}-${i}`,
+                                  'text-[#FDA4AF]'
+                                )
+                              )}
+                            </ul>
+                          )}
+                        </div>
+
+                        {/* Chronites [L4] Set-Aside CN */}
+                        {(zp.chroniteSetAsideCards.length > 0 ||
+                          zonesFocus === 'setAside' ||
+                          hasFactionAccess(zp, 'Chronites', 4, undefined, state)) && (
+                          <div
+                            className={`rounded-md border bg-[#0F172A] p-2.5 space-y-1.5 ${
+                              zonesFocus === 'setAside'
+                                ? 'border-[#D97706]'
+                                : 'border-[#C084FC]/45'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-[#F3E8FF]">CN Set-Aside</span>
+                              <span className="font-mono text-[11px] tabular-nums text-[#E9D5FF]">
+                                {zp.chroniteSetAsideCards.length} CN
+                              </span>
+                            </div>
+                            {zp.chroniteSetAsideCards.length === 0 ? (
+                              <p className="text-[11px] text-[#64748B]">None remaining</p>
+                            ) : (
+                              <ul className="space-y-1 max-h-40 overflow-y-auto">
+                                {zp.chroniteSetAsideCards.map((c, i) =>
+                                  renderZoneCardRow(
+                                    c,
+                                    'CN Set-Aside',
+                                    `z-cn-sa-${c.id}-${i}`,
+                                    'text-[#E9D5FF]',
+                                    '1 CN'
+                                  )
+                                )}
+                              </ul>
+                            )}
+                          </div>
+                        )}
 
                         {/* Orphans */}
                         {zp.orphans.length > 0 && (
@@ -4535,20 +5041,15 @@ export function PlayerMatchView({
                               Orphans ({zp.orphans.length} — destroyed at End)
                             </p>
                             <ul className="space-y-0.5">
-                              {zp.orphans.map((c, i) => (
-                                <li key={`z-orph-${c.id}-${i}`}>
-                                  <button
-                                    type="button"
-                                    onClick={() => inspectFromZone(c, 'Orphans')}
-                                    className="w-full flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left text-[11px] text-[#FDE68A] hover:bg-[#1E293B] cursor-pointer"
-                                  >
-                                    <span className="truncate">{formatZoneEntryLabel(c)}</span>
-                                    <span className="font-mono text-[10px] text-[#94A3B8] shrink-0">
-                                      {c.id}
-                                    </span>
-                                  </button>
-                                </li>
-                              ))}
+                              {zp.orphans.map((c, i) =>
+                                renderZoneCardRow(
+                                  c,
+                                  'Orphans',
+                                  `z-orph-${c.id}-${i}`,
+                                  'text-[#FDE68A]',
+                                  c.id
+                                )
+                              )}
                             </ul>
                           </div>
                         )}

@@ -17,11 +17,13 @@ import {
   DEFAULT_WAVE_1_P1_DECK_ID,
   DEFAULT_WAVE_1_P2_DECK_ID,
   loadPlaytestPreferences,
+  loadSavedRoomInviteToken,
   resolveEffectiveReleaseFormat,
   savePlaytestPreferences,
   saveRoomInviteToken,
   type PlaytestPreferences,
 } from './net/playtestPreferences';
+import { useOnlineRoomController } from './net/useOnlineRoomController';
 import {
   createNewCustomDeck,
   loadCustomDecks,
@@ -212,6 +214,8 @@ export default function App() {
   });
 
   const [roomRoute, setRoomRoute] = useState<ParsedRoomRoute>(() => parseRoomQueryParams());
+  // Keep online room WebSocket controller mounted at App root so visiting Deck Builder or Codex never disconnects!
+  const online = useOnlineRoomController();
   const [activeView, setActiveView] = useState<WorkspaceView>(() =>
     incomingSharedDeck ? 'deckbuilder' : 'play'
   );
@@ -364,6 +368,30 @@ export default function App() {
     } else {
       setSelectedP2DeckId(deck.id);
     }
+
+    // If connected to an active Online Room Lobby as a seated player, auto-submit the chosen deck if legal!
+    if (
+      targetView === 'play' &&
+      online.room &&
+      online.room.phase === 'LOBBY' &&
+      (online.seat === 'P1' || online.seat === 'P2') &&
+      online.connectionStatus === 'connected'
+    ) {
+      const seatMeta = online.room.players[online.seat];
+      const legalInRoom =
+        online.room.format === 'full' ||
+        isDeckLegalInFormat(deck, cardCatalog, online.room.format);
+      if (legalInRoom && !seatMeta?.ready) {
+        setSelectedP1DeckId(deck.id);
+        online.submitDeck(deck);
+        setActiveView('play');
+        setNotice(
+          `Selected and submitted "${deck.name}" to Online Room ${online.room.roomCode}.`
+        );
+        return;
+      }
+    }
+
     setActiveView(targetView);
     setNotice(
       `Selected "${deck.name}" for ${
@@ -378,6 +406,46 @@ export default function App() {
     );
   };
 
+  // Keep parent prefs & URL synced even while browsing Deck Builder / Codex
+  useEffect(() => {
+    if (online.room) {
+      handleRefreshPrefs();
+    }
+  }, [online.room?.roomCode, online.room?.format, handleRefreshPrefs]);
+
+  useEffect(() => {
+    if (online.roomCode && online.seat) {
+      const activeInvite =
+        online.inviteToken ||
+        (online.room?.inviteOnly ? loadSavedRoomInviteToken(online.roomCode) : null);
+      handleRoomUrlSync(online.roomCode, online.seat === 'SPECTATOR', activeInvite);
+    }
+  }, [
+    online.roomCode,
+    online.seat,
+    online.inviteToken,
+    online.room?.inviteOnly,
+    handleRoomUrlSync,
+  ]);
+
+  const onlineRoomBanner =
+    online.roomCode &&
+    (online.room !== null ||
+      online.connectionStatus === 'connected' ||
+      online.connectionStatus === 'connecting' ||
+      online.connectionStatus === 'reconnecting')
+      ? {
+          roomCode: online.roomCode,
+          connectionStatus: online.connectionStatus,
+          seat: online.seat,
+          inGame: Boolean(
+            online.room &&
+              (online.room.phase === 'IN_GAME' || online.room.phase === 'FINISHED')
+          ),
+          onReturnToRoom: () => setActiveView('play'),
+        }
+      : null;
+
   return (
     <div className="min-h-screen bg-[#0F172A] text-[#F8FAFC] flex flex-col">
       <TopBar
@@ -388,6 +456,7 @@ export default function App() {
         canAccessDevTools={devAccess.canAccessDevTools}
         previewPublicUi={previewPublicUi}
         onTogglePreviewPublicUi={handleTogglePreviewPublicUi}
+        onlineRoomBanner={onlineRoomBanner}
         onSelectView={(view) => {
           if (view === 'deckbuilder') {
             setDeckBuilderAssignHint(null);
@@ -440,6 +509,7 @@ export default function App() {
       <main className="flex-1">
         {effectiveView === 'play' && (
           <PlayLobby
+            online={online}
             dataset={dataset}
             playtestDecks={playtestDecks}
             customDecks={customDecks}
