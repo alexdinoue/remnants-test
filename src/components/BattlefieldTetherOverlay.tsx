@@ -5,7 +5,8 @@ export type BattlefieldTetherTone =
   | 'stack-attack'
   | 'recent-clash'
   | 'shelter'
-  | 'stack-play';
+  | 'stack-play'
+  | 'effect-trigger';
 
 export interface BattlefieldTetherSpec {
   id: string;
@@ -127,6 +128,14 @@ const TONE_STYLE: Record<
     dashArray: '6 4',
     badgeClass: 'border-[#D8B4FE] bg-[#3B0764]/95 text-[#F3E8FF]',
   },
+  'effect-trigger': {
+    stroke: '#E879F9',
+    glow: 'rgba(232, 121, 249, 0.48)',
+    markerId: 'remnants-arrow-effect-trigger',
+    strokeWidth: 2.7,
+    dashArray: '7 3',
+    badgeClass: 'border-[#F0ABFC] bg-[#4A044E]/95 text-[#FAE8FF]',
+  },
 };
 
 interface BattlefieldTetherOverlayProps {
@@ -225,7 +234,7 @@ export function BattlefieldTetherOverlay({
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 z-15 overflow-visible select-none"
+      className="pointer-events-none absolute inset-0 z-[25] overflow-visible select-none"
     >
       <svg
         width={boxSize.width}

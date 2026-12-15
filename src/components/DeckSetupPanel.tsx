@@ -15,6 +15,8 @@ import {
   type BotLabBrain,
 } from '../net/matchController';
 import { DeckSelectorPicker } from './DeckSelectorPicker';
+import { MatchCardHoverPortal, useMatchCardHover } from './MatchCardHoverPreview';
+import { resolveTokenFace } from './tokenFace';
 
 interface DeckSetupPanelProps {
   playtestDecks: DeckList[];
@@ -88,6 +90,8 @@ export function DeckSetupPanel({
   const [firstPlayer, setFirstPlayer] = useState<PlayerId>('P1');
   const [seed, setSeed] = useState<number>(20261204);
   const [inspectPlayer, setInspectPlayer] = useState<PlayerId | null>(null);
+  const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null);
+  const rowHover = useMatchCardHover(true);
 
   useEffect(() => {
     setP1LeadingOverride(null);
@@ -320,24 +324,62 @@ export function DeckSetupPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#334155]/60">
-                {groupedEntries.map(({ card, id, count }) => (
-                  <tr key={id} className="hover:bg-[#1E293B]/60">
-                    <td className="px-2.5 py-1 font-mono tabular-nums text-[#D97706]">{count}×</td>
-                    <td className="px-2.5 py-1 text-[#F8FAFC]">
-                      {card?.name ?? id}{' '}
-                      <span className="font-mono text-[11px] text-[#64748B]">({id})</span>
-                    </td>
-                    <td className="px-2.5 py-1 font-mono text-[#94A3B8]">
-                      {card?.faction === 'Zal' ? 'Zal' : `L${card?.loyaltyLevel ?? 0}`}
-                    </td>
-                    <td className="px-2.5 py-1 font-mono text-[#CBD5E1]">{card?.cost || '0'}</td>
-                    <td className="px-2.5 py-1 text-right font-mono tabular-nums text-[#94A3B8]">
-                      {card?.atk !== null || card?.hp !== null
-                        ? `${card?.atk ?? '—'}/${card?.hp ?? '—'}`
-                        : `S${card?.spd ?? 0}${card?.dur !== null ? `·D${card?.dur}` : ''}`}
-                    </td>
-                  </tr>
-                ))}
+                {groupedEntries.map(({ card, id, count }) => {
+                  const rowKey = `${playerId}-${id}`;
+                  const face = card ? resolveTokenFace({ card, cardCatalog }) : null;
+                  return (
+                    <tr
+                      key={id}
+                      onMouseEnter={(e) => {
+                        if (!face) return;
+                        setHoveredRowKey(rowKey);
+                        rowHover.onMouseEnter(e);
+                      }}
+                      onMouseLeave={() => {
+                        if (hoveredRowKey === rowKey) setHoveredRowKey(null);
+                        rowHover.onMouseLeave();
+                      }}
+                      onPointerDown={rowHover.onPointerDown}
+                      className="hover:bg-[#1E293B]/60"
+                    >
+                      <td className="px-2.5 py-1 font-mono tabular-nums text-[#D97706]">
+                        {face && hoveredRowKey === rowKey && (
+                          <MatchCardHoverPortal
+                            anchor={rowHover.anchor}
+                            card={face.activeFaceCard}
+                            otherSideCard={face.otherSideCard}
+                            otherSideLabel={face.otherSideHeading}
+                            activeSideLabel={face.activeSideLabel ?? undefined}
+                          />
+                        )}
+                        {count}×
+                      </td>
+                      <td className="px-2.5 py-1 text-[#F8FAFC]">
+                        {card?.name ?? id}{' '}
+                        <span className="font-mono text-[11px] text-[#64748B]">({id})</span>
+                      </td>
+                      <td className="px-2.5 py-1 font-mono text-[#94A3B8]">
+                        {card?.faction === 'Zal' ? 'Zal' : `L${card?.loyaltyLevel ?? 0}`}
+                      </td>
+                      <td className="px-2.5 py-1 font-mono text-[#CBD5E1]">{card?.cost || '0'}</td>
+                      <td className="px-2.5 py-1 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {card?.atk !== null || card?.hp !== null ? (
+                          `${card?.atk ?? '—'}/${card?.hp ?? '—'}`
+                        ) : (
+                          <>
+                            <span className="text-[#FBBF24]">S{card?.spd ?? 0}</span>
+                            {card?.dur !== null && (
+                              <>
+                                <span className="text-[#64748B]">·</span>
+                                <span className="text-[#38BDF8]">D{card?.dur}</span>
+                              </>
+                            )}
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

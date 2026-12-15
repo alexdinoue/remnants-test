@@ -22,7 +22,14 @@ import {
   isBoardCardInactive,
   isSlotLocked,
 } from '../engine/reducer';
-import type { BoardCardInstance, BoardRow, FactionId, MatchState, PlayerId } from '../engine/types';
+import type {
+  BoardCardInstance,
+  BoardRow,
+  CardDefinition,
+  FactionId,
+  MatchState,
+  PlayerId,
+} from '../engine/types';
 import { resolveCardArtTransform, useCardVisualConfig } from './cardVisualConfig';
 import {
   MatchCardHoverPortal,
@@ -32,7 +39,9 @@ import type {
   BoardInstanceVisualPulse,
   DestroyedSlotGhost,
   FloatingBadgeTone,
+  TriggeredBoardInstancePulse,
 } from './matchVisualFeedback';
+import { RemnantsCard } from './RemnantsCard';
 import { computeBoardCardStatDiff, type HpVisualTone, type StatDeltaTone } from './statDiff';
 import { resolveTokenFace } from './tokenFace';
 
@@ -73,10 +82,16 @@ function hpValueColorClass(tone: HpVisualTone): string {
   return 'text-[#CBD5E1]';
 }
 
-function badgeStatColorClass(tone: StatDeltaTone): string {
+function spdStatColorClass(tone: StatDeltaTone): string {
   if (tone === 'buff') return 'text-[#4ADE80] font-semibold';
   if (tone === 'debuff') return 'text-[#FB7185] font-semibold';
-  return 'text-[#D97706]';
+  return 'text-[#FBBF24]';
+}
+
+function durStatColorClass(tone: StatDeltaTone): string {
+  if (tone === 'buff') return 'text-[#4ADE80] font-semibold';
+  if (tone === 'debuff') return 'text-[#FB7185] font-semibold';
+  return 'text-[#38BDF8]';
 }
 
 function floatingBadgeClass(tone: FloatingBadgeTone): string {
@@ -121,7 +136,14 @@ interface BoardCardTileProps {
   promptTarget?: PromptTargetVisualState | null;
   isStackSpotlightTarget?: boolean;
   visualPulse?: BoardInstanceVisualPulse | null;
+  triggerPulse?: TriggeredBoardInstancePulse | null;
   destroyedGhost?: DestroyedSlotGhost | null;
+  pendingIncomingPlay?: {
+    stackItemId: string;
+    card: CardDefinition;
+    spd: number;
+    actor: PlayerId;
+  } | null;
   onPromptTargetClick?: () => void;
   onHoverShelterRelation?: (ids: string[] | null) => void;
   isShelterHighlighted?: boolean;
@@ -167,7 +189,9 @@ export function BoardCardTile({
   promptTarget = null,
   isStackSpotlightTarget = false,
   visualPulse = null,
+  triggerPulse = null,
   destroyedGhost = null,
+  pendingIncomingPlay = null,
   onPromptTargetClick,
   onHoverShelterRelation,
   isShelterHighlighted = false,
@@ -186,8 +210,9 @@ export function BoardCardTile({
 }: BoardCardTileProps) {
   const player = match.players[playerId];
   const slotLocked = isSlotLocked(match, playerId, row, slotIndex);
-  const { artOverrides } = useCardVisualConfig();
-  const hover = useMatchCardHover(Boolean(inst));
+  const { theme, artOverrides } = useCardVisualConfig();
+  const useFullCardFace = theme.boardCardMode === 'full' && !isNonSlot && !compactCrowd;
+  const hover = useMatchCardHover(Boolean(inst || pendingIncomingPlay));
   const [isDragOver, setIsDragOver] = useState(false);
   const slotKey = `${playerId}:${row}:${slotIndex}`;
 
@@ -195,11 +220,29 @@ export function BoardCardTile({
     const isPromptSlot = Boolean(promptTarget?.eligible);
     const isPromptSlotPicked = Boolean(promptTarget && promptTarget.selectedCount > 0);
     const canDropEmptySlot = Boolean(onDropAction) && isPlaceableTarget && !isPromptSlot;
+    const incomingFace = pendingIncomingPlay
+      ? resolveTokenFace({
+          card: pendingIncomingPlay.card,
+          ownerPlayer: match.players[pendingIncomingPlay.actor],
+        })
+      : null;
 
     return (
       <button
         type="button"
         data-slot-key={slotKey}
+        data-pending-play-id={pendingIncomingPlay?.stackItemId}
+        onMouseEnter={(e) => {
+          if (pendingIncomingPlay && !isDraggingAny) {
+            hover.onMouseEnter(e);
+          }
+        }}
+        onMouseLeave={() => {
+          if (pendingIncomingPlay) {
+            hover.onMouseLeave();
+          }
+        }}
+        onPointerDown={pendingIncomingPlay ? hover.onPointerDown : undefined}
         onDragOver={
           canDropEmptySlot
             ? (e) => {
@@ -232,45 +275,89 @@ export function BoardCardTile({
           }
           onSlotClick(playerId, row, slotIndex, null);
         }}
-        aria-label={`${player.name} ${rowLabel} Slot ${slotIndex + 1} — Empty${
-          slotLocked ? ' (Locked)' : ''
-        }${isPromptSlot ? ' (Selectable Slot)' : ''}`}
-        className={`relative min-h-[72px] rounded-md border p-2 text-left transition-all flex flex-col justify-between cursor-pointer ${
+        aria-label={`${player.name} ${rowLabel} Slot ${slotIndex + 1} — ${
+          incomingFace
+            ? `Incoming Play: ${incomingFace.displayName} (SPD ${pendingIncomingPlay!.spd})`
+            : 'Empty'
+        }${slotLocked ? ' (Locked)' : ''}${isPromptSlot ? ' (Selectable Slot)' : ''}`}
+        className={`relative ${
+          useFullCardFace ? 'min-h-[104px]' : 'min-h-[72px]'
+        } rounded-md border p-2 text-left transition-all flex flex-col justify-between cursor-pointer ${
           isPromptSlotPicked
             ? 'border-[#D97706] bg-[#D97706]/25 ring-2 ring-[#F59E0B]/70'
             : isPromptSlot
               ? 'border-[#38BDF8] border-dashed bg-[#0284C7]/18 hover:bg-[#0284C7]/28 shadow-[0_0_12px_rgba(56,189,248,0.3)]'
-              : slotLocked
-                ? 'border-[#F43F5E]/70 bg-[#4C0519]/30 hover:border-[#FB7185]'
-                : isPlaceableTarget
-                  ? isDragOver
-                    ? 'border-[#4ADE80] bg-[#16A34A]/32 ring-2 ring-[#4ADE80] shadow-[0_0_16px_rgba(74,222,128,0.5)]'
-                    : 'border-[#16A34A] border-dashed bg-[#16A34A]/14 hover:bg-[#16A34A]/24 shadow-[0_0_12px_rgba(22,163,74,0.28)]'
-                  : destroyedGhost
-                    ? 'border-[#EF4444]/60 bg-[#450A0A]/35'
-                    : 'border-[#334155]/55 bg-[#0F172A]/40 hover:border-[#475569]'
+              : pendingIncomingPlay
+                ? 'border-[#C084FC] border-dashed bg-[#2E1065]/45 ring-1 ring-[#A855F7]/65 shadow-[0_0_14px_rgba(192,132,252,0.38)]'
+                : slotLocked
+                  ? 'border-[#F43F5E]/70 bg-[#4C0519]/30 hover:border-[#FB7185]'
+                  : isPlaceableTarget
+                    ? isDragOver
+                      ? 'border-[#4ADE80] bg-[#16A34A]/32 ring-2 ring-[#4ADE80] shadow-[0_0_16px_rgba(74,222,128,0.5)]'
+                      : 'border-[#16A34A] border-dashed bg-[#16A34A]/14 hover:bg-[#16A34A]/24 shadow-[0_0_12px_rgba(22,163,74,0.28)]'
+                    : destroyedGhost
+                      ? 'border-[#EF4444]/60 bg-[#450A0A]/35'
+                      : 'border-[#334155]/55 bg-[#0F172A]/40 hover:border-[#475569]'
         }`}
       >
-        <div className="flex h-full flex-col justify-between text-[11px] text-[#64748B]">
-          <span className="font-mono tabular-nums text-[10px]">
-            Slot {slotIndex + 1}
-            {slotLocked ? ' · LOCK' : ''}
-          </span>
-          {isPromptSlot ? (
-            <span className="font-semibold text-[#BAE6FD]">
-              {isPromptSlotPicked ? 'Selected ✓' : 'Select Slot'}
+        {incomingFace && pendingIncomingPlay && (
+          <MatchCardHoverPortal
+            anchor={isDraggingAny ? null : hover.anchor}
+            card={incomingFace.activeFaceCard}
+            otherSideCard={incomingFace.otherSideCard}
+            otherSideLabel={incomingFace.otherSideHeading}
+            activeSideLabel={incomingFace.activeSideLabel ?? 'Incoming Play'}
+            caption={`On Floor · SPD ${pendingIncomingPlay.spd} (Awaiting Replies)`}
+          />
+        )}
+
+        {incomingFace && pendingIncomingPlay ? (
+          useFullCardFace ? (
+            <div className="mx-auto flex w-full max-w-[144px] flex-col items-center gap-1">
+              <span className="inline-flex items-center gap-1 rounded border border-[#D8B4FE]/80 bg-[#3B0764]/90 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wide text-[#F3E8FF]">
+                Incoming · SPD {pendingIncomingPlay.spd}
+              </span>
+              <div className="w-full opacity-75">
+                <RemnantsCard card={incomingFace.activeFaceCard} />
+              </div>
+            </div>
+          ) : (
+            <div className="flex h-full flex-col justify-between gap-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate text-xs font-semibold text-[#F3E8FF]">
+                  {incomingFace.displayName}
+                </span>
+                <span className="shrink-0 rounded border border-[#D8B4FE]/70 bg-[#3B0764]/80 px-1 py-px font-mono text-[9px] font-bold text-[#FDE68A]">
+                  SPD {pendingIncomingPlay.spd}
+                </span>
+              </div>
+              <span className="truncate font-mono text-[10px] text-[#D8B4FE]">
+                Incoming Play · {incomingFace.displayType} (Replies Open)
+              </span>
+            </div>
+          )
+        ) : (
+          <div className="flex h-full flex-col justify-between text-[11px] text-[#64748B]">
+            <span className="font-mono tabular-nums text-[10px]">
+              Slot {slotIndex + 1}
+              {slotLocked ? ' · LOCK' : ''}
             </span>
-          ) : destroyedGhost ? (
-            <span className="truncate font-mono text-[10px] font-semibold text-[#FCA5A5]">
-              {destroyedGhost.fate === 'OBLITERATED' ? '✦ Obliterated: ' : '✕ Destroyed: '}
-              {destroyedGhost.displayName}
-            </span>
-          ) : slotLocked ? (
-            <span className="font-mono text-[10px] text-[#FB7185]">Locked</span>
-          ) : isPlaceableTarget ? (
-            <span className="font-semibold text-[#86EFAC]">+ Place Here</span>
-          ) : null}
-        </div>
+            {isPromptSlot ? (
+              <span className="font-semibold text-[#BAE6FD]">
+                {isPromptSlotPicked ? 'Selected ✓' : 'Select Slot'}
+              </span>
+            ) : destroyedGhost ? (
+              <span className="truncate font-mono text-[10px] font-semibold text-[#FCA5A5]">
+                {destroyedGhost.fate === 'OBLITERATED' ? '✦ Obliterated: ' : '✕ Destroyed: '}
+                {destroyedGhost.displayName}
+              </span>
+            ) : slotLocked ? (
+              <span className="font-mono text-[10px] text-[#FB7185]">Locked</span>
+            ) : isPlaceableTarget ? (
+              <span className="font-semibold text-[#86EFAC]">+ Place Here</span>
+            ) : null}
+          </div>
+        )}
       </button>
     );
   }
@@ -362,6 +449,9 @@ export function BoardCardTile({
     frameClass = 'border-[#D97706] bg-[#263347] ring-1 ring-[#F59E0B]/60';
   } else if (isShelterHighlighted) {
     frameClass = 'border-[#38BDF8] bg-[#0C4A6E]/55 ring-2 ring-[#38BDF8]/70 shadow-[0_0_14px_rgba(56,189,248,0.4)]';
+  } else if (triggerPulse) {
+    frameClass =
+      'border-[#F0ABFC] bg-[#4A044E]/45 ring-2 ring-[#E879F9] shadow-[0_0_20px_rgba(232,121,249,0.62)]';
   } else if (isStackSpotlightTarget) {
     frameClass = 'border-[#F43F5E] bg-[#4C0519]/50 ring-2 ring-[#FB7185]/70 shadow-[0_0_14px_rgba(244,63,94,0.4)]';
   } else if (slotLocked) {
@@ -383,8 +473,9 @@ export function BoardCardTile({
       'border-[#F59E0B]/85 bg-[#261B0A]/55 hover:border-[#FBBF24] shadow-[0_0_12px_rgba(245,158,11,0.28)]';
   }
 
-  const pulseAnimClass =
-    visualPulse?.flash === 'damage'
+  const pulseAnimClass = triggerPulse
+    ? 'animate-remnants-trigger-spotlight'
+    : visualPulse?.flash === 'damage'
       ? 'animate-remnants-impact-damage'
       : visualPulse
         ? 'animate-remnants-impact-positive'
@@ -532,8 +623,14 @@ export function BoardCardTile({
         }
       }}
       onPointerDown={hover.onPointerDown}
-      className={`relative overflow-hidden ${
-        compactCrowd ? 'min-h-[64px]' : 'min-h-[82px]'
+      className={`relative ${
+        triggerPulse ? 'overflow-visible' : 'overflow-hidden'
+      } ${
+        useFullCardFace
+          ? 'p-1'
+          : compactCrowd
+            ? 'min-h-[64px]'
+            : 'min-h-[82px]'
       } rounded-md border transition-all flex flex-col justify-between ${frameClass} ${dragOverRingClass} ${pulseAnimClass}`}
     >
       <MatchCardHoverPortal
@@ -549,15 +646,27 @@ export function BoardCardTile({
           spdColor: statSvgHex(statDiff.spd.tone),
           durColor: statSvgHex(statDiff.dur.tone),
         }}
-        otherSideCard={
-          tokenInfo.isToken || tokenInfo.isTrueMimic ? tokenInfo.otherSideCard : null
-        }
+        otherSideCard={tokenInfo.otherSideCard}
         otherSideLabel={tokenInfo.otherSideHeading}
         activeSideLabel={
-          tokenInfo.isToken ? `${tokenInfo.displayName} (Active Token)` : 'Active Mimic Face'
+          tokenInfo.isToken
+            ? `${tokenInfo.displayName} (Active Token)`
+            : (tokenInfo.activeSideLabel ?? 'Active Face')
         }
         caption={hoverCaption}
       />
+
+      {/* Obvious Effect Trigger Callout Badge (top-center, never covers left/right stat rails) */}
+      {triggerPulse && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-2.5 left-1/2 -translate-x-1/2 z-30"
+        >
+          <span className="animate-remnants-float-badge inline-flex items-center gap-1 rounded-full border border-[#FDE68A] bg-gradient-to-r from-[#701A75] via-[#A21CAF] to-[#B45309] px-2 py-0.5 font-mono text-[10px] font-extrabold tracking-wide text-[#FEF3C7] shadow-[0_2px_12px_rgba(232,121,249,0.8)] whitespace-nowrap">
+            {triggerPulse.label}
+          </span>
+        </div>
+      )}
 
       {/* Floating non-obscuring state-diff delta badges (top-right corner above header) */}
       {visualPulse && visualPulse.badges.length > 0 && (
@@ -578,8 +687,8 @@ export function BoardCardTile({
         </div>
       )}
 
-      {artUrl && (
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+      {!useFullCardFace && artUrl && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden rounded-md">
           <img
             src={artUrl}
             alt=""
@@ -623,11 +732,113 @@ export function BoardCardTile({
               ? ' (No Block)'
               : ''
         }${slotLocked ? ' (Locked)' : ''}${isPromptEligible ? ' (Prompt Target)' : ''}`}
-        title={tileTitle}
+        title={theme.showMatchHoverCard ? undefined : tileTitle}
         className={`relative z-10 w-full flex-1 ${
-          compactCrowd ? 'px-2 py-1' : 'p-2'
+          useFullCardFace ? 'p-0.5' : compactCrowd ? 'px-2 py-1' : 'p-2'
         } text-left flex flex-col justify-between gap-0.5 cursor-pointer focus-visible:outline-offset-[-2px]`}
       >
+        {useFullCardFace ? (
+          <div className="mx-auto flex w-full max-w-[148px] xl:max-w-[160px] flex-col gap-1">
+            <div
+              className={`w-full transition-all ${
+                inactive
+                  ? 'opacity-65 grayscale'
+                  : inst.exhausted
+                    ? 'opacity-80 saturate-75'
+                    : ''
+              }`}
+            >
+              <RemnantsCard
+                card={tokenInfo.activeFaceCard}
+                liveStats={{
+                  atk: effAtk,
+                  hp: effHp,
+                  spd: statDiff.spd.current,
+                  dur: statDiff.dur.current,
+                  atkColor: statSvgHex(statDiff.atk.tone),
+                  hpColor: hpSvgHex(statDiff.hp.visualTone),
+                  spdColor: statSvgHex(statDiff.spd.tone),
+                  durColor: statSvgHex(statDiff.dur.tone),
+                }}
+              />
+            </div>
+
+            {/* Slim non-obscuring status footer below the 5:7 card frame */}
+            <div className="flex flex-wrap items-center justify-between gap-1 px-0.5 font-mono text-[9px] text-[#CBD5E1]">
+              <span className="truncate">
+                {inactive ? (
+                  <span className="text-[#FDE68A]">Inactive</span>
+                ) : inst.exhausted ? (
+                  <span className="text-[#94A3B8]">Exhausted</span>
+                ) : (
+                  <span className="text-[#4ADE80]">Ready</span>
+                )}
+                {cardIsUnique && <span className="text-[#FDE68A]"> · Unique</span>}
+                {tokenInfo.isToken && tokenInfo.otherSideCard
+                  ? ` · ↺ ${tokenInfo.otherSideCard.name}`
+                  : ''}
+                {!tokenInfo.isToken && inst.card.linkedCardId ? ` · ↔` : ''}
+              </span>
+              <span className="inline-flex items-center gap-1 shrink-0">
+                {inst.attachedMp.length > 0 && (
+                  <span className="text-[#E9D5FF]">MP×{inst.attachedMp.length}</span>
+                )}
+                {shelterProvider && <span className="text-[#7DD3FC]">Shld</span>}
+                {(inst.absorbedCards?.length ?? 0) > 0 && (
+                  <span className="text-[#D8B4FE]">Abs:{inst.absorbedCards!.length}</span>
+                )}
+                {storeInfo.capacity > 0 && (
+                  <span className="text-[#5EEAD4]">
+                    P:{storeInfo.stored}/{storeInfo.capacity}
+                  </span>
+                )}
+                {(slotLocked || inst.lockedUntilStartOfPlayer) && (
+                  <span className="text-[#FB7185]">Lock</span>
+                )}
+              </span>
+            </div>
+
+            {isPromptEligible && (
+              <div
+                className={`inline-flex w-full items-center justify-center gap-1 rounded border px-1.5 py-0.5 text-center font-sans text-[10px] font-semibold ${
+                  isPromptPicked
+                    ? 'border-[#F59E0B] bg-[#D97706] text-[#0F172A]'
+                    : promptTarget?.isCost
+                      ? 'border-[#F59E0B]/80 bg-[#D97706]/25 text-[#FDE68A]'
+                      : 'border-[#C084FC]/80 bg-[#7C3AED]/35 text-[#F3E8FF]'
+                }`}
+              >
+                {isPromptPicked ? (
+                  <>
+                    <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {promptTarget && promptTarget.totalCharges > 1
+                        ? `Selected (${promptTarget.selectedCount}/${promptTarget.totalCharges})`
+                        : 'Selected'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Crosshair className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span>{promptTarget?.isCost ? 'Click to Spend' : 'Click to Target'}</span>
+                  </>
+                )}
+              </div>
+            )}
+
+            {!isPromptEligible && isAttachMpTarget && (
+              <div className="rounded border border-[#C084FC]/70 bg-[#9333EA]/30 px-1.5 py-0.5 text-center font-sans text-[10px] font-semibold text-[#F3E8FF]">
+                Attach MP
+              </div>
+            )}
+            {!isPromptEligible && !isAttachMpTarget && attackTargetCheck?.legal && (
+              <div className="rounded border border-[#F87171]/70 bg-[#DC2626]/30 px-1.5 py-0.5 text-center font-sans text-[10px] font-semibold text-[#FECACA]">
+                Attack Target
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center justify-between gap-1">
             <p className="truncate text-xs font-semibold text-[#F8FAFC]">
@@ -650,7 +861,7 @@ export function BoardCardTile({
               </span>
             ) : !tokenInfo.isToken && getCardScript(inst.card.id) ? (
               <span
-                title="Automated effect script active"
+                title={theme.showMatchHoverCard ? undefined : 'Automated effect script active'}
                 className="font-mono text-[10px] text-[#64748B] shrink-0"
               >
                 FX
@@ -767,14 +978,16 @@ export function BoardCardTile({
                 )}
               </span>
               <span className="shrink-0">
-                <span className={badgeStatColorClass(statDiff.spd.tone)}>
-                  S{statDiff.spd.current ?? 0}
+                <span className="text-[#FBBF24]">S</span>
+                <span className={spdStatColorClass(statDiff.spd.tone)}>
+                  {statDiff.spd.current ?? 0}
                 </span>
                 {statDiff.dur.current !== null && (
                   <>
                     <span className="text-[#64748B]">·</span>
-                    <span className={badgeStatColorClass(statDiff.dur.tone)}>
-                      D{statDiff.dur.current}
+                    <span className="text-[#38BDF8]">D</span>
+                    <span className={durStatColorClass(statDiff.dur.tone)}>
+                      {statDiff.dur.current}
                     </span>
                   </>
                 )}
@@ -821,6 +1034,8 @@ export function BoardCardTile({
             </div>
           )}
         </div>
+          </>
+        )}
       </button>
 
       {/* Direct On-Card Action Buttons */}
@@ -889,7 +1104,7 @@ export function BoardCardTile({
             <button
               key={ability.abilityId}
               type="button"
-              title={ability.label}
+              title={theme.showMatchHoverCard ? undefined : ability.label}
               aria-label={`Activate ${tokenInfo.displayName}: ${ability.label}`}
               onClick={() => onActivateBoardAbility(controllerId, inst.instanceId, ability.abilityId)}
               className="w-full inline-flex items-center gap-1 rounded bg-[#7C3AED] hover:bg-[#8B5CF6] px-1.5 py-1 text-[10px] font-semibold text-white transition-colors cursor-pointer text-left"

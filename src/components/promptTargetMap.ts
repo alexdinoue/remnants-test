@@ -16,6 +16,7 @@ export interface IndexedPromptTargets {
   byBoardSlotKey: Map<string, PromptCandidate>;
   byPlayerId: Map<PlayerId, PromptCandidate>;
   byHandSlotKey: Map<string, PromptCandidate>;
+  bySetAsideSlotKey: Map<string, PromptCandidate>;
   byStackItemId: Map<string, PromptCandidate>;
 }
 
@@ -28,6 +29,10 @@ export function makeBoardSlotPromptKey(
 }
 
 export function makeHandSlotPromptKey(owner: PlayerId, index: number): string {
+  return `${owner}:${index}`;
+}
+
+export function makeSetAsideSlotPromptKey(owner: PlayerId, index: number): string {
   return `${owner}:${index}`;
 }
 
@@ -61,9 +66,23 @@ export function buildPromptTargetIndex(
   const byBoardSlotKey = new Map<string, PromptCandidate>();
   const byPlayerId = new Map<PlayerId, PromptCandidate>();
   const byHandSlotKey = new Map<string, PromptCandidate>();
+  const bySetAsideSlotKey = new Map<string, PromptCandidate>();
   const byStackItemId = new Map<string, PromptCandidate>();
 
   for (const cand of prompt.candidates) {
+    // Support Chronites CN cost picker IDs (`cn-hand:<idx>` & `cn-setaside:<idx>`) regardless of TargetRef shape
+    if (cand.id.startsWith('cn-hand:')) {
+      const idx = Number(cand.id.slice('cn-hand:'.length));
+      if (Number.isInteger(idx) && idx >= 0) {
+        byHandSlotKey.set(makeHandSlotPromptKey(prompt.player, idx), cand);
+      }
+    } else if (cand.id.startsWith('cn-setaside:')) {
+      const idx = Number(cand.id.slice('cn-setaside:'.length));
+      if (Number.isInteger(idx) && idx >= 0) {
+        bySetAsideSlotKey.set(makeSetAsideSlotPromptKey(prompt.player, idx), cand);
+      }
+    }
+
     const ref = cand.ref;
     switch (ref.kind) {
       case 'BOARD_CARD':
@@ -89,8 +108,26 @@ export function buildPromptTargetIndex(
       case 'STACK_ITEM':
         byStackItemId.set(ref.stackItemId, cand);
         break;
-      default:
+      default: {
+        const genericRef = ref as unknown as {
+          kind?: string;
+          zone?: string;
+          owner?: PlayerId;
+          index?: number;
+        };
+        if (
+          (genericRef.kind === 'SET_ASIDE_INDEX' ||
+            genericRef.kind === 'CHRONITE_SET_ASIDE' ||
+            genericRef.zone === 'SET_ASIDE') &&
+          typeof genericRef.index === 'number'
+        ) {
+          bySetAsideSlotKey.set(
+            makeSetAsideSlotPromptKey(genericRef.owner ?? prompt.player, genericRef.index),
+            cand
+          );
+        }
         break;
+      }
     }
   }
 
@@ -104,6 +141,7 @@ export function buildPromptTargetIndex(
     byBoardSlotKey,
     byPlayerId,
     byHandSlotKey,
+    bySetAsideSlotKey,
     byStackItemId,
   };
 }

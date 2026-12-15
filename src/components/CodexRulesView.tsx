@@ -11,7 +11,6 @@ import {
   Sparkles,
   Swords,
 } from 'lucide-react';
-import { getFactionIconUrl } from '../data/cardArt';
 import { extractWelcomeOverview, type RemnantsDataset } from '../data/tabs';
 import {
   RELEASE_FORMATS,
@@ -26,7 +25,9 @@ import type {
   NonZalFactionId,
   ReleaseFormatId,
 } from '../engine/types';
+import { getCardLoyaltyCrestUrl } from './cardVisualConfig';
 import { CatalogCardTile } from './CatalogCardTile';
+import { FormattedEffectText } from './FormattedEffectText';
 import { WAVE_1_FACTION_DOSSIERS, WAVE_1_WORLD_LORE } from './releaseConfig';
 
 export type CodexSection = 'factions' | 'lore' | 'rulebook' | 'glossary' | 'cards';
@@ -345,7 +346,7 @@ export function CodexRulesView({
           {visibleFactions.map((faction) => {
             const active = selectedFaction === faction;
             const fColor = FACTION_COLORS[faction] ?? '#64748B';
-            const iconUrl = getFactionIconUrl(faction, 4);
+            const iconUrl = getCardLoyaltyCrestUrl(faction, 0);
             return (
               <button
                 key={faction}
@@ -362,6 +363,13 @@ export function CodexRulesView({
               >
                 {iconUrl ? (
                   <img src={iconUrl} alt="" className="h-4 w-4 object-contain" />
+                ) : faction === 'Zal' ? (
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-4 w-4 items-center justify-center rounded-xs bg-[#F8FAFC] font-mono text-[10px] font-extrabold leading-none text-[#0F172A]"
+                  >
+                    Z
+                  </span>
                 ) : (
                   <span
                     aria-hidden="true"
@@ -507,7 +515,12 @@ export function CodexRulesView({
                     >
                       {item.tierBadge}
                     </span>
-                    <p className="text-[#E2E8F0] leading-relaxed">{item.text}</p>
+                    <FormattedEffectText
+                      text={item.text}
+                      layout="Rules"
+                      faction={selectedFaction}
+                      className="text-[#E2E8F0] leading-relaxed"
+                    />
                   </li>
                 ))}
               </ul>
@@ -525,7 +538,13 @@ export function CodexRulesView({
                   {parsedKeywords.map((kw, idx) => (
                     <div key={idx} className="p-3 space-y-1 text-xs">
                       <dt className="font-mono font-bold text-[#FDE68A]">{kw.term}</dt>
-                      <dd className="text-[#CBD5E1] leading-relaxed">{kw.definition}</dd>
+                      <dd className="text-[#CBD5E1] leading-relaxed">
+                        <FormattedEffectText
+                          text={kw.definition}
+                          layout="Rules"
+                          faction={selectedFaction}
+                        />
+                      </dd>
                     </div>
                   ))}
                 </dl>
@@ -911,7 +930,9 @@ export function CodexRulesView({
                     <span className="font-mono font-bold text-[#FDE68A]">{k.term}</span>
                     <span className="font-mono text-[10px] text-[#64748B]">#{k.num}</span>
                   </dt>
-                  <dd className="text-[#CBD5E1] leading-relaxed">{k.description}</dd>
+                  <dd className="text-[#CBD5E1] leading-relaxed">
+                    <FormattedEffectText text={k.description} layout="Rules" />
+                  </dd>
                 </div>
               ))}
               {filteredGeneral.length === 0 && (
@@ -939,7 +960,13 @@ export function CodexRulesView({
                         {k.faction}
                       </span>
                     </dt>
-                    <dd className="text-[#CBD5E1] leading-relaxed">{k.definition}</dd>
+                    <dd className="text-[#CBD5E1] leading-relaxed">
+                      <FormattedEffectText
+                        text={k.definition}
+                        layout="Rules"
+                        faction={k.faction}
+                      />
+                    </dd>
                   </div>
                 ))}
               </dl>
@@ -955,7 +982,11 @@ export function CodexRulesView({
                     <span className="font-mono text-[11px] font-bold text-[#38BDF8] shrink-0">
                       #{c.num}
                     </span>
-                    <span className="text-[#CBD5E1] leading-relaxed">{c.text}</span>
+                    <FormattedEffectText
+                      text={c.text}
+                      layout="Rules"
+                      className="text-[#CBD5E1] leading-relaxed"
+                    />
                   </li>
                 ))}
               </ul>
@@ -1018,6 +1049,55 @@ export function CodexRulesView({
               </>
             )}
           </button>
+        </div>
+
+        {/* L0-Icon Faction Quick Filter Bar */}
+        <div
+          role="group"
+          aria-label="Quick filter codex by faction"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <button
+            type="button"
+            aria-pressed={cardFaction === 'ALL'}
+            onClick={() => setCardFaction('ALL')}
+            className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+              cardFaction === 'ALL'
+                ? 'border-[#D97706] bg-[#263347] text-[#F8FAFC]'
+                : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+            }`}
+          >
+            All Factions
+          </button>
+          {visibleFactions.map((f) => {
+            const active = cardFaction === f;
+            const l0Icon = getCardLoyaltyCrestUrl(f, 0);
+            return (
+              <button
+                key={f}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setCardFaction(f)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[#D97706] bg-[#263347] text-[#F8FAFC]'
+                    : 'border-[#334155] bg-[#0F172A] text-[#CBD5E1] hover:border-[#475569]'
+                }`}
+              >
+                {l0Icon ? (
+                  <img src={l0Icon} alt="" className="h-3.5 w-3.5 object-contain" />
+                ) : f === 'Zal' ? (
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs bg-[#F8FAFC] font-mono text-[9px] font-extrabold leading-none text-[#0F172A]"
+                  >
+                    Z
+                  </span>
+                ) : null}
+                <span>{f}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Search & Filters */}

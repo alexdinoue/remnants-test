@@ -43,10 +43,12 @@ export interface ResolvedTokenFaceInfo {
   activeFaceCard: CardDefinition;
   /** Optional explicit tile banner image URL when activeFaceCard renders without raster art in <RemnantsCard /> (e.g. ZLB01). */
   tileArtOverrideUrl: string | null;
-  /** Pristine printed CardDefinition of "The Other Side" (or original Mimic card when isTrueMimic). */
+  /** Pristine printed CardDefinition of "The Other Side" (token back's original card, linked Chronites Past/Future face, or original Mimic card). */
   otherSideCard: CardDefinition | null;
-  /** Section heading for the other side ("Other Side (Original Card)" or "Original Card (Mimic)"). */
+  /** Section heading for the other side ("Other Side (Original Card)", "Other Side (Future Face)", "Other Side (Past Face)", or "Original Card (Mimic)"). */
   otherSideHeading: string | null;
+  /** Optional active-face label for 2-up hover headers ("Active Face (Token)", "Active Face (Past)", "Active Face (Future)", etc.). */
+  activeSideLabel?: string | null;
   /** True ONLY for actual Mimic copying an active board card — NEVER true for Clowns or other tokens. */
   isTrueMimic: boolean;
 }
@@ -635,6 +637,35 @@ export function resolveTokenFace({
     ? resolvePristineOriginalCard(inst!.mimicOriginalCard, cardCatalog)
     : null;
 
+  // 11. Non-token linked dual-face cards (Chronites Past <-> Future pairs CN001..CN060)
+  let linkedOtherSide: CardDefinition | null = null;
+  let linkedOtherHeading: string | null = null;
+  let activeSideLabel: string | null = null;
+
+  if (!isTrueMimic && card.linkedCardId) {
+    const catalog = cardCatalog ?? getFallbackSeedCatalog();
+    const candidate = catalog.get(card.linkedCardId) ?? null;
+    if (candidate && !isHiddenCard(candidate)) {
+      linkedOtherSide = candidate;
+      if (candidate.region === 'Future') {
+        linkedOtherHeading = 'Other Side (Future Face)';
+      } else if (candidate.region === 'Past') {
+        linkedOtherHeading = 'Other Side (Past Face)';
+      } else {
+        linkedOtherHeading = 'Other Side (Linked Face)';
+      }
+      if (card.region === 'Past') {
+        activeSideLabel = 'Active Face (Past)';
+      } else if (card.region === 'Future') {
+        activeSideLabel = 'Active Face (Future)';
+      } else {
+        activeSideLabel = 'Active Face';
+      }
+    }
+  } else if (isTrueMimic) {
+    activeSideLabel = 'Copied Face (Mimic)';
+  }
+
   return {
     isToken: false,
     tokenKind: null,
@@ -645,8 +676,9 @@ export function resolveTokenFace({
     displayEffects: card.effects,
     activeFaceCard: card,
     tileArtOverrideUrl: null,
-    otherSideCard: mimicOrig,
-    otherSideHeading: mimicOrig ? 'Original Card (Mimic)' : null,
+    otherSideCard: mimicOrig ?? linkedOtherSide,
+    otherSideHeading: mimicOrig ? 'Original Card (Mimic)' : linkedOtherHeading,
+    activeSideLabel,
     isTrueMimic,
   };
 }
