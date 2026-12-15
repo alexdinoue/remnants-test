@@ -5,7 +5,7 @@ import { createSeedDataset } from '../../data/tabs';
 import { makeBoardInstance } from '../../engine/board';
 import { makeHuskCardDefinition } from '../../engine/geneHunters';
 import { makeDroneCardDefinition } from '../../engine/machines';
-import { createInitialMatchState, dispatchMatchAction } from '../../engine/reducer';
+import { createInitialMatchState, dispatchMatchAction, findBoardInstance } from '../../engine/reducer';
 import type { BoardCardInstance, CardDefinition, MatchAction, MatchState } from '../../engine/types';
 import {
   BOT_LAB_GENERATIONS,
@@ -60,7 +60,7 @@ import {
   resolveEffectiveGenome,
   type BotGenomeWeights,
 } from './genome';
-import { createHybridBot } from './hybridBot';
+import { createHybridBot, simulateAction } from './hybridBot';
 import {
   computeOpponentProjectedNextTurnLethal,
   computeStrategicPosture,
@@ -8342,4 +8342,685 @@ test('Arena Iteration-3 Mastery: Double-Dino wall-clear, anti-self-wipe, 12-tap 
       'Expected 8/10 Dinosaur under Arena [L4] to clear non-redirecting Mercenary instead of swinging into Noble (which redirects Dino #1 into Dino #2!)'
     );
   }
+});
+
+test('Live-Playtest Card Play Window Sync: (a) cost-denial Reply fizzles, (b) Pay lock-in & CANCEL_PAY/CANCEL_PROMPT anti-loop, (c) smart L4 CN & Multi-Store Power costs, (d) L2+ Herald Past-vs-Future choice, and (e) chained Chronite flip horizons', () => {
+  const bot = createHybridBot({ genome: CHAMPION_GENOME });
+
+  const drainWithBots = (initial: MatchState, seedBase: number, maxSteps = 16): MatchState => {
+    let cur = initial;
+    for (let step = 0; step < maxSteps && cur.stage === 'ACTIVE'; step++) {
+      if (!cur.pendingPrompt && !cur.replyChain.active) break;
+      const { actor, actions } = getLegalActions(cur, catalog);
+      if (!actor || actions.length === 0) break;
+      const chosen = bot.chooseAction(cur, actions, actor, makeTestRng(seedBase + step), catalog);
+      cur = dispatchMatchAction(cur, chosen, catalog);
+      assert.equal(cur.lastError, null, `Unexpected lastError at step ${step}: ${cur.lastError}`);
+    }
+    return cur;
+  };
+
+  const mp = (): CardDefinition => ({ ...getCardOrThrow('SR001'), isMpCard: true, faceState: 'MP' });
+
+  // --- (a1) Cost-denial Reply: P2 destroys P1's lone Gene Hunters Absorb Husk during Replies -> fizzles A1 play back to P1's hand! ---
+  const ghA1Play = dataset.playableCards.find(
+    (c) =>
+      c.faction === 'Gene Hunters' &&
+      c.cost.trim() === 'A1' &&
+      (c.loyaltyLevel ?? 0) <= 4 &&
+      (c.region === 'Front' || c.region === 'Any')
+  );
+  assert.ok(ghA1Play, 'Expected an A1 Gene Hunters threat');
+
+  const ghVsSrBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 4, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const loneHusk = makeBoardInstance(
+    'sole-husk',
+    makeHuskCardDefinition(getCardOrThrow('KG030'), 'P1'),
+    'P1',
+    'front',
+    0,
+    false
+  );
+  const p2DispelOnBoard = {
+    ...makeBoardInstance('p2-dispel', getCardOrThrow('SR009'), 'P2', 'back', 0, false),
+    attachedMp: [mp(), mp(), mp(), mp()],
+  };
+  let sFizzleHusk: MatchState = {
+    ...ghVsSrBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...ghVsSrBase.players.P1,
+        frontSlots: [loneHusk, null, null],
+        hand: [{ ...ghA1Play, originalOwner: 'P1' }],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+      P2: {
+        ...ghVsSrBase.players.P2,
+        backSlots: [p2DispelOnBoard, null, null],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('SR001')),
+      },
+    },
+  };
+  // P1 reveals A1 threat onto Reply Chain (lone Husk still alive on board!), then passes priority to P2
+  sFizzleHusk = dispatchMatchAction(
+    sFizzleHusk,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'front', slotIndex: 1 },
+    catalog
+  );
+  assert.equal(sFizzleHusk.replyChain.active, true);
+  if (sFizzleHusk.priorityPlayer === 'P1') {
+    sFizzleHusk = dispatchMatchAction(sFizzleHusk, { type: 'PASS_PRIORITY', player: 'P1' }, catalog);
+  }
+  assert.equal(sFizzleHusk.priorityPlayer, 'P2');
+
+  const p2ReplyActions = getLegalActions(sFizzleHusk, catalog).actions;
+  const p2ReplyChoice = bot.chooseAction(sFizzleHusk, p2ReplyActions, 'P2', makeTestRng(15001), catalog);
+  assert.equal(
+    p2ReplyChoice.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected P2 to Reply with Repliable Dispel G/R (Exh) to destroy P1's lone Absorb Husk, got ${JSON.stringify(p2ReplyChoice)}`
+  );
+  sFizzleHusk = dispatchMatchAction(sFizzleHusk, p2ReplyChoice, catalog);
+  sFizzleHusk = drainWithBots(sFizzleHusk, 15010);
+
+  assert.equal(findBoardInstance(sFizzleHusk, 'sole-husk'), null, 'Lone Absorb Husk destroyed in Replies');
+  assert.equal(sFizzleHusk.players.P1.frontSlots[1], null, 'Fizzled A1 threat never entered Front');
+  assert.equal(sFizzleHusk.players.P1.hand.length, 1, 'Fizzled A1 threat returned cleanly to P1 hand');
+  assert.equal(sFizzleHusk.players.P1.hand[0]?.id, ghA1Play.id);
+
+  // --- (a2) Cost-denial target selection on multi-target board: P2 destroys P1's staged KG007 Wealth over a 2/2 Front minion to fizzle LV4 Noble! ---
+  const kgVsSrBase = createInitialMatchState(
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 0, Sorcerers: 4, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const stagedWealth = makeBoardInstance('p1-wealth', getCardOrThrow('KG007'), 'P1', 'back', 0, false);
+  const frontDistractor = makeBoardInstance('p1-front', getCardOrThrow('KG025'), 'P1', 'front', 0, true);
+  const nobleCard = getCardOrThrow('KG016');
+  const nobleLv = parseInt(nobleCard.cost.replace(/[^0-9]/g, ''), 10);
+  const nobleRow = nobleCard.region === 'Back' ? 'back' : 'front';
+  let sFizzleWealth: MatchState = {
+    ...kgVsSrBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgVsSrBase.players.P1,
+        resources: { ...kgVsSrBase.players.P1.resources, kingdomLv: nobleLv - 1 },
+        frontSlots: [frontDistractor, null, null],
+        backSlots: [stagedWealth, null, null],
+        hand: [nobleCard],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+      P2: {
+        ...kgVsSrBase.players.P2,
+        backSlots: [
+          {
+            ...makeBoardInstance('p2-dispel2', getCardOrThrow('SR009'), 'P2', 'back', 0, false),
+            attachedMp: [mp(), mp(), mp(), mp()],
+          },
+          null,
+          null,
+        ],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('SR001')),
+      },
+    },
+  };
+  sFizzleWealth = dispatchMatchAction(
+    sFizzleWealth,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'p1-wealth', abilityId: 'kg007-g-pay' },
+    catalog
+  );
+  sFizzleWealth = dispatchMatchAction(
+    sFizzleWealth,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: nobleRow, slotIndex: 1 },
+    catalog
+  );
+  assert.equal(sFizzleWealth.lastError, null, sFizzleWealth.lastError ?? '');
+  assert.equal(sFizzleWealth.replyChain.active, true);
+  if (sFizzleWealth.priorityPlayer === 'P1') {
+    sFizzleWealth = dispatchMatchAction(sFizzleWealth, { type: 'PASS_PRIORITY', player: 'P1' }, catalog);
+  }
+  const p2WealthReply = bot.chooseAction(
+    sFizzleWealth,
+    getLegalActions(sFizzleWealth, catalog).actions,
+    'P2',
+    makeTestRng(15030),
+    catalog
+  );
+  assert.equal(p2WealthReply.type, 'ACTIVATE_BOARD_ABILITY');
+  sFizzleWealth = dispatchMatchAction(sFizzleWealth, p2WealthReply, catalog);
+  sFizzleWealth = drainWithBots(sFizzleWealth, 15040);
+  assert.equal(
+    findBoardInstance(sFizzleWealth, 'p1-wealth'),
+    null,
+    'Expected P2 Reply to destroy P1 staged Wealth to strip Pay 1'
+  );
+  const nobleSlots = nobleRow === 'back' ? sFizzleWealth.players.P1.backSlots : sFizzleWealth.players.P1.frontSlots;
+  assert.equal(nobleSlots[1], null, 'Noble fizzled after staged Wealth died in Replies');
+  assert.equal(sFizzleWealth.players.P1.hand[0]?.id, 'KG016', 'Fizzled Noble returned cleanly to P1 hand');
+
+  // --- (a3) SR015 Lockdown (Hand) silences an incoming high-impact engine Building (KG011 Keep) on stack -> opponent STILL pays cost for a silenced body! ---
+  let sLockdownStack: MatchState = {
+    ...kgVsSrBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgVsSrBase.players.P1,
+        resources: { ...kgVsSrBase.players.P1.resources, kingdomLv: 6 },
+        frontSlots: [
+          makeBoardInstance('k-f1', getCardOrThrow('KG025'), 'P1', 'front', 0, false),
+          makeBoardInstance('k-f2', getCardOrThrow('KG025'), 'P1', 'front', 1, false),
+          null,
+        ],
+        hand: [getCardOrThrow('KG011')],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+      P2: {
+        ...kgVsSrBase.players.P2,
+        life: 6,
+        hand: [getCardOrThrow('SR015'), mp(), mp()],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('SR001')),
+      },
+    },
+  };
+  sLockdownStack = dispatchMatchAction(
+    sLockdownStack,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'back', slotIndex: 0 },
+    catalog
+  );
+  assert.equal(sLockdownStack.lastError, null, sLockdownStack.lastError ?? '');
+  if (sLockdownStack.priorityPlayer === 'P1') {
+    sLockdownStack = dispatchMatchAction(sLockdownStack, { type: 'PASS_PRIORITY', player: 'P1' }, catalog);
+  }
+  const p2LockPick = bot.chooseAction(
+    sLockdownStack,
+    getLegalActions(sLockdownStack, catalog).actions,
+    'P2',
+    makeTestRng(15060),
+    catalog
+  );
+  assert.equal(p2LockPick.type, 'ACTIVATE_HAND_ABILITY', 'Expected P2 to fire SR015 Lockdown (Hand) on incoming KG011 Keep');
+  sLockdownStack = dispatchMatchAction(sLockdownStack, p2LockPick, catalog);
+  sLockdownStack = drainWithBots(sLockdownStack, 15065);
+  const silencedEntered = sLockdownStack.players.P1.backSlots.find((s) => s?.card.id === 'KG011');
+  assert.ok(silencedEntered, 'Silenced Keep entered Back');
+  assert.equal(silencedEntered.effectsDisabled, true, 'Entered Keep has effectsDisabled=true');
+
+  // --- (b) `(Pay)` Lock-In (`KG029 Tax Collector` & `KG007 Wealth`), zero `CANCEL_PAY` oscillation, & `CANCEL_COST_PROMPT` omission ---
+  const kgBase = createInitialMatchState(
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const taxCol = makeBoardInstance('tc-1', getCardOrThrow('KG029'), 'P1', 'front', 0, false);
+  let sPaySeq: MatchState = {
+    ...kgBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgBase.players.P1,
+        resources: { ...kgBase.players.P1.resources, kingdomLv: 2 },
+        frontSlots: [taxCol, null, null],
+        // KG025 Man-At-Arms (LV3 Minion) — unlocked at LV2 via Tax Collector Pay 1!
+        hand: [getCardOrThrow('KG025')],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+      P2: {
+        ...kgBase.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const firstPayPick = bot.chooseAction(
+    sPaySeq,
+    getLegalActions(sPaySeq, catalog).actions,
+    'P1',
+    makeTestRng(15100),
+    catalog
+  );
+  assert.equal(
+    firstPayPick.type,
+    'ACTIVATE_BOARD_ABILITY',
+    `Expected P1 at LV2 to stage Tax Collector Pay 1 for LV3 Man-At-Arms, got ${JSON.stringify(firstPayPick)}`
+  );
+  sPaySeq = dispatchMatchAction(sPaySeq, firstPayPick, catalog);
+  assert.equal(sPaySeq.players.P1.activePayDiscount?.lockedIn, true);
+
+  const lockedActions = getLegalActions(sPaySeq, catalog).actions;
+  assert.ok(
+    lockedActions.every((a) => a.type === 'PLAY_FROM_HAND'),
+    `Expected locked-in Pay with legal matching play to omit CANCEL_PAY, ADVANCE_PHASE, and blocked actions, got ${JSON.stringify(lockedActions)}`
+  );
+  const secondPayPick = bot.chooseAction(sPaySeq, lockedActions, 'P1', makeTestRng(15101), catalog);
+  assert.equal(secondPayPick.type, 'PLAY_FROM_HAND');
+  sPaySeq = dispatchMatchAction(sPaySeq, secondPayPick, catalog);
+  sPaySeq = drainWithBots(sPaySeq, 15110);
+  assert.ok(
+    sPaySeq.players.P1.frontSlots.some((s) => s?.card.id === 'KG025'),
+    'LV3 Man-At-Arms entered Front cleanly using staged Pay 1'
+  );
+
+  // With KG007 Wealth on board and NO benefiting play in hand, bot does NOT sacrifice/stage Wealth;
+  // and if locked-in Pay has 0 matching plays, getLegalActions emits ONLY CANCEL_PAY!
+  const wealthOnlyState: MatchState = {
+    ...kgBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 2,
+    fastSim: true,
+    players: {
+      P1: {
+        ...kgBase.players.P1,
+        resources: { ...kgBase.players.P1.resources, kingdomLv: 2 },
+        backSlots: [makeBoardInstance('w-idle', getCardOrThrow('KG007'), 'P1', 'back', 0, false), null, null],
+        hand: [],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+      P2: {
+        ...kgBase.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const idleWealthPick = bot.chooseAction(
+    wealthOnlyState,
+    getLegalActions(wealthOnlyState, catalog).actions,
+    'P1',
+    makeTestRng(15120),
+    catalog
+  );
+  assert.equal(idleWealthPick.type, 'ADVANCE_PHASE', 'Bot must not stage Wealth on an empty hand');
+
+  const strandedLockedState = dispatchMatchAction(
+    wealthOnlyState,
+    { type: 'ACTIVATE_BOARD_ABILITY', player: 'P1', instanceId: 'w-idle', abilityId: 'kg007-g-pay' },
+    catalog
+  );
+  const strandedLegal = getLegalActions(strandedLockedState, catalog).actions;
+  assert.deepEqual(strandedLegal, [{ type: 'CANCEL_PAY', player: 'P1' }]);
+
+  // --- (c) Smart `[L4]` CN & Multi-Store Power cost selection ---
+  const cn1PlayCard = dataset.playableCards.find(
+    (c) =>
+      c.faction === 'Chronites' &&
+      c.region === 'Past' &&
+      c.cost.trim() === '1CN' &&
+      (c.loyaltyLevel ?? 0) <= 4 &&
+      !c.effects.toLowerCase().includes("can't be played while in a hand")
+  );
+  const cantPlayChronite = getCardOrThrow('CN006');
+  const playableChroniteBomb = dataset.playableCards.find(
+    (c) =>
+      c.faction === 'Chronites' &&
+      (c.loyaltyLevel ?? 0) >= 3 &&
+      !c.effects.toLowerCase().includes("can't be played while in a hand") &&
+      c.id !== cn1PlayCard?.id
+  );
+  assert.ok(cn1PlayCard && cantPlayChronite && playableChroniteBomb);
+
+  const cnL4Base = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 4 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  // (c1) With unplayable-from-hand Chronite in hand + 1 Set-Aside CN card: pitches unplayable hand card to Discard & saves Set-Aside!
+  let sCnPitchDead: MatchState = {
+    ...cnL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...cnL4Base.players.P1,
+        chroniteSetAsideCards: [getCardOrThrow('CN001')],
+        hand: [cn1PlayCard, playableChroniteBomb, cantPlayChronite],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('CN001')),
+      },
+      P2: {
+        ...cnL4Base.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  sCnPitchDead = dispatchMatchAction(
+    sCnPitchDead,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'back', slotIndex: 0 },
+    catalog
+  );
+  assert.equal(sCnPitchDead.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  const cnPromptActions1 = getLegalActions(sCnPitchDead, catalog).actions;
+  assert.ok(
+    cnPromptActions1.every((a) => a.type !== 'CANCEL_COST_PROMPT'),
+    'Pre-commit PLAY_FROM_HAND_CN prompt must omit CANCEL_COST_PROMPT when valid CN choices exist'
+  );
+  const cnChoice1 = bot.chooseAction(sCnPitchDead, cnPromptActions1, 'P1', makeTestRng(15200), catalog);
+  sCnPitchDead = dispatchMatchAction(sCnPitchDead, cnChoice1, catalog);
+  sCnPitchDead = drainWithBots(sCnPitchDead, 15205);
+  assert.equal(
+    sCnPitchDead.players.P1.chroniteSetAsideCards.length,
+    1,
+    'Expected bot to preserve Set-Aside CN card while pitching unplayable-from-hand Chronite into Discard'
+  );
+  assert.ok(
+    sCnPitchDead.players.P1.discard.some((c) => c.id === cantPlayChronite.id),
+    'Unplayable-from-hand Chronite pitched to Discard as CN cost'
+  );
+
+  // (c2) With ONLY live playable hand bombs + 1 Set-Aside CN card: spends cn-setaside:0 & preserves playable hand bomb!
+  let sCnUseSetAside: MatchState = {
+    ...cnL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...cnL4Base.players.P1,
+        chroniteSetAsideCards: [getCardOrThrow('CN001')],
+        hand: [cn1PlayCard, playableChroniteBomb],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('CN001')),
+      },
+      P2: {
+        ...cnL4Base.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  sCnUseSetAside = dispatchMatchAction(
+    sCnUseSetAside,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: 'back', slotIndex: 0 },
+    catalog
+  );
+  const cnChoice2 = bot.chooseAction(
+    sCnUseSetAside,
+    getLegalActions(sCnUseSetAside, catalog).actions,
+    'P1',
+    makeTestRng(15210),
+    catalog
+  );
+  sCnUseSetAside = dispatchMatchAction(sCnUseSetAside, cnChoice2, catalog);
+  sCnUseSetAside = drainWithBots(sCnUseSetAside, 15215);
+  assert.equal(
+    sCnUseSetAside.players.P1.chroniteSetAsideCards.length,
+    0,
+    'Expected bot to spend Set-Aside CN card rather than discard live playable L3+ Chronite bomb'
+  );
+  assert.ok(
+    sCnUseSetAside.players.P1.hand.some((c) => c.id === playableChroniteBomb.id),
+    'Playable Chronite bomb preserved in hand'
+  );
+
+  // (c3) Multi-Store Machine Power: drains expiring 1-DUR Store before healthy 3-DUR Store!
+  const mc2PCard = dataset.playableCards.find(
+    (c) =>
+      c.faction === 'Machines' &&
+      /\b2P\b/i.test(c.cost.trim()) &&
+      (c.loyaltyLevel ?? 0) <= 4 &&
+      !c.effects.toLowerCase().includes('can only be played')
+  );
+  assert.ok(mc2PCard);
+  const mcBase = createInitialMatchState(
+    { Kingdom: 0, Sorcerers: 0, Machines: 4, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    { Kingdom: 4, Sorcerers: 0, Machines: 0, Reanimators: 0, Arena: 0, 'Gene Hunters': 0, Chronites: 0 },
+    'MATCH'
+  );
+  const healthyStore = {
+    ...makeBoardInstance('store-healthy', getCardOrThrow('MC004'), 'P1', 'back', 0, false),
+    currentDur: 3,
+    customCounters: { storedPower: 2 },
+  };
+  const expiringStore = {
+    ...makeBoardInstance('store-expiring', getCardOrThrow('MC004'), 'P1', 'back', 1, false),
+    currentDur: 1,
+    customCounters: { storedPower: 2 },
+  };
+  let sStorePwr: MatchState = {
+    ...mcBase,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...mcBase.players.P1,
+        resources: { ...mcBase.players.P1.resources, machineMaterial: 10, machinePower: 0 },
+        backSlots: [healthyStore, expiringStore, null],
+        hand: [mc2PCard],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('MC004')),
+      },
+      P2: {
+        ...mcBase.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  sStorePwr = dispatchMatchAction(
+    sStorePwr,
+    {
+      type: 'PLAY_FROM_HAND',
+      player: 'P1',
+      handIndex: 0,
+      row: mc2PCard.region === 'Back' ? 'back' : 'front',
+      slotIndex: mc2PCard.region === 'Back' ? 2 : 0,
+    },
+    catalog
+  );
+  assert.equal(sStorePwr.pendingPrompt?.kind, 'CHOOSE_COST_CARDS');
+  const pwrPick = bot.chooseAction(
+    sStorePwr,
+    getLegalActions(sStorePwr, catalog).actions,
+    'P1',
+    makeTestRng(15230),
+    catalog
+  );
+  sStorePwr = dispatchMatchAction(sStorePwr, pwrPick, catalog);
+  sStorePwr = drainWithBots(sStorePwr, 15235);
+  assert.equal(
+    findBoardInstance(sStorePwr, 'store-expiring')?.instance.customCounters?.storedPower ?? 0,
+    0,
+    'Expected bot to spend Stored Power from expiring 1-DUR Store first'
+  );
+  assert.equal(
+    findBoardInstance(sStorePwr, 'store-healthy')?.instance.customCounters?.storedPower ?? 0,
+    2,
+    'Healthy 3-DUR Store kept all 2 Stored Power'
+  );
+
+  // --- (d) `[L2]+` Herald Past-vs-Future choice (`CN_COMMIT_HERALD_FACE_CHOICE`) ---
+  const cn25 = getCardOrThrow('CN025');
+  const cn25Row = cn25.region === 'Future' || cn25.region === 'Front' ? 'front' : 'back';
+  let sHeraldChoice: MatchState = {
+    ...cnL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'G',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...cnL4Base.players.P1,
+        life: 6,
+        resources: { ...cnL4Base.players.P1.resources, chroniteCn: 6 },
+        // CN043 Helpful Chronite (0/2 Past, no Play) <-> CN044 Medic Chronite (1/3 Future, Play: Gain 2 HP!)
+        deck: [getCardOrThrow('CN043')],
+        hand: [cn25],
+      },
+      P2: {
+        ...cnL4Base.players.P2,
+        frontSlots: [makeBoardInstance('p2-threat', getCardOrThrow('KG025'), 'P2', 'front', 0, false), null, null],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  sHeraldChoice = dispatchMatchAction(
+    sHeraldChoice,
+    { type: 'PLAY_FROM_HAND', player: 'P1', handIndex: 0, row: cn25Row, slotIndex: 0 },
+    catalog
+  );
+  // Drain until CN_COMMIT_HERALD_FACE_CHOICE prompt opens
+  for (let step = 0; step < 6; step++) {
+    if (
+      sHeraldChoice.pendingPrompt?.kind === 'CHOOSE_OPTION' &&
+      sHeraldChoice.pendingPrompt.title.toLowerCase().includes('herald past or future face')
+    ) {
+      break;
+    }
+    const { actor, actions } = getLegalActions(sHeraldChoice, catalog);
+    if (!actor || actions.length === 0) break;
+    const pick = bot.chooseAction(sHeraldChoice, actions, actor, makeTestRng(15300 + step), catalog);
+    sHeraldChoice = dispatchMatchAction(sHeraldChoice, pick, catalog);
+  }
+  assert.equal(sHeraldChoice.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  const heraldFacePick = bot.chooseAction(
+    sHeraldChoice,
+    getLegalActions(sHeraldChoice, catalog).actions,
+    'P1',
+    makeTestRng(15310),
+    catalog
+  );
+  assert.deepEqual(
+    heraldFacePick,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 0 },
+    'Expected CN025 temporary flash-Herald (removeFromGameAfterPlay) at 6 life to pick Past face CN043 (+1 player HP) rather than CN044 whose 1/3 body leaves immediately'
+  );
+
+  // (d2) Permanent field Herald (CN057 Respawner G Auto) with 2 Front allies on board picks Future face CN044 (+1 HP to 2 allies + 1/3 Front body & E Auto heal)!
+  let sPermHerald: MatchState = {
+    ...cnL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'D',
+    turnNumber: 3,
+    fastSim: true,
+    players: {
+      P1: {
+        ...cnL4Base.players.P1,
+        life: 10,
+        resources: { ...cnL4Base.players.P1.resources, chroniteCn: 2 },
+        frontSlots: [
+          makeBoardInstance('ally-1', getCardOrThrow('KG025'), 'P1', 'front', 0, false),
+          makeBoardInstance('ally-2', getCardOrThrow('KG025'), 'P1', 'front', 1, false),
+          null,
+        ],
+        backSlots: [makeBoardInstance('resp-57', getCardOrThrow('CN057'), 'P1', 'back', 0, false), null, null],
+        hand: [getCardOrThrow('KG030')],
+        discard: [getCardOrThrow('CN043')],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('CN001')),
+      },
+      P2: {
+        ...cnL4Base.players.P2,
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  // Advance D -> G to trigger CN057 G (Auto) and step to CN_COMMIT_HERALD_FACE_CHOICE
+  sPermHerald = dispatchMatchAction(sPermHerald, { type: 'ADVANCE_PHASE' }, catalog);
+  for (let step = 0; step < 8; step++) {
+    if (
+      sPermHerald.pendingPrompt?.kind === 'CHOOSE_OPTION' &&
+      sPermHerald.pendingPrompt.title.toLowerCase().includes('herald past or future face')
+    ) {
+      break;
+    }
+    const { actor, actions } = getLegalActions(sPermHerald, catalog);
+    if (!actor || actions.length === 0) break;
+    const pick = bot.chooseAction(sPermHerald, actions, actor, makeTestRng(15320 + step), catalog);
+    sPermHerald = dispatchMatchAction(sPermHerald, pick, catalog);
+  }
+  assert.equal(sPermHerald.pendingPrompt?.kind, 'CHOOSE_OPTION');
+  const permFacePick = bot.chooseAction(
+    sPermHerald,
+    getLegalActions(sPermHerald, catalog).actions,
+    'P1',
+    makeTestRng(15340),
+    catalog
+  );
+  assert.deepEqual(
+    permFacePick,
+    { type: 'RESOLVE_EFFECT_PROMPT', player: 'P1', selectedOptionIndex: 1 },
+    'Expected permanent field Herald (CN057) with 2 Front allies to pick Future face CN044 (+1 HP to 2 allies + permanent 1/3 Front body & E Auto heal)'
+  );
+
+  // --- (e) Chained Chronite `0-DUR` Age/Revert Reply Windows (Start -> Draw transition at Chronites [L2]+) resolve cleanly in `simulateAction` without mid-stack truncation ---
+  const sMultiFlipDrawEnd: MatchState = {
+    ...cnL4Base,
+    stage: 'ACTIVE',
+    activePlayer: 'P1',
+    priorityPlayer: 'P1',
+    phase: 'S',
+    turnNumber: 4,
+    fastSim: true,
+    players: {
+      P1: {
+        ...cnL4Base.players.P1,
+        hand: [],
+        frontSlots: [
+          { ...makeBoardInstance('f-flip-1', getCardOrThrow('CN040'), 'P1', 'front', 0, false), currentDur: 0 },
+          { ...makeBoardInstance('f-flip-2', getCardOrThrow('CN040'), 'P1', 'front', 1, false), currentDur: 0 },
+          { ...makeBoardInstance('f-flip-3', getCardOrThrow('CN040'), 'P1', 'front', 2, false), currentDur: 0 },
+        ],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('CN001')),
+      },
+      P2: {
+        ...cnL4Base.players.P2,
+        hand: [],
+        deck: Array.from({ length: 12 }, () => getCardOrThrow('KG030')),
+      },
+    },
+  };
+  const multiFlipSim = simulateAction(
+    sMultiFlipDrawEnd,
+    { type: 'ADVANCE_PHASE' },
+    'P1',
+    catalog,
+    { genome: CHAMPION_GENOME }
+  );
+  assert.equal(multiFlipSim.ok, true, 'simulateAction completed multi-flip Draw->Group transition cleanly');
+  assert.equal(multiFlipSim.state.lastError, null);
+  assert.equal(
+    multiFlipSim.state.replyChain.active,
+    false,
+    'Expected simulateAction maxStackSteps >= 12 floor to drain all 3 sequential 0-DUR Revert Reply Windows without truncating mid-stack'
+  );
+  assert.equal(
+    multiFlipSim.state.players.P1.backSlots.filter((s) => s?.card.id === 'CN039').length,
+    3,
+    'All 3 0-DUR Future Chronites reverted cleanly into Past row'
+  );
 });

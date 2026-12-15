@@ -10,11 +10,13 @@ import {
 import { getAbsorbableUnitCountForInstance } from '../engine/geneHunters';
 import { canReanimateCard } from '../engine/reanimators';
 import {
+  dispatchMatchAction,
   findBoardInstance,
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   otherPlayer,
 } from '../engine/reducer';
+import { getLegalActions } from './legalActions';
 import type {
   CardDefinition,
   EffectOp,
@@ -189,7 +191,9 @@ function scorePromptCandidate(
   }
 
   if (ref.kind === 'STACK_ITEM') {
-    const stackItem = state.resolutionQueue.find((it) => it.id === ref.stackItemId);
+    const stackItem =
+      state.resolutionQueue.find((it) => it.id === ref.stackItemId) ??
+      state.replyChain.items.find((it) => it.id === ref.stackItemId);
     if (!stackItem) return 0;
     return stackItem.actor === opp ? 50 : -80;
   }
@@ -246,17 +250,90 @@ function hasDistinctSelfSacReanimateTarget(
   );
 }
 
+function evaluateGrantPayFollowUp(
+  state: MatchState,
+  actor: PlayerId,
+  action: Extract<MatchAction, { type: 'ACTIVATE_BOARD_ABILITY' }>,
+  cardCatalog?: Map<string, CardDefinition>
+): { isGrantPay: boolean; destroySelf: boolean; hasLegalFollowUp: boolean; unlocksNewPlay: boolean } {
+  const found = findBoardInstance(state, action.instanceId);
+  if (!found) {
+    return { isGrantPay: false, destroySelf: false, hasLegalFollowUp: false, unlocksNewPlay: false };
+  }
+  const script = getCardScript(found.instance.card);
+  const abil = script?.abilities?.find((a) => a.abilityId === action.abilityId);
+  const firstOp = abil?.ops[0];
+  if (!abil || abil.ops.length !== 1 || !firstOp || firstOp.op !== 'GRANT_PAY') {
+    return { isGrantPay: false, destroySelf: false, hasLegalFollowUp: false, unlocksNewPlay: false };
+  }
+  if (state.players[actor].activePayDiscount !== null) {
+    return {
+      isGrantPay: true,
+      destroySelf: Boolean(firstOp.destroySelfAfter),
+      hasLegalFollowUp: false,
+      unlocksNewPlay: false,
+    };
+  }
+  const staged = dispatchMatchAction(
+    { ...state, fastSim: true, history: [] },
+    action,
+    cardCatalog
+  );
+  if (staged.lastError !== null) {
+    return {
+      isGrantPay: true,
+      destroySelf: Boolean(firstOp.destroySelfAfter),
+      hasLegalFollowUp: false,
+      unlocksNewPlay: false,
+    };
+  }
+  const { actions: afterPayActions } = getLegalActions(staged, cardCatalog);
+  const matchingPlays = afterPayActions.filter(
+    (a) => a.type === 'PLAY_FROM_HAND' || a.type === 'ACTIVATE_HAND_ABILITY'
+  );
+  if (matchingPlays.length === 0) {
+    return {
+      isGrantPay: true,
+      destroySelf: Boolean(firstOp.destroySelfAfter),
+      hasLegalFollowUp: false,
+      unlocksNewPlay: false,
+    };
+  }
+  const { actions: baseActions } = getLegalActions(state, cardCatalog);
+  const basePlayHandIndices = new Set<number>(
+    baseActions
+      .filter(
+        (a): a is Extract<MatchAction, { type: 'PLAY_FROM_HAND' | 'ACTIVATE_HAND_ABILITY' }> =>
+          a.type === 'PLAY_FROM_HAND' || a.type === 'ACTIVATE_HAND_ABILITY'
+      )
+      .map((a) => a.handIndex)
+  );
+  const unlocksNewPlay = matchingPlays.some(
+    (a) =>
+      (a.type === 'PLAY_FROM_HAND' || a.type === 'ACTIVATE_HAND_ABILITY') &&
+      !basePlayHandIndices.has(a.handIndex)
+  );
+  return {
+    isGrantPay: true,
+    destroySelf: Boolean(firstOp.destroySelfAfter),
+    hasLegalFollowUp: true,
+    unlocksNewPlay,
+  };
+}
+
 /**
  * Tier 1 Bot: Seeded Random Fuzzer.
  * Great for stress-testing rules invariants, prompts, Reply chains, and edge cases.
  */
 export const randomBot: SimBot = {
   name: 'random',
-  chooseAction(state, legalActions, actor, rng) {
+  chooseAction(state, legalActions, actor, rng, cardCatalog) {
     if (legalActions.length === 1) return legalActions[0];
 
-    // Avoid ping-ponging CANCEL_COST_PROMPT when real cost resolutions exist
-    const nonCancel = legalActions.filter((a) => a.type !== 'CANCEL_COST_PROMPT');
+    // Avoid ping-ponging CANCEL_COST_PROMPT / CANCEL_PROMPT when real resolutions exist
+    const nonCancel = legalActions.filter(
+      (a) => a.type !== 'CANCEL_COST_PROMPT' && a.type !== 'CANCEL_PROMPT'
+    );
     const pool = nonCancel.length > 0 ? nonCancel : legalActions;
 
     // On open Reply Chains, pass ~60% of the time so chains resolve naturally while still exercising replies
@@ -265,9 +342,13 @@ export const randomBot: SimBot = {
       if (passAct && rng() < 0.6) return passAct;
     }
 
-    // Avoid infinite zero-cost loops in random fuzzing (Shelter swap, repeatable Gene L3 move, self-sac reanimate)
+    // Avoid infinite zero-cost loops in random fuzzing (Shelter swap, repeatable Gene L3 move, self-sac reanimate, empty GRANT_PAY -> CANCEL_PAY)
     const filtered = pool.filter((a) => {
       if (a.type === 'ACTIVATE_BOARD_ABILITY') {
+        const payEval = evaluateGrantPayFollowUp(state, actor, a, cardCatalog);
+        if (payEval.isGrantPay && !payEval.hasLegalFollowUp) {
+          return false;
+        }
         const found = findBoardInstance(state, a.instanceId);
         if (a.abilityId.includes('shelter') && found && found.instance.shelteredIds.length > 0) {
           return false;
@@ -317,7 +398,7 @@ export const heuristicBot: SimBot = {
       // 1. Prompt resolution scoring
       if (state.pendingPrompt) {
         const prompt = state.pendingPrompt;
-        if (action.type === 'CANCEL_COST_PROMPT') {
+        if (action.type === 'CANCEL_COST_PROMPT' || action.type === 'CANCEL_PROMPT') {
           score += -100;
         } else if (action.type === 'RESOLVE_HAND_LIMIT_DISCARD') {
           // Discard the lowest-value cards
@@ -497,6 +578,11 @@ export const heuristicBot: SimBot = {
         switch (action.type) {
           case 'ADVANCE_PHASE': {
             score += 1;
+            break;
+          }
+
+          case 'CANCEL_PAY': {
+            score += -40;
             break;
           }
 
@@ -768,6 +854,17 @@ export const heuristicBot: SimBot = {
           case 'ACTIVATE_BOARD_ABILITY': {
             const found = findBoardInstance(state, action.instanceId);
             const label = found?.instance.card.effects.toLowerCase() ?? '';
+            const payEval = evaluateGrantPayFollowUp(state, actor, action, cardCatalog);
+            if (payEval.isGrantPay) {
+              if (!payEval.hasLegalFollowUp) {
+                score += -60;
+              } else if (payEval.destroySelf) {
+                score += payEval.unlocksNewPlay ? 26 : -20;
+              } else {
+                score += payEval.unlocksNewPlay ? 30 : 12;
+              }
+              break;
+            }
             if (action.abilityId.includes('shelter')) {
               // Shelter once to protect a vulnerable minion; never loop-swap an already-active Shelter
               const alreadySheltering = (found?.instance.shelteredIds.length ?? 0) > 0;

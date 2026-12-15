@@ -156,16 +156,203 @@ function findFirstPlayableRegularSlot(
   return null;
 }
 
-function getControlledAbsorbUnits(state: MatchState, playerId: PlayerId): number {
+function getControlledAbsorbUnits(
+  state: MatchState,
+  playerId: PlayerId,
+  excludeInstanceId?: string
+): number {
   let total = 0;
   for (const pid of ['P1', 'P2'] as PlayerId[]) {
     const p = state.players[pid];
-    for (const inst of [...p.frontSlots, ...p.backSlots]) {
-      if (!inst || inst.controller !== playerId) continue;
+    p.frontSlots.forEach((inst, idx) => {
+      if (
+        !inst ||
+        inst.instanceId === excludeInstanceId ||
+        inst.controller !== playerId ||
+        isBoardCardInactive(inst) ||
+        isSlotLocked(state, pid, 'front', idx)
+      ) {
+        return;
+      }
       total += getAbsorbableUnitCountForInstance(inst);
-    }
+    });
+    p.backSlots.forEach((inst, idx) => {
+      if (
+        !inst ||
+        inst.instanceId === excludeInstanceId ||
+        inst.controller !== playerId ||
+        isBoardCardInactive(inst) ||
+        isSlotLocked(state, pid, 'back', idx)
+      ) {
+        return;
+      }
+      total += getAbsorbableUnitCountForInstance(inst);
+    });
   }
   return total;
+}
+
+function isCardUnplayableFromHandInState(
+  state: MatchState,
+  playerId: PlayerId,
+  card: CardDefinition
+): boolean {
+  const hookErr = getCardHooks(card)?.canPlayFromHand?.({ state, playerId, card });
+  if (hookErr) return true;
+  return (card.effects ?? '').toLowerCase().includes("can't be played while in a hand");
+}
+
+function isOffFactionUnplayableInHand(
+  state: MatchState,
+  playerId: PlayerId,
+  card: CardDefinition
+): boolean {
+  if (card.faction === 'Zal' || card.l0Override) return false;
+  const p = state.players[playerId];
+  const req = card.loyaltyLevel ?? 0;
+  if (req <= 0) return false;
+  return !hasFactionAccess(p, card.faction, req, undefined, state);
+}
+
+function cardHasDiscardUpside(
+  state: MatchState,
+  playerId: PlayerId,
+  card: CardDefinition,
+  cardCatalog?: Map<string, CardDefinition>
+): boolean {
+  const p = state.players[playerId];
+  const eff = (card.effects ?? '').toLowerCase();
+  if (eff.includes('(dis)') || eff.includes('if this card is discarded')) return true;
+  if (
+    cardHasFaction(card, 'Chronites') &&
+    card.linkedCardId &&
+    hasFactionAccess(p, 'Chronites', 2, undefined, state) &&
+    cardCatalog?.has(card.linkedCardId)
+  ) {
+    const linked = cardCatalog.get(card.linkedCardId)!;
+    const lEff = (linked.effects ?? '').toLowerCase();
+    if (lEff.includes('(dis)') || lEff.includes('if this card is discarded')) return true;
+  }
+  return false;
+}
+
+function rankHandCostFodder(
+  state: MatchState,
+  playerId: PlayerId,
+  handIndex: number,
+  mode: 'CN' | 'DISCARD' | 'OBLITERATE' | 'BURY',
+  excludeHandIdx = -1,
+  cardCatalog?: Map<string, CardDefinition>
+): number {
+  const p = state.players[playerId];
+  const card = p.hand[handIndex];
+  if (!card) return 999;
+  if (isCardUnplayableFromHandInState(state, playerId, card)) return 8;
+  if (isOffFactionUnplayableInHand(state, playerId, card)) return 10;
+  if (card.faceState === 'VOID') return 12;
+
+  const eff = (card.effects ?? '').toLowerCase();
+  if (mode === 'BURY') {
+    if (card.hasLiving) return 14;
+    if (eff.includes('if this card is buried') || eff.includes('(dis)')) return 17;
+  } else if (mode === 'CN' || mode === 'DISCARD') {
+    if (cardHasDiscardUpside(state, playerId, card, cardCatalog)) return 18;
+  }
+
+  if (card.isMpCard) {
+    const handMpCount = p.hand.filter((c) => c.isMpCard).length;
+    const keepFloor = hasFactionAccess(p, 'Sorcerers', 3, undefined, state) ? 3 : 1;
+    return handMpCount > keepFloor ? 26 : 42;
+  }
+
+  const baseId = (card.originalFace ?? card).id;
+  const dupCount = p.hand.filter(
+    (hc, idx) =>
+      idx !== excludeHandIdx &&
+      !hc.isMpCard &&
+      hc.faceState !== 'VOID' &&
+      (hc.originalFace ?? hc).id === baseId
+  ).length;
+  if (dupCount >= 2) {
+    return 32 + (card.loyaltyLevel ?? 0) * 1.5;
+  }
+
+  const enginePenalty =
+    (eff.includes('draw ') ? 6 : 0) +
+    (eff.includes('herald') || eff.includes('reanimate') || eff.includes('search your deck') ? 5 : 0);
+  return 48 + (card.loyaltyLevel ?? 0) * 5 + enginePenalty;
+}
+
+function rankCnCostCandidate(
+  state: MatchState,
+  playerId: PlayerId,
+  cand: PromptCandidate,
+  excludeHandIdx = -1,
+  cardCatalog?: Map<string, CardDefinition>
+): number {
+  if (cand.id.startsWith('cn-pool:')) return 0;
+  const p = state.players[playerId];
+  if (cand.ref.kind === 'SET_ASIDE_INDEX') {
+    const saCard = p.chroniteSetAsideCards[cand.ref.index];
+    return 20 + (saCard?.loyaltyLevel ?? 0) * 0.4;
+  }
+  if (cand.ref.kind === 'HAND_INDEX') {
+    return rankHandCostFodder(state, playerId, cand.ref.index, 'CN', excludeHandIdx, cardCatalog);
+  }
+  return 60;
+}
+
+function rankStorePowerCandidate(
+  state: MatchState,
+  cand: PromptCandidate
+): number {
+  if (!cand.id.startsWith('pwr-store:') || cand.ref.kind !== 'BOARD_CARD') return 50;
+  const found = findBoardInstance(state, cand.ref.instanceId);
+  if (!found) return 50;
+  const inst = found.instance;
+  if (inst.currentDur !== null && inst.currentDur <= 1) return 0;
+  if (inst.row === 'front' && (inst.currentHp ?? 99) <= 1) return 5;
+  const eff = (inst.card.effects ?? '').toLowerCase();
+  const scalesWithStored =
+    eff.includes('for each power') ||
+    (eff.includes('stored on this') && (eff.includes('atk') || eff.includes('damage')));
+  if (scalesWithStored) return 40 + (inst.currentAtk ?? 0);
+  if (getRemainingStoreCapacity(inst) === 0) return 10;
+  return 18;
+}
+
+function rankAbsorbCostCandidate(
+  state: MatchState,
+  cand: PromptCandidate
+): number {
+  if (cand.ref.kind !== 'BOARD_CARD') return 30;
+  const f = findBoardInstance(state, cand.ref.instanceId);
+  if (!f) return 40;
+  const inst = f.instance;
+  if (inst.card.faceState === 'HUSK') return 0;
+  if (inst.card.faceState === 'DRONE') return 2;
+  if (isBoardCardInactive(inst)) return 4;
+  if (isCrowdMember(inst)) return inst.exhausted ? 18 : 45;
+  const statSum = Math.max(0, inst.currentAtk ?? 0) + Math.max(0, inst.currentHp ?? 0);
+  const hasText = Boolean(inst.card.effects && inst.card.effects.trim().length > 0);
+  return 6 + statSum + (hasText ? 6 : 0);
+}
+
+function rankMpCostCandidate(
+  state: MatchState,
+  cand: PromptCandidate
+): number {
+  if (cand.id.startsWith('mp-pool:')) return 0;
+  if (cand.id.startsWith('mp-bat:') && cand.ref.kind === 'BOARD_CARD') {
+    const rest = cand.id.slice('mp-bat:'.length);
+    const lastColon = rest.lastIndexOf(':');
+    const unitNum = Number(rest.slice(lastColon + 1));
+    const found = findBoardInstance(state, cand.ref.instanceId);
+    const curHp = found?.instance.currentHp ?? 1;
+    return Number.isFinite(unitNum) && unitNum < curHp ? 4 : 30;
+  }
+  if (cand.id.startsWith('mp-hand:')) return 12;
+  return 20;
 }
 
 function canAffordHandPlayCosts(
@@ -203,7 +390,12 @@ function canAffordHandPlayCosts(
   if (effCost.machinePower > getTotalAvailableMachinePower(actorState)) return false;
 
   // Gene Hunters Absorb (A#)
-  if (effCost.geneAbsorb > getControlledAbsorbUnits(state, playerId)) return false;
+  const sacrificedPaySourceId = actorState.activePayDiscount?.destroySourceOnPay
+    ? actorState.activePayDiscount.sourceInstanceId
+    : undefined;
+  if (effCost.geneAbsorb > getControlledAbsorbUnits(state, playerId, sacrificedPaySourceId)) {
+    return false;
+  }
 
   // Sorcerers MP cost (after excluding handIndex, attachMpHandIndices, and reserved discards/OB/Bury cards)
   if (effCost.sorcererMp > 0) {
@@ -243,10 +435,23 @@ export function getLegalActions(
 
     switch (prompt.kind) {
       case 'DISCARD_TO_HAND_LIMIT': {
-        const handLen = state.players[actor].hand.length;
-        const subsets = generateBoundedSubsets(handLen, prompt.requiredCount, 12);
-        for (const handIndices of subsets) {
-          actions.push({ type: 'RESOLVE_HAND_LIMIT_DISCARD', player: actor, handIndices });
+        const handIndicesOrdered = state.players[actor].hand
+          .map((_, idx) => idx)
+          .sort(
+            (a, b) =>
+              rankHandCostFodder(state, actor, a, 'DISCARD', -1, cardCatalog) -
+              rankHandCostFodder(state, actor, b, 'DISCARD', -1, cardCatalog)
+          );
+        const subsets = generateBoundedSubsets(handIndicesOrdered.length, prompt.requiredCount, 12);
+        for (const subset of subsets) {
+          actions.push({
+            type: 'RESOLVE_HAND_LIMIT_DISCARD',
+            player: actor,
+            handIndices: subset.map((pos) => handIndicesOrdered[pos]),
+          });
+        }
+        if (actions.length === 0 && prompt.canCancel) {
+          actions.push({ type: 'CANCEL_PROMPT', player: actor });
         }
         return { actor, actions };
       }
@@ -259,6 +464,9 @@ export function getLegalActions(
             selectedOptionIndex: i,
           });
         }
+        if (actions.length === 0 && prompt.canCancel) {
+          actions.push({ type: 'CANCEL_PROMPT', player: actor });
+        }
         return { actor, actions };
       }
 
@@ -269,6 +477,9 @@ export function getLegalActions(
             player: actor,
             selectedTargetIds: [cand.id],
           });
+        }
+        if (actions.length === 0 && prompt.canCancel) {
+          actions.push({ type: 'CANCEL_PROMPT', player: actor });
         }
         return { actor, actions };
       }
@@ -366,30 +577,46 @@ export function getLegalActions(
             selectedTargetIds,
           });
         }
+        if (actions.length === 0 && prompt.canCancel) {
+          actions.push({ type: 'CANCEL_PROMPT', player: actor });
+        }
         return { actor, actions };
       }
 
       case 'CHOOSE_COST_CARDS': {
-        const contKind = prompt.continuation.kind;
-        if (prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB') {
-          const contAction = prompt.continuation.action;
+        const cont = prompt.continuation;
+        const contKind = cont.kind;
+        const commitStep = cont.kind === 'COMMIT_STACK_PLAY_COST' ? cont.step : undefined;
+        const playingHandIdx =
+          'action' in cont && cont.action.type === 'PLAY_FROM_HAND' ? cont.action.handIndex : -1;
+
+        if (cont.kind === 'PLAY_FROM_HAND_ABSORB' || commitStep === 'ABSORB') {
           const actorP = state.players[actor];
-          const baseCard = actorP.hand[contAction.handIndex];
-          const cardToPlay =
-            contAction.playFutureSide &&
-            baseCard?.linkedCardId &&
-            cardCatalog?.has(baseCard.linkedCardId)
-              ? cardCatalog.get(baseCard.linkedCardId)!
-              : baseCard;
-          const titleMatch = /\(A(\d+)\)/.exec(prompt.title);
-          const requiredAbsorbs = cardToPlay
-            ? getEffectivePlayCost(state, actorP, cardToPlay, {
-                useAlternateCost: contAction.useAlternateCost,
-                asPurityToken: contAction.asPurityToken,
-              }).geneAbsorb
-            : titleMatch
-              ? parseInt(titleMatch[1], 10)
-              : prompt.maxTargets;
+          let requiredAbsorbs = prompt.minTargets;
+          if (cont.kind === 'PLAY_FROM_HAND_ABSORB') {
+            const contAction = cont.action;
+            const baseCard = actorP.hand[contAction.handIndex];
+            const cardToPlay =
+              contAction.playFutureSide &&
+              baseCard?.linkedCardId &&
+              cardCatalog?.has(baseCard.linkedCardId)
+                ? cardCatalog.get(baseCard.linkedCardId)!
+                : baseCard;
+            const titleMatch = /\(A(\d+)\)/.exec(prompt.title);
+            requiredAbsorbs = cardToPlay
+              ? getEffectivePlayCost(state, actorP, cardToPlay, {
+                  useAlternateCost: contAction.useAlternateCost,
+                  asPurityToken: contAction.asPurityToken,
+                }).geneAbsorb
+              : titleMatch
+                ? parseInt(titleMatch[1], 10)
+                : prompt.maxTargets;
+          } else if (cont.kind === 'COMMIT_STACK_PLAY_COST') {
+            requiredAbsorbs =
+              prompt.minTargets === prompt.maxTargets && prompt.minTargets === 1
+                ? 1
+                : (cont.remainingAbsorbUnits ?? prompt.minTargets);
+          }
 
           const unitsById = new Map<string, number>();
           for (const cand of prompt.candidates) {
@@ -417,24 +644,15 @@ export function getLegalActions(
 
           // Place Husks / Drones / non-Crowd fodder ahead of unexhausted Crowd Members so subset caps
           // never hide non-Crowd Absorb combinations in Arena + Gene Hunters hybrids!
-          const orderedAbsorbCandidates = [...prompt.candidates].sort((a, b) => {
-            const rank = (c: PromptCandidate): number => {
-              if (c.ref.kind !== 'BOARD_CARD') return 3;
-              const f = findBoardInstance(state, c.ref.instanceId);
-              if (!f) return 4;
-              const inst = f.instance;
-              if (inst.card.faceState === 'HUSK' || inst.card.faceState === 'DRONE') return 0;
-              if (isCrowdMember(inst)) return inst.exhausted ? 2 : 5;
-              return 1;
-            };
-            return rank(a) - rank(b);
-          });
+          const orderedAbsorbCandidates = [...prompt.candidates].sort(
+            (a, b) => rankAbsorbCostCandidate(state, a) - rankAbsorbCostCandidate(state, b)
+          );
 
           const idSubsets = enumerateCandidateIdSubsets(
             orderedAbsorbCandidates,
             effectiveMin,
             prompt.maxTargets,
-            10
+            8
           );
           for (const selectedTargetIds of idSubsets) {
             const totalUnits = selectedTargetIds.reduce(
@@ -449,11 +667,79 @@ export function getLegalActions(
             });
           }
         } else {
+          let orderedCostCandidates = prompt.candidates;
+          let maxPerSize = 8;
+
+          if (contKind === 'PLAY_FROM_HAND_CN' || commitStep === 'CN') {
+            orderedCostCandidates = [...prompt.candidates].sort(
+              (a, b) =>
+                rankCnCostCandidate(state, actor, a, playingHandIdx, cardCatalog) -
+                rankCnCostCandidate(state, actor, b, playingHandIdx, cardCatalog)
+            );
+            maxPerSize = 6;
+          } else if (contKind === 'PLAY_FROM_HAND_POWER' || commitStep === 'MACHINE_POWER') {
+            orderedCostCandidates = [...prompt.candidates].sort(
+              (a, b) => rankStorePowerCandidate(state, a) - rankStorePowerCandidate(state, b)
+            );
+            maxPerSize = 4;
+          } else if (
+            contKind === 'PLAY_FROM_HAND_MP' ||
+            contKind === 'SORCERERS_GR_3MP_DRAW' ||
+            commitStep === 'MP' ||
+            contKind === 'DRAIN_SOURCES'
+          ) {
+            orderedCostCandidates = [...prompt.candidates].sort(
+              (a, b) => rankMpCostCandidate(state, a) - rankMpCostCandidate(state, b)
+            );
+            maxPerSize = 6;
+          } else if (
+            contKind === 'PLAY_FROM_HAND_DISCARD' ||
+            contKind === 'PLAY_FROM_HAND_OBLITERATE' ||
+            contKind === 'PLAY_FROM_HAND_BURY' ||
+            contKind === 'KINGDOM_E_DISCARD_LEVEL' ||
+            commitStep === 'DISCARD' ||
+            commitStep === 'OBLITERATE' ||
+            commitStep === 'BURY'
+          ) {
+            const fodderMode: 'DISCARD' | 'OBLITERATE' | 'BURY' =
+              contKind === 'PLAY_FROM_HAND_BURY' || commitStep === 'BURY'
+                ? 'BURY'
+                : contKind === 'PLAY_FROM_HAND_OBLITERATE' || commitStep === 'OBLITERATE'
+                  ? 'OBLITERATE'
+                  : 'DISCARD';
+            orderedCostCandidates = [...prompt.candidates].sort((a, b) => {
+              const rA =
+                a.ref.kind === 'HAND_INDEX'
+                  ? rankHandCostFodder(
+                      state,
+                      actor,
+                      a.ref.index,
+                      fodderMode,
+                      playingHandIdx,
+                      cardCatalog
+                    )
+                  : 50;
+              const rB =
+                b.ref.kind === 'HAND_INDEX'
+                  ? rankHandCostFodder(
+                      state,
+                      actor,
+                      b.ref.index,
+                      fodderMode,
+                      playingHandIdx,
+                      cardCatalog
+                    )
+                  : 50;
+              return rA - rB;
+            });
+            maxPerSize = 8;
+          }
+
           const idSubsets = enumerateCandidateIdSubsets(
-            prompt.candidates,
+            orderedCostCandidates,
             prompt.minTargets,
             prompt.maxTargets,
-            10
+            maxPerSize
           );
           for (const selectedTargetIds of idSubsets) {
             actions.push({
@@ -463,18 +749,16 @@ export function getLegalActions(
             });
           }
         }
-        const isOptionalCancel =
-          contKind === 'PLAY_FROM_HAND_DISCARD' ||
-          contKind === 'PLAY_FROM_HAND_OBLITERATE' ||
-          contKind === 'PLAY_FROM_HAND_BURY' ||
-          contKind === 'PLAY_FROM_HAND_ABSORB' ||
-          contKind === 'PLAY_FROM_HAND_MP' ||
-          contKind === 'KINGDOM_E_DISCARD_LEVEL' ||
-          contKind === 'SORCERERS_GR_3MP_DRAW' ||
-          contKind === 'ATTACH_MP_BATCH' ||
+
+        // Omit pre-commit rollback cancels whenever real cost resolutions exist to prevent
+        // play -> cancel -> play oscillation; allow decline ONLY for genuine mid-resolution
+        // optional branches (or when 0 valid selections exist and the prompt is cancelable).
+        const isGenuineOptionalDecline =
+          contKind === 'PUPPETED_DISCARD_X' ||
           (contKind === 'DRAIN_SOURCES' &&
-            prompt.continuation.mode?.kind === 'DECONSTRUCTOR_BOOST');
-        if (isOptionalCancel || actions.length === 0) {
+            (cont.mode?.kind === 'DECONSTRUCTOR_BOOST' ||
+              cont.mode?.kind === 'NUMB_KEEP_EXHAUSTED'));
+        if (isGenuineOptionalDecline || (actions.length === 0 && Boolean(prompt.canCancel))) {
           actions.push({ type: 'CANCEL_COST_PROMPT', player: actor });
         }
         return { actor, actions };
@@ -569,6 +853,7 @@ export function getLegalActions(
   const isReply = state.replyChain.active;
   const actor: PlayerId = isReply ? state.priorityPlayer : state.activePlayer;
   const actorState = state.players[actor];
+  const isPayLocked = Boolean(actorState.activePayDiscount?.lockedIn);
   const actions: MatchAction[] = [];
 
   if (isReply) {
@@ -576,7 +861,7 @@ export function getLegalActions(
     if (actorState.replyLockedForChain) {
       return { actor, actions };
     }
-  } else {
+  } else if (!isPayLocked) {
     actions.push({ type: 'ADVANCE_PHASE' });
   }
 
@@ -781,6 +1066,15 @@ export function getLegalActions(
       });
     }
   });
+
+  // Active staged `(Pay)` lock-in: omit all blocked non-play actions, omit CANCEL_PAY whenever
+  // >= 1 matching card play is available, and emit CANCEL_PAY only if 0 matching plays exist.
+  if (isPayLocked) {
+    if (!isReply && actions.length === 0) {
+      actions.push({ type: 'CANCEL_PAY', player: actor });
+    }
+    return { actor, actions };
+  }
 
   // 3c. Board abilities ((Use)/(Exh)) & deduplicated Crowd Member exhaust across both boards (controller === actor)
   // Emit a single canonical unexhausted Crowd Member (lowest hidden Headline value first so hidden

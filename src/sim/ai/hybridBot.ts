@@ -4,12 +4,15 @@ import {
   getCardScript,
   getEffectiveHooksForInstance,
 } from '../../engine/cards';
+import { collectMpCostCandidates, getReserveMpForPlayer } from '../../engine/costs';
 import { hasFactionAccess } from '../../engine/factionAccess';
 import {
   NON_ZAL_FACTIONS,
+  canCardConsumeLockedPay,
   canPayHeadlineCrowdMemberCost,
   cardHasFaction,
   computeCardAverageCost,
+  doesCardIgnoreSlotLimit,
   doesCardMatchPayFilter,
   doesInstanceIgnoreSlotLimit,
   getEffectivePlayCost,
@@ -24,6 +27,7 @@ import {
   isSpellCard,
   parseCardCost,
   parseKingdomLevelCost,
+  validateCardPlay,
 } from '../../engine/factions';
 import { getAbsorbableUnitCountForInstance } from '../../engine/geneHunters';
 import {
@@ -37,6 +41,7 @@ import {
   getEffectiveBoardAtk,
   getEffectiveBoardHp,
   isBoardCardInactive,
+  isSlotLocked,
   otherPlayer,
 } from '../../engine/reducer';
 import {
@@ -53,7 +58,9 @@ import type {
   MatchAction,
   MatchState,
   NonZalFactionId,
+  PayDiscount,
   PayTargetFilter,
+  PlayCardStackItem,
   PlayerId,
   PromptCandidate,
 } from '../../engine/types';
@@ -1208,20 +1215,265 @@ function cardBenefitsFromAvgCostDiscount(
   );
 }
 
+function canPlayAndAffordCardUnderSimulatedPay(
+  stateWithPay: MatchState,
+  actor: PlayerId,
+  handIndex: number,
+  cardToPlay: CardDefinition,
+  destroySourceInstanceId?: string,
+  extraPayAmount = 0
+): boolean {
+  const actorState = stateWithPay.players[actor];
+  if (!canCardConsumeLockedPay(stateWithPay, actorState, cardToPlay)) return false;
+
+  const candidateRows: BoardRow[] =
+    extraPayAmount > 0
+      ? ['back']
+      : cardToPlay.region === 'Front' || cardToPlay.region === 'Future'
+        ? ['front']
+        : cardToPlay.region === 'Back' || cardToPlay.region === 'Past'
+          ? ['back']
+          : ['front', 'back'];
+
+  let hasLegalSlot = false;
+  for (const row of candidateRows) {
+    const slots = row === 'front' ? actorState.frontSlots : actorState.backSlots;
+    const cap = getRowSlotCapacity(stateWithPay, actorState, row);
+    const ignoresLimit = doesCardIgnoreSlotLimit(cardToPlay, row);
+    if (ignoresLimit) {
+      if (
+        validateCardPlay(cardToPlay, actorState, row, slots.length, {
+          fromHand: true,
+          state: stateWithPay,
+          excludeAbsorbInstanceId: destroySourceInstanceId,
+        }).legal
+      ) {
+        hasLegalSlot = true;
+        break;
+      }
+    } else {
+      for (let sIdx = 0; sIdx < cap; sIdx++) {
+        if ((slots[sIdx] ?? null) !== null || isSlotLocked(stateWithPay, actor, row, sIdx)) {
+          continue;
+        }
+        if (
+          validateCardPlay(cardToPlay, actorState, row, sIdx, {
+            fromHand: true,
+            state: stateWithPay,
+            excludeAbsorbInstanceId: destroySourceInstanceId,
+          }).legal
+        ) {
+          hasLegalSlot = true;
+          break;
+        }
+      }
+      if (hasLegalSlot) break;
+    }
+  }
+  if (!hasLegalSlot) return false;
+
+  const effPlayer =
+    extraPayAmount > 0 && actorState.activePayDiscount
+      ? {
+          ...actorState,
+          activePayDiscount: {
+            ...actorState.activePayDiscount,
+            amount: actorState.activePayDiscount.amount + extraPayAmount,
+          },
+        }
+      : actorState;
+  const effState =
+    effPlayer === actorState
+      ? stateWithPay
+      : { ...stateWithPay, players: { ...stateWithPay.players, [actor]: effPlayer } };
+  const effCost = getEffectivePlayCost(effState, effPlayer, cardToPlay);
+
+  if (effCost.kingdomLv !== null && effCost.kingdomLv > actorState.resources.kingdomLv) {
+    return false;
+  }
+  if (effCost.machineMaterial > actorState.resources.machineMaterial) return false;
+  if (effCost.machinePower > getTotalAvailableMachinePower(actorState)) return false;
+  if (effCost.arenaEitherCheerOrBoo > 0) {
+    if (
+      actorState.resources.arenaCheers < effCost.arenaEitherCheerOrBoo &&
+      actorState.resources.arenaBoos < effCost.arenaEitherCheerOrBoo
+    ) {
+      return false;
+    }
+  } else if (
+    effCost.arenaCheers > actorState.resources.arenaCheers ||
+    effCost.arenaBoos > actorState.resources.arenaBoos
+  ) {
+    return false;
+  }
+
+  const reservedSet = new Set<number>([handIndex]);
+  let otherHandCount = actorState.hand.length - 1;
+  const setAsideUsed = Math.min(actorState.chroniteSetAsideCards.length, effCost.chroniteCn);
+  const remCn = effCost.chroniteCn - setAsideUsed;
+  const cnFromPool = Math.min(actorState.resources.chroniteCn, remCn);
+  const reqDiscards = remCn - cnFromPool + (effCost.zalTax ?? 0) + effCost.extraDiscard;
+  if (reqDiscards > otherHandCount) return false;
+  otherHandCount -= reqDiscards;
+  if (effCost.sorcererObliterate + effCost.reanimatorBury > otherHandCount) return false;
+
+  if (effCost.geneAbsorb > 0) {
+    let absorbUnits = 0;
+    for (const pid of ['P1', 'P2'] as PlayerId[]) {
+      const bp = stateWithPay.players[pid];
+      bp.frontSlots.forEach((inst, idx) => {
+        if (
+          !inst ||
+          inst.instanceId === destroySourceInstanceId ||
+          inst.controller !== actor ||
+          isBoardCardInactive(inst) ||
+          isSlotLocked(stateWithPay, pid, 'front', idx)
+        ) {
+          return;
+        }
+        absorbUnits += getAbsorbableUnitCountForInstance(inst);
+      });
+      bp.backSlots.forEach((inst, idx) => {
+        if (
+          !inst ||
+          inst.instanceId === destroySourceInstanceId ||
+          inst.controller !== actor ||
+          isBoardCardInactive(inst) ||
+          isSlotLocked(stateWithPay, pid, 'back', idx)
+        ) {
+          return;
+        }
+        absorbUnits += getAbsorbableUnitCountForInstance(inst);
+      });
+    }
+    if (absorbUnits < effCost.geneAbsorb) return false;
+  }
+
+  if (effCost.sorcererMp > 0) {
+    const mpCands = collectMpCostCandidates(actorState, reservedSet);
+    const nonMpOther = actorState.hand.filter((c, i) => i !== handIndex && !c.isMpCard).length;
+    const shortfall = Math.max(
+      0,
+      reqDiscards + effCost.sorcererObliterate + effCost.reanimatorBury - nonMpOther
+    );
+    if (mpCands.length - shortfall < effCost.sorcererMp) return false;
+  }
+
+  return true;
+}
+
 function hasBenefitingHandFollowUpForDiscount(
   state: MatchState,
   actor: PlayerId,
   mode: 'PAY' | 'GEN_TOKEN',
   payFilter: PayTargetFilter = 'ANY',
-  payAmount = 1
+  payAmount = 1,
+  destroySourceInstanceId?: string,
+  cardCatalog?: Map<string, CardDefinition>
 ): boolean {
   const p = state.players[actor];
   if (mode === 'PAY' && p.activePayDiscount !== null) return false;
   if (mode === 'GEN_TOKEN' && p.pendingCostReduction !== null) return false;
+
+  if (mode === 'GEN_TOKEN') {
+    for (let i = 0; i < p.hand.length; i++) {
+      const c = p.hand[i];
+      if (cardBenefitsFromAvgCostDiscount(state, actor, c, mode, payFilter, payAmount)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const simPay: PayDiscount = {
+    amount: payAmount,
+    filter: payFilter,
+    sourceName: 'sim-pay',
+    sourceInstanceId: destroySourceInstanceId,
+    destroySourceOnPay: Boolean(destroySourceInstanceId),
+    lockedIn: true,
+  };
+  const stateWithPay: MatchState = {
+    ...state,
+    players: {
+      ...state.players,
+      [actor]: {
+        ...p,
+        activePayDiscount: simPay,
+      },
+    },
+  };
+
   for (let i = 0; i < p.hand.length; i++) {
-    const c = p.hand[i];
-    if (cardBenefitsFromAvgCostDiscount(state, actor, c, mode, payFilter, payAmount)) {
-      return true;
+    const baseCard = p.hand[i];
+    if (baseCard.isMpCard || baseCard.faceState === 'VOID' || baseCard.faceState === 'HUSK') {
+      continue;
+    }
+    const variants: CardDefinition[] = [baseCard];
+    if (
+      hasFactionAccess(p, 'Chronites', 2, undefined, state) &&
+      cardHasFaction(baseCard, 'Chronites') &&
+      baseCard.linkedCardId &&
+      cardCatalog?.has(baseCard.linkedCardId)
+    ) {
+      variants.push(cardCatalog.get(baseCard.linkedCardId)!);
+    }
+
+    for (const c of variants) {
+      const baseCost = getEffectivePlayCost(state, p, c);
+      if (baseCost.costReductionBlocked) continue;
+      if (!doesCardMatchPayFilter(c, payFilter)) continue;
+
+      const unlocksHigherKingdomLv =
+        cardHasFaction(c, 'Kingdom') &&
+        baseCost.kingdomLv !== null &&
+        baseCost.kingdomLv > p.resources.kingdomLv &&
+        baseCost.kingdomLv <= p.resources.kingdomLv + payAmount;
+      const tangibleNonLvCostUnits =
+        (baseCost.zalTax ?? 0) +
+        baseCost.sorcererMp +
+        baseCost.sorcererObliterate +
+        baseCost.chroniteCn +
+        baseCost.reanimatorBury +
+        baseCost.geneAbsorb +
+        Math.max(0, baseCost.machineMaterial - p.resources.machineMaterial) +
+        Math.max(0, baseCost.machinePower - getTotalAvailableMachinePower(p)) +
+        Math.max(0, baseCost.arenaCheers - p.resources.arenaCheers) +
+        Math.max(0, baseCost.arenaBoos - p.resources.arenaBoos);
+
+      const benefitsEnough = destroySourceInstanceId
+        ? unlocksHigherKingdomLv ||
+          (hasFactionAccess(p, 'Kingdom', 2, undefined, state) && tangibleNonLvCostUnits >= 2)
+        : unlocksHigherKingdomLv ||
+          (hasFactionAccess(p, 'Kingdom', 2, undefined, state) && tangibleNonLvCostUnits >= 1);
+
+      if (
+        benefitsEnough &&
+        canPlayAndAffordCardUnderSimulatedPay(stateWithPay, actor, i, c, destroySourceInstanceId, 0)
+      ) {
+        return true;
+      }
+
+      // Check discounted `(Hand)` self-play spell (`PLAY_FIRESTORM_DISCOUNTED`)
+      const script = getCardScript(c);
+      const hasDiscountedHandSelfPlay = Boolean(
+        script?.abilities?.some(
+          (ab) =>
+            ab.activationType === 'HAND' &&
+            ab.ops.length === 1 &&
+            ab.ops[0].op === 'PLAY_FIRESTORM_DISCOUNTED' &&
+            (ab.allowedPhases.length === 0 || ab.allowedPhases.includes(state.phase))
+        )
+      );
+      if (
+        hasDiscountedHandSelfPlay &&
+        baseCost.kingdomLv !== null &&
+        baseCost.kingdomLv - 1 > p.resources.kingdomLv &&
+        baseCost.kingdomLv - 1 - payAmount <= p.resources.kingdomLv &&
+        canPlayAndAffordCardUnderSimulatedPay(stateWithPay, actor, i, c, destroySourceInstanceId, 1)
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -1271,7 +1523,9 @@ function hasReadyFreeCostDiscountBeforePlay(
       return script.abilities.some((ab) => {
         if (!ab.allowedPhases.includes(state.phase)) return false;
         if (ab.activationType === 'EXH' && b.exhausted) return false;
-        if (ab.opt && (p.optUsed[`${b.instanceId}:${ab.abilityId}`] ?? 0) >= 1) return false;
+        if (ab.opt && (p.optUsed[`ability:${b.instanceId}:${ab.abilityId}`] ?? 0) >= 1) {
+          return false;
+        }
         const payOp = ab.ops.find((o) => o.op === 'GRANT_PAY');
         if (!payOp || payOp.op !== 'GRANT_PAY' || payOp.destroySelfAfter) return false;
         return doesCardMatchPayFilter(cardToPlay, payOp.filter);
@@ -1305,6 +1559,513 @@ function hasReadyFreeCostDiscountBeforePlay(
   }
 
   return false;
+}
+
+interface UnpaidPlayCostVulnerabilities {
+  hasUnpaidEnemyPlay: boolean;
+  fizzleTargetInstanceIds: Set<string>;
+  minDamageToFizzle: Map<string, number>;
+  vulnerableToHandTaxOrDiscard: boolean;
+  maxIncomingThreat: number;
+}
+
+function computeUnpaidItemEffectiveCost(
+  state: MatchState,
+  item: PlayCardStackItem,
+  ignoreBoardInstanceId?: string
+) {
+  const payerId: PlayerId = item.costOptions?.costPayer ?? item.actor;
+  const basePayer = state.players[payerId];
+  const stateToUse: MatchState = ignoreBoardInstanceId
+    ? {
+        ...state,
+        players: {
+          P1: {
+            ...state.players.P1,
+            frontSlots: state.players.P1.frontSlots.map((s) =>
+              s?.instanceId === ignoreBoardInstanceId ? null : s
+            ),
+            backSlots: state.players.P1.backSlots.map((s) =>
+              s?.instanceId === ignoreBoardInstanceId ? null : s
+            ),
+          },
+          P2: {
+            ...state.players.P2,
+            frontSlots: state.players.P2.frontSlots.map((s) =>
+              s?.instanceId === ignoreBoardInstanceId ? null : s
+            ),
+            backSlots: state.players.P2.backSlots.map((s) =>
+              s?.instanceId === ignoreBoardInstanceId ? null : s
+            ),
+          },
+        },
+      }
+    : state;
+
+  const payerState = stateToUse.players[payerId];
+  const rawCommittedPay: PayDiscount | null =
+    item.committedPay !== undefined ? item.committedPay : basePayer.activePayDiscount;
+  const committedPayAlive =
+    rawCommittedPay !== null &&
+    (!rawCommittedPay.destroySourceOnPay ||
+      !rawCommittedPay.sourceInstanceId ||
+      findBoardInstance(stateToUse, rawCommittedPay.sourceInstanceId) !== null);
+  const effCommittedPay = committedPayAlive ? rawCommittedPay : null;
+  const extraPayAmount = item.costOptions?.extraPayAmount ?? 0;
+  const syntheticPay: PayDiscount | null =
+    effCommittedPay || extraPayAmount > 0
+      ? {
+          amount:
+            (effCommittedPay && doesCardMatchPayFilter(item.card, effCommittedPay.filter)
+              ? effCommittedPay.amount
+              : 0) + extraPayAmount,
+          filter: 'ANY',
+          sourceName: effCommittedPay?.sourceName ?? item.card.name,
+        }
+      : null;
+
+  const payerForCalc = { ...payerState, activePayDiscount: syntheticPay };
+  const calcState: MatchState = {
+    ...stateToUse,
+    players: { ...stateToUse.players, [payerId]: payerForCalc },
+  };
+
+  return getEffectivePlayCost(calcState, payerForCalc, item.card, {
+    useAlternateCost: item.costOptions?.useAlternateCost,
+    asPurityToken: Boolean(item.costOptions?.asPurityToken ?? item.playModeFlags?.asPurityToken),
+    cnDiscount: item.costOptions?.cnDiscount,
+    fromOutsideField: item.costOptions?.fromOutsideField ?? true,
+  });
+}
+
+function analyzeUnpaidPlayCostVulnerabilities(
+  state: MatchState,
+  oppId: PlayerId,
+  genome: BotGenome
+): UnpaidPlayCostVulnerabilities {
+  const fizzleTargetInstanceIds = new Set<string>();
+  const minDamageToFizzle = new Map<string, number>();
+  let hasUnpaidEnemyPlay = false;
+  let vulnerableToHandTaxOrDiscard = false;
+  let maxIncomingThreat = 0;
+
+  const allPending = [...state.replyChain.items, ...state.resolutionQueue];
+  const unpaidEnemyPlays = allPending.filter(
+    (it): it is PlayCardStackItem =>
+      it.kind === 'PLAY_CARD' && it.actor === oppId && !it.costsAlreadyPaid
+  );
+  if (unpaidEnemyPlays.length === 0) {
+    return {
+      hasUnpaidEnemyPlay: false,
+      fizzleTargetInstanceIds,
+      minDamageToFizzle,
+      vulnerableToHandTaxOrDiscard: false,
+      maxIncomingThreat: 0,
+    };
+  }
+
+  const oppP = state.players[oppId];
+  const oppDecl = getDeclaredFactionCount(oppP);
+
+  const oppControlledBoard: Array<{
+    pid: PlayerId;
+    row: BoardRow;
+    idx: number;
+    inst: BoardCardInstance;
+  }> = [];
+  for (const pid of ['P1', 'P2'] as PlayerId[]) {
+    const bp = state.players[pid];
+    bp.frontSlots.forEach((inst, idx) => {
+      if (inst && inst.controller === oppId) {
+        oppControlledBoard.push({ pid, row: 'front', idx, inst });
+      }
+    });
+    bp.backSlots.forEach((inst, idx) => {
+      if (inst && inst.controller === oppId) {
+        oppControlledBoard.push({ pid, row: 'back', idx, inst });
+      }
+    });
+  }
+
+  const recordFizzleTarget = (inst: BoardCardInstance, dmgNeeded?: number) => {
+    fizzleTargetInstanceIds.add(inst.instanceId);
+    const hp = getEffectiveBoardHp(inst);
+    const reqDmg = dmgNeeded !== undefined ? dmgNeeded : (hp ?? 99);
+    const prev = minDamageToFizzle.get(inst.instanceId);
+    if (prev === undefined || reqDmg < prev) {
+      minDamageToFizzle.set(inst.instanceId, Math.max(1, reqDmg));
+    }
+  };
+
+  for (const item of unpaidEnemyPlays) {
+    const isFree = Boolean(item.costOptions?.free ?? item.playModeFlags?.free);
+    const fromOutsideField = item.costOptions?.fromOutsideField ?? true;
+    const prior = lookupCardPrior(genome, item.card);
+    const threatVal =
+      4 +
+      estimateMultiResourceCost(item.card, oppDecl) * 2.2 +
+      (item.card.loyaltyLevel ?? 0) * 1.8 +
+      Math.max(0, prior?.boardEngineBonus ?? 0) * 2.2;
+    if (threatVal > maxIncomingThreat) maxIncomingThreat = threatVal;
+
+    if (isFree) {
+      if (fromOutsideField && oppP.hand.length === 0) {
+        hasUnpaidEnemyPlay = true;
+        vulnerableToHandTaxOrDiscard = true;
+      }
+      continue;
+    }
+
+    hasUnpaidEnemyPlay = true;
+    const effCost = computeUnpaidItemEffectiveCost(state, item);
+
+    // 1. Committed sacrificial Pay source (if destroyed/removed in Replies, Pay discount vanishes)
+    if (item.committedPay?.destroySourceOnPay && item.committedPay.sourceInstanceId) {
+      const paySourceFound = findBoardInstance(state, item.committedPay.sourceInstanceId);
+      if (paySourceFound) {
+        const costWithoutPay = computeUnpaidItemEffectiveCost(
+          state,
+          item,
+          item.committedPay.sourceInstanceId
+        );
+        const totalMpAvail =
+          getHandMpCardsCount(oppP) + oppP.resources.sorcererMp + getReserveMpForPlayer(oppP);
+        if (
+          (costWithoutPay.kingdomLv !== null &&
+            costWithoutPay.kingdomLv > oppP.resources.kingdomLv) ||
+          costWithoutPay.machineMaterial > oppP.resources.machineMaterial ||
+          costWithoutPay.sorcererMp > totalMpAvail
+        ) {
+          recordFizzleTarget(paySourceFound.instance);
+        }
+      }
+    }
+
+    // 2. Passive board Pay / Play-Cost-Reduction providers
+    for (const { inst } of oppControlledBoard) {
+      if (inst.effectsDisabled || isBoardCardInactive(inst)) continue;
+      const hooks = getEffectiveHooksForInstance(inst);
+      if (
+        hooks.some(
+          (h) =>
+            Boolean(h.getPassivePayDiscount) ||
+            Boolean(h.getAlternateHandCost) ||
+            Boolean(h.convertsAllControlledCostsToAbsorb)
+        )
+      ) {
+        const costWithoutAura = computeUnpaidItemEffectiveCost(state, item, inst.instanceId);
+        const totalStorePow = oppControlledBoard.reduce(
+          (s, e) => s + Math.max(0, e.inst.customCounters?.storedPower ?? 0),
+          0
+        );
+        const breaksAffordability =
+          (costWithoutAura.kingdomLv !== null &&
+            costWithoutAura.kingdomLv > oppP.resources.kingdomLv) ||
+          costWithoutAura.machineMaterial > oppP.resources.machineMaterial ||
+          costWithoutAura.machinePower > oppP.resources.machinePower + totalStorePow ||
+          costWithoutAura.arenaCheers > oppP.resources.arenaCheers ||
+          costWithoutAura.arenaBoos > oppP.resources.arenaBoos;
+        if (breaksAffordability) {
+          recordFizzleTarget(inst);
+        }
+      }
+    }
+
+    // 3. Gene Hunters Absorb fodder (A#)
+    if (effCost.geneAbsorb > 0) {
+      const eligibleAbsorb = oppControlledBoard.filter(
+        ({ pid, row, idx, inst }) =>
+          inst.instanceId !== item.costOptions?.excludeAbsorbInstanceId &&
+          !isBoardCardInactive(inst) &&
+          !isSlotLocked(state, pid, row, idx)
+      );
+      const totalAbsorb = eligibleAbsorb.reduce(
+        (sum, e) => sum + getAbsorbableUnitCountForInstance(e.inst),
+        0
+      );
+      for (const { inst } of eligibleAbsorb) {
+        const units = getAbsorbableUnitCountForInstance(inst);
+        if (totalAbsorb - units < effCost.geneAbsorb) {
+          recordFizzleTarget(inst);
+        }
+      }
+    }
+
+    // 4. Sorcerers Reserve MP providers (MP#)
+    const nonCnHandNeeded =
+      (effCost.zalTax ?? 0) +
+      effCost.extraDiscard +
+      effCost.sorcererObliterate +
+      effCost.reanimatorBury;
+    const minCnFromHand = Math.max(
+      0,
+      effCost.chroniteCn - oppP.resources.chroniteCn - (oppP.chroniteSetAsideCards?.length ?? 0)
+    );
+    const totalHandCardsForNonMp = minCnFromHand + nonCnHandNeeded;
+
+    if (effCost.sorcererMp > 0) {
+      const handMpCount = getHandMpCardsCount(oppP);
+      const nonMpHandCount = oppP.hand.length - handMpCount;
+      const handMpConsumedByOtherCosts = Math.max(0, totalHandCardsForNonMp - nonMpHandCount);
+      const freeNonReserveMp =
+        Math.max(0, handMpCount - handMpConsumedByOtherCosts) + oppP.resources.sorcererMp;
+      const reserveNeeded = Math.max(0, effCost.sorcererMp - freeNonReserveMp);
+      if (reserveNeeded > 0) {
+        const totalReserve = getReserveMpForPlayer(oppP);
+        for (const { inst } of oppControlledBoard) {
+          if (inst.effectsDisabled) continue;
+          const rHook = getEffectiveHooksForInstance(inst).find((h) => Boolean(h.getReserveMp));
+          const rUnits = rHook?.getReserveMp ? Math.max(0, rHook.getReserveMp(inst)) : 0;
+          if (rUnits <= 0) continue;
+          if (totalReserve - rUnits < reserveNeeded) {
+            const minDmg = totalReserve - reserveNeeded + 1;
+            recordFizzleTarget(inst, minDmg);
+          }
+        }
+      }
+    }
+
+    // 5. Machines Stored Power providers (P#)
+    if (effCost.machinePower > oppP.resources.machinePower) {
+      const storeNeeded = effCost.machinePower - oppP.resources.machinePower;
+      const totalStored = oppControlledBoard.reduce(
+        (sum, e) => sum + Math.max(0, e.inst.customCounters?.storedPower ?? 0),
+        0
+      );
+      for (const { inst } of oppControlledBoard) {
+        const stored = Math.max(0, inst.customCounters?.storedPower ?? 0);
+        if (stored > 0 && totalStored - stored < storeNeeded) {
+          recordFizzleTarget(inst);
+        }
+      }
+    }
+
+    // 6. Tight Hand-Count Threshold (CN / Extra Discard / Zal Tax / OB / Bury / Hand MP)
+    const minHandMpNeeded = Math.max(
+      0,
+      effCost.sorcererMp - oppP.resources.sorcererMp - getReserveMpForPlayer(oppP)
+    );
+    const totalMinHandRequired = totalHandCardsForNonMp + minHandMpNeeded;
+    if (
+      oppP.hand.length <= totalMinHandRequired &&
+      (totalMinHandRequired > 0 || (fromOutsideField && oppP.extraDiscardCostUntilStartOf === null))
+    ) {
+      vulnerableToHandTaxOrDiscard = true;
+    }
+  }
+
+  return {
+    hasUnpaidEnemyPlay,
+    fizzleTargetInstanceIds,
+    minDamageToFizzle,
+    vulnerableToHandTaxOrDiscard,
+    maxIncomingThreat,
+  };
+}
+
+function canEffectRemoveOrFizzleEnabler(
+  state: MatchState,
+  effLow: string,
+  ops: EffectOp[] | undefined,
+  vuln: UnpaidPlayCostVulnerabilities
+): boolean {
+  if (!vuln.hasUnpaidEnemyPlay) return false;
+  if (vuln.fizzleTargetInstanceIds.size > 0) {
+    const hasHardRemovalText =
+      effLow.includes('destroy') ||
+      effLow.includes('obliterate') ||
+      effLow.includes('sideline') ||
+      effLow.includes('return') ||
+      effLow.includes('herald') ||
+      effLow.includes('banish') ||
+      effLow.includes('convert');
+    if (hasHardRemovalText) {
+      for (const instId of vuln.fizzleTargetInstanceIds) {
+        const f = findBoardInstance(state, instId);
+        if (!f) continue;
+        const hooks = getEffectiveHooksForInstance(f.instance);
+        if (hooks.some((h) => h.immuneToAllCardEffects)) continue;
+        return true;
+      }
+    }
+    const dmgMatch = /deal\s+(\d+)/.exec(effLow);
+    const opMaxDmg = (ops ?? []).reduce((mx, o) => {
+      if (o.op === 'DEAL_DAMAGE' && typeof o.amount === 'number') {
+        return Math.max(mx, o.amount);
+      }
+      return mx;
+    }, dmgMatch ? parseInt(dmgMatch[1], 10) : 0);
+    if (opMaxDmg > 0) {
+      for (const [instId, minDmg] of vuln.minDamageToFizzle.entries()) {
+        if (opMaxDmg >= minDmg && findBoardInstance(state, instId) !== null) {
+          return true;
+        }
+      }
+    }
+  }
+  if (vuln.vulnerableToHandTaxOrDiscard) {
+    if (
+      effLow.includes('opponent discards') ||
+      effLow.includes('additional card') ||
+      effLow.includes('discard an additional') ||
+      effLow.includes('subjugate')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scoreHeraldFaceOption(
+  state: MatchState,
+  actor: PlayerId,
+  fieldOwner: PlayerId,
+  faceCard: CardDefinition,
+  heraldOptions: Record<string, unknown> | undefined,
+  genome: BotGenome
+): number {
+  const fieldP = state.players[fieldOwner];
+  const enemyOfFieldOwner = otherPlayer(fieldOwner);
+  const enemyP = state.players[enemyOfFieldOwner];
+
+  const isFree = Boolean(heraldOptions?.forFree ?? heraldOptions?.free);
+  const cnDiscount =
+    typeof heraldOptions?.cnDiscount === 'number' ? heraldOptions.cnDiscount : 0;
+  const setAtk = typeof heraldOptions?.setAtk === 'number' ? heraldOptions.setAtk : undefined;
+  const setHp = typeof heraldOptions?.setHp === 'number' ? heraldOptions.setHp : undefined;
+  const entersExhausted = Boolean(heraldOptions?.exhausted);
+  const skipPlayEffects = Boolean(heraldOptions?.skipPlayEffects);
+  const effectsDisabled = Boolean(heraldOptions?.effectsDisabled);
+  const fromInstanceId =
+    typeof heraldOptions?.fromInstanceId === 'string' ? heraldOptions.fromInstanceId : undefined;
+  const customFlags = heraldOptions?.customFlags as Record<string, boolean> | undefined;
+  const removeFromGameAfterPlay = Boolean(customFlags?.removeFromGameAfterPlay);
+
+  const destRow: BoardRow =
+    faceCard.region === 'Future' || faceCard.region === 'Front' ? 'front' : 'back';
+
+  if (!isFree) {
+    const check = validateCardPlay(faceCard, fieldP, destRow, 0, {
+      state,
+      forHerald: true,
+      cnDiscount,
+      excludeAbsorbInstanceId: fromInstanceId,
+      ignoreLoyaltyCheck: (faceCard.originalOwner ?? fieldOwner) !== fieldOwner,
+    });
+    if (!check.legal) {
+      return fieldOwner === actor ? -160 : 160;
+    }
+  }
+
+  const rowCap = getRowSlotCapacity(state, fieldP, destRow);
+  const rawSlots = destRow === 'front' ? fieldP.frontSlots : fieldP.backSlots;
+  const occupiedCount = rawSlots.filter(
+    (s) =>
+      s !== null &&
+      s.instanceId !== fromInstanceId &&
+      !doesInstanceIgnoreSlotLimit(s, destRow)
+  ).length;
+  const openSlotsInDestRow = Math.max(0, rowCap - occupiedCount);
+  const ignoresLimit = doesCardIgnoreSlotLimit(faceCard, destRow, customFlags);
+  const fullRowWillDestroyAfterPlay = !ignoresLimit && openSlotsInDestRow === 0;
+  const willLeaveImmediately = removeFromGameAfterPlay || fullRowWillDestroyAfterPlay;
+
+  const eff = (faceCard.effects ?? '').toLowerCase();
+  const script = getCardScript(faceCard);
+
+  // 1. Immediate `(Play)` effect value for `fieldOwner`
+  let onPlayScore = 0;
+  if (!skipPlayEffects && !effectsDisabled) {
+    const hasOnPlay = eff.includes('(play):') || Boolean(script?.onPlay && script.onPlay.length > 0);
+    const isAgingOnlyOnPlay =
+      eff.includes('(play): if this card was played via aging') ||
+      (eff.includes('if this card was aged') && !eff.includes('draw') && !eff.includes('herald'));
+    if (hasOnPlay && !isAgingOnlyOnPlay) {
+      const enemyBoardCount = [...enemyP.frontSlots, ...enemyP.backSlots].filter(Boolean).length;
+      const ownChroniteBoardCount = [...fieldP.frontSlots, ...fieldP.backSlots].filter(
+        (b) => b !== null && b.instanceId !== fromInstanceId && instHasFaction(b, 'Chronites')
+      ).length;
+      if (eff.includes('draw 2') || eff.includes('draw two')) onPlayScore += 16;
+      else if (eff.includes('draw 1') || eff.includes('draw a card')) onPlayScore += 8.5;
+
+      if (eff.includes('herald')) onPlayScore += 11;
+      if (
+        eff.includes('destroy') ||
+        eff.includes('obliterate') ||
+        eff.includes('banish') ||
+        eff.includes('return')
+      ) {
+        onPlayScore += enemyBoardCount > 0 ? 13 : 2;
+      }
+      if (eff.includes('deal ')) {
+        onPlayScore += enemyBoardCount > 0 || enemyP.life <= 6 ? 11.5 : 4.5;
+      }
+      if (eff.includes('age') || eff.includes('revert')) {
+        onPlayScore += ownChroniteBoardCount > 0 ? 8 : 2.5;
+      }
+      if (eff.includes('unexhaust') && !eff.includes('exhaust this card')) {
+        onPlayScore += 5.5;
+      }
+      if (eff.includes('exhaust this card') && !entersExhausted && !willLeaveImmediately) {
+        onPlayScore -= 2.5;
+      }
+      if (onPlayScore === 0) {
+        onPlayScore += 6.5;
+      }
+    }
+  }
+
+  // 2. Staying-on-board body, engine, & row fit value (0 if card leaves right after `(Play)`)
+  let boardBodyScore = 0;
+  if (!willLeaveImmediately && !(isSpellCard(faceCard) && faceCard.dur === 0)) {
+    const effAtk = setAtk ?? faceCard.atk ?? 0;
+    const effHp = setHp ?? faceCard.hp ?? 0;
+    const effDur = faceCard.dur;
+
+    if (destRow === 'front') {
+      boardBodyScore += effAtk * (entersExhausted ? 1.8 : 2.6) + effHp * 1.65;
+      const ownFrontBlockers = countActiveFrontBlockersForPlayer(state, fieldOwner);
+      const enemyAtk = computeOpponentBoardAttackStats(state, enemyOfFieldOwner).totalAtk;
+      if (ownFrontBlockers === 0 && effHp >= 1 && enemyAtk >= 2) {
+        boardBodyScore += 4.5;
+      }
+    } else {
+      const canPastAttack = hasFactionAccess(fieldP, 'Chronites', 2, undefined, state);
+      boardBodyScore += effAtk * (canPastAttack ? (entersExhausted ? 1.5 : 2.15) : 0.7) + effHp * 1.45;
+    }
+
+    if (!effectsDisabled) {
+      const prior = lookupCardPrior(genome, faceCard);
+      boardBodyScore += Math.max(0, prior?.boardEngineBonus ?? 0) * 2.6;
+      if (script?.abilities && script.abilities.length > 0) boardBodyScore += 4.5;
+      if (script?.phaseAuto) boardBodyScore += 5.5;
+      if (script?.hooks && Object.keys(script.hooks).length > 0) boardBodyScore += 3.2;
+      if (effDur !== null && effDur > 0) {
+        boardBodyScore += Math.min(effDur, 4) * 1.15;
+      }
+    }
+  }
+
+  // 3. Remaining paid cost penalty when not free
+  let costPenalty = 0;
+  if (!isFree) {
+    const effCost = getEffectivePlayCost(state, fieldP, faceCard, {
+      cnDiscount,
+      fromOutsideField: !fromInstanceId,
+    });
+    const netCn = effCost.chroniteCn;
+    const netOther =
+      (effCost.zalTax ?? 0) +
+      effCost.extraDiscard +
+      effCost.sorcererMp +
+      effCost.sorcererObliterate +
+      effCost.reanimatorBury +
+      effCost.geneAbsorb;
+    costPenalty = (netCn + netOther) * 2.2;
+  }
+
+  const totalFaceVal = onPlayScore + boardBodyScore - costPenalty;
+  return fieldOwner === actor ? 35 + totalFaceVal : 35 - totalFaceVal;
 }
 
 function hasOpenSlotOnOwnerBoardForMerchant(
@@ -2103,6 +2864,24 @@ function preScorePromptCandidate(
       let enemyTargetBonus = 0;
       if (isEnemy) {
         const isHarmlessZeroAtkToken = isZeroAtkBlankTokenOrVanilla(state, opp, inst);
+        // Cost-denial Reply target priority: when an opponent's unpaid PlayCardStackItem depends on
+        // this board card (Absorb fodder, Reserve MP, sacrificial/passive Pay, or Stored Power),
+        // prioritize removing/depleting it so the pending play fizzles at Cost Paid!
+        const unpaidVuln = analyzeUnpaidPlayCostVulnerabilities(state, opp, genome);
+        if (
+          unpaidVuln.fizzleTargetInstanceIds.has(inst.instanceId) &&
+          !options?.isExhaustTargetPrompt
+        ) {
+          const minFizzleDmg =
+            unpaidVuln.minDamageToFizzle.get(inst.instanceId) ?? (getEffectiveBoardHp(inst) ?? 99);
+          const canDenyViaThisPrompt =
+            options?.dealDamageAmount && options.dealDamageAmount > 0
+              ? options.dealDamageAmount >= minFizzleDmg
+              : true;
+          if (canDenyViaThisPrompt) {
+            enemyTargetBonus += 78 + Math.min(24, unpaidVuln.maxIncomingThreat * 1.5);
+          }
+        }
         if (options?.isExhaustTargetPrompt) {
           if (inst.exhausted || isHarmlessZeroAtkToken) {
             enemyTargetBonus -= 38;
@@ -2115,7 +2894,10 @@ function preScorePromptCandidate(
           enemyTargetBonus += 38;
         }
         if (options?.dealDamageAmount && options.dealDamageAmount > 0) {
-          if (isHarmlessZeroAtkToken) {
+          if (
+            isHarmlessZeroAtkToken &&
+            !unpaidVuln.fizzleTargetInstanceIds.has(inst.instanceId)
+          ) {
             // Never waste Monument / Watchtower pings on 0-ATK Drones blanked by Front Zal Monolith!
             enemyTargetBonus -= 24;
           } else {
@@ -2164,15 +2946,18 @@ function preScorePromptCandidate(
         stackItem.card.effects && stackItem.card.effects.trim().length > 0
       );
       if (!hasCardEffects && options?.isSilenceOrFreezePrompt) {
-        return -40;
+        return -45;
       }
       const oppDecl = getDeclaredFactionCount(state.players[opp]);
+      const estCost = estimateMultiResourceCost(stackItem.card, oppDecl);
       const prior = lookupCardPrior(genome, stackItem.card);
-      return (
-        66 +
-        estimateMultiResourceCost(stackItem.card, oppDecl) * 4.0 +
-        Math.max(0, prior?.boardEngineBonus ?? 0) * 4.0
-      );
+      const engineBonus = Math.max(0, prior?.boardEngineBonus ?? 0);
+      if (options?.isSilenceOrFreezePrompt) {
+        // Silencing a Minion/Building on stack forces the opponent to still pay full Cost Paid for a blank body!
+        const hasOnPlay = (stackItem.card.effects ?? '').toLowerCase().includes('(play):');
+        return 58 + estCost * 5.0 + engineBonus * 4.5 + (hasOnPlay ? 16 : 0);
+      }
+      return 62 + estCost * 4.2 + engineBonus * 4.0 + (isSpellCard(stackItem.card) ? 6 : 0);
     }
     return 54;
   }
@@ -2585,7 +3370,7 @@ function preScorePromptAction(
   const p = state.players[actor];
   const w = genome.weights;
 
-  if (action.type === 'CANCEL_COST_PROMPT') return -100;
+  if (action.type === 'CANCEL_COST_PROMPT' || action.type === 'CANCEL_PROMPT') return -100;
 
   if (action.type === 'RESOLVE_HAND_LIMIT_DISCARD') {
     let discardedVal = 0;
@@ -2767,6 +3552,47 @@ function preScorePromptAction(
           cardCatalog,
           payload.chosenSide
         );
+      }
+    }
+
+    // Chronites [L2]+ Herald Past vs Future Face (`CN_COMMIT_HERALD_FACE_CHOICE`):
+    {
+      const firstOp = opt.ops[0];
+      if (
+        firstOp?.op === 'FACTION_CUSTOM' &&
+        firstOp.handlerId === 'CN_COMMIT_HERALD_FACE_CHOICE'
+      ) {
+        const payload = firstOp.payload as
+          | {
+              fieldOwner?: PlayerId;
+              faceCard?: CardDefinition;
+              heraldOptions?: Record<string, unknown>;
+            }
+          | undefined;
+        if (payload?.fieldOwner && payload.faceCard) {
+          return scoreHeraldFaceOption(
+            state,
+            actor,
+            payload.fieldOwner,
+            payload.faceCard,
+            payload.heraldOptions,
+            genome
+          );
+        }
+      }
+      if (firstOp?.op === 'COMMIT_STACK_PLAY_ARENA_CHOICE') {
+        const decl = getDeclaredFactionCount(p);
+        let handCheerNeed = 0;
+        let handBooNeed = 0;
+        for (const hc of p.hand) {
+          if (hc.isMpCard) continue;
+          const pc = parseCardCost(hc, decl);
+          handCheerNeed += pc.arenaCheers;
+          handBooNeed += pc.arenaBoos;
+        }
+        const cSurplus = p.resources.arenaCheers - handCheerNeed;
+        const bSurplus = p.resources.arenaBoos - handBooNeed;
+        return firstOp.choice === 'CHEER' ? 35 + cSurplus * 3 : 35 + bSurplus * 3;
       }
     }
 
@@ -3674,17 +4500,30 @@ function preScorePromptAction(
       prompt.continuation.kind === 'FACTION_CUSTOM'
         ? (prompt.continuation.payload as { step?: string } | undefined)?.step
         : undefined;
+    const commitStep =
+      prompt.continuation.kind === 'COMMIT_STACK_PLAY_COST'
+        ? prompt.continuation.step
+        : undefined;
+    const isCnCost =
+      prompt.continuation.kind === 'PLAY_FROM_HAND_CN' || commitStep === 'CN';
+    const isStorePowerCost =
+      prompt.continuation.kind === 'PLAY_FROM_HAND_POWER' || commitStep === 'MACHINE_POWER';
     const isBuryHandCost =
       prompt.continuation.kind === 'PLAY_FROM_HAND_BURY' ||
+      commitStep === 'BURY' ||
       (customHandlerId === 'RA_COMPLETE_REANIMATE_COST' && customStep === 'BURY');
-    const isObliterateHandCost = prompt.continuation.kind === 'PLAY_FROM_HAND_OBLITERATE';
+    const isObliterateHandCost =
+      prompt.continuation.kind === 'PLAY_FROM_HAND_OBLITERATE' || commitStep === 'OBLITERATE';
     const isDiscardHandCost =
       prompt.continuation.kind === 'PLAY_FROM_HAND_DISCARD' ||
+      commitStep === 'DISCARD' ||
+      isCnCost ||
       (!isBuryHandCost &&
         !isObliterateHandCost &&
         prompt.title.toLowerCase().includes('discard'));
     const discardingPlayIdx =
-      prompt.continuation.kind === 'PLAY_FROM_HAND_DISCARD'
+      prompt.continuation.kind === 'PLAY_FROM_HAND_DISCARD' ||
+      prompt.continuation.kind === 'PLAY_FROM_HAND_CN'
         ? prompt.continuation.action.handIndex
         : -1;
     const obliteratingPlayIdx =
@@ -3693,6 +4532,7 @@ function preScorePromptAction(
         : -1;
     const isPlayAbsorbCost =
       prompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB' ||
+      commitStep === 'ABSORB' ||
       (customHandlerId === 'RA_COMPLETE_REANIMATE_COST' && customStep === 'ABSORB');
 
     let incomingHostAllowsGenes = false;
@@ -3711,6 +4551,15 @@ function preScorePromptAction(
         incomingHostAllowsGenes =
           !suppresses && ((incoming.hp ?? 0) >= 3 || (incoming.dur ?? 0) >= 3);
       }
+    } else if (
+      prompt.continuation.kind === 'COMMIT_STACK_PLAY_COST' &&
+      prompt.continuation.step === 'ABSORB'
+    ) {
+      const incoming = prompt.continuation.stackItem.card;
+      const incScript = getCardScript(incoming);
+      const suppresses = Boolean(incScript?.hooks?.suppressesGeneEffects);
+      incomingHostAllowsGenes =
+        !suppresses && ((incoming.hp ?? 0) >= 3 || (incoming.dur ?? 0) >= 3);
     }
 
     const maxLivingDraws = hasFactionAccess(p, 'Reanimators', 4, undefined, state) ? 2 : 1;
@@ -3830,7 +4679,24 @@ function preScorePromptAction(
                 fodderBonus += 24.0;
               }
               if (isCantPlayFromHandCard(card)) {
-                fodderBonus -= 18.0;
+                fodderBonus -= 22.0;
+              }
+              const cEffLow = (card.effects ?? '').toLowerCase();
+              const linkedFace =
+                cardHasFaction(card, 'Chronites') &&
+                card.linkedCardId &&
+                hasFactionAccess(p, 'Chronites', 2, undefined, state) &&
+                cardCatalog?.has(card.linkedCardId)
+                  ? cardCatalog.get(card.linkedCardId)
+                  : undefined;
+              const lEffLow = (linkedFace?.effects ?? '').toLowerCase();
+              if (
+                cEffLow.includes('(dis)') ||
+                cEffLow.includes('if this card is discarded') ||
+                lEffLow.includes('(dis)') ||
+                lEffLow.includes('if this card is discarded')
+              ) {
+                fodderBonus -= 13.5;
               }
             }
           }
@@ -3850,6 +4716,38 @@ function preScorePromptAction(
           costPenalty +=
             computeHandCardValue(card, state, actor, genome, matchup?.selfWinPlan) * 2.5 +
             fodderBonus;
+        }
+      } else if (cand.id.startsWith('cn-pool:') || cand.id.startsWith('mp-pool:')) {
+        costPenalty += 0.1;
+      } else if (cand.ref.kind === 'SET_ASIDE_INDEX') {
+        // Set-aside CN cards exist specifically to pay CN without shrinking hand size;
+        // score at 2.2 so unplayable-from-hand / off-faction / dead VOID hand cards (negative penalty)
+        // still pitch into Discard first, while ALL playable hand cards (7.5..30+) stay protected!
+        const saCard = p.chroniteSetAsideCards[cand.ref.index];
+        costPenalty += 2.2 + (saCard?.loyaltyLevel ?? 0) * 0.25;
+      } else if (cand.id.startsWith('pwr-store:') || isStorePowerCost) {
+        const storeInst =
+          cand.ref.kind === 'BOARD_CARD'
+            ? findBoardInstance(state, cand.ref.instanceId)?.instance
+            : undefined;
+        if (!storeInst) {
+          costPenalty += 2.0;
+        } else if (storeInst.currentDur !== null && storeInst.currentDur <= 1) {
+          costPenalty += 0.3;
+        } else if (storeInst.row === 'front' && (getEffectiveBoardHp(storeInst) ?? 99) <= 1) {
+          costPenalty += 0.8;
+        } else {
+          const sEff = (storeInst.card.effects ?? '').toLowerCase();
+          const scalesWithPower =
+            sEff.includes('for each power') ||
+            (sEff.includes('stored on this') && (sEff.includes('atk') || sEff.includes('damage')));
+          if (scalesWithPower) {
+            costPenalty += 9.0;
+          } else if (getRemainingStoreCapacity(storeInst) === 0) {
+            costPenalty += 1.4;
+          } else {
+            costPenalty += 2.2;
+          }
         }
       } else if (cand.id.startsWith('mp-bat:')) {
         const batId = cand.id.slice('mp-bat:'.length).split(':')[0];
@@ -4280,9 +5178,17 @@ function preScoreAction(
       matchup !== undefined &&
       (matchup.posture === 'SLOW_VS_FAST' || p.life <= matchup.dangerHpThreshold);
     const urgencyBoost = underThreat ? 8 * w.replyGreedWeight : 0;
+    const unpaidVuln = analyzeUnpaidPlayCostVulnerabilities(state, opp, genome);
+    const oppDecl = getDeclaredFactionCount(oppP);
 
     if (action.type === 'PLAY_FROM_HAND') {
-      const c = p.hand[action.handIndex];
+      const baseC = p.hand[action.handIndex];
+      const c =
+        action.playFutureSide &&
+        baseC?.linkedCardId &&
+        cardCatalog?.has(baseC.linkedCardId)
+          ? cardCatalog.get(baseC.linkedCardId)!
+          : baseC;
       if (c && isBattleBlockingCombatFogCard(c)) {
         if (state.activePlayer !== opp || state.phase !== 'C') return -65;
         let pendingAtkSum = 0;
@@ -4298,11 +5204,35 @@ function preScoreAction(
         return -38;
       }
       const eff = c?.effects.toLowerCase() ?? '';
-      if (
-        eff.includes('destroy a card being played') ||
-        eff.includes('redirect') ||
-        eff.includes('prevent')
-      ) {
+      const script = c ? getCardScript(c) : undefined;
+      if (c && canEffectRemoveOrFizzleEnabler(state, eff, script?.onPlay, unpaidVuln)) {
+        return 62 + Math.min(20, unpaidVuln.maxIncomingThreat * 1.4) + urgencyBoost;
+      }
+      if (eff.includes('destroy a card being played')) {
+        let bestCounterTargetVal = -1;
+        for (const it of state.replyChain.items) {
+          if (it.actor !== opp || it.kind !== 'PLAY_CARD') continue;
+          const itPrior = lookupCardPrior(genome, it.card);
+          const itCost = estimateMultiResourceCost(it.card, oppDecl);
+          const itEngine = Math.max(0, itPrior?.boardEngineBonus ?? 0);
+          const itBody = (it.card.atk ?? 0) + (it.card.hp ?? 0);
+          const isLowValueVanillaChaff =
+            itCost <= 0.5 &&
+            itEngine < 1.5 &&
+            !isSpellCard(it.card) &&
+            itBody <= 3 &&
+            !(it.card.effects && it.card.effects.toLowerCase().includes('(play):'));
+          const val = isLowValueVanillaChaff
+            ? -10
+            : itCost * 4.0 + (it.card.loyaltyLevel ?? 0) * 2.5 + itEngine * 3.5 + (isSpellCard(it.card) ? 6 : 0);
+          if (val > bestCounterTargetVal) bestCounterTargetVal = val;
+        }
+        if (bestCounterTargetVal < 0 && !underThreat) {
+          return -24;
+        }
+        return 46 + Math.max(0, Math.min(34, bestCounterTargetVal)) + urgencyBoost;
+      }
+      if (eff.includes('redirect') || eff.includes('prevent')) {
         return 42 + urgencyBoost;
       }
       return 22 + urgencyBoost * 0.5;
@@ -4312,31 +5242,61 @@ function preScoreAction(
       if (hCard && isHandBattleDamageFogCard(hCard)) {
         // Delegate to main Enshroud Combat-fog checks below!
       } else if (hCard && isSorcerersSilenceLockdownCard(hCard)) {
-        const hasValuableEnemyStackTarget = state.replyChain.items.some((it) => {
-          if (it.actor !== opp) return false;
+        let bestSilenceScore = -35;
+        for (const it of state.replyChain.items) {
+          if (it.actor !== opp) continue;
           if (it.kind === 'PLAY_CARD') {
-            return (
-              (isMinionCard(it.card) || isBuildingCard(it.card)) &&
-              Boolean(it.card.effects && it.card.effects.trim().length > 0)
-            );
-          }
-          if (it.kind === 'ACTIVATE_CARD_EFFECT' && it.sourceInstanceId) {
+            const hasText = Boolean(it.card.effects && it.card.effects.trim().length > 0);
+            if ((isMinionCard(it.card) || isBuildingCard(it.card)) && hasText) {
+              // Silencing an unpaid PlayCardStackItem forces opponent to STILL pay full Cost Paid for a blank body!
+              const itCost = estimateMultiResourceCost(it.card, oppDecl);
+              const itPrior = lookupCardPrior(genome, it.card);
+              const hasOnPlay = (it.card.effects ?? '').toLowerCase().includes('(play):');
+              const sc =
+                54 +
+                Math.min(
+                  34,
+                  itCost * 4.5 +
+                    Math.max(0, itPrior?.boardEngineBonus ?? 0) * 4.0 +
+                    (hasOnPlay ? 10 : 0)
+                ) +
+                urgencyBoost;
+              if (sc > bestSilenceScore) bestSilenceScore = sc;
+            }
+          } else if (it.kind === 'ACTIVATE_CARD_EFFECT' && it.sourceInstanceId) {
             const f = findBoardInstance(state, it.sourceInstanceId);
-            return Boolean(
+            if (
               f &&
-                f.instance.controller === opp &&
-                (isMinionCard(f.instance.card) || isBuildingCard(f.instance.card))
-            );
+              f.instance.controller === opp &&
+              (isMinionCard(f.instance.card) || isBuildingCard(f.instance.card))
+            ) {
+              bestSilenceScore = Math.max(bestSilenceScore, 64 + urgencyBoost);
+            }
           }
-          return false;
-        });
-        return hasValuableEnemyStackTarget ? 68 + urgencyBoost : -35;
+        }
+        return bestSilenceScore;
+      } else if (hCard) {
+        const hScript = getCardScript(hCard);
+        const hAbil = hScript?.abilities?.find((a) => a.abilityId === action.abilityId);
+        const hEff = `${hCard.effects ?? ''} ${hAbil?.label ?? ''}`.toLowerCase();
+        if (canEffectRemoveOrFizzleEnabler(state, hEff, hAbil?.ops, unpaidVuln)) {
+          return 64 + Math.min(20, unpaidVuln.maxIncomingThreat * 1.4) + urgencyBoost;
+        }
+        return 26 + urgencyBoost * 0.5;
       } else {
         return 26 + urgencyBoost * 0.5;
       }
     }
     if (action.type === 'ACTIVATE_BOARD_ABILITY') {
       const bFound = findBoardInstance(state, action.instanceId);
+      if (bFound) {
+        const bScript = getCardScript(bFound.instance.card);
+        const bAbil = bScript?.abilities?.find((a) => a.abilityId === action.abilityId);
+        const bEff = `${bFound.instance.card.effects ?? ''} ${bAbil?.label ?? ''}`.toLowerCase();
+        if (canEffectRemoveOrFizzleEnabler(state, bEff, bAbil?.ops, unpaidVuln)) {
+          return 66 + Math.min(20, unpaidVuln.maxIncomingThreat * 1.4) + urgencyBoost;
+        }
+      }
       if (bFound && isSorcerersMultiExhaustNumbCard(bFound.instance.card)) {
         const oppReadyOneHp = [...oppP.frontSlots, ...oppP.backSlots].filter(
           (b) =>
@@ -4354,6 +5314,21 @@ function preScoreAction(
       }
       return 26 + urgencyBoost * 0.5;
     }
+    if (action.type === 'ACTIVATE_OBLIVION_ABILITY' || action.type === 'ACTIVATE_DISCARD_ABILITY') {
+      const zCard =
+        action.type === 'ACTIVATE_OBLIVION_ABILITY'
+          ? p.oblivion[action.oblivionIndex]
+          : p.discard[action.discardIndex];
+      if (zCard) {
+        const zScript = getCardScript(zCard);
+        const zAbil = zScript?.abilities?.find((a) => a.abilityId === action.abilityId);
+        const zEff = `${zCard.effects ?? ''} ${zAbil?.label ?? ''}`.toLowerCase();
+        if (canEffectRemoveOrFizzleEnabler(state, zEff, zAbil?.ops, unpaidVuln)) {
+          return 62 + Math.min(20, unpaidVuln.maxIncomingThreat * 1.4) + urgencyBoost;
+        }
+      }
+      return 24 + urgencyBoost * 0.5;
+    }
     return 12;
   }
 
@@ -4361,6 +5336,8 @@ function preScoreAction(
     case 'ADVANCE_PHASE':
     case 'PASS_GS_USE':
       return 2;
+    case 'CANCEL_PAY':
+      return -25;
 
     case 'DECLARE_ATTACK': {
       const atkFound = findBoardInstance(state, action.attackerInstanceId);
@@ -6759,7 +7736,9 @@ function preScoreAction(
             actor,
             'PAY',
             grantPayOp.filter,
-            grantPayOp.amount
+            grantPayOp.amount,
+            grantPayOp.destroySelfAfter ? found.instance.instanceId : undefined,
+            cardCatalog
           );
           if (!benefits) return -42;
           return grantPayOp.destroySelfAfter ? 36 : 56;
@@ -7399,10 +8378,10 @@ export function simulateAction(
 ): SimulationRolloutResult {
   const genome = options?.genome ?? GUIDELINE_GENOME;
   const matchup = options?.matchup;
-  const maxPromptSteps = options?.maxPromptSteps ?? genome.search.maxPromptSteps;
-  const baseMaxStackSteps = options?.maxStackSteps ?? genome.search.maxStackSteps;
+  const maxPromptSteps = options?.maxPromptSteps ?? Math.max(genome.search.maxPromptSteps, 6);
+  const baseMaxStackSteps = options?.maxStackSteps ?? Math.max(genome.search.maxStackSteps, 12);
   const maxStackSteps = state.replyChain.active
-    ? Math.max(baseMaxStackSteps, 10)
+    ? Math.max(baseMaxStackSteps, 12)
     : baseMaxStackSteps;
   const macroPromptBeam = options?.macroPromptBeam ?? genome.search.macroPromptBeam;
 
@@ -7427,7 +8406,9 @@ export function simulateAction(
       const { actor: pActor, actions: pActions } = getLegalActions(next, cardCatalog);
       if (!pActor || pActions.length === 0) break;
 
-      const nonCancel = pActions.filter((a) => a.type !== 'CANCEL_COST_PROMPT');
+      const nonCancel = pActions.filter(
+        (a) => a.type !== 'CANCEL_COST_PROMPT' && a.type !== 'CANCEL_PROMPT'
+      );
       const pool = nonCancel.length > 0 ? nonCancel : pActions;
 
       if (pool.length === 1) {
@@ -7462,6 +8443,10 @@ export function simulateAction(
         customContHandler === 'GENE_RULE_ABSORB_HOST' ||
         customContHandler === 'GENE_RULE_MOVE_CARD' ||
         hasOpponentHandPromptCand ||
+        (next.pendingPrompt.kind === 'CHOOSE_OPTION' &&
+          (next.pendingPrompt.title.toLowerCase().includes('herald past or future face') ||
+            next.pendingPrompt.title.toLowerCase().includes('choose chronites side to play') ||
+            next.pendingPrompt.title.toLowerCase().includes('0-dur chronites flip order'))) ||
         (next.pendingPrompt.kind === 'CHOOSE_TARGETS' &&
           (next.pendingPrompt.title.toLowerCase().includes('cards to duel') ||
             next.pendingPrompt.title.toLowerCase().includes('reveal & play card') ||
@@ -7475,6 +8460,8 @@ export function simulateAction(
           promptKind === 'CHOOSE_TARGETS' ||
           (promptKind === 'CHOOSE_COST_CARDS' &&
             (next.pendingPrompt.continuation.kind === 'PLAY_FROM_HAND_ABSORB' ||
+              (next.pendingPrompt.continuation.kind === 'COMMIT_STACK_PLAY_COST' &&
+                next.pendingPrompt.continuation.step === 'ABSORB') ||
               next.pendingPrompt.continuation.kind === 'FACTION_CUSTOM')));
 
       if (!shouldRolloutInner || macroPromptBeam <= 1) {
@@ -8015,8 +9002,8 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         }
       }
       const rolloutBaseOpts = {
-        maxPromptSteps: options.maxPromptSteps ?? genome.search.maxPromptSteps,
-        maxStackSteps: options.maxStackSteps ?? genome.search.maxStackSteps,
+        maxPromptSteps: options.maxPromptSteps ?? Math.max(genome.search.maxPromptSteps, 6),
+        maxStackSteps: options.maxStackSteps ?? Math.max(genome.search.maxStackSteps, 12),
         macroPromptBeam: options.macroPromptBeam ?? genome.search.macroPromptBeam,
         genome,
       };
@@ -8118,7 +9105,8 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
           ? getReadyFrontAtkSum(state, actor)
           : 0;
       const hasNonCancelPromptOption =
-        isPrompt && candidatePool.some((a) => a.type !== 'CANCEL_COST_PROMPT');
+        isPrompt &&
+        candidatePool.some((a) => a.type !== 'CANCEL_COST_PROMPT' && a.type !== 'CANCEL_PROMPT');
 
       const rolloutOpts = { ...rolloutBaseOpts, matchup };
       const underReplyThreat =
@@ -9656,6 +10644,21 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
         if (isReply && act.type === 'PASS_PRIORITY') {
           s += replyPassBias;
         }
+        if (isReply && act.type !== 'PASS_PRIORITY' && act.type !== 'EXHAUST_CROWD_MEMBER') {
+          const oppId = otherPlayer(actor);
+          const unpaidBefore = fromState.replyChain.items.filter(
+            (it): it is PlayCardStackItem =>
+              it.kind === 'PLAY_CARD' && it.actor === oppId && !it.costsAlreadyPaid
+          );
+          if (unpaidBefore.length > 0) {
+            const oppHandBefore = fromState.players[oppId].hand.length;
+            const oppHandAfter = toState.players[oppId].hand.length;
+            if (oppHandAfter > oppHandBefore) {
+              // Cost-denial Reply fizzled an opponent's pending card play back to hand, wasting their action/tempo!
+              s += 3.8;
+            }
+          }
+        }
         if (isReply && fromState.activePlayer !== actor) {
           if (act.type === 'EXHAUST_CROWD_MEMBER') {
             const oppPlan = scoreOpponentTurnArenaCrowdResource(fromState, actor);
@@ -9695,7 +10698,11 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             }
           }
         }
-        if (isPrompt && act.type === 'CANCEL_COST_PROMPT' && hasNonCancelPromptOption) {
+        if (
+          isPrompt &&
+          (act.type === 'CANCEL_COST_PROMPT' || act.type === 'CANCEL_PROMPT') &&
+          hasNonCancelPromptOption
+        ) {
           s -= 4.5;
         }
         if (
@@ -9743,6 +10750,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             tLow.includes('discard 2 or destroy stall') ||
             tLow.includes('c (exh) — deal 1 damage') ||
             tLow.includes('choose chronites side to play') ||
+            tLow.includes('herald past or future face') ||
             tLow.includes('select opponent rule to force') ||
             tLow.includes('gain opponent faction rule') ||
             tLow.includes('name a faction') ||
@@ -9751,6 +10759,8 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             const pre = preScorePromptAction(fromState, actor, act, cardCatalog, genome, matchup);
             if (pre < 0) {
               s -= 16.0;
+            } else if (tLow.includes('herald past or future face')) {
+              s += Math.max(-4.5, Math.min(4.5, (pre - 35) * 0.16));
             }
           }
         }
@@ -9779,13 +10789,25 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
                 }
               }
             }
-          } else if (cont.kind === 'PLAY_FROM_HAND_OBLITERATE') {
+          } else if (
+            cont.kind === 'PLAY_FROM_HAND_OBLITERATE' ||
+            (cont.kind === 'COMMIT_STACK_PLAY_COST' && cont.step === 'OBLITERATE')
+          ) {
             const pre = preScorePromptAction(fromState, actor, act, cardCatalog, genome, matchup);
             if (pre < 0) {
               s -= 14.0;
             }
           } else if (
+            cont.kind === 'PLAY_FROM_HAND_CN' ||
+            (cont.kind === 'COMMIT_STACK_PLAY_COST' && cont.step === 'CN') ||
+            cont.kind === 'PLAY_FROM_HAND_POWER' ||
+            (cont.kind === 'COMMIT_STACK_PLAY_COST' && cont.step === 'MACHINE_POWER')
+          ) {
+            const pre = preScorePromptAction(fromState, actor, act, cardCatalog, genome, matchup);
+            s += Math.max(-10.0, Math.min(6.0, (pre - 35) * 0.25));
+          } else if (
             cont.kind === 'PLAY_FROM_HAND_DISCARD' ||
+            (cont.kind === 'COMMIT_STACK_PLAY_COST' && cont.step === 'DISCARD') ||
             fromState.pendingPrompt.title.toLowerCase().includes('discard')
           ) {
             for (const tid of act.selectedTargetIds ?? []) {
@@ -10093,7 +11115,7 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
 
           const ply2RolloutOpts = {
             ...rolloutOpts,
-            maxPromptSteps: Math.min(3, rolloutOpts.maxPromptSteps),
+            maxPromptSteps: Math.min(5, rolloutOpts.maxPromptSteps),
           };
 
           for (let bIdx = 0; bIdx < toExpand.length; bIdx++) {
@@ -10105,7 +11127,13 @@ export function createHybridBot(options: HybridBotOptions = {}): SimBot {
             const nonPass2 = pruneIncidentalDeadLr0Actions(
               s1,
               actor,
-              legal2.filter((a) => !isBaselineAction(a) && a.type !== 'CANCEL_COST_PROMPT')
+              legal2.filter(
+                (a) =>
+                  !isBaselineAction(a) &&
+                  a.type !== 'CANCEL_COST_PROMPT' &&
+                  a.type !== 'CANCEL_PROMPT' &&
+                  a.type !== 'CANCEL_PAY'
+              )
             );
             if (nonPass2.length === 0) continue;
 

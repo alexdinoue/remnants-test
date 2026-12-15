@@ -384,6 +384,17 @@ function evaluateBoardPresenceForPlayer(
         if (!inst || inst.controller !== playerId) continue;
         controlled.push(inst);
 
+        // Staged sacrificial Pay (destroySourceOnPay: true) commits this card to be destroyed at Cost Paid;
+        // calibrate below its standing body value so 1-ply rollouts do not double-count full presence + activePayDiscount!
+        if (
+          p.activePayDiscount?.lockedIn &&
+          p.activePayDiscount.destroySourceOnPay &&
+          p.activePayDiscount.sourceInstanceId === inst.instanceId
+        ) {
+          presenceScore += 3.2;
+          continue;
+        }
+
         const inactive = isBoardCardInactive(inst);
         const disabled = Boolean(inst.effectsDisabled);
         const isCrowd = isCrowdMember(inst);
@@ -1268,6 +1279,27 @@ export function evaluateState(
   }
   if (p.cannotAttackUntilStartOf !== null && ownBoard.readyFrontAtkSum > 0) {
     score -= 4.5;
+  }
+
+  // Credit any horizon-capped unresolved PlayCardStackItems still on replyChain / resolutionQueue
+  if (state.replyChain.items.length > 0 || state.resolutionQueue.length > 0) {
+    const pendingStackItems = [...state.replyChain.items, ...state.resolutionQueue];
+    for (let i = 0; i < pendingStackItems.length; i++) {
+      const it = pendingStackItems[i];
+      if (it.kind !== 'PLAY_CARD') continue;
+      const c = it.card;
+      const isSilenced = it.effectsDisabledUntilStartOf !== undefined;
+      const prior = lookupCardPrior(genome, c);
+      const estBody =
+        (c.atk ?? 0) * 1.4 +
+        (c.hp ?? 0) * 0.9 +
+        (c.dur !== null && c.dur > 0 ? Math.min(c.dur, 4) * 0.8 : 0);
+      const estEngine = isSilenced
+        ? 0
+        : Math.max(0, prior?.boardEngineBonus ?? 0) * 1.6 + (c.effects ? 2.2 : 0);
+      const itemCredit = Math.min(18, 2.5 + estBody + estEngine);
+      score += it.actor === actor ? itemCredit : -itemCredit;
+    }
   }
 
   return score;

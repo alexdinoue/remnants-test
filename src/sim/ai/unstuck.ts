@@ -34,7 +34,11 @@ export function computeBoardFingerprint(state: MatchState): string {
       if (c.isMpCard) handMp += 1;
       else if (c.faceState === 'HUSK') handHusk += 1;
     }
-    fp += `${pid}:${p.life},${p.resources.kingdomLv},${p.resources.machineMaterial},${p.resources.machinePower},${p.resources.arenaCheers},${p.resources.arenaBoos},${p.resources.chroniteCn},${p.discard.length},${p.oblivion.length},${p.deck.length},${handMp},${handHusk},${p.chroniteSetAsideCards.length},${p.activePayDiscount?.amount ?? 0},${p.pendingCostReduction?.amount ?? 0},${p.kingdomSkippedBattleAndDraw ? 1 : 0}|`;
+    const pay = p.activePayDiscount;
+    const payFp = pay
+      ? `${pay.amount}:${pay.lockedIn ? 1 : 0}:${pay.sourceInstanceId ?? ''}:${pay.filter}:${pay.destroySourceOnPay ? 1 : 0}`
+      : '0';
+    fp += `${pid}:${p.life},${p.resources.kingdomLv},${p.resources.machineMaterial},${p.resources.machinePower},${p.resources.arenaCheers},${p.resources.arenaBoos},${p.resources.chroniteCn},${p.discard.length},${p.oblivion.length},${p.deck.length},${handMp},${handHusk},${p.chroniteSetAsideCards.length},${payFp},${p.pendingCostReduction?.amount ?? 0},${p.kingdomSkippedBattleAndDraw ? 1 : 0}|`;
     for (let r = 0; r < 2; r++) {
       const slots = r === 0 ? p.frontSlots : p.backSlots;
       for (let i = 0; i < slots.length; i++) {
@@ -45,13 +49,16 @@ export function computeBoardFingerprint(state: MatchState): string {
       }
     }
   }
+  if (state.replyChain.items.length > 0 || state.resolutionQueue.length > 0) {
+    fp += `RC:${state.replyChain.items.length}:${state.resolutionQueue.length}`;
+  }
   return fp;
 }
 
 export function computeActionKey(action: MatchAction): string {
   switch (action.type) {
     case 'PLAY_FROM_HAND':
-      return `PLAY:${action.handIndex}:${action.row}:${action.slotIndex}:${action.playFutureSide ? 1 : 0}:${action.useAlternateCost ? 1 : 0}:${action.asPurityToken ? 1 : 0}:${action.attachMpHandIndices?.length ?? 0}`;
+      return `PLAY:${action.handIndex}:${action.row}:${action.slotIndex}:${action.playFutureSide ? 1 : 0}:${action.useAlternateCost ? 1 : 0}:${action.asPurityToken ? 1 : 0}:${action.attachMpHandIndices?.length ?? 0}:${action.arenaSpendChoice ?? ''}:${action.cnCostSources?.join(',') ?? ''}:${action.machinePowerSources?.join(',') ?? ''}`;
     case 'DECLARE_ATTACK':
       return `ATK:${action.attackerInstanceId}->${action.targetPlayer}:${action.targetInstanceId ?? 'P'}`;
     case 'ACTIVATE_BOARD_ABILITY':
@@ -80,6 +87,10 @@ export function computeActionKey(action: MatchAction): string {
       return `PROMPT:${action.selectedOptionIndex ?? ''}:${action.selectedTargetIds?.join(',') ?? ''}`;
     case 'CANCEL_COST_PROMPT':
       return 'CANCEL_COST';
+    case 'CANCEL_PROMPT':
+      return 'CANCEL_PROMPT';
+    case 'CANCEL_PAY':
+      return 'CANCEL_PAY';
     default:
       return action.type;
   }
